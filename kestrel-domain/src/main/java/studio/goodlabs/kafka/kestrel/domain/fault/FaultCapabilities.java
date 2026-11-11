@@ -5,28 +5,37 @@ import java.util.Locale;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 
 /**
  * The capabilities a backend must provide to honor a {@link FaultRule}. Whether a fault can
- * be honored depends on the request phase, the action, and for an error the API and the error
- * code, so a rule needs a qualified capability and not just "supports faults". For example,
- * a backend may answer {@code REQUEST_TIMED_OUT} after applying a Produce but not
- * {@code NOT_LEADER_OR_FOLLOWER}.
+ * be honored depends on the request phase, the Kafka API, the action, and for an error the
+ * error code, so a rule needs a qualified capability and not just "supports faults". For
+ * example, a backend may disconnect after applying a Produce but not a Fetch, and answer
+ * {@code REQUEST_TIMED_OUT} after applying a Produce but not {@code NOT_LEADER_OR_FOLLOWER}.
  *
  * <p>The ids are exact strings; a backend advertises each one it can honor:
  *
  * <pre>
- *   fault.arming                                          every rule
- *   fault.&lt;phase&gt;.disconnect                              disconnect the connection
- *   fault.&lt;phase&gt;.error.&lt;api&gt;.&lt;error&gt;                  answer with an error for one API
- *   fault.&lt;phase&gt;.mutation.&lt;kind&gt;                       apply a cluster mutation
+ *   fault.arming                                  every rule
+ *   fault.&lt;phase&gt;.error.&lt;api&gt;.&lt;error&gt;          answer with an error
+ *   fault.&lt;phase&gt;.disconnect.&lt;api&gt;                disconnect the connection
+ *   fault.&lt;phase&gt;.mutation.&lt;api&gt;.&lt;kind&gt;          apply a cluster mutation when a request matches
  * </pre>
  *
- * where {@code <phase>} is the kebab-case {@link RequestPhase}, and {@code <api>} and
- * {@code <error>} are the lower-case kebab names of known ids, or {@code api-N} and
- * {@code code-N} for ids without a name.
+ * <p>{@code <phase>} is the kebab-case {@link RequestPhase}. {@code <api>} is
+ * {@code api-N} and {@code <error>} is {@code code-N} (or {@code code-negN} for a negative
+ * code), where N is the numeric Kafka id. <b>The numeric id is canonical.</b> Names such as
+ * {@code Produce} or {@code REQUEST_TIMED_OUT} come from a registry that grows, and an id
+ * built from a name would change when a name is added even though the Kafka API and error
+ * are the same; the names are for display only. For example, an after-apply
+ * {@code REQUEST_TIMED_OUT} on Produce is
+ * {@code fault.after-apply-before-response.error.api-0.code-7}.
+ *
+ * <p>A mutation applied <em>because a request matched</em> is a different operation from a
+ * standalone one issued through the cluster mutation port, so a rule needs only its own
+ * {@code fault.<phase>.mutation...} id, not {@code cluster.mutation} or
+ * {@code cluster.mutation.<kind>}. A backend may support either without the other.
  */
 public final class FaultCapabilities {
 
@@ -35,25 +44,22 @@ public final class FaultCapabilities {
     public static Set<CapabilityId> required(FaultRule rule) {
         Set<CapabilityId> required = new LinkedHashSet<>();
         required.add(CoreCapabilities.FAULT_ARMING);
-        String phase = kebab(rule.phase().name());
+
+        String prefix = "fault." + kebab(rule.phase().name()) + ".";
+        String api = "api-" + rule.selector().api().value();
         RuleAction action = rule.action();
         if (action instanceof RuleAction.ReturnError returnError) {
-            required.add(id("fault." + phase + ".error." + api(rule.selector().api()) + "." + error(returnError.error())));
+            required.add(id(prefix + "error." + api + "." + code(returnError.error())));
         } else if (action instanceof RuleAction.DisconnectConnection) {
-            required.add(id("fault." + phase + ".disconnect"));
+            required.add(id(prefix + "disconnect." + api));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
-            required.add(id("fault." + phase + ".mutation." + applyMutation.mutation().kind()));
-            required.addAll(applyMutation.mutation().requiredCapabilities());
+            required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
         }
         return Set.copyOf(required);
     }
 
-    private static String api(KafkaApiKey key) {
-        return key.knownName().map(FaultCapabilities::kebab).orElse("api-" + key.value());
-    }
-
-    private static String error(KafkaErrorCode code) {
-        return code.knownName().map(FaultCapabilities::kebab).orElse("code-" + code.value());
+    private static String code(KafkaErrorCode code) {
+        return code.value() < 0 ? "code-neg" + -code.value() : "code-" + code.value();
     }
 
     private static String kebab(String name) {

@@ -57,7 +57,7 @@ The core is a Java library organised as ports and adapters (Clean Architecture):
 
 The **scenario engine describes and orchestrates behavior**. Each **backend executes fault rules locally**, atomically, at a declared point in the request lifecycle: rules are installed and acknowledged before traffic arrives, so the engine is never in the request path. Kafka traffic flows directly between the system under test and the backend, not through the control plane.
 
-Every operation belongs to an isolated **cluster session**, so concurrent tests cannot interfere. Backends report **capabilities**; a scenario that requires an unsupported capability ends as `Unsupported`, never as `Passed`. A scenario's requirements are derived from its steps and assertions, so they cannot be under-declared, and a capability a backend rejects *after* promising it is an infrastructure error, not an unsupported scenario.
+Every operation belongs to an isolated **cluster session**, so concurrent tests cannot interfere. Backends report **capabilities**; a scenario that requires an unsupported capability ends as `Unsupported`, never as `Passed`. A scenario's requirements are derived from its steps and assertions, so they cannot be under-declared, and a capability rejected *after* negotiation succeeded is an infrastructure error, not an unsupported scenario.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/) for the boundaries, determinism model and trade-offs.
 

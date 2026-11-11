@@ -149,7 +149,7 @@ class ScenarioExecutionServiceTest {
             new RuleAction.ReturnError(KnownKafkaIds.REQUEST_TIMED_OUT));
 
     private static final CapabilityId TIMEOUT_CAPABILITY =
-            new CapabilityId("fault.after-apply-before-response.error.produce.request-timed-out");
+            new CapabilityId("fault.after-apply-before-response.error.api-0.code-7");
 
     /** Declares no requirements at all: everything it needs must be derived from its steps. */
     private static Scenario scenarioInjectingATimeout() {
@@ -194,14 +194,14 @@ class ScenarioExecutionServiceTest {
     }
 
     @Test
-    void aCapabilityRejectedAfterNegotiationIsAContractViolationNotUnsupported() {
+    void aCapabilityRejectedAfterNegotiationIsAnErrorNotUnsupported() {
         backend.sessionCapabilities = BackendCapabilities.of(CoreCapabilities.FAULT_ARMING, TIMEOUT_CAPABILITY);
 
         ScenarioOutcome outcome = runnerRejecting(TIMEOUT_CAPABILITY).execute(scenarioInjectingATimeout());
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class, error ->
                 assertThat(error.detail())
-                        .contains("contract violation")
+                        .contains("after negotiation succeeded")
                         .contains(TIMEOUT_CAPABILITY.toString()));
         // The point of the distinction: a suite that skips unsupported scenarios must still fail on this.
         assertThat(SuitePolicy.UNSUPPORTED_IS_SKIP.failsBuild(outcome)).isTrue();
@@ -209,25 +209,18 @@ class ScenarioExecutionServiceTest {
     }
 
     @Test
-    void aCapabilityThatWasNeverNegotiatedIsStillUnsupported() {
+    void aRejectionOfACapabilityTheScenarioNeverRequiredIsAlsoAnErrorNotSkippable() {
+        // The scenario is already running, so an operation that needed something it did not require
+        // is a defect in the scenario, the runner or the backend. It must not be skippable.
         backend.sessionCapabilities = BackendCapabilities.of(AFTER_APPLY);
-        CapabilityId neverNegotiated = new CapabilityId("something.the.scenario.did.not.require");
+        CapabilityId neverRequired = new CapabilityId("something.the.scenario.did.not.require");
 
-        ScenarioOutcome outcome = runnerRejecting(neverNegotiated).execute(scenarioRequiring(AFTER_APPLY));
+        ScenarioOutcome outcome = runnerRejecting(neverRequired).execute(scenarioRequiring(AFTER_APPLY));
 
-        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class, unsupported -> {
-            assertThat(unsupported.stage()).isEqualTo(UnsupportedStage.RUNTIME);
-            assertThat(unsupported.missing()).containsExactly(neverNegotiated);
-        });
-    }
-
-    @Test
-    void aRejectionNamingBothNegotiatedAndUnnegotiatedCapabilitiesIsAViolation() {
-        backend.sessionCapabilities = BackendCapabilities.of(AFTER_APPLY);
-
-        ScenarioOutcome outcome = runnerRejecting(AFTER_APPLY, new CapabilityId("other")).execute(scenarioRequiring(AFTER_APPLY));
-
-        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class, error ->
+                assertThat(error.detail()).contains("after negotiation succeeded").contains(neverRequired.toString()));
+        assertThat(SuitePolicy.UNSUPPORTED_IS_SKIP.failsBuild(outcome)).isTrue();
+        assertThat(backend.sessionsClosed).hasValue(1);
     }
 
     @Test

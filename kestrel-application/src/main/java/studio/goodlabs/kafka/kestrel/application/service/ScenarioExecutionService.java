@@ -1,6 +1,5 @@
 package studio.goodlabs.kafka.kestrel.application.service;
 
-import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
@@ -31,10 +30,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
  * <p>Backend errors map to outcomes without being collapsed: cancellation to
  * {@code Cancelled}, anything else to {@code InfrastructureError}. A missing capability is
  * {@code Unsupported} only while it is being <em>negotiated</em> (preflight, and starting the
- * session). Once negotiation succeeded the backend has promised those capabilities, so a
- * rejection while running is a backend contract violation and is an {@code InfrastructureError}:
- * reporting it as {@code Unsupported} would let a suite that skips unsupported scenarios hide
- * a backend bug. None of these outcomes can produce a pass.
+ * session). Once negotiation succeeded, a scenario is executing and any {@code CapabilityMissing}
+ * is an {@code InfrastructureError}, whichever capability it names: either the backend broke a
+ * promise, or the operation needed something the scenario did not require. Reporting either as
+ * {@code Unsupported} would let a suite that skips unsupported scenarios hide a defect. None of
+ * these outcomes can produce a pass.
  */
 public final class ScenarioExecutionService implements ExecuteScenario {
 
@@ -76,7 +76,7 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                 return runner.run(scenario, session);
             }
         } catch (BackendError.CapabilityMissing e) {
-            return capabilityMissing(e, stage, required);
+            return capabilityMissing(e, stage);
         } catch (BackendError.Cancelled e) {
             return new ScenarioOutcome.Cancelled(e.getMessage());
         } catch (BackendError e) {
@@ -84,25 +84,18 @@ public final class ScenarioExecutionService implements ExecuteScenario {
         }
     }
 
-    private static ScenarioOutcome capabilityMissing(
-            BackendError.CapabilityMissing e, Stage stage, Set<CapabilityRequirement> required) {
+    private static ScenarioOutcome capabilityMissing(BackendError.CapabilityMissing e, Stage stage) {
         if (stage == Stage.PREFLIGHT) {
             return new ScenarioOutcome.Unsupported(e.missing(), UnsupportedStage.PREFLIGHT, e.getMessage());
         }
         if (stage == Stage.START) {
             return new ScenarioOutcome.Unsupported(e.missing(), UnsupportedStage.RUNTIME, e.getMessage());
         }
-
-        // Rejected while running. A capability that was negotiated is a promise the backend broke.
-        Set<CapabilityId> negotiated = new LinkedHashSet<>();
-        required.forEach(requirement -> negotiated.add(requirement.id()));
-        Set<CapabilityId> broken = new LinkedHashSet<>(e.missing());
-        broken.retainAll(negotiated);
-        if (!broken.isEmpty()) {
-            return new ScenarioOutcome.InfrastructureError("backend contract violation: it advertised " + broken
-                    + " and passed negotiation, then rejected the operation: " + e.getMessage());
-        }
-        // Nothing negotiated was rejected, so this capability was never established.
-        return new ScenarioOutcome.Unsupported(e.missing(), UnsupportedStage.RUNTIME, e.getMessage());
+        // Rejected while running, after negotiation succeeded. Whichever capability it names, the
+        // scenario should not have got this far: either the backend broke a promise, or the
+        // operation needed something the scenario did not require. Neither is a skippable result.
+        return new ScenarioOutcome.InfrastructureError("capability rejected after negotiation succeeded "
+                + "(a backend contract violation, or an operation the scenario did not require): "
+                + e.missing() + ": " + e.getMessage());
     }
 }

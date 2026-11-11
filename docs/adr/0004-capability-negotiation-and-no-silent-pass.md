@@ -23,25 +23,34 @@ Backends declare fine-grained capabilities as open string ids (`CapabilityId`), 
 
 ### Required capabilities are derived, not trusted
 
-A scenario's required capabilities are `Scenario.requiredCapabilities()`: what its steps and assertions need, derived from them, plus any the author states in `Scenario.requirements` (for example one tied to the cluster configuration). A scenario cannot under-declare, because the derivation is not optional. This matters because whether a fault can be honored depends on its phase, the API, the error code and the action.
+A scenario's required capabilities are `Scenario.requiredCapabilities()`: what its steps and assertions need, derived from them, plus any the author states in `Scenario.requirements` (for example one tied to the cluster configuration). A scenario cannot under-declare, because the derivation is not optional. This matters because whether a fault can be honored depends on its phase, the Kafka API, the action and the error code.
 
-- Every step and assertion reports what it needs: `WaitFor` and assertions need `observation.events`, `Mutate` needs `cluster.mutation` and the kind-specific id, and `Inject` needs what `FaultRule.requiredCapabilities()` returns.
-- A fault rule needs `fault.arming` plus one qualified id. The ids are exact strings and backends advertise each one they can honor:
+- Every step and assertion reports what it needs: `WaitFor` and assertions need `observation.events`, a standalone `Mutate` step needs `cluster.mutation` and `cluster.mutation.<kind>`, and `Inject` needs what `FaultRule.requiredCapabilities()` returns.
+- A fault rule needs `fault.arming` plus one qualified id. The ids are exact strings and backends advertise each one they can honor. Every action is qualified by the Kafka API of the request it applies to, so a backend can say it disconnects after applying a Produce but not a Fetch:
 
 | Rule action | Capability |
 | --- | --- |
 | any rule | `fault.arming` |
-| `ReturnError` | `fault.<phase>.error.<api>.<error>`, for example `fault.after-apply-before-response.error.produce.request-timed-out` |
-| `DisconnectConnection` | `fault.<phase>.disconnect` |
-| `ApplyMutation` | `fault.<phase>.mutation.<kind>`, plus `cluster.mutation` and `cluster.mutation.<kind>` |
+| `ReturnError` | `fault.<phase>.error.<api>.<error>`, for example `fault.after-apply-before-response.error.api-0.code-7` |
+| `DisconnectConnection` | `fault.<phase>.disconnect.<api>` |
+| `ApplyMutation` (applied because a request matched) | `fault.<phase>.mutation.<api>.<kind>` |
 
-`<phase>` is the kebab-case `RequestPhase`; `<api>` and `<error>` are the kebab-case names of known ids, or `api-N` and `code-N` for ids without a name. The set of ids is large by design, since the kfake spike showed a backend may honor `REQUEST_TIMED_OUT` after applying a Produce but not `NOT_LEADER_OR_FOLLOWER`. If advertising them one by one becomes unwieldy, grouping or wildcards can be added later; do not weaken the exact derivation to get there.
+`<phase>` is the kebab-case `RequestPhase`. `<api>` is `api-N` and `<error>` is `code-N` (`code-negN` for a negative code), where N is the numeric Kafka id.
 
-### A rejection after negotiation is a broken promise
+**The numeric id is canonical.** Names such as `Produce` or `REQUEST_TIMED_OUT` come from `KnownKafkaIds`, a registry that grows. An id built from a name would change when a name is added, although the Kafka API and error are the same, so names are for display and diagnostics only. (`api-0` is Produce; `code-7` is `REQUEST_TIMED_OUT`.)
 
-A missing capability is `Unsupported` only while it is being **negotiated**: at preflight, and when starting the session. Once negotiation has succeeded the backend has promised every required capability. If it then rejects an operation with `CapabilityMissing` while the scenario runs, that is a **backend contract violation** and is reported as `InfrastructureError`. Reporting it as `Unsupported` would let a suite using `UNSUPPORTED_IS_SKIP` skip, and so hide, a backend bug.
+**A mutation applied because a request matched is a different operation from a standalone mutation.** A rule needs only its own `fault.<phase>.mutation.<api>.<kind>` id. It does not also require `cluster.mutation` or `cluster.mutation.<kind>`, which describe the independent cluster mutation port. A backend may support either without the other, even if it uses one implementation for both.
 
-If the rejected capability was never part of what was negotiated, it was never established, and the outcome stays `Unsupported(RUNTIME)`. If a rejection names both, it is a violation.
+The set of ids is large by design, since the kfake spike showed capabilities genuinely differ by phase, API and error. If advertising them one by one becomes unwieldy, grouping or wildcards can be added later; do not weaken the exact derivation to get there.
+
+### A rejection after negotiation is an error, never skippable
+
+A missing capability is `Unsupported` only while it is being **negotiated**: at preflight, and when starting the session. Once negotiation has succeeded the scenario is executing, and the backend has promised every required capability. From then on, **every** `CapabilityMissing` is reported as `InfrastructureError`, whichever capability it names:
+
+- If it names a negotiated capability, the backend broke a promise (a contract violation).
+- If it names one the scenario did not require, the operation needed something the scenario did not declare: a defect in the scenario, the runner or the backend contract.
+
+Neither is a legitimate reason to skip a test. Reporting either as `Unsupported` would let a suite using `UNSUPPORTED_IS_SKIP` skip, and so hide, the defect. A dedicated scenario-definition error may replace `InfrastructureError` for the second case later.
 
 ### Outcomes
 

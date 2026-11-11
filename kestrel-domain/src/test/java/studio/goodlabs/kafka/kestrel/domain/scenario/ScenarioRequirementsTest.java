@@ -85,7 +85,7 @@ class ScenarioRequirementsTest {
         assertThat(timeout.requiredCapabilities())
                 .containsExactlyInAnyOrder(
                         CoreCapabilities.FAULT_ARMING,
-                        id("fault.after-apply-before-response.error.produce.request-timed-out"));
+                        id("fault.after-apply-before-response.error.api-0.code-7"));
     }
 
     @Test
@@ -105,34 +105,50 @@ class ScenarioRequirementsTest {
     }
 
     @Test
-    void idsWithoutANameAreStillQualified() {
-        FaultRule rule = rule(KafkaApiKey.of(500), RequestPhase.BEFORE_APPLY,
+    void capabilityIdsUseNumericKafkaIdsWhetherOrNotTheRegistryKnowsThem() {
+        // Names come from a registry that grows. An id built from a name would change when a
+        // name is added although the Kafka API and error are the same, so the number is canonical.
+        FaultRule known = rule(KnownKafkaIds.PRODUCE, RequestPhase.BEFORE_APPLY,
+                new RuleAction.ReturnError(KnownKafkaIds.REQUEST_TIMED_OUT));
+        FaultRule unknown = rule(KafkaApiKey.of(500), RequestPhase.BEFORE_APPLY,
                 new RuleAction.ReturnError(KafkaErrorCode.of(31000)));
+        FaultRule negative = rule(KnownKafkaIds.PRODUCE, RequestPhase.BEFORE_APPLY,
+                new RuleAction.ReturnError(KnownKafkaIds.UNKNOWN_SERVER_ERROR));
 
-        assertThat(rule.requiredCapabilities()).contains(id("fault.before-apply.error.api-500.code-31000"));
+        assertThat(known.requiredCapabilities()).contains(id("fault.before-apply.error.api-0.code-7"));
+        assertThat(unknown.requiredCapabilities()).contains(id("fault.before-apply.error.api-500.code-31000"));
+        assertThat(negative.requiredCapabilities()).contains(id("fault.before-apply.error.api-0.code-neg1"));
+        assertThat(known.requiredCapabilities()).noneMatch(c -> c.value().toLowerCase().contains("produce"));
     }
 
     @Test
-    void aDisconnectNeedsAPhaseQualifiedCapability() {
-        FaultRule rule = rule(KnownKafkaIds.PRODUCE, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
+    void aDisconnectNeedsACapabilityQualifiedByPhaseAndApi() {
+        FaultRule produce = rule(KnownKafkaIds.PRODUCE, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
+                new RuleAction.DisconnectConnection());
+        FaultRule fetch = rule(KnownKafkaIds.FETCH, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
                 new RuleAction.DisconnectConnection());
 
-        assertThat(rule.requiredCapabilities())
+        assertThat(produce.requiredCapabilities())
                 .containsExactlyInAnyOrder(
-                        CoreCapabilities.FAULT_ARMING, id("fault.after-apply-before-response.disconnect"));
+                        CoreCapabilities.FAULT_ARMING, id("fault.after-apply-before-response.disconnect.api-0"));
+        // A backend can disconnect after applying a Produce without being able to do it for a Fetch.
+        assertThat(fetch.requiredCapabilities()).isNotEqualTo(produce.requiredCapabilities());
     }
 
     @Test
-    void aMutationTriggeredByARuleNeedsBothTheFaultAndTheMutationCapabilities() {
+    void aMutationTriggeredByARuleNeedsItsOwnCapabilityQualifiedByApiNotTheStandaloneOnes() {
         ClusterMutation move = new ClusterMutation.MoveLeader(new TopicPartition("orders", 0), new BrokerId(1));
-        FaultRule rule = rule(KnownKafkaIds.PRODUCE, RequestPhase.BEFORE_APPLY, new RuleAction.ApplyMutation(move));
+        FaultRule onProduce = rule(KnownKafkaIds.PRODUCE, RequestPhase.BEFORE_APPLY, new RuleAction.ApplyMutation(move));
+        FaultRule onFetch = rule(KnownKafkaIds.FETCH, RequestPhase.BEFORE_APPLY, new RuleAction.ApplyMutation(move));
 
-        assertThat(rule.requiredCapabilities())
+        assertThat(onProduce.requiredCapabilities())
                 .containsExactlyInAnyOrder(
-                        CoreCapabilities.FAULT_ARMING,
-                        id("fault.before-apply.mutation.move-leader"),
-                        CoreCapabilities.CLUSTER_MUTATION,
-                        id("cluster.mutation.move-leader"));
+                        CoreCapabilities.FAULT_ARMING, id("fault.before-apply.mutation.api-0.move-leader"));
+        // A mutation applied because a request matched is a different operation from a standalone
+        // one, so a backend may support either without the other.
+        assertThat(onProduce.requiredCapabilities())
+                .doesNotContain(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.move-leader"));
+        assertThat(onFetch.requiredCapabilities()).isNotEqualTo(onProduce.requiredCapabilities());
     }
 
     @Test
@@ -157,7 +173,7 @@ class ScenarioRequirementsTest {
                 .extracting(CapabilityRequirement::id)
                 .containsExactlyInAnyOrder(
                         CoreCapabilities.FAULT_ARMING,
-                        id("fault.after-apply-before-response.error.produce.request-timed-out"));
+                        id("fault.after-apply-before-response.error.api-0.code-7"));
     }
 
     @Test
