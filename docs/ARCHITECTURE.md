@@ -10,6 +10,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0003](adr/0003-backend-portability-contract.md): Backend portability contract (sessions, rules, event identity and ordering, transport)
 - [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md): Capability negotiation and the outcome taxonomy
 - [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md): Request identity and occurrence counting
+- [ADR-0006](adr/0006-observation-contract.md) (proposed): Observation contract: events, recorder, replay and failure
 
 ## Context
 
@@ -114,7 +115,7 @@ The backend must not notify the engine of a request and wait for a later command
 
 ### Events
 
-Events have separate identities: `eventId` (the observation), `ruleId` (the installed rule, when relevant), `requestId` (one Kafka request, when relevant; absent for `RuleArmed`) and `causedBy`. The per-session `sequence` records observation order only, not processing order or causality. Guarantees are per-request order, causal order and deterministic rule execution. The stream supports replay from a sequence number with bounded retention and never silently drops assertion-critical events. Details in [ADR-0003](adr/0003-backend-portability-contract.md).
+Events have separate identities: `eventId` (the observation), `ruleId` (the installed rule, when relevant), `requestId` (one Kafka request, when relevant; absent for `RuleArmed`) and `causedBy`. The per-session `sequence` records observation order only, not processing order or causality. Guarantees are per-request order, causal order and deterministic rule execution. The stream supports replay from a sequence number with bounded retention and never silently drops assertion-critical events. Details in [ADR-0003](adr/0003-backend-portability-contract.md); [ADR-0006](adr/0006-observation-contract.md) (proposed) refines the event vocabulary and specifies the recorder, replay and failure semantics.
 
 ## Capabilities and outcomes
 

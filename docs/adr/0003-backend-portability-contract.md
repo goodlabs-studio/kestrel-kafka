@@ -45,6 +45,8 @@ We do **not** promise a total order of independent events, because that would re
 
 Stream policy: bounded retention, replay from a sequence number, no silent loss of assertion-critical events. If reliable observation cannot be maintained (a gap, an overrun, an aged-out position), the stream fails explicitly and the scenario ends as an infrastructure error.
 
+> **Refined by [ADR-0006](0006-observation-contract.md) (proposed).** It specifies the event vocabulary and the exact point each event is recorded (adding `RuleMatched` and renaming `ResponseDelivered` to `ResponseWritten`, since a backend cannot know a client received a response), the recorder, strict replay positions, and failure on loss. The guarantees above stand; the event names and the replay wording are superseded where the two differ.
+
 ### Transport
 
 Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, not the domain model. Generated types never cross into the core, and a Java backend implements the ports directly without them. The schema is **deferred** until the first vertical slice so that we do not freeze a second, premature copy of the domain model before the Java ports have been exercised and kfake's interception hooks validated. Kafka request traffic never passes through the control plane.
