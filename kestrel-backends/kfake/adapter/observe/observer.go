@@ -85,20 +85,22 @@ func (o *Observer) Arm(r requestmatch.Rule) (cursor uint64, err error) {
 func (o *Observer) Disarm(id string) { o.eng.Disarm(id) }
 
 func (o *Observer) onRequest(req requestmatch.Request) {
-	parts := make([]recorder.PartitionRef, 0, len(req.Entities))
-	for _, en := range req.Entities {
-		parts = append(parts, recorder.PartitionRef{
+	// Build only the bounded summary, not a full list that the recorder would then cut.
+	parts, omitted := o.rec.Summarize(len(req.Entities), func(i int) recorder.PartitionRef {
+		en := req.Entities[i]
+		return recorder.PartitionRef{
 			Topic:     recorder.TopicRef{Name: en.Topic, UnresolvedID: en.UnresolvedTopicID},
 			Partition: en.Partition,
-		})
-	}
+		}
+	})
 	ev, ok := o.record(recorder.Event{
-		Kind:       recorder.KindRequestObserved,
-		RequestID:  req.ID,
-		API:        req.API,
-		Version:    req.Version,
-		Broker:     req.Node,
-		Partitions: parts,
+		Kind:              recorder.KindRequestObserved,
+		RequestID:         req.ID,
+		API:               req.API,
+		Version:           req.Version,
+		Broker:            req.Node,
+		Partitions:        parts,
+		PartitionsOmitted: omitted,
 	})
 	if !ok {
 		return

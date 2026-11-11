@@ -90,6 +90,17 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(api, "api");
             partitions = List.copyOf(partitions);
         }
+
+        /**
+         * The partitions the request addressed, <em>only if</em> the list is complete. A
+         * truncated observation holds a prefix, so it cannot support a conclusion about the whole
+         * set (for example "the request did not touch partition 7"); this returns empty then,
+         * and an assertion that needs full coverage must treat empty as "cannot decide", not as
+         * "none". Use {@link #partitions()} only for what is known to have been addressed.
+         */
+        public java.util.Optional<List<PartitionReference>> completePartitions() {
+            return partitionsTruncated ? java.util.Optional.empty() : java.util.Optional.of(partitions);
+        }
     }
 
     /**

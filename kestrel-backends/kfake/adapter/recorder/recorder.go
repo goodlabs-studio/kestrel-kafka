@@ -165,6 +165,28 @@ func (r *Recorder) Record(e Event) (Event, error) {
 	return e.clone(), nil
 }
 
+// Summarize builds the bounded partition summary for an event directly, for a caller whose
+// source has total entries (at(i) returns the i-th). It applies the recorder's payload bound and
+// the same rule as Record, whole trailing entries omitted, but allocates only what is kept, so a
+// request addressing thousands of partitions does not first copy them all into a list that is
+// about to be cut. Put the result in Event.Partitions and the count in Event.PartitionsOmitted;
+// Record keeps the count and sets the truncation marks.
+func (r *Recorder) Summarize(total int, at func(i int) PartitionRef) (kept []PartitionRef, omitted int) {
+	size, n := 0, 0
+	for ; n < total; n++ {
+		cost := partitionCost(at(n))
+		if size+cost > r.maxEventBytes {
+			break
+		}
+		size += cost
+	}
+	kept = make([]PartitionRef, n)
+	for i := range kept {
+		kept[i] = at(i)
+	}
+	return kept, total - n
+}
+
 // Latest returns the sequence of the most recently recorded event, or 0 if there is none.
 func (r *Recorder) Latest() uint64 {
 	r.mu.Lock()

@@ -144,15 +144,16 @@ func checkStructural(e *Event) error {
 func bound(e Event, maxBytes int) Event {
 	kept, size := 0, 0
 	for _, p := range e.Partitions {
-		cost := len(p.Topic.Name) + len(p.Topic.UnresolvedID) + 4 // the partition number
+		cost := partitionCost(p)
 		if size+cost > maxBytes {
 			break
 		}
 		size += cost
 		kept++
 	}
-	if kept < len(e.Partitions) {
-		e.PartitionsOmitted = len(e.Partitions) - kept
+	// Additive, so a summary already cut by Summarize keeps the count of what it omitted.
+	if omitted := e.PartitionsOmitted + len(e.Partitions) - kept; omitted > 0 {
+		e.PartitionsOmitted = omitted
 		e.PartitionsTruncated = true
 		e.Truncated = true
 	}
@@ -164,4 +165,9 @@ func bound(e Event, maxBytes int) Event {
 		e.ErrorCode = &code
 	}
 	return e
+}
+
+// partitionCost is what one partition entry counts against the payload bound.
+func partitionCost(p PartitionRef) int {
+	return len(p.Topic.Name) + len(p.Topic.UnresolvedID) + 4 // the partition number
 }

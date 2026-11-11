@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -51,5 +52,36 @@ func TestARuleMatchedWithoutItsRequestObservedFailsTheRecorder(t *testing.T) {
 	}
 	if _, err := o.rec.Subscribe(recorder.Live()); !errors.Is(err, recorder.ErrRecorderFailed) {
 		t.Fatalf("subscribe = %v, want a failed recorder", err)
+	}
+}
+
+// A request addressing far more partitions than the payload bound allows is summarized, with
+// the omission counted and marked, and the recorded event is a bounded prefix.
+func TestAHugeRequestIsSummarizedWithTheOmissionRecorded(t *testing.T) {
+	o := &Observer{rec: recorder.New(recorder.WithMaxEventBytes(200)), observed: map[string]uint64{}}
+	entities := make([]requestmatch.Entity, 10_000)
+	for i := range entities {
+		entities[i] = requestmatch.Entity{Topic: "orders", Partition: int32(i)}
+	}
+
+	o.onRequest(requestmatch.Request{ID: "req-1", API: 0, Entities: entities})
+
+	s, err := o.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ev, err := s.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.PartitionsTruncated || !ev.Truncated || ev.PartitionsOmitted == 0 {
+		t.Fatalf("the omission is not marked: %+v", ev)
+	}
+	if len(ev.Partitions)+ev.PartitionsOmitted != len(entities) {
+		t.Fatalf("kept %d and omitted %d of %d", len(ev.Partitions), ev.PartitionsOmitted, len(entities))
+	}
+	if ev.Partitions[0].Partition != 0 {
+		t.Fatal("what is kept must be a prefix")
 	}
 }

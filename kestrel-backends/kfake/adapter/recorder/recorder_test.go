@@ -616,3 +616,49 @@ func TestSubscriptionsAreBoundedAndSlotsAreReleased(t *testing.T) {
 		t.Fatalf("slots of subscriptions that ended were not released: %v", err)
 	}
 }
+
+// Summarize applies the same bound as Record, and an event built from it carries the full count
+// of what was omitted.
+func TestSummarizeBoundsThePayloadAndKeepsTheOmissionCount(t *testing.T) {
+	r := recorder.New(recorder.WithMaxEventBytes(100))
+	const total = 5000
+	called := 0
+	kept, omitted := r.Summarize(total, func(i int) recorder.PartitionRef {
+		called++
+		return recorder.PartitionRef{Topic: recorder.TopicRef{Name: "orders"}, Partition: int32(i)}
+	})
+
+	if len(kept)+omitted != total || omitted == 0 || len(kept) == 0 {
+		t.Fatalf("kept %d, omitted %d of %d", len(kept), omitted, total)
+	}
+	if called > 2*len(kept)+2 {
+		t.Fatalf("Summarize inspected %d entries for a summary of %d: it must not walk the whole request", called, len(kept))
+	}
+	for i, p := range kept {
+		if p.Partition != int32(i) {
+			t.Fatalf("not a prefix at %d: %+v", i, p)
+		}
+	}
+
+	ev, err := r.Record(recorder.Event{Kind: recorder.KindRequestObserved, Partitions: kept, PartitionsOmitted: omitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.PartitionsOmitted != omitted || !ev.PartitionsTruncated || !ev.Truncated || len(ev.Partitions) != len(kept) {
+		t.Fatalf("the omission was lost or double counted: %+v", ev)
+	}
+}
+
+func TestSummarizeOfAnEntirelyFittingRequestOmitsNothing(t *testing.T) {
+	r := recorder.New()
+	kept, omitted := r.Summarize(3, func(i int) recorder.PartitionRef {
+		return recorder.PartitionRef{Topic: recorder.TopicRef{Name: "orders"}, Partition: int32(i)}
+	})
+	if len(kept) != 3 || omitted != 0 {
+		t.Fatalf("kept %d omitted %d", len(kept), omitted)
+	}
+	ev, _ := r.Record(recorder.Event{Kind: recorder.KindRequestObserved, Partitions: kept, PartitionsOmitted: omitted})
+	if ev.Truncated || ev.PartitionsTruncated {
+		t.Fatalf("a complete summary was marked truncated: %+v", ev)
+	}
+}

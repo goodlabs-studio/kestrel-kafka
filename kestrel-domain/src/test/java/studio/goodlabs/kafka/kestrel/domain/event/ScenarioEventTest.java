@@ -114,6 +114,33 @@ class ScenarioEventTest {
     }
 
     @Test
+    void aTruncatedObservationCannotSupportAConclusionAboutTheWholePartitionSet() {
+        java.util.List<PartitionReference> prefix = java.util.List.of(
+                new PartitionReference(new TopicReference.Resolved("orders"), 0));
+        ScenarioEvent.RequestObserved truncated = observed(prefix, true);
+        ScenarioEvent.RequestObserved complete = observed(prefix, false);
+
+        assertThat(truncated.partitions()).isEqualTo(prefix); // what was seen is still available
+        assertThat(truncated.completePartitions()).isEmpty(); // but it is not "all of them"
+        assertThat(complete.completePartitions()).contains(prefix);
+    }
+
+    private static ScenarioEvent.RequestObserved observed(
+            java.util.List<PartitionReference> partitions, boolean truncated) {
+        return new ScenarioEvent.RequestObserved(
+                new EventId("e1"),
+                1,
+                NOW,
+                new RequestId("req-1"),
+                studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE,
+                (short) 13,
+                1,
+                partitions,
+                truncated,
+                Optional.empty());
+    }
+
+    @Test
     void requestObservedKeepsAnImmutableCopyOfItsPartitions() {
         java.util.List<PartitionReference> partitions =
                 new java.util.ArrayList<>(java.util.List.of(new PartitionReference(new TopicReference.Resolved("orders"), 0)));
