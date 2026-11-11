@@ -1,0 +1,66 @@
+# AGENTS.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+KESTREL is a framework for running repeatable Kafka failure and recovery scenarios against replaceable cluster backends (kfake first). The **scenario catalog and execution semantics are the product; simulators are replaceable infrastructure.** The repo is at the foundation stage: contracts, ports, a test-double backend, and architecture enforcement exist. There is no real simulator backend, step engine, or control protocol yet. See `docs/ARCHITECTURE.md` and `docs/adr/0001`–`0004`; the ADRs are authoritative.
+
+## Commands
+
+**Before committing, run what CI runs:** `./gradlew build` and, in `kestrel-backends/kfake`, `go build ./... && go vet ./...`. Both must pass.
+
+Use the wrapper from the repo root (Git Bash or CI; it is committed with the executable bit).
+
+```text
+./gradlew build                                   # compile (-Werror), all tests, contract suite, architecture rules
+./gradlew :kestrel-domain:test                    # one module
+./gradlew :kestrel-domain:test --tests 'studio.goodlabs.kafka.kestrel.domain.outcome.SuitePolicyTest'
+./gradlew :kestrel-domain:test --tests '*SuitePolicyTest.skipPolicyDoesNotFailTheBuildButTheOutcomeStaysUnsupported'
+./gradlew :kestrel-tests:architecture:test        # ArchUnit rules only
+./gradlew :kestrel-tests:backend-contract:test    # contract suite against the stub
+
+cd kestrel-backends/kfake && go build ./... && go vet ./...    # Go skeleton
+```
+
+There is no separate lint task. `-Werror` with an explicit `-Xlint` list (in the root `build.gradle.kts`) is the lint. Java level comes from `kestrel.javaRelease` in `gradle.properties` via a toolchain, currently 17, so **no pattern-matching `switch` or other preview features**; `instanceof` patterns, records and sealed types are fine.
+
+## Architecture (the part that spans files)
+
+Ports and adapters; dependencies point inward:
+
+```text
+adapters ─► application ─► domain
+backends ─► application (port.out) ─► domain
+bootstrap ─► application + adapters + backends     (only place implementations are known)
+scenarios ─► domain + application port.in
+```
+
+- **`kestrel-domain`** depends on the JDK only. Types are immutable records and sealed interfaces. Kafka API keys and error codes are numeric (`KafkaApiKey`, `KafkaErrorCode`) with a name registry, not closed enums, so unknown ids stay representable. Request phases (`RequestPhase`) and connection events (`ConnectionEvent`) are deliberately separate. Cluster mutations are modelled once (`ClusterMutation`); a rule triggers one through `RuleAction.ApplyMutation`.
+- **`kestrel-application`** owns the ports. Everything a backend does is **session-scoped**: `ClusterBackend` is a stateless handle (`capabilities`, `preflight`, `start`); `ClusterSession` owns the cluster and exposes `faults()`, `mutations()`, `observations()`, `state()`. Ports for capabilities a session does not advertise must **throw `BackendError.CapabilityMissing`, never no-op**. `ScenarioExecutionService` gates on capabilities at preflight (before provisioning) and at runtime (after start), owns session lifecycle, and delegates steps to an injected `ScenarioRunner` (no step engine exists yet). `BackendError` kinds map to different `ScenarioOutcome`s and must not be collapsed.
+- **`kestrel-bootstrap`** is the composition root. `ServiceLoader` discovery of `BackendProvider` lives here only; backends register through `META-INF/services/studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider`.
+- **Outcomes:** only `ScenarioOutcome.Passed` is a pass. `Unsupported`, `Cancelled`, `InfrastructureError` and `Failed` never convert to a pass. `SuitePolicy` decides only whether `Unsupported` fails the build, never the status.
+- **Events:** `eventId`, `ruleId`, `requestId`, `causedBy` are distinct (`RuleArmed` has no request). `sequence` is observation order only, not processing order or causality. There is no total-order promise across independent requests.
+- **Fault rules** are self-describing and executed atomically inside the backend at one phase of one request. The engine arms them ahead of time and is never in the request path.
+
+### Backend contract suite
+
+`kestrel-tests/backend-contract` is a library in `src/main` built from JUnit interfaces with default `@Test` methods. A backend's test class implements `CoreBackendContract` and `HonestyContract` always, plus one capability contract for each capability it advertises. Capability contracts are registered in `ContractRegistry`; `HonestyCheck` fails if a backend advertises a capability that has no registered contract or whose test class does not implement it. So **a capability cannot be advertised before its contract is written.** The in-memory stub is a test double for orchestration, not evidence that a second simulator is possible.
+
+### Architecture enforcement
+
+`kestrel-tests/architecture` (ArchUnit, `src/main` classes only) fails the build on dependency violations. A **new production module must be added to that module's `build.gradle.kts` test classpath or it is not inspected**; adapter modules must be added before they get code. Rules that select a still-empty package (scenarios, transport types) allow empty selection, so they bite as soon as code appears.
+
+### Deferred on purpose
+
+`kestrel-protocol` is README-only: no `.proto` messages until the kfake spike shows what the control plane needs. Protobuf and gRPC types may only ever appear in `adapters.grpc` and the Go backend, never in the domain, application or scenarios. Adapters, scenarios, conformance and end-to-end modules are placeholders. Do not change domain contracts to accommodate kfake limitations; report them and propose alternatives.
+
+## Go backend
+
+`kestrel-backends/kfake` is a standalone Go module (not part of Gradle) and a skeleton: it does not import kfake yet. It is the only place allowed to import kfake or franz-go. kfake's current release requires **Go 1.26**; adding the dependency means raising the `go` directive in `go.mod` and the Go version in `.github/workflows/build.yml`, both currently 1.22.
+
+## Conventions
+
+- Namespace: Java packages and Gradle group `studio.goodlabs.kafka.kestrel`; Go module `github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake`.
+- Line endings are LF everywhere via `.gitattributes` (CRLF only for `*.bat`, `*.cmd`, `*.ps1`); the repo is developed on Windows.
+- Work is tracked in GitHub issues on `goodlabs-studio/kestrel-kafka`; branches are named `<issue-number>-<slug>` and commits reference the issue.
