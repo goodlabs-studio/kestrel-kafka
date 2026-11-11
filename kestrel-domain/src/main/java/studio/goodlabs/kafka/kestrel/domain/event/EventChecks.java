@@ -9,6 +9,20 @@ final class EventChecks {
 
     private EventChecks() {}
 
+    /** The contract (ADR-0006) says this event is always caused by another: the cause must be named. */
+    static void requireCause(Optional<EventId> causedBy, String event, String cause) {
+        if (causedBy.isEmpty()) {
+            throw new IllegalArgumentException(event + " must reference the " + cause + " that caused it");
+        }
+    }
+
+    /** The contract says this event has no cause: it is where a chain starts. */
+    static void requireNoCause(Optional<EventId> causedBy, String event) {
+        if (causedBy.isPresent()) {
+            throw new IllegalArgumentException(event + " is not caused by another event: " + causedBy.get());
+        }
+    }
+
     static void common(EventId eventId, long sequence, Instant timestamp, Optional<EventId> causedBy) {
         Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(timestamp, "timestamp");

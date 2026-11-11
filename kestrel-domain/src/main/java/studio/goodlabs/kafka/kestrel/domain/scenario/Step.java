@@ -22,7 +22,9 @@ public sealed interface Step {
      * <p>It is realized by arming a backend-side observation-only rule ({@code RuleAction.Observe})
      * and waiting for that rule's {@code RuleMatched} event, subscribed from the cursor
      * {@code arm} returned so the match cannot be missed. The engine does not count occurrences
-     * itself (ADR-0006), so it needs arming, replayable observation, and the two event types.
+     * itself (ADR-0006), so it needs arming, replayable observation, and the three event types involved: a
+     * {@code RuleMatched} is always caused by a {@code RequestObserved}, so a backend cannot
+     * honestly offer the one without the other.
      */
     record WaitFor(RequestSelector selector) implements Step {
         public WaitFor {
@@ -36,6 +38,7 @@ public sealed interface Step {
                     new CapabilityId("fault.observe.api-" + selector.api().value()),
                     CoreCapabilities.OBSERVATION,
                     ObservationCapabilities.RULE_ARMED,
+                    ObservationCapabilities.REQUEST_OBSERVED,
                     ObservationCapabilities.RULE_MATCHED);
         }
     }

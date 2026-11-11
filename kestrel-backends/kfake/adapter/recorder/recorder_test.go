@@ -3,7 +3,9 @@ package recorder_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -352,7 +354,7 @@ func TestAnOversizeEventIsRecordedTruncatedWithAMarkerNotDropped(t *testing.T) {
 	}
 	rec, err := r.Record(recorder.Event{
 		Kind:       recorder.KindRequestObserved,
-		RequestID:  strings.Repeat("x", 10_000),
+		RequestID:  "req-1",
 		Partitions: parts,
 	})
 	if err != nil {
@@ -374,8 +376,8 @@ func TestAnOversizeEventIsRecordedTruncatedWithAMarkerNotDropped(t *testing.T) {
 	if got.Partitions[0].Partition != 0 {
 		t.Fatal("what is kept must be a prefix")
 	}
-	if len(got.RequestID) >= 10_000 {
-		t.Fatal("a huge field was not shortened")
+	if got.RequestID != "req-1" {
+		t.Fatalf("a structural field was altered: %q", got.RequestID)
 	}
 }
 
@@ -410,5 +412,207 @@ func TestEventIDsAreDerivedFromSequence(t *testing.T) {
 	ev, _ := r.Record(recorder.Event{})
 	if ev.ID() != "evt-1" {
 		t.Fatalf("id = %q", ev.ID())
+	}
+}
+
+// Identifiers and correlation fields are structural: they are recorded exactly, never shortened,
+// whatever the event-size bound is. Two ids sharing a long prefix must stay distinguishable.
+func TestStructuralFieldsAreNeverTruncated(t *testing.T) {
+	r := recorder.New(recorder.WithMaxEventBytes(10)) // far smaller than the identifiers below
+	prefix := strings.Repeat("p", 300)
+	a, err := r.Record(recorder.Event{Kind: recorder.KindRuleMatched, RuleID: prefix + "-a", RequestID: prefix + "-1", ScopeKey: prefix + "-0"})
+	if err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	b, _ := r.Record(recorder.Event{Kind: recorder.KindRuleMatched, RuleID: prefix + "-b"})
+
+	if a.RuleID != prefix+"-a" || a.RequestID != prefix+"-1" || a.ScopeKey != prefix+"-0" {
+		t.Fatalf("a structural field was altered: %+v", a)
+	}
+	if a.RuleID == b.RuleID {
+		t.Fatal("two distinct rule ids became indistinguishable")
+	}
+	if a.Truncated {
+		t.Fatal("an event whose only large fields are structural is not truncated")
+	}
+}
+
+// The size bound has one defined meaning: it bounds the optional payload, the partition summary.
+func TestTheEventSizeBoundAppliesToTheOptionalPayloadOnly(t *testing.T) {
+	r := recorder.New(recorder.WithMaxEventBytes(5)) // smaller than any one partition entry
+	id := strings.Repeat("i", 250)
+	ev, err := r.Record(recorder.Event{
+		Kind:       recorder.KindRequestObserved,
+		RequestID:  id,
+		Partitions: []recorder.PartitionRef{{Topic: recorder.TopicRef{Name: "orders"}, Partition: 0}},
+	})
+	if err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if ev.RequestID != id {
+		t.Fatal("the identifier was cut to honour the bound")
+	}
+	if len(ev.Partitions) != 0 || ev.PartitionsOmitted != 1 || !ev.PartitionsTruncated || !ev.Truncated {
+		t.Fatalf("the payload must be omitted whole and marked: %+v", ev)
+	}
+}
+
+// A value is never shortened: an entry that does not fit is omitted and counted.
+func TestPartitionEntriesAreOmittedWholeNeverShortened(t *testing.T) {
+	r := recorder.New(recorder.WithMaxEventBytes(64))
+	ev, _ := r.Record(recorder.Event{
+		Kind: recorder.KindRequestObserved,
+		Partitions: []recorder.PartitionRef{
+			{Topic: recorder.TopicRef{Name: "orders"}, Partition: 0},
+			{Topic: recorder.TopicRef{Name: strings.Repeat("t", 500)}, Partition: 1},
+			{Topic: recorder.TopicRef{Name: "later"}, Partition: 2},
+		},
+	})
+	if len(ev.Partitions) != 1 || ev.Partitions[0].Topic.Name != "orders" || ev.PartitionsOmitted != 2 {
+		t.Fatalf("kept %+v omitted %d", ev.Partitions, ev.PartitionsOmitted)
+	}
+}
+
+// A structural field beyond the hard cap is a defect at its creation boundary. The recorder
+// refuses it, consuming no sequence, instead of recording a corrupted identifier.
+func TestAnAbsurdStructuralFieldIsRefusedNotShortened(t *testing.T) {
+	r := recorder.New()
+	_, err := r.Record(recorder.Event{Kind: recorder.KindRuleMatched, RuleID: strings.Repeat("x", recorder.MaxStructuralBytes+1)})
+	if !errors.Is(err, recorder.ErrFieldTooLong) {
+		t.Fatalf("record = %v, want ErrFieldTooLong", err)
+	}
+	if r.Latest() != 0 {
+		t.Fatal("a refused event consumed a sequence")
+	}
+	if _, err := r.Record(recorder.Event{Kind: recorder.KindRuleMatched, RuleID: strings.Repeat("x", recorder.MaxStructuralBytes)}); err != nil {
+		t.Fatalf("a field at the cap is fine: %v", err)
+	}
+}
+
+// Closing a subscription wakes a reader that is blocked in Next.
+func TestClosingASubscriptionWakesABlockedReader(t *testing.T) {
+	r := recorder.New()
+	s := subscribe(t, r, recorder.StartOfSession())
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Next(context.Background()) // nothing is ever recorded: it blocks
+		result <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // let the reader block
+
+	s.Close()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("woken reader got %v, want EOF", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not wake the blocked reader")
+	}
+}
+
+func TestConcurrentCloseAndReadNeverHangs(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		r := recorder.New()
+		s, _ := r.Subscribe(recorder.StartOfSession())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				if _, err := s.Next(context.Background()); err != nil {
+					return
+				}
+			}
+		}()
+		go func() { _, _ = r.Record(recorder.Event{Kind: recorder.KindRuleArmed}) }()
+		s.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("reader hung after Close")
+		}
+	}
+}
+
+// The worst case for the recording path is the subscription bound, so that is what is measured. Records are
+// paced so each reader has caught up and is waiting again, and only the Record call is timed;
+// the readers' reaction is deliberately outside the measurement, because it is theirs.
+func BenchmarkRecordLatencyWithWaitingSubscribers(b *testing.B) {
+	for _, subs := range []int{0, 1, 16, recorder.DefaultMaxSubscriptions} {
+		b.Run(fmt.Sprintf("subs=%d", subs), func(b *testing.B) {
+			r := recorder.New()
+			for i := 0; i < subs; i++ {
+				s, err := r.Subscribe(recorder.Live())
+				if err != nil {
+					b.Fatal(err)
+				}
+				go func() {
+					for {
+						if _, err := s.Next(context.Background()); err != nil {
+							return
+						}
+					}
+				}()
+			}
+			time.Sleep(50 * time.Millisecond) // let every reader block
+			// The clock is too coarse to time one Record, so time bursts of 2000 and report the mean
+			// per record, taking the median and the worst burst across the run.
+			const burst = 2000
+			bursts := make([]time.Duration, 0, b.N)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				start := time.Now()
+				for j := 0; j < burst; j++ {
+					_, _ = r.Record(recorder.Event{Kind: recorder.KindRequestObserved})
+				}
+				bursts = append(bursts, time.Since(start))
+				time.Sleep(20 * time.Millisecond) // let the readers drain and wait again
+			}
+			b.StopTimer()
+			sort.Slice(bursts, func(i, j int) bool { return bursts[i] < bursts[j] })
+			b.ReportMetric(float64(bursts[len(bursts)/2].Nanoseconds())/burst, "p50-ns/record")
+			b.ReportMetric(float64(bursts[len(bursts)*99/100].Nanoseconds())/burst, "p99-ns/record")
+			r.Close()
+		})
+	}
+}
+
+// The number of live subscriptions is bounded, so the worst-case cost of recording is a stated
+// number rather than an open one. A slot is given back when a subscription ends, however it ends.
+func TestSubscriptionsAreBoundedAndSlotsAreReleased(t *testing.T) {
+	r := recorder.New(recorder.WithMaxSubscriptions(2))
+	a, err := r.Subscribe(recorder.Live())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Subscribe(recorder.Live()); !errors.Is(err, recorder.ErrTooManySubscriptions) {
+		t.Fatalf("a third subscription = %v, want ErrTooManySubscriptions", err)
+	}
+
+	a.Close()
+	a.Close() // idempotent: must not release the slot twice
+	c, err := r.Subscribe(recorder.Live())
+	if err != nil {
+		t.Fatalf("a closed subscription's slot was not released: %v", err)
+	}
+	if _, err := r.Subscribe(recorder.Live()); !errors.Is(err, recorder.ErrTooManySubscriptions) {
+		t.Fatalf("Close released its slot twice: %v", err)
+	}
+
+	// A subscription that ends by itself (here: drained after close) also gives its slot back.
+	r.Close()
+	if _, err := b.Next(ctx(t)); !errors.Is(err, io.EOF) {
+		t.Fatalf("b = %v", err)
+	}
+	if _, err := c.Next(ctx(t)); !errors.Is(err, io.EOF) {
+		t.Fatalf("c = %v", err)
+	}
+	if _, err := r.Subscribe(recorder.StartOfSession()); err != nil {
+		t.Fatalf("slots of subscriptions that ended were not released: %v", err)
 	}
 }

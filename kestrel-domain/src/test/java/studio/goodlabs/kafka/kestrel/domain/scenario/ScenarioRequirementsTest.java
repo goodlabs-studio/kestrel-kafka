@@ -162,6 +162,7 @@ class ScenarioRequirementsTest {
                         id("fault.observe.api-0"),
                         CoreCapabilities.OBSERVATION,
                         id("observation.event.rule-armed"),
+                        id("observation.event.request-observed"),
                         id("observation.event.rule-matched"));
         assertThat(new Step.Mutate(move).requiredCapabilities())
                 .containsExactlyInAnyOrder(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.move-leader"));

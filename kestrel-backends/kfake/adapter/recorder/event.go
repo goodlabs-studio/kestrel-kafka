@@ -1,6 +1,8 @@
 package recorder
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"time"
 )
@@ -102,35 +104,46 @@ func (e Event) clone() Event {
 	return e
 }
 
-// maxFieldBytes bounds each string field of an event.
-const maxFieldBytes = 256
+// MaxStructuralBytes is the hard cap on each structural string field of an event: identifiers
+// and correlation fields (RuleID, RequestID, ScopeKey) and the fixed-vocabulary fields (Phase,
+// ActionKind, CloseReason). These are never truncated: shortening an identifier would make two
+// distinct rules or requests indistinguishable in the stream. Their sizes are instead bounded
+// where they are created (rule ids and topic names are validated at arming, request ids are
+// generated), so a field beyond the cap is a defect upstream, and Record refuses the event with
+// ErrFieldTooLong rather than record a corrupted one.
+const MaxStructuralBytes = 512
 
-// bound returns e cut to fit within maxBytes, with Truncated set if anything was cut. It runs
-// before the recorder's lock is taken, so copying and measuring never happens under it.
-func bound(e Event, maxBytes int) Event {
-	e = e.clone()
-	size := 0
-	clip := func(s *string) {
-		if len(*s) > maxFieldBytes {
-			*s = (*s)[:maxFieldBytes]
-			e.Truncated = true
+// ErrFieldTooLong is returned by Record for an event with a structural field beyond
+// MaxStructuralBytes. No sequence number is consumed.
+var ErrFieldTooLong = errors.New("structural event field exceeds its hard cap")
+
+// checkStructural reports the first structural field that is beyond the hard cap.
+func checkStructural(e *Event) error {
+	for _, f := range []struct {
+		name  string
+		value string
+	}{
+		{"RuleID", e.RuleID}, {"RequestID", e.RequestID}, {"ScopeKey", e.ScopeKey},
+		{"Phase", e.Phase}, {"ActionKind", e.ActionKind}, {"CloseReason", e.CloseReason},
+	} {
+		if len(f.value) > MaxStructuralBytes {
+			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))
 		}
-		size += len(*s)
 	}
-	clip(&e.RuleID)
-	clip(&e.RequestID)
-	clip(&e.ScopeKey)
-	clip(&e.Phase)
-	clip(&e.ActionKind)
-	clip(&e.CloseReason)
+	return nil
+}
 
-	kept := 0
-	for i := range e.Partitions {
-		p := &e.Partitions[i]
-		if len(p.Topic.Name) > maxFieldBytes {
-			p.Topic.Name = p.Topic.Name[:maxFieldBytes]
-			e.Truncated = true
-		}
+// bound applies the event-size bound, which has one meaning: it limits the optional payload,
+// the partition summary, and nothing else. Structural fields are exempt (see
+// MaxStructuralBytes). The partitions are cut by omitting whole trailing entries, never by
+// shortening a value, and the omission is counted and marked.
+//
+// Only the entries that are kept are copied. A request addressing thousands of partitions
+// costs a scan, not a copy of everything that will be discarded. The result shares no memory
+// with e.
+func bound(e Event, maxBytes int) Event {
+	kept, size := 0, 0
+	for _, p := range e.Partitions {
 		cost := len(p.Topic.Name) + len(p.Topic.UnresolvedID) + 4 // the partition number
 		if size+cost > maxBytes {
 			break
@@ -142,7 +155,13 @@ func bound(e Event, maxBytes int) Event {
 		e.PartitionsOmitted = len(e.Partitions) - kept
 		e.PartitionsTruncated = true
 		e.Truncated = true
-		e.Partitions = e.Partitions[:kept:kept]
+	}
+	if e.Partitions != nil {
+		e.Partitions = append([]PartitionRef(nil), e.Partitions[:kept]...)
+	}
+	if e.ErrorCode != nil {
+		code := *e.ErrorCode
+		e.ErrorCode = &code
 	}
 	return e
 }

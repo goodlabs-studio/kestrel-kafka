@@ -3,6 +3,7 @@ package observe_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -469,5 +470,42 @@ func TestTheRulesActionRunsAfterItsMatchIsRecorded(t *testing.T) {
 	}
 	if matchedSeq == 0 || seenInAction < matchedSeq {
 		t.Fatalf("the action ran before the match was recorded: action saw latest=%d, match=%d", seenInAction, matchedSeq)
+	}
+}
+
+// Identifiers pass through the observation model exactly. A rule id at the limit is preserved in
+// RuleArmed and RuleMatched, and one over the limit is refused where it is created.
+func TestRuleIDsArePreservedExactlyAndOverlongOnesAreRefusedAtArming(t *testing.T) {
+	h := newHarness(t)
+	long := strings.Repeat("r", requestmatch.MaxRuleIDBytes)
+	cursor, err := h.obs.Arm(clusterRule(long, 1))
+	if err != nil {
+		t.Fatalf("a rule id at the limit must be accepted: %v", err)
+	}
+	produce(t, h.client(t), 0)
+
+	before := h.rec.Latest()
+	if _, err := h.obs.Arm(clusterRule(long+"x", 1)); err == nil {
+		t.Fatal("a rule id over the limit was accepted")
+	}
+	if h.rec.Latest() != before {
+		t.Fatal("a refused rule recorded an event")
+	}
+
+	s, _ := h.rec.Subscribe(recorder.From(cursor))
+	defer s.Close()
+	var sawArmed, sawMatched bool
+	for h.rec.Latest() >= s.Position() {
+		ev := read(t, s, 1)[0]
+		if ev.Kind == recorder.KindRuleArmed || ev.Kind == recorder.KindRuleMatched {
+			if ev.RuleID != long {
+				t.Fatalf("%v carries rule id of %d bytes, want the original %d", ev.Kind, len(ev.RuleID), len(long))
+			}
+			sawArmed = sawArmed || ev.Kind == recorder.KindRuleArmed
+			sawMatched = sawMatched || ev.Kind == recorder.KindRuleMatched
+		}
+	}
+	if !sawArmed || !sawMatched {
+		t.Fatalf("armed=%v matched=%v", sawArmed, sawMatched)
 	}
 }

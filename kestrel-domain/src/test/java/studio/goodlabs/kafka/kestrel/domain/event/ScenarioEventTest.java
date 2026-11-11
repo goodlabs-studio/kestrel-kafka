@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.domain.event;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import java.time.Instant;
 import java.util.Optional;
@@ -42,6 +43,46 @@ class ScenarioEventTest {
         assertThat(ScenarioEvent.RequestObserved.class.getRecordComponents())
                 .extracting(component -> component.getName())
                 .doesNotContain("matchedRule");
+    }
+
+    @Test
+    void eventsThatAreAlwaysCausedMustNameTheirCause() {
+        EventId id = new EventId("e2");
+        RuleId rule = new RuleId("r1");
+        RequestId request = new RequestId("req-1");
+        Optional<EventId> none = Optional.empty();
+
+        assertThatThrownBy(() -> new ScenarioEvent.RuleMatched(id, 2, NOW, rule, request, "cluster", none))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("RequestObserved");
+        assertThatThrownBy(() -> new ScenarioEvent.FaultApplied(
+                        id, 2, NOW, rule, request, RequestPhase.BEFORE_APPLY, "return-error", none))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("RuleMatched");
+        assertThatThrownBy(() -> new ScenarioEvent.ResponseWritten(id, 2, NOW, request, Optional.empty(), none))
+                .isInstanceOf(IllegalArgumentException.class);
+        // ConnectionClosed may or may not be tied to a cause.
+        new ScenarioEvent.ConnectionClosed(id, 2, NOW, ConnectionCloseReason.PEER, Optional.empty(), none);
+    }
+
+    @Test
+    void eventsThatStartAChainMustNotNameACause() {
+        Optional<EventId> cause = Optional.of(new EventId("e0"));
+
+        assertThatThrownBy(() -> new ScenarioEvent.RuleArmed(new EventId("e1"), 1, NOW, new RuleId("r1"), cause))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ScenarioEvent.RequestObserved(
+                        new EventId("e1"),
+                        1,
+                        NOW,
+                        new RequestId("req-1"),
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE,
+                        (short) 13,
+                        1,
+                        java.util.List.of(),
+                        false,
+                        cause))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

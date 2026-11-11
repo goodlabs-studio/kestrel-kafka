@@ -30,6 +30,12 @@ import java.util.Optional;
  * {@code FaultApplied} &rarr; {@code ResponseWritten} or {@code ConnectionClosed}. A cause is
  * always recorded before its effect, so it always has the lower sequence.
  *
+ * <p><b>Causes are part of the type.</b> {@link RuleArmed} and {@link RequestObserved} start a
+ * chain and have no cause. {@link RuleMatched}, {@link FaultApplied} and {@link ResponseWritten}
+ * always name theirs, so a backend cannot record one without the event that explains it; only
+ * {@link ConnectionClosed} may or may not have one. The constructors check that a cause is
+ * named, not which type it is; that is the backend contract suite's job.
+ *
  * <p>A backend records an event only if it can substantiate it, and advertises the matching
  * {@code observation.event.<type>} capability. See
  * {@link studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities}.
@@ -51,6 +57,7 @@ public sealed interface ScenarioEvent {
             implements ScenarioEvent {
         public RuleArmed {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireNoCause(causedBy, "RuleArmed");
             Objects.requireNonNull(ruleId, "ruleId");
         }
     }
@@ -78,6 +85,7 @@ public sealed interface ScenarioEvent {
             implements ScenarioEvent {
         public RequestObserved {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireNoCause(causedBy, "RequestObserved");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(api, "api");
             partitions = List.copyOf(partitions);
@@ -101,6 +109,7 @@ public sealed interface ScenarioEvent {
             implements ScenarioEvent {
         public RuleMatched {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "RuleMatched", "RequestObserved");
             Objects.requireNonNull(ruleId, "ruleId");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(scopeKey, "scopeKey");
@@ -123,6 +132,7 @@ public sealed interface ScenarioEvent {
             implements ScenarioEvent {
         public FaultApplied {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "FaultApplied", "RuleMatched");
             Objects.requireNonNull(ruleId, "ruleId");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(phase, "phase");
@@ -148,6 +158,7 @@ public sealed interface ScenarioEvent {
             implements ScenarioEvent {
         public ResponseWritten {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ResponseWritten", "RequestObserved or FaultApplied");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(error, "error");
         }

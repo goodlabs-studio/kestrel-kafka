@@ -9,6 +9,8 @@
 package observe
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
@@ -90,7 +92,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 			Partition: en.Partition,
 		})
 	}
-	ev, err := o.rec.Record(recorder.Event{
+	ev, ok := o.record(recorder.Event{
 		Kind:       recorder.KindRequestObserved,
 		RequestID:  req.ID,
 		API:        req.API,
@@ -98,9 +100,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Broker:     req.Node,
 		Partitions: parts,
 	})
-	if err != nil {
-		// The recorder is closed or failed: the session is ending, and subscribers learn that
-		// from the recorder itself. Nothing on the request path may wait or fail because of it.
+	if !ok {
 		return
 	}
 	o.mu.Lock()
@@ -115,14 +115,35 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 
 func (o *Observer) onMatch(m requestmatch.Match) {
 	o.mu.Lock()
-	cause := o.observed[m.Request.ID]
+	cause, known := o.observed[m.Request.ID]
 	o.mu.Unlock()
-	// A recording error means the session is ending; see onRequest.
-	_, _ = o.rec.Record(recorder.Event{
+	if !known {
+		// ADR-0006: a RuleMatched always references the RequestObserved that caused it.
+		// Recording one without would break the contract silently, so the recorder fails.
+		o.rec.Fail(fmt.Errorf("rule %q matched request %s, which has no recorded RequestObserved", m.RuleID, m.Request.ID))
+		return
+	}
+	o.record(recorder.Event{
 		Kind:      recorder.KindRuleMatched,
 		RuleID:    m.RuleID,
 		RequestID: m.Request.ID,
 		ScopeKey:  m.ScopeKey,
 		CausedBy:  cause,
 	})
+}
+
+// record records ev. Nothing on the request path may wait or fail because of observation, so a
+// failure is not returned to it. A closed or already failed recorder means the session is
+// ending, and subscribers learn that from the recorder. Any other error is a defect (for example
+// a structural field beyond its cap), and silently dropping the event would leave a gap in what
+// scenarios assert on, so it fails the recorder, which fails every subscription loudly.
+func (o *Observer) record(ev recorder.Event) (recorder.Event, bool) {
+	recorded, err := o.rec.Record(ev)
+	if err == nil {
+		return recorded, true
+	}
+	if !errors.Is(err, recorder.ErrClosed) && !errors.Is(err, recorder.ErrRecorderFailed) {
+		o.rec.Fail(err)
+	}
+	return recorder.Event{}, false
 }
