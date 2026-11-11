@@ -1,0 +1,163 @@
+# KESTREL
+
+**Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
+
+KESTREL is an experimental framework for testing how Kafka clients and applications behave when the cluster does not. It aims to run **repeatable Kafka protocol and failure-recovery scenarios** against lightweight, programmable cluster backends—without starting a full Kafka deployment for every test.
+
+The project lives at **`kestrel-kafka`**.
+
+> **Status: foundation.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place. There is no simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
+
+## Why KESTREL?
+
+Real Kafka clusters remain essential for integration, compatibility, and performance testing. However, relying on them for every resilience scenario introduces substantial startup cost, resource usage, and timing-dependent behavior.
+
+KESTREL targets the space between mocked application unit tests and full-cluster integration tests:
+
+- **Deterministic fault injection:** Trigger a specific failure on a particular request or Kafka state transition, rather than waiting for a wall-clock timer.
+- **Reusable scenario catalog:** Share happy-path, failure, and recovery scenarios across projects.
+- **Real Kafka protocol:** Run unmodified clients and applications against simulated broker endpoints wherever supported.
+- **Fast, lightweight execution:** Avoid real broker infrastructure for tests that only require protocol-observable behavior.
+- **Backend independence:** Start with [kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake) as a Go sidecar, without coupling scenarios to it or preventing a future Java-native or custom backend.
+- **Observable recovery:** Assert progress, correctness, and bounded failure behavior—not merely that an error was injected.
+
+## Intended use cases
+
+KESTREL is designed for testing Kafka client libraries, Kafka proxies, consumer/producer applications, Kafka Streams, and Flink Kafka integrations. Support for each runtime and protocol feature must be demonstrated with compatibility tests; it is not assumed.
+
+Examples of target scenarios:
+
+- A Produce request is applied, but its acknowledgment is lost.
+- A partition leader or group coordinator changes mid-operation.
+- A consumer encounters a rebalance or stale metadata.
+- A transactional producer sees a recoverable or terminal error.
+- One broker becomes slow while others remain responsive.
+- A client receives quota-related throttling and later recovers.
+- Multiple faults occur in a precisely controlled order.
+
+## Architecture at a glance
+
+The core is a Java library organised as ports and adapters (Clean Architecture): dependencies point inward, and simulators are replaceable adapters.
+
+```text
+  Driving adapters:  JUnit 5 | CLI | scenario files          (later)
+                              |
+                              v
+        Application   ExecuteScenario, capability gate, session lifecycle
+                              |   defines the ports
+                              v
+        Domain        Scenario, FaultRule, events, capabilities, outcomes
+                              ^
+                              |   implement the ports
+  Backends:  in-memory stub | gRPC adapter -> Go kfake sidecar | Java simulator | real Kafka
+                                   (initial)                       (potential)      (potential)
+
+  System under test --- Kafka wire protocol (TCP) ---> simulated brokers
+```
+
+The **scenario engine describes and orchestrates behavior**. Each **backend executes fault rules locally**, atomically, at a declared point in the request lifecycle: rules are installed and acknowledged before traffic arrives, so the engine is never in the request path. Kafka traffic flows directly between the system under test and the backend, not through the control plane.
+
+Every operation belongs to an isolated **cluster session**, so concurrent tests cannot interfere. Backends report **capabilities**; a scenario that requires an unsupported capability ends as `Unsupported`, never as `Passed`.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/) for the boundaries, determinism model and trade-offs.
+
+## Example scenario (proposed syntax)
+
+This illustrates the intended expression of a test. Scenarios are modelled in Java first; no YAML loader or step runner exists yet, and a declarative format will follow proven semantics.
+
+```yaml
+name: producer-ack-lost-after-append
+requires:
+  - produce.after-apply-disconnect
+  - producer-state-inspection
+
+cluster:
+  brokers: 3
+  topics:
+    - name: orders
+      partitions: 1
+
+fault:
+  match:
+    api: Produce
+    topic: orders
+    partition: 0
+    occurrence: 3
+  action:
+    disconnect: true
+    stage: after_apply
+
+assertions:
+  - fault_was_applied
+  - application_made_progress
+  - no_duplicate_committed_records
+```
+
+In a real test, application-level correctness assertions require a workload driver and observable output. Backend support for an `after_apply` disconnect must be verified—not assumed for kfake.
+
+## Scope and non-goals
+
+**In scope:** Kafka protocol-visible state, controlled faults, scenario sequencing, event traces, capability negotiation, and recovery assertions.
+
+**Not initially in scope:** Reimplementing Kafka's controller/storage/replication internals, accurately modeling real CPU/network/disk contention, replacing real-broker tests, or guaranteeing deterministic thread scheduling in arbitrary client runtimes.
+
+The goal is deterministic **fault and state-transition behavior**, not a claim that an unmodified distributed application will execute identically on every run.
+
+## Milestones
+
+1. **Foundation (done):** Gradle multi-module build and wrapper, minimal domain model, session-scoped ports, capability-gated execution service, composition root, in-memory stub, layered backend contract suite, ArchUnit rules, CI, and ADRs.
+2. **First vertical slice:** Spike kfake's request-interception points, author the control protocol and gRPC adapter from what the spike shows, run an unmodified Kafka producer through a kfake-backed session, and measure sidecar startup cost.
+3. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
+4. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
+5. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
+6. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
+
+## Design principles
+
+- **Scenarios must not import or reference kfake internals.**
+- **Dependencies point inward, and the rule is enforced** by Gradle module boundaries and ArchUnit tests that fail the build.
+- **Control-plane portability matters; Kafka traffic stays on the Kafka wire.**
+- **No unverified simulation guarantees.** State and protocol fidelity are tested against real Kafka.
+- **Fail loudly on missing capabilities.** Unsupported is not success, and a backend cannot advertise a capability without passing its contract.
+- **Favor a small stable contract over a broad hypothetical abstraction.**
+
+## Repository layout
+
+```text
+kestrel-domain/        domain model (JDK only)
+kestrel-application/   use cases and ports
+kestrel-bootstrap/     composition root; backend discovery and wiring
+kestrel-scenarios/     scenario catalog (empty so far)
+kestrel-adapters/      grpc, junit5, cli, scenario-yaml (placeholders)
+kestrel-backends/      inmemory-stub (Java test double), kfake (Go skeleton)
+kestrel-protocol/      control-plane schema (deferred; see its README)
+kestrel-tests/         architecture rules, backend contract suite, conformance and e2e placeholders
+docs/                  architecture overview and ADRs
+```
+
+## Building
+
+Requires a JDK (the build uses a Java 17 toolchain; change `kestrel.javaRelease` in `gradle.properties`) and, for the Go skeleton, Go.
+
+```text
+./gradlew build                      # compile with -Werror, unit tests, contract suite, architecture rules
+cd kestrel-backends/kfake && go build ./... && go vet ./...
+```
+
+The Java package root (`io.kestrel`), Gradle group and Go module path are placeholders to be settled before anything is published.
+
+## Documentation
+
+- [Architecture overview](docs/ARCHITECTURE.md)
+- [ADR-0001: Clean Architecture and the dependency rule](docs/adr/0001-clean-architecture-dependency-rule.md)
+- [ADR-0002: Java core, Go kfake sidecar](docs/adr/0002-java-core-go-sidecar.md)
+- [ADR-0003: Backend portability contract](docs/adr/0003-backend-portability-contract.md)
+- [ADR-0004: Capability negotiation and the outcome taxonomy](docs/adr/0004-capability-negotiation-and-no-silent-pass.md)
+
+## Contributing
+
+KESTREL is at the architecture-validation stage. The most useful early contributions are reproducible Kafka failure cases, recovery invariants, compatibility tests, and feedback on the backend contract. Implementation and contribution conventions will be added as the prototype takes shape.
+
+## License
+
+To be determined.
