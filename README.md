@@ -160,4 +160,6 @@ KESTREL is at the architecture-validation stage. The most useful early contribut
 
 ## License
 
-To be determined.
+Copyright 2026 GoodLabs Studio.
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text. Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, without warranties or conditions of any kind.
