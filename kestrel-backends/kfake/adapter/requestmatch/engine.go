@@ -1,0 +1,198 @@
+package requestmatch
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// Engine observes every request a cluster handles, gives it an identity, and counts
+// occurrences for armed rules.
+//
+// Counting happens in kfake's request loop, which runs control functions one at a time. That
+// single point is what makes counts deterministic under concurrent connections: the order
+// the loop processes requests is the order they are counted, and a request is counted once
+// however many entities it addresses.
+type Engine struct {
+	c *kfake.Cluster
+
+	mu    sync.Mutex
+	seq   uint64
+	rules []*armed
+	subs  []func(Request)
+}
+
+type armed struct {
+	rule     Rule
+	counts   map[string]int
+	disarmed bool
+}
+
+// Install attaches an engine to a cluster. Call it right after creating the cluster, before
+// adding any other control and before any traffic.
+//
+// It registers a control per API key rather than the catch-all, because kfake runs
+// key-specific controls first and skips the catch-all whenever one of them answers or holds a
+// request. A control registered later could then hide a request from the engine. Registered
+// first, the engine sees a request before any other control can act on it. The controls only
+// observe: they never handle a request, so processing is unchanged.
+func Install(c *kfake.Cluster) *Engine {
+	e := &Engine{c: c}
+	for key := int16(0); key < 256; key++ {
+		if kmsg.RequestForKey(key) == nil {
+			continue
+		}
+		c.ControlKey(key, e.observe)
+	}
+	return e
+}
+
+// ErrUnmatchable is returned by Arm for a selector that could never match.
+var ErrUnmatchable = errors.New("selector cannot match requests of this API")
+
+// Arm installs a rule. It returns only after the rule is active, so a request that arrives
+// after Arm returns is counted. Requests that arrived earlier are not.
+func (e *Engine) Arm(r Rule) error {
+	switch {
+	case r.ID == "":
+		return errors.New("rule needs an id")
+	case r.Nth < 1:
+		return fmt.Errorf("occurrence is 1-based: %d", r.Nth)
+	case r.OnMatch == nil:
+		return errors.New("rule needs an OnMatch")
+	case r.Scope < ScopeCluster || r.Scope > ScopeTopicPartition:
+		return fmt.Errorf("unknown scope %d", r.Scope)
+	case r.Selector.Partition != nil && r.Selector.Topic == "":
+		return errors.New("a partition can only be selected together with a topic")
+	}
+	// Refuse, rather than silently never match, a selector that needs entities for an API
+	// whose entities are not known: a rule that cannot fire must not look armed.
+	needsEntities := r.Selector.Topic != "" || r.Scope == ScopeTopicPartition
+	if needsEntities && !hasEntities(r.Selector.API) {
+		return fmt.Errorf("%w: API %d has no known topic-partitions, so it cannot be matched by topic or counted per partition", ErrUnmatchable, r.Selector.API)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range e.rules {
+		if a.rule.ID == r.ID && !a.disarmed {
+			return fmt.Errorf("rule %q is already armed", r.ID)
+		}
+	}
+	e.rules = append(e.rules, &armed{rule: r, counts: make(map[string]int)})
+	return nil
+}
+
+// Disarm stops a rule from counting or matching. Requests it already matched are unaffected.
+func (e *Engine) Disarm(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range e.rules {
+		if a.rule.ID == id {
+			a.disarmed = true
+		}
+	}
+}
+
+// Subscribe registers fn to be called, in the request loop, for every observed request,
+// before rules are matched against it. This is how the observation model shares the
+// engine's request identity instead of defining its own. fn must be quick and must not wait
+// for another request.
+func (e *Engine) Subscribe(fn func(Request)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.subs = append(e.subs, fn)
+}
+
+// observe is the control function. It never handles a request.
+func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
+	e.c.KeepControl()
+
+	// Resolving entities calls into the cluster, so it happens outside the engine's lock.
+	entities, _ := entitiesOf(e.c, r)
+	node := e.c.CurrentNode()
+
+	e.mu.Lock()
+	e.seq++
+	req := Request{
+		ID:       fmt.Sprintf("req-%d", e.seq),
+		API:      r.Key(),
+		Version:  r.GetVersion(),
+		Node:     node,
+		Entities: entities,
+	}
+	subs := append([]func(Request){}, e.subs...)
+	var matches []fire
+	for _, a := range e.rules {
+		if a.disarmed || a.rule.Selector.API != req.API {
+			continue
+		}
+		for _, key := range a.keysFor(req) {
+			a.counts[key]++
+			if a.counts[key] == a.rule.Nth {
+				matches = append(matches, fire{a.rule.OnMatch, Match{
+					RuleID: a.rule.ID, Request: req, ScopeKey: key, Count: a.counts[key],
+				}})
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	// Callbacks run without the lock so they may arm or disarm rules.
+	for _, fn := range subs {
+		fn(req)
+	}
+	for _, f := range matches {
+		f.fn(f.m)
+	}
+	return nil, nil, false
+}
+
+type fire struct {
+	fn func(Match)
+	m  Match
+}
+
+// keysFor returns the scope keys whose count this request increments: at most one for
+// cluster and broker scope however many entities the request addresses, and one per matching
+// topic-partition for topic-partition scope.
+func (a *armed) keysFor(req Request) []string {
+	sel := a.rule.Selector
+	matching := req.Entities[:0:0]
+	for _, en := range req.Entities {
+		if sel.Topic != "" && en.Topic != sel.Topic {
+			continue
+		}
+		if sel.Partition != nil && en.Partition != *sel.Partition {
+			continue
+		}
+		matching = append(matching, en)
+	}
+	// A selector constrained by topic or partition needs at least one matching entity. An
+	// unconstrained selector matches the request by API alone.
+	constrained := sel.Topic != "" || sel.Partition != nil
+	if constrained && len(matching) == 0 {
+		return nil
+	}
+
+	switch a.rule.Scope {
+	case ScopeCluster:
+		return []string{"cluster"}
+	case ScopeBroker:
+		return []string{fmt.Sprintf("broker-%d", req.Node)}
+	default: // ScopeTopicPartition; Arm guarantees the API has entities
+		seen := make(map[Entity]bool, len(matching))
+		keys := make([]string, 0, len(matching))
+		for _, en := range matching {
+			if seen[en] {
+				continue
+			}
+			seen[en] = true
+			keys = append(keys, fmt.Sprintf("%s-%d", en.Topic, en.Partition))
+		}
+		return keys
+	}
+}
