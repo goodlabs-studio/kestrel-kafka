@@ -1,7 +1,9 @@
 name: build
 
 on:
+  # Pushes are verified on main; every other branch is covered by its pull request.
   push:
+    branches: [main]
   pull_request:
 
 jobs:
