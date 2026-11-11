@@ -66,4 +66,5 @@ Only the kfake backend may import kfake or franz-go (its `adapter` package once 
 
 - Namespace: Java packages and Gradle group `studio.goodlabs.kafka.kestrel`; Go module `github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake`.
 - Line endings are LF everywhere via `.gitattributes` (CRLF only for `*.bat`, `*.cmd`, `*.ps1`); the repo is developed on Windows.
-- Work is tracked in GitHub issues on `goodlabs-studio/kestrel-kafka`; branches are named `<issue-number>-<slug>` and commits reference the issue.
+- Work is tracked in GitHub issues on `goodlabs-studio/kestrel-kafka`; branches are named `<issue-number>-<slug>`. **Every commit message must link back to its parent issue** (`Refs #<n>`, or `Closes #<n>` on the commit that completes it).
+- Keep the main `README.md` up to date with each PR: if a change affects status, layout, commands, architecture or milestones, update the README in the same PR.
