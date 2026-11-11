@@ -1,0 +1,36 @@
+package studio.goodlabs.kafka.kestrel.application.port.out;
+
+import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
+
+/**
+ * One isolated cluster, owned by one test. Every operation on the cluster goes through the
+ * session's ports, so concurrent tests cannot reach each other's cluster, rules or events.
+ * That isolation is a requirement on every backend.
+ *
+ * <p>The ports are always present. A port whose capability this session does not advertise
+ * rejects its operations with {@link BackendError.CapabilityMissing}; it never ignores them.
+ */
+public interface ClusterSession extends AutoCloseable {
+
+    ClusterSessionId id();
+
+    /** Where the system under test connects, over the ordinary Kafka protocol. */
+    BootstrapEndpoints bootstrapEndpoints();
+
+    /** What this session actually supports. Always a subset of its backend's {@code capabilities()}. */
+    BackendCapabilities runtimeCapabilities();
+
+    FaultInjectionPort faults();
+
+    ClusterMutationPort mutations();
+
+    ClusterObservationPort observations();
+
+    StateInspectionPort state();
+
+    /** Releases the cluster. Idempotent: closing a closed session does nothing. */
+    @Override
+    void close();
+}

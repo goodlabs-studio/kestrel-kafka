@@ -144,7 +144,7 @@ Requires a JDK (the build uses a Java 17 toolchain; change `kestrel.javaRelease`
 cd kestrel-backends/kfake && go build ./... && go vet ./...
 ```
 
-The Java package root (`io.kestrel`), Gradle group and Go module path are placeholders to be settled before anything is published.
+The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the Go module path is `github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake`.
 
 ## Documentation
 

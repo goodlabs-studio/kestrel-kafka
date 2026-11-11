@@ -1,0 +1,14 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+/** Mandatory for every backend: no capability may be advertised without its contract being run. */
+public interface HonestyContract extends BackendContractFixture {
+
+    @Test
+    default void everyAdvertisedCapabilityHasItsContractApplied() {
+        assertThat(HonestyCheck.violations(createBackend(), getClass())).isEmpty();
+    }
+}

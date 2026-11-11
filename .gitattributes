@@ -1,0 +1,18 @@
+# Normalise line endings in the repository to LF, whatever the contributor's OS or
+# core.autocrlf setting. Scripts must be LF to run on Linux and in CI, and gofmt
+# requires LF in Go sources.
+* text=auto eol=lf
+
+# Windows-only scripts must stay CRLF to run under cmd.exe.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files: never touch.
+*.jar binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.gz binary
