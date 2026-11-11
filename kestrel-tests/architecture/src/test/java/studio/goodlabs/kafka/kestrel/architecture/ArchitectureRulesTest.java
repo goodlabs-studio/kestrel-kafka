@@ -1,0 +1,125 @@
+package studio.goodlabs.kafka.kestrel.architecture;
+
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
+
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.junit.AnalyzeClasses;
+import com.tngtech.archunit.junit.ArchTest;
+import com.tngtech.archunit.lang.ArchRule;
+
+/**
+ * The dependency rule, enforced. Gradle module boundaries stop the wrong module being on a
+ * classpath; these rules cover what Gradle cannot: which packages may use which.
+ *
+ * <p>Rules that select a package nothing occupies yet (scenarios, generated protocol classes)
+ * allow an empty selection, so they hold from day one and bite as soon as code appears.
+ */
+@AnalyzeClasses(packages = "studio.goodlabs.kafka.kestrel", importOptions = ImportOption.DoNotIncludeTests.class)
+class ArchitectureRulesTest {
+
+    private static final String[] BACKEND_SPECIFIC = {
+        "..kfake..", "..franz..", "..kmsg..", "com.twmb.."
+    };
+
+    private static final String[] TRANSPORT = {
+        "io.grpc..", "com.google.protobuf..", "studio.goodlabs.kafka.kestrel.protocol.."
+    };
+
+    @ArchTest
+    static final ArchRule domain_depends_on_the_jdk_only = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.domain..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage("studio.goodlabs.kafka.kestrel.domain..", "java..");
+
+    @ArchTest
+    static final ArchRule application_depends_on_domain_only = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.application..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage("studio.goodlabs.kafka.kestrel.application..", "studio.goodlabs.kafka.kestrel.domain..", "java..");
+
+    @ArchTest
+    static final ArchRule application_does_not_discover_backends = noClasses()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.application..")
+            .or()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.domain..")
+            .should()
+            .dependOnClassesThat()
+            .haveFullyQualifiedName("java.util.ServiceLoader")
+            .because("backend discovery belongs to the composition root, studio.goodlabs.kafka.kestrel.bootstrap");
+
+    @ArchTest
+    static final ArchRule only_the_grpc_adapter_touches_transport_types = noClasses()
+            .that()
+            .resideOutsideOfPackage("studio.goodlabs.kafka.kestrel.adapters.grpc..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAnyPackage(TRANSPORT)
+            .allowEmptyShould(true)
+            .because("protobuf and gRPC types are an infrastructure contract and never enter the core");
+
+    @ArchTest
+    static final ArchRule scenarios_use_only_domain_and_inbound_ports = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.scenarios..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.scenarios..",
+                    "studio.goodlabs.kafka.kestrel.domain..",
+                    "studio.goodlabs.kafka.kestrel.application.port.in..",
+                    "java..")
+            .allowEmptyShould(true);
+
+    @ArchTest
+    static final ArchRule core_never_references_a_specific_simulator = noClasses()
+            .that()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.application..", "studio.goodlabs.kafka.kestrel.scenarios..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAnyPackage(BACKEND_SPECIFIC);
+
+    @ArchTest
+    static final ArchRule core_does_not_know_implementations = noClasses()
+            .that()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.application..", "studio.goodlabs.kafka.kestrel.scenarios..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.backends..", "studio.goodlabs.kafka.kestrel.adapters..", "studio.goodlabs.kafka.kestrel.bootstrap..");
+
+    @ArchTest
+    static final ArchRule backends_do_not_depend_on_wiring_or_adapters = noClasses()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.backends..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAnyPackage("studio.goodlabs.kafka.kestrel.bootstrap..", "studio.goodlabs.kafka.kestrel.adapters..")
+            .allowEmptyShould(true);
+
+    @ArchTest
+    static final ArchRule top_level_packages_are_free_of_cycles = slices()
+            .matching("studio.goodlabs.kafka.kestrel.(*)..")
+            .should()
+            .beFreeOfCycles();
+
+    @ArchTest
+    static final ArchRule domain_packages_are_free_of_cycles = slices()
+            .matching("studio.goodlabs.kafka.kestrel.domain.(*)..")
+            .should()
+            .beFreeOfCycles();
+
+    @ArchTest
+    static final ArchRule application_packages_are_free_of_cycles = slices()
+            .matching("studio.goodlabs.kafka.kestrel.application.(*)..")
+            .should()
+            .beFreeOfCycles();
+}

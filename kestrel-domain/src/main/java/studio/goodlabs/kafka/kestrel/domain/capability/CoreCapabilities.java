@@ -1,0 +1,23 @@
+package studio.goodlabs.kafka.kestrel.domain.capability;
+
+/**
+ * Capabilities that correspond to the optional parts of a cluster session. A backend that
+ * does not advertise one must reject the matching operation rather than ignore it. This is
+ * not a catalog of Kafka behaviors; those ids belong to the scenarios that need them.
+ */
+public final class CoreCapabilities {
+
+    /** {@code faults().arm(...)} is available. */
+    public static final CapabilityId FAULT_ARMING = new CapabilityId("fault.arming");
+
+    /** {@code mutations().execute(...)} is available. */
+    public static final CapabilityId CLUSTER_MUTATION = new CapabilityId("cluster.mutation");
+
+    /** {@code observations().events(...)} is available. */
+    public static final CapabilityId OBSERVATION = new CapabilityId("observation.events");
+
+    /** {@code state().snapshot(...)} is available. */
+    public static final CapabilityId STATE_INSPECTION = new CapabilityId("state.inspection");
+
+    private CoreCapabilities() {}
+}

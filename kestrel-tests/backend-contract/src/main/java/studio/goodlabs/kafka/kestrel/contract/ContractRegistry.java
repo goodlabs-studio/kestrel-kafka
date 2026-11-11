@@ -1,0 +1,23 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Which contract a backend must pass for each capability it advertises. A capability with no
+ * entry cannot be advertised yet: its contract has to be written first. Register new
+ * contracts here as capabilities are introduced.
+ */
+public final class ContractRegistry {
+
+    private static final Map<CapabilityId, Class<? extends BackendContractFixture>> CONTRACTS =
+            Map.of(CoreCapabilities.FAULT_ARMING, FaultArmingContract.class);
+
+    private ContractRegistry() {}
+
+    public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        return Optional.ofNullable(CONTRACTS.get(capability));
+    }
+}

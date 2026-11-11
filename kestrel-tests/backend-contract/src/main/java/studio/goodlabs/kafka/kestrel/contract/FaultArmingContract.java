@@ -1,0 +1,42 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+
+import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Required of a backend that advertises {@link CoreCapabilities#FAULT_ARMING}. It is skipped
+ * only when the capability is not advertised; once advertised it always runs.
+ *
+ * <p>Contract tests that need Kafka traffic (occurrence counting, per-request event order)
+ * are added with the first backend that processes requests.
+ */
+public interface FaultArmingContract extends BackendContractFixture {
+
+    @Test
+    default void armAcknowledgesTheRuleItInstalled() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.FAULT_ARMING));
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
+
+            assertThat(armed.id()).isEqualTo(ContractSamples.faultRule("rule-1").id());
+        }
+    }
+
+    @Test
+    default void armedRuleCanBeDisarmed() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.FAULT_ARMING));
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
+
+            assertThatCode(() -> session.faults().disarm(armed.id())).doesNotThrowAnyException();
+        }
+    }
+}

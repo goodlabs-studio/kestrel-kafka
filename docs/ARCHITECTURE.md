@@ -1,0 +1,162 @@
+# KESTREL architecture
+
+**Project:** [kestrel-kafka](../README.md)
+**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub). No simulator backend, scenario engine or control protocol yet.
+
+The decisions are recorded as ADRs and are authoritative where this overview is shorter:
+
+- [ADR-0001](adr/0001-clean-architecture-dependency-rule.md): Clean Architecture and the dependency rule
+- [ADR-0002](adr/0002-java-core-go-sidecar.md): Java core, Go kfake sidecar
+- [ADR-0003](adr/0003-backend-portability-contract.md): Backend portability contract (sessions, rules, event identity and ordering, transport)
+- [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md): Capability negotiation and the outcome taxonomy
+
+## Context
+
+KESTREL tests Kafka clients, applications, Kafka Streams, Flink Kafka integrations and proxies under normal and pathological cluster behavior. Real-broker tests remain valuable but are expensive to start, resource-intensive and hard to make repeatable under precisely timed faults.
+
+[kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake) is the initial simulator. It must **not** become a dependency of scenarios or orchestration. We may later use a Java-native simulator, a custom engine or a real Kafka cluster. The scenario catalog and execution semantics are the stable product; simulators are replaceable infrastructure.
+
+## Structure
+
+The core is Java, organised as ports and adapters. Dependencies point inward.
+
+```text
+   Driving adapters                JUnit 5 | CLI | scenario files   (later)
+          |
+          v
+   +-----------------------------------------------------------+
+   | kestrel-application   use cases + ports                   |
+   |     port.in:  ExecuteScenario, ResetCluster               |
+   |     port.out: ClusterBackend, ClusterSession and its      |
+   |               ports, BackendProvider                      |
+   +------------------------------+----------------------------+
+                                  |
+                                  v
+   +-----------------------------------------------------------+
+   | kestrel-domain   Scenario, FaultRule, events,             |
+   |                  capabilities, outcomes   (JDK only)      |
+   +-----------------------------------------------------------+
+          ^
+          |  implement port.out
+   Driven adapters / backends
+     inmemory-stub (test double)  |  grpc adapter -> Go kfake sidecar  |  future Java simulator  |  real Kafka
+
+   kestrel-bootstrap: composition root; the only place implementations are discovered and wired.
+
+   System under test ---- Kafka wire protocol (TCP) ----> simulated brokers   (never through the control plane)
+```
+
+| Module | Owns | Does not own |
+| --- | --- | --- |
+| `kestrel-domain` | Scenario intent, rules, events, capabilities, outcomes | Anything outside the JDK |
+| `kestrel-application` | Capability gate, session lifecycle, the ports | gRPC, JUnit, simulators, backend discovery |
+| `kestrel-scenarios` | Reusable scenarios and their required capabilities | Backend calls or transport |
+| `kestrel-adapters/*` | Entry points (driving) and transports (driven) | Scenario logic |
+| `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
+| `kestrel-bootstrap` | Discovery and wiring | Business logic |
+| `kestrel-protocol` | (Later) the control-plane schema, an infrastructure contract | The domain model |
+| `kestrel-tests/*` | Architecture rules, backend contract suite, later conformance and end-to-end | |
+
+## Backend contract
+
+A `ClusterBackend` is a stateless handle that reports capabilities, answers preflight, and starts sessions. A `ClusterSession` is one isolated cluster for one test and exposes `faults()`, `mutations()`, `observations()` and `state()`. Every operation is scoped to a session, so concurrent tests cannot interfere. Optional ports reject operations when their capability is not advertised.
+
+The ports are deliberately small and provisional. They grow from executable scenarios; the first vertical slice is expected to refine them.
+
+## Scenario semantics
+
+A scenario defines the cluster it needs, the capabilities it requires, its steps (wait for a request occurrence, arm a rule, apply a mutation), its assertions, and a deadline. It names Kafka concepts, never `ControlKey`, `Fault`, `SleepControl` or other simulator controls. Assertions are of two kinds: protocol assertions decidable from the event trace, and application assertions that also need a workload adapter's observations (for example "no record committed twice" needs to know what the application attempted).
+
+### Illustrative portable rule
+
+A design sketch, not an implemented DSL:
+
+```yaml
+scenario: produce-ack-loss
+requires:
+  - produce.after-apply-disconnect
+match:
+  api: Produce
+  topic: output
+  partition: 0
+  occurrence: { nth: 3, scope: topic-partition }
+action:
+  phase: after-apply-before-response
+  disconnect: connection
+```
+
+Not every backend can implement an arbitrary after-apply disconnect. A backend that cannot reports the scenario as unsupported.
+
+## Determinism and synchronization
+
+KESTREL targets two practical guarantees:
+
+1. **Fault determinism:** given the same eligible request, a rule has the specified effect, atomically at its declared phase.
+2. **Transition determinism:** the scenario can hold, release and order significant state transitions with explicit barriers (barriers are a later addition).
+
+It does **not** guarantee the scheduling of unmodified application threads, operating-system networking, Kafka Streams tasks or Flink runtimes, and it does **not** promise a total order of independent concurrent events. Tests assert invariants, not one incidental trace ordering.
+
+### Fault installation
+
+```text
+Scenario engine                  Backend                  Client
+       | --- arm(rule) -----------> |                        |
+       | <--- armed ack ----------- |                        |
+       |                            | <--- Kafka request --- |
+       |                            | match rule (locally)   |
+       |                            | apply action atomically|
+       | <--- events -------------- |                        |
+       |                            | --- Kafka outcome ---> |
+```
+
+The backend must not notify the engine of a request and wait for a later command: the request could have completed in the meantime. Rules are installed ahead of time and executed locally.
+
+### Events
+
+Events have separate identities: `eventId` (the observation), `ruleId` (the installed rule, when relevant), `requestId` (one Kafka request, when relevant; absent for `RuleArmed`) and `causedBy`. The per-session `sequence` records observation order only, not processing order or causality. Guarantees are per-request order, causal order and deterministic rule execution. The stream supports replay from a sequence number with bounded retention and never silently drops assertion-critical events. Details in [ADR-0003](adr/0003-backend-portability-contract.md).
+
+## Capabilities and outcomes
+
+Backends declare fine-grained capabilities; scenarios declare requirements. Capabilities are checked at **preflight** (static capabilities plus requested configuration, before provisioning) and again at **runtime** (what the started session supports). A scenario ends as exactly one of `Passed`, `Failed`, `Unsupported`, `Cancelled` or `InfrastructureError`, and only `Passed` is a pass. A suite policy decides whether `Unsupported` fails the build; it never changes the status. Details in [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md).
+
+## kfake integration strategy
+
+Use kfake only inside its backend. Before claiming any support, verify the actual semantics of its public controls (`Fault`, `ControlKey`, `SleepControl`, partition-leader moves, coordinator reassignment). In particular distinguish:
+
+- intercepting and replacing a response **before** normal broker processing;
+- changing broker state **then** suppressing or altering the acknowledgment;
+- delaying or disconnecting **after** a specific state transition.
+
+These are not interchangeable, and some may need additional kfake hooks. Prefer narrowly scoped upstream hooks to an early fork. A scenario needing an unavailable lifecycle stage is unsupported on that backend.
+
+## Cross-backend conformance
+
+Real Kafka remains the reference for protocol-visible behavior. For selected scenarios, run a controlled workload against real Kafka, run the same scenario against the simulator, and compare semantic invariants rather than broker-internal timing or an exact ordering of independent events. Document deviations and scope compatibility claims to the tested Kafka versions. Real-cluster tests are still needed for broker plugins, storage and replication behavior, true resource saturation and performance.
+
+## What exists, and what is next
+
+**Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and a Go skeleton for the kfake backend.
+
+**First vertical slice (next):**
+
+1. Spike kfake's request-interception points against three scenarios chosen to stress the abstraction: an error on the Nth Produce; a leader change while producing; an acknowledgment lost after append (reported unsupported if the public API cannot do it).
+2. Author the control protocol and the gRPC adapter from what the spike shows.
+3. Run a real, unmodified Kafka producer through a kfake-backed session, and measure sidecar startup cost.
+4. Add a second backend that processes requests, to prove portability for real.
+
+## Alternatives considered
+
+| Alternative | Why not chosen |
+| --- | --- |
+| Scenarios call kfake directly | Cheapest at first, but locks scenarios to a Go implementation and its controls |
+| Build a complete custom simulator immediately | Large maintenance burden before the scenario model is validated |
+| Real Kafka only | Realistic, but does not address startup cost, resource use or tight fault synchronization |
+| Limit every backend to the same minimal features | Easy portability at the price of the advanced scenarios that motivate the project |
+| Core in Go with in-process kfake | Simpler runtime story, but weaker fit for JVM-based targets, JUnit and the scenario domain model (ADR-0002) |
+
+## Open questions
+
+- Which request lifecycle stages can the kfake backend support through its public API?
+- What is the minimum useful inspection API for groups, transactions, records and offsets?
+- How should the runner represent acceptable concurrent outcomes and partial-order traces?
+- What are the initial Kafka versions and client/runtime compatibility targets?

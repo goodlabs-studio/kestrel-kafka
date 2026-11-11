@@ -1,0 +1,9 @@
+// The contract suite lives in src/main so that any backend module's tests can reuse it.
+dependencies {
+    api(project(":kestrel-application"))
+    api(platform(libs.junit.bom))
+    api(libs.junit.jupiter)
+    api(libs.assertj.core)
+
+    testImplementation(project(":kestrel-backends:inmemory-stub"))
+}

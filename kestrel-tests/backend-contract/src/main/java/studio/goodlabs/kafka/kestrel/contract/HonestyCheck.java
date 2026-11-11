@@ -1,0 +1,33 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Finds capabilities a backend advertises without proving them. A capability counts as proven
+ * only if a contract is registered for it <em>and</em> the backend's test class implements
+ * that contract, so it actually runs.
+ */
+public final class HonestyCheck {
+
+    private HonestyCheck() {}
+
+    /** Human-readable violations; empty means the backend's advertised capabilities are all covered. */
+    public static List<String> violations(ClusterBackend backend, Class<?> backendTestClass) {
+        List<String> violations = new ArrayList<>();
+        for (CapabilityId capability : backend.capabilities().supported()) {
+            Optional<Class<? extends BackendContractFixture>> contract = ContractRegistry.contractFor(capability);
+            if (contract.isEmpty()) {
+                violations.add("advertises '" + capability + "' but no contract is registered for it");
+            } else if (!contract.get().isAssignableFrom(backendTestClass)) {
+                violations.add("advertises '" + capability + "' but "
+                        + backendTestClass.getSimpleName() + " does not implement "
+                        + contract.get().getSimpleName());
+            }
+        }
+        return violations;
+    }
+}
