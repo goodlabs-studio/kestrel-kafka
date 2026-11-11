@@ -1,6 +1,6 @@
 # ADR-0007: Kafka release, protocol and feature compatibility
 
-**Status:** Proposed. For architectural review; the model is not implemented (#24) and the ADR is not Accepted.
+**Status:** Proposed. Revised after architectural review: the KIP-848 activation example, three-valued variant selection, and a separate client-compatibility source. The review accepted the five recommendations below. The model is not implemented (#24).
 
 ## Context
 
@@ -8,7 +8,7 @@ KESTREL runs the same resilience scenarios across Kafka releases, client impleme
 
 - A **release** is a label for what was shipped. It does not say which wire-protocol versions a given broker accepts, and it does not say which features are on.
 - Wire-protocol versions are **negotiated per API**, between a particular client and a particular broker, through `ApiVersions`. One release supports a range for each API, and a client uses the highest version both sides know.
-- **Features** are a third axis. Some are finalized cluster-wide as numeric feature levels. Some depend on broker configuration. Some also need the client to opt in. Classic consumer groups versus the KIP-848 consumer protocol is the clearest case: per the Kafka documentation the new protocol became generally available in Kafka 4.0, yet nothing changes unless the broker enables it (`group.coordinator.rebalance.protocols`) and the consumer selects it (`group.protocol=consumer`). The release number alone predicts neither. Transaction-protocol evolution is the same shape: KIP-890's server-side defense is governed by the `transaction.version` feature level, and the client has to speak a matching version. (These facts are examples of the model's shape, not entries in a catalog; each one must be verified against its source when it is recorded.)
+- **Features** are a third axis. Some are finalized cluster-wide as numeric feature levels. Some depend on broker configuration. Some also need the client to opt in. Classic consumer groups versus the KIP-848 consumer protocol is the clearest case, and it shows that **activation rules are release-specific**. In the Kafka 3.x early-access and preview releases the server side had to be switched on by broker configuration. From Kafka 4.0 the server side is on without configuration, governed by the `group.version` feature level, and what remains explicit is the *consumer's* choice (`group.protocol=consumer`). So the broker side is a function of the release and its feature level, the client side is a separate declaration, and the release number alone predicts neither. A model that assumed one activation rule for all releases would produce false results, which is why the broker side is interpreted by release-specific rules (see the registry). Transaction-protocol evolution is the same shape: KIP-890's server-side defense is governed by the `transaction.version` feature level, and the client has to speak a matching version. Transaction-protocol evolution is the same shape: KIP-890's server-side defense is governed by the `transaction.version` feature level, and the client has to speak a matching version. (These facts are examples of the model's shape, not entries in a catalog; each one must be verified against its source, for the specific release, when it is recorded. An unverified activation rule is *unknown*, never assumed.)
 - **Client configuration** is a fourth axis, independent of the broker: library version, and protocol modes chosen by configuration.
 - **Backend capabilities** (ADR-0004) are a fifth, and they are about the *simulator*: which faults, observations and mutations it can honor. A backend can implement every capability yet present the wrong Kafka, and a backend can present Kafka 4.0 faithfully while lacking a fault.
 
@@ -34,12 +34,14 @@ The axes are evaluated by different parties and fail differently (see Outcomes),
 
 `ClusterSpecification.protocolVersion` is replaced by a **Kafka target**: the intended release (a release label, what `KafkaVersion` is today) plus the broker configuration that decides feature activation where the scenario cares. A release label is an *intent*. It is never evidence of what a started cluster does.
 
+The target carries broker settings as the user wrote them. They are not interpreted by the core: the registry interprets them with **release-specific rules and the release's authoritative defaults** (a setting that is absent means that release's default, not "off"). The same key can mean different things on different releases, so the interpretation is keyed by release.
+
 ### A compatibility profile describes what a cluster presents
 
 A **compatibility profile** is a value, JDK-only, that states:
 
 - the release it presents;
-- for each API, the supported version range, keyed by the **numeric Kafka API id** so that an API the framework has no name for stays representable (as for fault rules, ADR-0004);
+- for each API, the **supported** version range (what `ApiVersions` advertises), keyed by the **numeric Kafka API id** so that an API the framework has no name for stays representable (as for fault rules, ADR-0004);
 - for each feature, a state: **absent** (the release does not have it), **available but disabled**, **enabled**, or **unknown** (it cannot be established);
 - for features finalized as levels, the level.
 
@@ -50,35 +52,54 @@ Two profiles exist for one run, and they are never merged:
 - the **declared profile**: what the compatibility registry says the target presents, and what a backend says in preflight it can present;
 - the **effective profile**: what the started session reports it actually presents.
 
+### The workload declares its client
+
+A broker profile cannot say whether the workload's client supports or selects a protocol mode. The workload adapter therefore declares a **client profile** before execution: the client library and version, the protocol modes it supports, and the modes its configuration selects (for example `group.protocol=consumer`), and which API version ranges it can speak. It is a separate value from the cluster profile, and is a claim by the workload adapter, checked later by observation (check 4), not trusted for what actually happened on the wire.
+
 ### Requirements are Kafka-axis requirements
 
-A scenario, or a scenario variant, states **compatibility requirements**, separate from capability requirements:
+A scenario, or a scenario variant, states **compatibility requirements**, separate from capability requirements, in three kinds. Each is evaluated against its own source, and the sources are never merged into one input:
 
-- an API version range for a numeric API id;
-- a feature in a required state (for example *enabled*), or at a level;
-- a client protocol mode (the workload must be configured for it).
+| Kind | Example | Evaluated against | When |
+| --- | --- | --- | --- |
+| **Broker requirement** | a feature enabled or at a level; an API range | the cluster profile (declared, then effective) | static check, preflight, runtime |
+| **Client requirement** | the client selects the consumer protocol | the workload's declared client profile | static check, before provisioning |
+| **Runtime premise** | a heartbeat request of the new protocol was observed | the event trace (ADR-0006) | after the run starts |
 
-They are evaluated by a pure domain function over a profile. The result is **satisfied**, **unsatisfied**, or **indeterminate** (the profile does not know). Indeterminate is never read as satisfied.
+All three share one pure domain evaluator and one result type. The result is **satisfied**, **unsatisfied**, or **indeterminate** (the source does not know). Indeterminate is never read as satisfied.
+
+**API ranges.** A broker's profile gives what it *supports*; a requirement gives a range the scenario accepts. A broker requirement is satisfied when the two ranges **intersect**: the broker can speak some version the scenario accepts. That is a claim about the broker only. Which version the client actually *uses* is a different claim and is tested by a runtime premise on the observed request versions, never inferred from the ranges.
 
 ### A small, verified registry, not a release database
 
-What each release presents comes from a **compatibility registry**: a deliberately small set of facts, each with a source reference and the release it was verified against. It starts with the few facts the first scenarios need (the consumer-group and transaction examples above) and grows only when a scenario needs another. KESTREL does not hand-maintain a map from every release to every feature to every API version; the combinations are too many, and several depend on configuration. The registry is an **outbound port** in the application layer with a first, in-process adapter, so the data source can change without touching the core. Anything the registry does not know is *unknown*, and unknown is resolved by runtime evidence or reported, never assumed.
+What each release presents comes from a **compatibility registry**: a deliberately small set of facts, each with a source reference and the release it was verified against. It starts with the few facts the first scenarios need (the consumer-group and transaction examples above) and grows only when a scenario needs another. KESTREL does not hand-maintain a map from every release to every feature to every API version; the combinations are too many, and several depend on configuration. The registry is an **outbound port** in the application layer with a first, in-process adapter, so the data source can change without touching the core. Anything the registry does not know is *unknown*. Unknown is settled only by backend evidence at preflight (next section), or reported as `Unsupported`; it is never assumed and never discovered by provisioning.
 
 ### Negotiation: four checks in a fixed order
 
-1. **Static compatibility.** The domain evaluates the scenario's compatibility requirements against the *declared* profile for the target. No backend is involved and nothing is provisioned. Unsatisfied is *inapplicable* (below). Indeterminate carries forward.
-2. **Backend preflight** (ADR-0004). The backend is asked, for the target and the requirements, whether it can present the required profile and provide the derived capabilities. A backend that cannot present the target, or lacks a capability, answers `Unsupported(PREFLIGHT)`. Indeterminate requirements that the backend cannot settle also end here as `Unsupported`, with the reason that compatibility could not be established, rather than running on an assumption.
-3. **Runtime check.** After start the session reports its *effective* profile. It is compared with the profile the backend promised in preflight and with the requirements. A deviation after negotiation succeeded is a broken promise: **`InfrastructureError`**, consistent with ADR-0004's rule for capabilities, and never `Unsupported`, so a skip policy cannot hide it.
-4. **Observed client negotiation.** The workload's client does its own negotiation with the backend. What it actually did is visible in the event trace (the requests and versions observed, ADR-0006). A scenario variant may state **premises** about it, for example that a consumer-group heartbeat request of the new protocol was observed. Observation can only *confirm or contradict* what was selected; it never upgrades a profile or rescues an unsatisfied requirement. A violated premise means the workload did not do what the variant assumed. That is a defect in the scenario or its workload configuration, not in the backend and not a failure of the property under test.
+One rule governs unknowns: **compatibility is settled before provisioning, and runtime only verifies the promise that settled it.** A requirement still indeterminate when preflight ends is `Unsupported`; the framework does not start a cluster to find out.
 
-Checks 1 and 2 run before anything is provisioned. Checks 3 and 4 are where an indeterminate profile is finally tested against reality.
+1. **Static compatibility.** The domain evaluates the broker requirements against the *declared* cluster profile and the client requirements against the workload's declared client profile. No backend is involved and nothing is provisioned. Unsatisfied is *inapplicable* (below). Indeterminate carries forward.
+2. **Backend preflight** (ADR-0004). The backend is asked, for the target and the requirements, whether it can present the required profile and provide the derived capabilities. **It may supply additional evidence here**, still without provisioning: for example, that it will present a stated feature state. Evidence that settles an indeterminate broker requirement turns it into an explicit promise, recorded as the declared profile. A backend that cannot present the target, or lacks a capability, answers `Unsupported(PREFLIGHT)`. A requirement that is still indeterminate after preflight also ends here as `Unsupported`, with the reason that compatibility could not be established. (Runtime discovery of unknowns is not a default. If it is ever wanted it is a distinct, explicitly negotiated mode, with its own ADR.)
+3. **Runtime check.** After start the session reports its *effective* profile, which is compared with the promise from preflight and with the requirements. A deviation after negotiation succeeded is a broken promise: **`InfrastructureError`**, consistent with ADR-0004's rule for capabilities, and never `Unsupported`, so a skip policy cannot hide it.
+4. **Observed client negotiation.** The workload's client does its own negotiation with the backend. What it actually did is visible in the event trace (the requests and versions observed, ADR-0006). A scenario variant may state **runtime premises** about it, for example that a consumer-group heartbeat request of the new protocol was observed. Observation can only *confirm or contradict* what was selected; it never upgrades a profile or rescues an unsatisfied requirement. A violated premise means the workload did not do what the variant assumed (including a client profile that over-claimed). That is a defect in the scenario or its workload configuration, not in the backend and not a failure of the property under test.
+
+Checks 1 and 2 run before anything is provisioned. Checks 3 and 4 verify what they promised.
 
 ### Scenario variants
 
 One semantic scenario can have several **variants**. The scenario holds what is shared: its intent, its cluster needs, and its **assertions** (the recovery contract). A variant holds what differs: an **applicability condition** (compatibility requirements: release, features, client mode, API ranges), the **steps** that drive that protocol, and the premises of check 4.
 
-- **Selection is exact.** Exactly one variant's applicability must hold. Zero holding is *inapplicable* (or *unsupported* if only indeterminacy prevents deciding). More than one holding is **ambiguous**, which is a definition error. There is no priority order and no "first match".
-- **Ambiguity is detected as early as information allows**: when the scenario is validated against its declared targets, and again at selection. It never resolves by picking one.
+- **Selection is exact and three-valued.** Each variant's applicability evaluates to satisfied, unsatisfied or indeterminate (a variant is unsatisfied if any requirement is, indeterminate if none is unsatisfied and any is indeterminate, otherwise satisfied). Over all variants:
+
+  | Variants | Result |
+  | --- | --- |
+  | Exactly one satisfied, all others unsatisfied | Select it |
+  | More than one satisfied | `Invalid`: the selection is ambiguous |
+  | One satisfied and at least one indeterminate, or none satisfied and at least one indeterminate | **Unresolved.** The indeterminate variant might also apply, so the known one is not selected. Seek preflight evidence (check 2); if it stays unresolved, `Unsupported` |
+  | All unsatisfied | `Inapplicable` |
+
+  There is no priority order and no "first match". Capabilities are not derived from any variant until selection is unambiguous.
+- **Ambiguity is a definition error only when the overlap is established for the evaluated target.** Two variants whose conditions *could* overlap under some configuration are not invalid if, for every target in the suite, exactly one holds. Validation against the declared targets rejects a scenario only for a target on which more than one satisfied variant is established, and selection re-checks at run time. It never resolves by picking one.
 - **There is never a silent fallback.** If no variant applies, the scenario does not run a weaker variant, and it does not run a variant with some requirements dropped.
 - **Capabilities are derived from the selected variant**: its steps plus the shared assertions, exactly as ADR-0004 derives them today. A variant that is not selected contributes nothing to negotiation, so a backend is never asked for what the scenario will not use.
 - **The result records the choice**: the selected variant and the compatibility reasoning (the profile evaluated, the requirements, the verdicts), so a reader can see why this variant ran and on which evidence.
@@ -92,8 +113,8 @@ ADR-0004's taxonomy gains two outcomes, because the two new failure kinds are ne
 | Outcome | Meaning | Examples |
 | --- | --- | --- |
 | `Inapplicable` | The registry establishes that the scenario cannot meaningfully run on this Kafka target. A fact about Kafka, not the simulator. | A KIP-848 variant against a release that does not have the feature; a required feature known to be disabled by the target's configuration. |
-| `Invalid` | The scenario or its configuration is wrong. Neither the backend nor the property is at fault. | Ambiguous variants; a violated premise (the client did not use the protocol the variant assumes); requirements discovered to contradict each other at run time. |
-| `Unsupported` | (ADR-0004, unchanged) A required capability, or a required profile the backend cannot present or settle, is missing. | A backend that cannot present the target; compatibility that could not be established. |
+| `Invalid` | The scenario or its configuration is wrong. Neither the backend nor the property is at fault. | Two variants both satisfied for the evaluated target; a violated premise (the client did not use the protocol the variant assumes); requirements discovered to contradict each other at run time. |
+| `Unsupported` | (ADR-0004, unchanged) A required capability, or a required profile the backend cannot present or settle, is missing. | A backend that cannot present the target; compatibility or variant selection still unresolved after preflight. |
 | `InfrastructureError` | (ADR-0004, extended) The backend broke a promise it made in negotiation. | The effective profile deviates from the one promised in preflight. |
 
 Neither new outcome can become `Passed`. `SuitePolicy` handles them separately: `Inapplicable` may be configured to skip, like `Unsupported`, and stays visible in reports; `Invalid` always fails the build, since it means a definition needs fixing, and is never skippable. A self-contradictory requirement set that is visible at build time (for example one that demands a feature both enabled and disabled) is rejected when the scenario is constructed. It is not a run and so not an outcome.
@@ -112,7 +133,14 @@ Neither new outcome can become `Passed`. `SuitePolicy` handles them separately: 
 | A KIP-848 requirement against a target whose release lacks the feature | `Inapplicable`; the backend is never asked |
 | The same requirement against a target with the feature available but disabled by configuration | `Inapplicable`, with the configuration named |
 | The same requirement against a target with the feature enabled | Static check satisfied; backend preflight runs |
-| A requirement on a feature the registry does not know | Indeterminate: never assumed satisfied; settled at runtime or `Unsupported` |
+| A requirement on a feature the registry does not know | Indeterminate: never assumed satisfied; settled by backend evidence at preflight or `Unsupported`; no cluster is provisioned to find out |
+| Kafka 3.x early-access target vs Kafka 4.0 target, KIP-848 broker requirement | Evaluated by release-specific activation rules; neither release's rule is applied to the other |
+| A client profile that does not select the consumer protocol, against a backend that supports it | Client requirement unsatisfied: `Inapplicable`; the broker profile is not consulted for it |
+| A client profile that claims the consumer protocol, but the trace shows only classic requests | Runtime premise violated: `Invalid` |
+| An API range requirement | Satisfied by range intersection with the supported range; the version actually used is a premise on the trace |
+| Variants: one satisfied, one indeterminate | Unresolved: neither selected, no capabilities derived; `Unsupported` unless preflight evidence settles it |
+| Variants: two satisfied | `Invalid` (ambiguous) |
+| Variants whose conditions could overlap but exactly one holds on every suite target | Accepted |
 | An API id unknown to the framework | Representable in a profile and a requirement, and survives a round trip |
 | A backend that cannot present the target | `Unsupported(PREFLIGHT)`, not `Inapplicable` |
 | An effective profile that deviates from the promised one | `InfrastructureError`, not `Unsupported` |
@@ -124,11 +152,13 @@ Neither new outcome can become `Passed`. `SuitePolicy` handles them separately: 
 | A result | Records the variant, the evaluated profile and the verdicts |
 | `Inapplicable` or `Invalid` under any `SuitePolicy` | Never `Passed`; `Invalid` always fails the build |
 
-## Questions for review
+## Decisions on the questions raised
+
+All five recommendations were accepted in review (two outcomes; registry as a port; raw settings with release-specific interpretation; rename to `KafkaRelease` in the implementation PR; premises evaluated before assertions).
 
 1. **Two new outcomes or fewer.** `Inapplicable` and `Invalid` keep "a fact about Kafka", "a defect in the scenario" and "a gap in the simulator" apart, which is the point of this ADR, and each maps to a different action for whoever reads the report. The alternative is `Unsupported` with a reason category. That keeps the taxonomy small but lets one `SuitePolicy` flag skip both a simulator gap and a scenario that never applied. The recommendation is two outcomes.
 2. **Registry as a port.** The registry is a port with an in-process first adapter, so facts can later come from a resource file or a generated source. The alternative is facts as plain domain constants, which is simpler until the first fact needs a config-dependent rule. The recommendation is the port.
-3. **How a target carries feature-relevant configuration.** As typed feature toggles (`feature X enabled`), or as raw broker settings that the registry interprets (`group.coordinator.rebalance.protocols=...`). Typed toggles keep the core free of Kafka config names; raw settings avoid inventing a second vocabulary for them. The recommendation is raw settings in the target, interpreted only by the registry, so the core never names a Kafka config key.
+3. **How a target carries feature-relevant configuration.** As typed feature toggles (`feature X enabled`), or as raw broker settings that the registry interprets. Typed toggles keep the core free of Kafka config names; raw settings avoid inventing a second vocabulary for them. The recommendation is raw settings in the target, interpreted only by the registry with release-specific rules and authoritative defaults, so the core never names a Kafka config key.
 4. **Renaming `KafkaVersion`.** It now means a release label, not a protocol version. Renaming it to `KafkaRelease` is clearer but touches every call site. The recommendation is to rename it in the implementation PR, with the `ClusterSpecification` change, so the misleading name does not outlive its meaning.
 5. **Where premises are evaluated.** Check 4 reads the event trace, so it overlaps with assertions. The recommendation is to evaluate premises in the runner before assertions, as a separate step that yields `Invalid`, so a premise failure is never reported as a failed assertion.
 
