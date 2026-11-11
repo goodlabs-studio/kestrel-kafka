@@ -1,0 +1,58 @@
+# ADR-0005: Request identity and occurrence counting
+
+**Status:** Accepted
+
+## Context
+
+A rule fires on "the Nth matching request" within an `OccurrenceScope`. The kfake spike ([report](../spikes/kfake-feasibility.md)) found a gap between that meaning and what kfake offers natively: `Fault.When` is called once per *entity* a request names, so one Produce request carrying batches for two partitions called it twice. Counting there would count partitions, not requests. The spike also found that recent request versions identify topics by ID, not name.
+
+The observation model (#6) must say which request each event concerns. If it defined request identity separately from rule matching, we would end up reconciling two interpretations of what a Kafka request is.
+
+KESTREL's semantics are authoritative. A backend conforms to them, even when that needs bookkeeping the simulator does not provide. We do not redefine `Occurrence` to match what a simulator happens to count.
+
+## Decision
+
+### What is counted
+
+An occurrence counts **requests**, not the entities inside them.
+
+| Scope | Counted population | A request addressing several partitions |
+| --- | --- | --- |
+| `CLUSTER` | matching requests across the cluster | counts **once** |
+| `BROKER` | matching requests received by each broker, separately | counts **once**, for the broker that received it |
+| `TOPIC_PARTITION` | matching requests for each topic-partition, separately | counts **once for each** partition it addresses |
+
+A request matches a selector when its API matches and, if the selector names a topic and optionally a partition, when it addresses at least one matching topic-partition. A selector that does not constrain topic or partition matches by API alone.
+
+A rule fires **once per scope key**: once for the cluster, once per broker, or once per topic-partition. The key is `cluster`, `broker-<node>` or `<topic>-<partition>`. A request that brings two partitions to the Nth occurrence produces one match per partition. Counting starts when the rule is armed; earlier requests are not counted.
+
+A retried request is a new request. The count is taken when a request **arrives** at the backend, not when it completes.
+
+### Request identity
+
+A backend gives every request it handles one identity, assigned **in the order requests reach its request loop**, so identity order equals processing order. A request has an id, its API and version, the broker that received it, and the topic-partitions it addresses. Topic IDs are resolved to names inside the backend; a rule never sees an ID, and the domain contract is unchanged.
+
+Rule matching and the observation model use this same identity. Observers subscribe to the requests the engine sees instead of deriving their own.
+
+### Where it runs
+
+Counting and matching happen **inside the backend, in its request loop, before the request is processed**. A rule's action runs synchronously at the match, which is what makes it atomic with the request. There is no call out of the process on the request path.
+
+### Refusing what cannot match
+
+Arming a rule that could never fire is an error, not a silently inert rule. That covers a selector for an API the backend does not observe at all, and a selector that names a topic, or counts per partition, for an API whose topic-partitions the backend does not know how to read. The set of observed APIs is defined once and used both to register the observing controls and to validate rules, so the two cannot disagree. A rule that cannot fire must not look armed, since an unfired fault could otherwise let a test pass without testing anything.
+
+### kfake mechanism
+
+`adapter/requestmatch` implements this for kfake. It registers an observing control for **each API key** when the cluster is created and before any other control. kfake runs key-specific controls first and skips the catch-all control whenever one of them answers or holds a request, so a catch-all observer, or one registered later, could be hidden by another control. Registered first, the engine sees every request before anything can act on it. The controls only observe; they never handle a request. kfake runs controls one at a time, so counting needs no cross-connection coordination and is deterministic under concurrent connections.
+
+## Consequences
+
+- Scope semantics are fixed and testable independently of kfake: the same scenarios must count the same way on any backend.
+- The engine must be installed before any other control and before traffic. A control registered before it could hide requests, and the engine cannot detect that.
+- Only Produce and Fetch have topic-partition extraction so far. Other APIs match by API alone and are refused for topic or per-partition rules. Add an extractor when a scenario needs another API.
+- Every callback receives its own copy of the request, so a subscriber cannot change what a later match or another subscriber sees.
+- Identity is assigned at arrival within one cluster. It is not a global id across clusters or restarts.
+- A request held by another control has already been counted. That matches "counted on arrival" but means a count can run ahead of what has been processed.
+- The observation adapter (#6) builds on the request identity defined here. It does not define a second notion of request. `Subscribe` runs callbacks synchronously in the request loop and is an internal hook, not the observation API: #6 specifies a recorder with bounded buffering, replay and explicit failure on loss, so that observation cannot stall request processing.
+- A topic ID that cannot be resolved is currently carried as the string `id:<hex>` in the entity's topic name. That is for diagnostics; #6 distinguishes an unresolved ID from a resolved name.

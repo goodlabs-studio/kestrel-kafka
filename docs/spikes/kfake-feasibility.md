@@ -111,7 +111,7 @@ No domain contract needed changing. Where kfake falls short, the gap shows up as
 | --- | --- | --- |
 | `RuleArmed` (armed acknowledgment) | `Cluster.Fault` / `ControlKey` install synchronously and return | Supported (all spike tests arm before traffic) |
 | Occurrence, `TOPIC_PARTITION` scope | Fault narrowed to one partition + counter in `When` | Supported |
-| Occurrence, `BROKER` / `CLUSTER` scope | `Fault.Nodes`; counting requests rather than entities | **Open**: `When` counts entities |
+| Occurrence, `BROKER` / `CLUSTER` scope | `Fault.Nodes`; counting requests rather than entities | Was open (`When` counts entities); resolved in #5 with a backend-local request engine, see ADR-0005 |
 | `BEFORE_APPLY` + `ReturnError` | `Fault{Err}` | Supported |
 | `BEFORE_APPLY` + `DisconnectConnection` | `ControlKey` returning an error | Supported |
 | `AFTER_APPLY_BEFORE_RESPONSE` + `ReturnError` | `Fault` with `REQUEST_TIMED_OUT` / `NOT_ENOUGH_REPLICAS_AFTER_APPEND` | Supported for allow-listed (API, code) pairs only |
@@ -132,7 +132,7 @@ Suggested capability ids, to be registered only when a contract exists for each:
 4. **Do not advertise `produce.after-apply.disconnect` until its contract test exists** and passes against the wrapper on more than one client. It rests on undocumented behavior.
 5. **Raise an upstream kfake issue** for a documented after-apply disconnect/drop action and, secondarily, for connection identity and a request-lifecycle callback. Do not fork yet.
 6. **Pin kfake's version** and keep the spike tests as a canary: it is pre-1.0 with pseudo-versions and requires Go 1.26.
-7. **Resolve the request-versus-entity counting question** before implementing broker- and cluster-scope occurrence. The likely answer is counting in the transport layer or a control, not `When`.
+7. **Resolve the request-versus-entity counting question** before implementing broker- and cluster-scope occurrence. *Resolved in #5 ([ADR-0005](../adr/0005-request-identity-and-occurrence-counting.md)): counting happens in an observing control registered per API key, not in `When`.*
 
 ## Implications for the control protocol (not yet designed)
 
@@ -140,7 +140,7 @@ What the spike shows the protocol must carry, for when protobuf is authored: sta
 
 ## Follow-up issues
 
-- [#5](https://github.com/goodlabs-studio/kestrel-kafka/issues/5): resolve request-versus-entity occurrence counting (high)
+- [#5](https://github.com/goodlabs-studio/kestrel-kafka/issues/5): resolve request-versus-entity occurrence counting (high; resolved, see ADR-0005)
 - [#6](https://github.com/goodlabs-studio/kestrel-kafka/issues/6): design the observation model and event replay (high)
 - [#7](https://github.com/goodlabs-studio/kestrel-kafka/issues/7): after-apply acknowledgment loss: upstream extension, wrapper stays experimental (medium)
 

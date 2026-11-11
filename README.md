@@ -157,6 +157,7 @@ The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the 
 - [ADR-0002: Java core, Go kfake sidecar](docs/adr/0002-java-core-go-sidecar.md)
 - [ADR-0003: Backend portability contract](docs/adr/0003-backend-portability-contract.md)
 - [ADR-0004: Capability negotiation and the outcome taxonomy](docs/adr/0004-capability-negotiation-and-no-silent-pass.md)
+- [ADR-0005: Request identity and occurrence counting](docs/adr/0005-request-identity-and-occurrence-counting.md)
 
 ## Contributing
 

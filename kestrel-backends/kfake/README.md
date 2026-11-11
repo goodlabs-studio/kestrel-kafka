@@ -19,12 +19,13 @@ kfake requires **Go 1.26**. `go.mod` is the single source of truth, and CI reads
 ## Layout
 
 - `cmd/kestrel-kfake/`: sidecar entry point (skeleton)
-- `adapter/`: translation from KESTREL semantics to kfake primitives (empty)
+- `adapter/`: translation from KESTREL semantics to kfake primitives
+  - `adapter/requestmatch/`: request identity and occurrence counting (ADR-0005). Rules are armed ahead of time and matched inside the request loop. It exposes `Subscribe` so the observation model shares its request identity.
 - `internal/`: implementation details (empty)
 - `spike/`, `cmd/spike-broker/`: spike code, see above
 
 ## Next steps
 
-1. Settle how broker- and cluster-scope occurrences are counted per request rather than per entity (see the report).
+1. Build the observation model on `requestmatch`'s request identity (#6).
 2. Author the control protocol in `kestrel-protocol` from the spike's findings.
 3. Implement the backend and pass the Go counterpart of the shared contract suite before advertising any capability.

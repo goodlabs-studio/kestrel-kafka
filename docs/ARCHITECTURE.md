@@ -9,6 +9,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0002](adr/0002-java-core-go-sidecar.md): Java core, Go kfake sidecar
 - [ADR-0003](adr/0003-backend-portability-contract.md): Backend portability contract (sessions, rules, event identity and ordering, transport)
 - [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md): Capability negotiation and the outcome taxonomy
+- [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md): Request identity and occurrence counting
 
 ## Context
 
@@ -126,7 +127,7 @@ The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's pub
 - **Supported through public API:** request matching and counting, before-apply faults, after-apply *errors* for a short allow-list of (API, error) pairs, leader changes (including atomically with a fault, and while a request is held), request holding, session isolation, and an unmodified Java client.
 - **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping kfake's listener (`ListenFn`). It rests on undocumented behavior, so a documented upstream hook is the proper fix. Prefer narrowly scoped upstream contributions to an early fork.
 - **Partial:** state inspection (no record contents) and observation (no native event stream; events must be built from the transport layer).
-- **Open:** how to count occurrences per request rather than per entity at broker and cluster scope, since `Fault.When` is called once per entity.
+- **Resolved (#5, [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model.
 
 The three request-lifecycle cases are not interchangeable and map to different mechanisms: answering **before** processing (`Fault`, `ControlKey`), changing state **then** altering the acknowledgment (`Fault` for allow-listed errors, the transport wrapper for disconnect and drop), and acting **after** a state transition. A scenario needing a stage the backend cannot honor is unsupported, and capabilities are qualified by phase, API and action so that nothing is overclaimed.
 
@@ -140,7 +141,7 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 
 **First vertical slice (next):**
 
-1. Settle the open counting question (per request versus per entity at broker and cluster scope) and the capability vocabulary the spike proposes.
+1. Build the observation model on the request identity from ADR-0005 (#6).
 2. Author the control protocol and the gRPC adapter from the spike's findings.
 3. Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.
 4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; network reachability and isolation) before the backend advertises anything.
@@ -158,7 +159,6 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 
 ## Open questions
 
-- How should broker- and cluster-scope occurrences be counted per request, given that kfake's `Fault.When` counts entities? (See the [spike report](spikes/kfake-feasibility.md).)
 - Which upstream kfake changes (a documented after-apply disconnect action, connection identity, a request-lifecycle callback) should we propose, and when?
 - What is the minimum useful inspection API for groups, transactions, records and offsets?
 - How should the runner represent acceptable concurrent outcomes and partial-order traces?
