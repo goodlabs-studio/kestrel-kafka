@@ -15,3 +15,9 @@ include(
     ":kestrel-tests:simulator-conformance",
     ":kestrel-tests:end-to-end",
 )
+
+// Exploratory spikes are excluded from the default build and from CI. They need Go on the
+// PATH and are run explicitly:  ./gradlew -Pkestrel.spikes :kestrel-spikes:kfake-java-client:test
+if (providers.gradleProperty("kestrel.spikes").isPresent) {
+    include(":kestrel-spikes:kfake-java-client")
+}

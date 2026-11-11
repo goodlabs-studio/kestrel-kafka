@@ -6,7 +6,7 @@ KESTREL is an experimental framework for testing how Kafka clients and applicati
 
 The project lives at **`kestrel-kafka`**.
 
-> **Status: foundation.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place. There is no simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
+> **Status: foundation, plus a kfake feasibility spike.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place, and a spike has shown what kfake can and cannot do through its public API (see the [feasibility report](docs/spikes/kfake-feasibility.md)). There is no simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
 
 ## Why KESTREL?
 
@@ -106,11 +106,12 @@ The goal is deterministic **fault and state-transition behavior**, not a claim t
 ## Milestones
 
 1. **Foundation (done):** Gradle multi-module build and wrapper, minimal domain model, session-scoped ports, capability-gated execution service, composition root, in-memory stub, layered backend contract suite, ArchUnit rules, CI, and ADRs.
-2. **First vertical slice:** Spike kfake's request-interception points, author the control protocol and gRPC adapter from what the spike shows, run an unmodified Kafka producer through a kfake-backed session, and measure sidecar startup cost.
-3. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
-4. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
-5. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
-6. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
+2. **kfake feasibility spike (done):** Verdicts and a recommendation for each deterministic fault-execution need, with executable evidence against franz-go and the Java client. Headline: everything is achievable through public API except an after-apply disconnect, which works through a workaround and should become an upstream kfake extension. See [docs/spikes/kfake-feasibility.md](docs/spikes/kfake-feasibility.md).
+3. **First vertical slice:** Author the control protocol and gRPC adapter from the spike's findings, implement the kfake backend, and run an unmodified Kafka producer through a kfake-backed session.
+4. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
+5. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
+6. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
+7. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
 
 ## Design principles
 
@@ -129,19 +130,21 @@ kestrel-application/   use cases and ports
 kestrel-bootstrap/     composition root; backend discovery and wiring
 kestrel-scenarios/     scenario catalog (empty so far)
 kestrel-adapters/      grpc, junit5, cli, scenario-yaml (placeholders)
-kestrel-backends/      inmemory-stub (Java test double), kfake (Go skeleton)
+kestrel-backends/      inmemory-stub (Java test double), kfake (Go: spike code, backend not yet built)
 kestrel-protocol/      control-plane schema (deferred; see its README)
+kestrel-spikes/        exploratory spikes, opt-in (Java client against kfake)
 kestrel-tests/         architecture rules, backend contract suite, conformance and e2e placeholders
 docs/                  architecture overview and ADRs
 ```
 
 ## Building
 
-Requires a JDK (the build uses a Java 17 toolchain; change `kestrel.javaRelease` in `gradle.properties`) and, for the Go skeleton, Go.
+Requires a JDK (the build uses a Java 17 toolchain; change `kestrel.javaRelease` in `gradle.properties`) and Go 1.26 or newer for the kfake module (kfake sets that minimum).
 
 ```text
 ./gradlew build                      # compile with -Werror, unit tests, contract suite, architecture rules
-cd kestrel-backends/kfake && go build ./... && go vet ./...
+cd kestrel-backends/kfake && go build ./... && go vet ./... && go test ./...
+./gradlew -Pkestrel.spikes :kestrel-spikes:kfake-java-client:test   # opt-in spike; needs Go on the PATH
 ```
 
 The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the Go module path is `github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake`.
@@ -149,6 +152,7 @@ The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the 
 ## Documentation
 
 - [Architecture overview](docs/ARCHITECTURE.md)
+- [kfake feasibility spike](docs/spikes/kfake-feasibility.md)
 - [ADR-0001: Clean Architecture and the dependency rule](docs/adr/0001-clean-architecture-dependency-rule.md)
 - [ADR-0002: Java core, Go kfake sidecar](docs/adr/0002-java-core-go-sidecar.md)
 - [ADR-0003: Backend portability contract](docs/adr/0003-backend-portability-contract.md)
