@@ -8,7 +8,7 @@ KESTREL is a framework for running repeatable Kafka failure and recovery scenari
 
 ## Commands
 
-**Before committing, run what CI runs:** `./gradlew build` and, in `kestrel-backends/kfake`, `go build ./... && go vet ./...`. Both must pass.
+**Before committing, run what CI runs:** `./gradlew build` and, in `kestrel-backends/kfake`, `go build ./... && go vet ./... && go test ./...`. Both must pass.
 
 Use the wrapper from the repo root (Git Bash or CI; it is committed with the executable bit).
 
@@ -20,7 +20,8 @@ Use the wrapper from the repo root (Git Bash or CI; it is committed with the exe
 ./gradlew :kestrel-tests:architecture:test        # ArchUnit rules only
 ./gradlew :kestrel-tests:backend-contract:test    # contract suite against the stub
 
-cd kestrel-backends/kfake && go build ./... && go vet ./...    # Go skeleton
+cd kestrel-backends/kfake && go build ./... && go vet ./... && go test ./...    # Go module incl. spike tests
+./gradlew -Pkestrel.spikes :kestrel-spikes:kfake-java-client:test              # opt-in: Java client spike (needs Go on PATH)
 ```
 
 There is no separate lint task. `-Werror` with an explicit `-Xlint` list (in the root `build.gradle.kts`) is the lint. Java level comes from `kestrel.javaRelease` in `gradle.properties` via a toolchain, currently 17, so **no pattern-matching `switch` or other preview features**; `instanceof` patterns, records and sealed types are fine.
@@ -57,7 +58,9 @@ scenarios ─► domain + application port.in
 
 ## Go backend
 
-`kestrel-backends/kfake` is a standalone Go module (not part of Gradle) and a skeleton: it does not import kfake yet. It is the only place allowed to import kfake or franz-go. kfake's current release requires **Go 1.26**; adding the dependency means raising the `go` directive in `go.mod` and the Go version in `.github/workflows/build.yml`, both currently 1.22.
+`kestrel-backends/kfake` is a standalone Go module (not part of Gradle). The backend proper (`adapter/`, `internal/`) is not implemented. What exists is the feasibility spike: `spike/` tests, `spike/transportfault`, and `cmd/spike-broker`, with verdicts in `docs/spikes/kfake-feasibility.md`. Read that report before designing the backend; its main findings are that kfake cannot natively apply a request and then lose the acknowledgment (a `ListenFn` wrapper does it), that `Fault.When` counts entities rather than requests, and that Produce identifies topics by ID.
+
+Only the kfake backend may import kfake or franz-go (its `adapter` package once it exists; the spike packages are temporary exceptions). kfake requires **Go 1.26**; `go.mod` is the source of truth and CI reads the version from it. The Java client spike lives in `kestrel-spikes/` and is excluded from the default build.
 
 ## Conventions
 

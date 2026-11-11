@@ -121,13 +121,14 @@ Backends declare fine-grained capabilities; scenarios declare requirements. Capa
 
 ## kfake integration strategy
 
-Use kfake only inside its backend. Before claiming any support, verify the actual semantics of its public controls (`Fault`, `ControlKey`, `SleepControl`, partition-leader moves, coordinator reassignment). In particular distinguish:
+The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's public API against KESTREL's contracts. In summary:
 
-- intercepting and replacing a response **before** normal broker processing;
-- changing broker state **then** suppressing or altering the acknowledgment;
-- delaying or disconnecting **after** a specific state transition.
+- **Supported through public API:** request matching and counting, before-apply faults, after-apply *errors* for a short allow-list of (API, error) pairs, leader changes (including atomically with a fault, and while a request is held), request holding, session isolation, and an unmodified Java client.
+- **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping kfake's listener (`ListenFn`). It rests on undocumented behavior, so a documented upstream hook is the proper fix. Prefer narrowly scoped upstream contributions to an early fork.
+- **Partial:** state inspection (no record contents) and observation (no native event stream; events must be built from the transport layer).
+- **Open:** how to count occurrences per request rather than per entity at broker and cluster scope, since `Fault.When` is called once per entity.
 
-These are not interchangeable, and some may need additional kfake hooks. Prefer narrowly scoped upstream hooks to an early fork. A scenario needing an unavailable lifecycle stage is unsupported on that backend.
+The three request-lifecycle cases are not interchangeable and map to different mechanisms: answering **before** processing (`Fault`, `ControlKey`), changing state **then** altering the acknowledgment (`Fault` for allow-listed errors, the transport wrapper for disconnect and drop), and acting **after** a state transition. A scenario needing a stage the backend cannot honor is unsupported, and capabilities are qualified by phase, API and action so that nothing is overclaimed.
 
 ## Cross-backend conformance
 
@@ -135,14 +136,15 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 
 ## What exists, and what is next
 
-**Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and a Go skeleton for the kfake backend.
+**Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and the kfake feasibility spike (Go tests, a transport-level fault wrapper, and an opt-in Java client test). The kfake backend itself is not built.
 
 **First vertical slice (next):**
 
-1. Spike kfake's request-interception points against three scenarios chosen to stress the abstraction: an error on the Nth Produce; a leader change while producing; an acknowledgment lost after append (reported unsupported if the public API cannot do it).
-2. Author the control protocol and the gRPC adapter from what the spike shows.
-3. Run a real, unmodified Kafka producer through a kfake-backed session, and measure sidecar startup cost.
-4. Add a second backend that processes requests, to prove portability for real.
+1. Settle the open counting question (per request versus per entity at broker and cluster scope) and the capability vocabulary the spike proposes.
+2. Author the control protocol and the gRPC adapter from the spike's findings.
+3. Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.
+4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; network reachability and isolation) before the backend advertises anything.
+5. Add a second backend that processes requests, to prove portability for real.
 
 ## Alternatives considered
 
@@ -156,7 +158,8 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 
 ## Open questions
 
-- Which request lifecycle stages can the kfake backend support through its public API?
+- How should broker- and cluster-scope occurrences be counted per request, given that kfake's `Fault.When` counts entities? (See the [spike report](spikes/kfake-feasibility.md).)
+- Which upstream kfake changes (a documented after-apply disconnect action, connection identity, a request-lifecycle callback) should we propose, and when?
 - What is the minimum useful inspection API for groups, transactions, records and offsets?
 - How should the runner represent acceptable concurrent outcomes and partial-order traces?
 - What are the initial Kafka versions and client/runtime compatibility targets?
