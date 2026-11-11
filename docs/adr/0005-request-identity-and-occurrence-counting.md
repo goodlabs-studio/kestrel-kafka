@@ -40,7 +40,7 @@ Counting and matching happen **inside the backend, in its request loop, before t
 
 ### Refusing what cannot match
 
-Arming a rule that could never fire is an error, not a silently inert rule. A selector that names a topic, or counts per partition, for an API whose topic-partitions the backend does not know how to read, is refused. A rule that cannot fire must not look armed, since an unfired fault could otherwise let a test pass without testing anything.
+Arming a rule that could never fire is an error, not a silently inert rule. That covers a selector for an API the backend does not observe at all, and a selector that names a topic, or counts per partition, for an API whose topic-partitions the backend does not know how to read. The set of observed APIs is defined once and used both to register the observing controls and to validate rules, so the two cannot disagree. A rule that cannot fire must not look armed, since an unfired fault could otherwise let a test pass without testing anything.
 
 ### kfake mechanism
 
@@ -51,6 +51,8 @@ Arming a rule that could never fire is an error, not a silently inert rule. A se
 - Scope semantics are fixed and testable independently of kfake: the same scenarios must count the same way on any backend.
 - The engine must be installed before any other control and before traffic. A control registered before it could hide requests, and the engine cannot detect that.
 - Only Produce and Fetch have topic-partition extraction so far. Other APIs match by API alone and are refused for topic or per-partition rules. Add an extractor when a scenario needs another API.
+- Every callback receives its own copy of the request, so a subscriber cannot change what a later match or another subscriber sees.
 - Identity is assigned at arrival within one cluster. It is not a global id across clusters or restarts.
 - A request held by another control has already been counted. That matches "counted on arrival" but means a count can run ahead of what has been processed.
-- The observation adapter (#6) builds on the request identity and subscription defined here. It does not define a second notion of request.
+- The observation adapter (#6) builds on the request identity defined here. It does not define a second notion of request. `Subscribe` runs callbacks synchronously in the request loop and is an internal hook, not the observation API: #6 specifies a recorder with bounded buffering, replay and explicit failure on loss, so that observation cannot stall request processing.
+- A topic ID that cannot be resolved is currently carried as the string `id:<hex>` in the entity's topic name. That is for diagnostics; #6 distinguishes an unresolved ID from a resolved name.

@@ -60,6 +60,12 @@ type Request struct {
 	Entities []Entity // the topic-partitions it addresses; empty for APIs without a known shape
 }
 
+// clone returns a copy that shares no memory with r.
+func (r Request) clone() Request {
+	r.Entities = append([]Entity(nil), r.Entities...)
+	return r
+}
+
 // Rule counts requests that match Selector within Scope and calls OnMatch exactly once per
 // scope key when the count reaches Nth.
 type Rule struct {

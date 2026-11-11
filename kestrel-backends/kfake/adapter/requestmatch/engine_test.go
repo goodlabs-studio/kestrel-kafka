@@ -435,3 +435,94 @@ func TestArmRefusesWhatCouldNeverMatch(t *testing.T) {
 		t.Error("a duplicate rule id should be refused")
 	}
 }
+
+// An API the engine registers no control for can never fire, so it must be refused even when
+// the selector is API-only.
+func TestArmRefusesAnAPIThatIsNotObserved(t *testing.T) {
+	_, e := newCluster(t, 1)
+	noop := func(requestmatch.Match) {}
+
+	for _, api := range []int16{999, 256, -1, 300} {
+		err := e.Arm(requestmatch.Rule{
+			ID: fmt.Sprint("api-", api), Selector: requestmatch.Selector{API: api},
+			Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: noop,
+		})
+		if !errors.Is(err, requestmatch.ErrUnmatchable) {
+			t.Errorf("API %d: expected ErrUnmatchable, got %v", api, err)
+		}
+	}
+}
+
+// Every API a control is registered for can be armed, so Install and Arm agree.
+func TestArmAcceptsEveryAPIInstallObserves(t *testing.T) {
+	_, e := newCluster(t, 1)
+	noop := func(requestmatch.Match) {}
+
+	armed := 0
+	for api := int16(0); api <= 255; api++ {
+		if kmsg.RequestForKey(api) == nil {
+			continue
+		}
+		if err := e.Arm(requestmatch.Rule{
+			ID: fmt.Sprint("api-", api), Selector: requestmatch.Selector{API: api},
+			Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: noop,
+		}); err != nil {
+			t.Errorf("API %d is a known request but Arm refused it: %v", api, err)
+		}
+		armed++
+	}
+	if armed == 0 {
+		t.Fatal("no known APIs were exercised")
+	}
+}
+
+// A subscriber must not be able to change what a later match reports, nor what another
+// subscriber sees.
+func TestCallbacksReceiveIndependentCopiesOfTheRequest(t *testing.T) {
+	c, e := newCluster(t, 1)
+
+	e.Subscribe(func(r requestmatch.Request) {
+		for i := range r.Entities {
+			r.Entities[i] = requestmatch.Entity{Topic: "tampered", Partition: 99}
+		}
+	})
+	var second []requestmatch.Entity
+	e.Subscribe(func(r requestmatch.Request) {
+		if r.API == int16(kmsg.Produce) {
+			second = append([]requestmatch.Entity(nil), r.Entities...)
+		}
+	})
+	rec := &recorder{}
+	arm(t, e, rec, "first", produceSel(), 1, requestmatch.ScopeCluster)
+
+	produce(t, newClient(t, c), 1, "x")
+
+	want := []requestmatch.Entity{{Topic: topic, Partition: 1}}
+	eq(t, "what the second subscriber saw", second, want)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	eq(t, "what the match reported", rec.matches[0].Request.Entities, want)
+}
+
+// Two matches for one request must not share memory either.
+func TestMatchesForOneRequestDoNotShareEntities(t *testing.T) {
+	c, e := newCluster(t, 1)
+	first := &recorder{}
+	if err := e.Arm(requestmatch.Rule{
+		ID: "tamper", Selector: produceSel(), Nth: 1, Scope: requestmatch.ScopeCluster,
+		OnMatch: func(m requestmatch.Match) {
+			for i := range m.Request.Entities {
+				m.Request.Entities[i].Topic = "tampered"
+			}
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	arm(t, e, first, "observer", produceSel(), 1, requestmatch.ScopeCluster)
+
+	produce(t, newClient(t, c), 0, "x")
+
+	first.mu.Lock()
+	defer first.mu.Unlock()
+	eq(t, "entities seen by the second rule", first.matches[0].Request.Entities, []requestmatch.Entity{{Topic: topic, Partition: 0}})
+}

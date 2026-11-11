@@ -41,13 +41,22 @@ type armed struct {
 // observe: they never handle a request, so processing is unchanged.
 func Install(c *kfake.Cluster) *Engine {
 	e := &Engine{c: c}
-	for key := int16(0); key < 256; key++ {
-		if kmsg.RequestForKey(key) == nil {
-			continue
+	for key := int16(0); key <= maxAPIKey; key++ {
+		if observable(key) {
+			c.ControlKey(key, e.observe)
 		}
-		c.ControlKey(key, e.observe)
 	}
 	return e
+}
+
+// maxAPIKey bounds the API keys the engine registers a control for.
+const maxAPIKey = 255
+
+// observable reports whether the engine observes requests of this API. Install registers a
+// control for exactly the keys this accepts, and Arm refuses any other key, so the two cannot
+// disagree: a rule is never armed for a request the engine will not see.
+func observable(api int16) bool {
+	return api >= 0 && api <= maxAPIKey && kmsg.RequestForKey(api) != nil
 }
 
 // ErrUnmatchable is returned by Arm for a selector that could never match.
@@ -67,6 +76,8 @@ func (e *Engine) Arm(r Rule) error {
 		return fmt.Errorf("unknown scope %d", r.Scope)
 	case r.Selector.Partition != nil && r.Selector.Topic == "":
 		return errors.New("a partition can only be selected together with a topic")
+	case !observable(r.Selector.API):
+		return fmt.Errorf("%w: API %d is not a Kafka request the engine observes", ErrUnmatchable, r.Selector.API)
 	}
 	// Refuse, rather than silently never match, a selector that needs entities for an API
 	// whose entities are not known: a rule that cannot fire must not look armed.
@@ -142,10 +153,14 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	e.mu.Unlock()
 
 	// Callbacks run without the lock so they may arm or disarm rules.
+	// Each callback gets its own copy of the request. Entities is a slice, so a plain struct
+	// copy would share its backing array, and a subscriber that changed it could make a later
+	// match report a different request than the one the rule matched.
 	for _, fn := range subs {
-		fn(req)
+		fn(req.clone())
 	}
 	for _, f := range matches {
+		f.m.Request = f.m.Request.clone()
 		f.fn(f.m)
 	}
 	return nil, nil, false
