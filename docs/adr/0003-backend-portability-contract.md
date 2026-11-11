@@ -45,7 +45,7 @@ We do **not** promise a total order of independent events, because that would re
 
 Stream policy: bounded retention, replay from a sequence number, no silent loss of assertion-critical events. If reliable observation cannot be maintained (a gap, an overrun, an aged-out position), the stream fails explicitly and the scenario ends as an infrastructure error.
 
-> **Refined by [ADR-0006](0006-observation-contract.md) (proposed).** It specifies the event vocabulary and the exact point each event is recorded (adding `RuleMatched` and renaming `ResponseDelivered` to `ResponseWritten`, since a backend cannot know a client received a response), the recorder, strict replay positions, and failure on loss. The guarantees above stand; the event names and the replay wording are superseded where the two differ.
+> **Refined by [ADR-0006](0006-observation-contract.md).** It specifies the event vocabulary and the exact point each event is recorded (adding `RuleMatched` and renaming `ResponseDelivered` to `ResponseWritten`, since a backend cannot know a client received a response), the recorder, strict replay positions, and failure on loss, including when a session closes. Arming stays independent of observation: `arm` always acknowledges installation, and returns the `RuleArmed` replay cursor only when replayable observation is negotiated. The guarantees above stand; the event names and the replay wording are superseded where the two differ.
 
 ### Transport
 

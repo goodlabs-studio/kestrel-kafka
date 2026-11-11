@@ -1,18 +1,18 @@
 # ADR-0006: Observation contract
 
-**Status:** Proposed. For review before any observation code is written.
+**Status:** Accepted. The contract is settled; the implementation follows under #6.
 
 ## Context
 
 Scenarios have to see what a backend did, for two reasons: assertions are evaluated over an event trace, and a step such as `WaitFor` blocks until a request occurrence has been observed. Both need an event stream that is correct, replayable and honest about what it can substantiate.
 
-ADR-0003 fixed the identity and ordering model, and ADR-0005 fixed what a request is and how occurrences are counted. This ADR specifies the stream itself: what each event means, how it is correlated and ordered, how it is buffered and retained, how a subscriber replays it, and how it fails. It is **backend-neutral**: the same contract must hold for kfake, a Java simulator or real Kafka, and it does not mention a transport.
+ADR-0003 fixed the identity and ordering model, and ADR-0005 fixed what a request is and how occurrences are counted. This ADR specifies the stream itself: what each event means, how it is correlated and ordered, how it is buffered and retained, how a subscriber replays it, and how it fails. It is **backend-neutral**: the same contract must hold for kfake, a Java simulator or real Kafka, and it does not mention a transport. It is the specification against which every backend's observation is tested.
 
-Three things in the current model need resolving, and this contract resolves them:
+Three things in the earlier model needed resolving, and this contract resolves them:
 
-- The port says "zero replays everything still retained" and also that an aged-out position fails the stream. These conflict.
-- `RequestObserved` carries one optional `matchedRule`, but ADR-0005 lets one request match several rules, and one rule match for several partitions.
-- `ResponseDelivered` implies the client received the response, which a backend cannot know.
+- The port said "zero replays everything still retained" and also that an aged-out position fails the stream. These conflict.
+- `RequestObserved` carried one optional `matchedRule`, but ADR-0005 lets one request match several rules, and one rule match for several partitions.
+- `ResponseDelivered` implied the client received the response, which a backend cannot know.
 
 The audit of the kfake spike (#3) added two requirements: an event must mean the same thing whatever instrument produced it, and an adapter must not report an event it cannot substantiate.
 
@@ -32,10 +32,12 @@ An event is recorded at a defined point, and **only if the backend can substanti
 | `RequestObserved` | The request reached the backend's request-processing entry point and was given its identity. It says **nothing** about whether the request was processed. | none | `requestId`, API, version, receiving broker, the topic-partitions it addresses |
 | `RuleMatched` | A rule's count reached its Nth occurrence for a scope key (ADR-0005). The trigger fired; the action is about to execute. | the `RequestObserved` | `ruleId`, `requestId`, scope key |
 | `FaultApplied` | The rule's action **actually executed** at the declared phase. A matched rule whose action could not be executed produces no `FaultApplied`. A transport adapter matching a request is not enough. | the `RuleMatched` | `ruleId`, `requestId`, phase, action kind |
-| `ResponseWritten` | The backend wrote the response for a request to its connection. It does **not** mean the client received it. (Renames `ResponseDelivered`.) | the `RequestObserved`, or the `FaultApplied` when the fault produced the response | `requestId`, error code if the backend knows it |
+| `ResponseWritten` | A **complete Kafka response frame** was successfully written to the backend's transport abstraction. A partial write, or a response that is merely queued, does not qualify. It does **not** mean the client received it. (Renames `ResponseDelivered`.) | the `RequestObserved`, or the `FaultApplied` when the fault produced the response | `requestId`; optionally error details (below) |
 | `ConnectionClosed` | A connection closed, with the reason: by a fault, by the peer, or by shutdown. | the `FaultApplied` when a fault closed it | reason, `requestId` if tied to one |
 
-`RuleMatched` is new. It is how a scenario waits for "the Nth occurrence was observed" without counting again, since counting is the backend's job (ADR-0005). `RequestObserved` no longer carries a matched rule: matching is reported by `RuleMatched`, once per rule and scope key, and that can be several events for one request.
+`RuleMatched` is new. It is how a scenario waits for "the Nth occurrence was observed" without counting again, since counting is the backend's job (ADR-0005). `RequestObserved` no longer carries a matched rule: matching is reported by `RuleMatched`, once per rule and scope key, and that can be several events for one request, each correlated to the same `RequestObserved`.
+
+`ResponseWritten`'s error details are **optional**. A Kafka response can carry errors at several levels, including different errors for different partitions, so a single scalar code may not describe it, and not every backend can parse responses. Requiring them is not part of this contract.
 
 **Per-request order:** `RequestObserved`, then for each rule that matches, `RuleMatched` then `FaultApplied`, then `ResponseWritten` or `ConnectionClosed`. A request held by the backend, or one that outlives its session, may have no final event; the stream does not invent one.
 
@@ -43,15 +45,17 @@ An event is recorded at a defined point, and **only if the backend can substanti
 
 Identity is as in ADR-0003: `eventId` (this observation), `ruleId`, `requestId` (ADR-0005: assigned in request-loop order, unique within a session) and `causedBy`.
 
-`sequence` is assigned **by the backend, per session, at the single point where an event is recorded**. It starts at **1**, is **gap-free**, and strictly increases in the order events are delivered. It records observation order, not processing order or causality (ADR-0003). Because a cause is always recorded before its effect, a cause always has a lower sequence than its effect. Timestamps are informative and are never used for ordering.
+`sequence` is assigned **by the backend, per session, at the single point where an event is recorded**. It starts at **1** (zero means "no position"), is **gap-free**, and strictly increases in the order events are delivered. It records observation order, not processing order or causality (ADR-0003). Because a cause is always recorded before its effect, a cause always has a lower sequence than its effect. Timestamps are informative and are never used for ordering.
 
 ### The recorder
 
 Each session has a **backend-local recorder**. Every event is recorded through it, and every subscriber reads from it.
 
-- **The request path does the minimum.** Recording assigns the sequence and id, copies the event's values, appends to a fixed-size ring buffer and signals readers: constant work under one short lock. It never waits for a subscriber, never performs I/O and never calls out of the process. Observation therefore cannot stall request processing.
+- **Recording is atomic.** Assigning a sequence and appending the event happen as one step. An event is recorded before it can be published. An implementation must never allocate a sequence number and then fail to record that event: that would leave an unexplained gap, which the contract forbids.
+- **The request path does bounded work.** The event is built, including copying request metadata, **before** the recorder's lock is taken; the lock covers only sequence assignment and append. Nothing under the lock copies variable-sized data, calls a subscriber, or performs I/O. Recording never waits for a subscriber and never calls out of the process, so observation cannot stall request processing.
+- **Event size is bounded.** Count-bounded retention alone does not bound memory if events can be arbitrarily large, so each event has a maximum payload size with a documented default. An event that would exceed it is recorded **truncated with an explicit marker**, never dropped and never silently shortened.
 - **Subscribers are asynchronous.** A subscriber reads at its own pace from its own position. A slow subscriber affects only itself.
-- **Retention is bounded by count.** The ring holds a fixed number of events; recording a new event beyond capacity evicts the oldest. The capacity is configured per session and must have a documented default. Eviction is normal bounded behavior, not an error by itself. It becomes a failure when a subscriber still needed an evicted event, which is detected at read time (below).
+- **Retention is bounded by count only.** The ring holds a fixed number of events, **16,384 per session by default, configurable**, and recording beyond capacity evicts the oldest. The default is an initial engineering choice, to be tuned from measurement. Retention is not time-based: a count bound is deterministic and simple. Eviction is normal bounded behavior, not an error by itself. It becomes a failure when a subscription still needed an evicted event, detected at read time (below).
 - **Events are immutable once recorded.** A subscriber receives its own copy and cannot affect what others see (the same rule as ADR-0005's request copies).
 
 The synchronous `Subscribe` callback in `adapter/requestmatch` is an internal hook for rule matching. It is **not** this contract and is not exposed as the observation API.
@@ -64,28 +68,39 @@ A subscription names a start position:
 | --- | --- |
 | `from(n)` | Deliver event `n`, then `n+1`, and so on, in order. |
 | start of session | `from(1)`. |
-| live | `from(latest + 1)`: only events recorded after subscribing. |
+| live | The events recorded after the subscription is established. |
+
+The live position is **established atomically relative to recording**: the backend fixes the subscription's cursor at the same instant it registers the subscription with the recorder, so no event can be recorded between reading the latest sequence and starting to deliver. Reading `latest + 1` first and subscribing afterwards would lose events.
 
 Positions are strict. If the event at the requested position has already been evicted, the subscription **fails immediately** with `ObservationLost`. It never silently starts from the oldest retained event. This replaces the old "zero replays everything still retained".
 
 **Delivery guarantee, per subscription:** events arrive in sequence order, each at most once, with **no gaps**, or the subscription ends with a terminal failure. A subscriber that falls so far behind that the next event it needs was evicted fails at that point with `ObservationLost`; it is never handed a later event with the missing ones skipped. A failed subscription does not resume. To recover, resubscribe from the last sequence seen plus one; if that is still retained, the consumer loses nothing, and it deduplicates by sequence.
 
-**No race between arming and watching.** `arm` returns the **sequence of the rule's `RuleArmed` event**. A scenario subscribes `from` that sequence, so a rule that fires immediately cannot fire before the subscription exists, and the event is replayed rather than missed. Without this, `WaitFor` would be racy.
+### Arming and watching
+
+`fault.arming` and `observation.events` are **independent** capabilities. A backend may support fault arming without implementing observation, and that stays legal.
+
+- `arm` **always** acknowledges that the rule is installed, with or without observation.
+- When replayable observation is supported **and negotiated** for the scenario, `arm` additionally returns the **sequence of the rule's `RuleArmed` event** as an atomic replay cursor. The recorder records `RuleArmed` **before** `arm` returns, and the returned cursor identifies exactly that event.
+
+For an observation-backed scenario the cursor is mandatory. The scenario subscribes `from` it, so a rule that fires immediately cannot fire before the subscription exists, and the event is replayed rather than missed. Without it `WaitFor` would be racy.
+
+`WaitFor` uses a **backend-side observation-only trigger**, a rule with no effect whose `RuleMatched` event is the barrier. It does not count occurrences itself.
 
 ### Failure
 
 | Condition | Result |
 | --- | --- |
-| A needed event was evicted, or a requested position has aged out | The subscription fails with `ObservationLost`, naming the requested and the oldest retained sequence. The scenario ends as `InfrastructureError` (ADR-0003, ADR-0004). |
-| The session closes | The stream delivers every recorded event, then completes normally. |
+| A needed event was evicted, or a requested position has aged out | The subscription fails with `ObservationLost`, naming the requested and the oldest retained sequence. |
+| The session closes | Each subscription drains the events it still needs **if they are still retained**, then completes normally. If a needed event has been evicted, that subscription ends with `ObservationLost`, **not** a normal completion. Successful completion never conceals a gap. |
 | Observation is not supported | `CapabilityMissing` at subscribe time. |
-| The recorder cannot record (an internal fault) | The stream fails with a `TransportFailure`; the scenario ends as `InfrastructureError`. |
+| The recorder cannot record (an internal fault) | The stream fails with a `TransportFailure`. |
 
-A loss is **never** silent and **never** downgraded to `Unsupported`.
+**A loss fails the affected subscription only.** One slow observer must not poison unrelated observers, and the session does not fail merely because a subscription lost events, unless the recorder itself has become unreliable. When the failed subscription belongs to an active scenario, the scenario ends as `InfrastructureError` (ADR-0003, ADR-0004). A loss is **never** silent and **never** downgraded to `Unsupported`.
 
 ### Capabilities
 
-`observation.events` means the session has a recorder with the replay and failure semantics above. Each event type also needs its own capability, `observation.event.<type>` in kebab case (`observation.event.request-observed`, `observation.event.rule-matched`, `observation.event.fault-applied`, `observation.event.response-written`, `observation.event.connection-closed`), because backends differ in what they can observe: a backend with no view of the connection layer cannot honestly record `ResponseWritten` or `ConnectionClosed`.
+`observation.events` means the session has a recorder with the replay and failure semantics above. Each event type also needs its own capability, `observation.event.<type>` in kebab case: `observation.event.rule-armed`, `observation.event.request-observed`, `observation.event.rule-matched`, `observation.event.fault-applied`, `observation.event.response-written` and `observation.event.connection-closed`. Backends differ in what they can observe: a backend with no view of the connection layer cannot honestly record `ResponseWritten` or `ConnectionClosed`.
 
 A step or assertion requires the event types it reads, derived as in ADR-0004. A backend advertises only the types it can substantiate. A scenario that needs an unadvertised type is `Unsupported`, never run with a weaker substitute.
 
@@ -93,20 +108,35 @@ A step or assertion requires the event types it reads, derived as in ADR-0004. A
 
 A request may address a topic ID the backend cannot resolve to a name. The event carries an explicit reference that is either a **resolved name** or an **unresolved ID**, never an ID formatted as if it were a name. Consumers can then distinguish "the topic called `orders`" from "a topic whose ID is unknown".
 
+### Deferred
+
+State-transition events (a leader moved, for example) are deferred. A standalone mutation is acknowledged by its port call, and a rule-triggered one is reported by `FaultApplied`.
+
+## Acceptance tests
+
+Every backend that advertises observation must pass tests proving each row. The contract suite and the first backend's own tests carry them; the Go recorder's tests also run under the race detector.
+
+| Scenario | Expected result |
+| --- | --- |
+| A subscriber attaches after a rule has fired | Replays `RuleArmed` and `RuleMatched` |
+| Two subscribers at different positions | Independent, correctly ordered streams |
+| A slow subscriber loses retained events | Only that subscription fails |
+| The session closes with the complete history retained | The stream drains and completes |
+| The session closes after required events were evicted | `ObservationLost`, not normal completion |
+| Events are recorded concurrently | Unique, gap-free sequence numbers |
+| A subscriber mutates a received event | Other subscribers are unaffected |
+| A subscriber requests an evicted position | Immediate, explicit failure |
+| A live subscription starts while events are being recorded | No event is lost or duplicated at the boundary |
+| `arm` with observation negotiated | Returns the cursor of the exact `RuleArmed` event |
+| A backend lacks response instrumentation | Does not advertise `observation.event.response-written` |
+| A request matches two independent rules | Two `RuleMatched` events, each correlated to the same `RequestObserved` |
+| An event exceeds the payload bound | Recorded truncated with an explicit marker, not dropped |
+
 ## Consequences
 
 - Assertion and synchronization semantics no longer depend on how a backend instruments events. Two backends must record the same events at the same points, or advertise that they do not.
 - Observation cannot slow the request path, and a slow consumer cannot cause unbounded memory: the cost of falling behind is an explicit, local failure.
-- Retention is by count, so a long scenario with a busy cluster can outrun a slow subscriber. The failure is explicit, but the default capacity matters and needs measuring.
-- The domain and ports change when this is implemented: add `RuleMatched`, rename `ResponseDelivered` to `ResponseWritten`, remove `matchedRule` from `RequestObserved`, give events an explicit topic reference, add `ObservationLost` to `BackendError`, return the `RuleArmed` sequence from `arm`, and replace the "zero replays everything" wording on `ClusterObservationPort`. `WaitFor` also needs a rule action that observes without effect. These land with the implementation, not with this ADR.
+- Retention is by count, so a long scenario on a busy cluster can outrun a slow subscriber. The failure is explicit, but the default capacity matters and needs measuring.
+- The domain and ports change when this is implemented: add `RuleMatched`, rename `ResponseDelivered` to `ResponseWritten`, remove `matchedRule` from `RequestObserved`, give events an explicit topic reference, add `ObservationLost` to `BackendError`, give `ArmedRule` an optional replay cursor, and replace the "zero replays everything" wording on `ClusterObservationPort`. `WaitFor` also needs a rule action that observes without effect. These land with the implementation, not with this ADR.
 - Events that need a view of responses and connections depend on a transport-level layer in the kfake backend. That layer is experimental (#7), so those event types will not be advertised until it has contract tests.
 - A transport maps replay positions onto its own stream resume (for example a gRPC stream resumed from a sequence). The positions and failures here are the contract; the transport is not specified.
-
-## Questions for review
-
-1. **Capacity and retention:** what default ring capacity, and should retention also be bounded by time? Proposed: count only, sized from measurement.
-2. **Scope of a loss:** fail only the lagging subscription (proposed), or the whole session?
-3. **Capability granularity:** one capability per event type (proposed), or a single flag?
-4. **`ResponseWritten` error code:** worth requiring? It means the transport layer parses responses.
-5. **Event set:** are state-transition events (a leader moved) needed now? Proposed: no. A standalone mutation is acknowledged by its port call, and a rule-triggered one is reported by `FaultApplied`.
-6. **Sequence base:** start at 1, reserving 0 for "none" (proposed), or at 0?
