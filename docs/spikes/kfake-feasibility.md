@@ -122,7 +122,7 @@ No domain contract needed changing. Where kfake falls short, the gap shows up as
 | `STATE_INSPECTION` | `PartitionInfo` (high watermark, epoch, leader, bytes), `TopicInfo`, `GroupInfo` | **Partial**: no public record-content inspection; read records by consuming |
 | `OBSERVATION` (event stream) | none native; `Fault` hit counts, controls (request only), transport wrapper (wire-level requests and responses) | **Partial**: no event stream; `RequestObserved`, `ResponseDelivered` and `ConnectionClosed` would have to be built from the transport layer, `FaultApplied` from the fault or control that fired. Sequence numbers and replay are ours to provide. |
 
-Suggested capability ids, to be registered only when a contract exists for each: qualify by phase, API and action, for example `request.before-apply.error`, `produce.after-apply.error.request-timed-out`, `produce.after-apply.disconnect`, `cluster.mutation.move-leader`, `request.hold`.
+Suggested capability ids, to be registered only when a contract exists for each: qualify by phase, API and action. (The scheme adopted in #10 and recorded in ADR-0004 is `fault.<phase>.error.<api>.<error>`, `fault.<phase>.disconnect`, `fault.<phase>.mutation.<kind>` and `cluster.mutation.<kind>`; holding a request has no id yet.)
 
 ## Recommendation
 

@@ -21,6 +21,28 @@ Backends declare fine-grained capabilities as open string ids (`CapabilityId`), 
 
 `ScenarioExecutionService` enforces both gates and owns session lifecycle.
 
+### Required capabilities are derived, not trusted
+
+A scenario's required capabilities are `Scenario.requiredCapabilities()`: what its steps and assertions need, derived from them, plus any the author states in `Scenario.requirements` (for example one tied to the cluster configuration). A scenario cannot under-declare, because the derivation is not optional. This matters because whether a fault can be honored depends on its phase, the API, the error code and the action.
+
+- Every step and assertion reports what it needs: `WaitFor` and assertions need `observation.events`, `Mutate` needs `cluster.mutation` and the kind-specific id, and `Inject` needs what `FaultRule.requiredCapabilities()` returns.
+- A fault rule needs `fault.arming` plus one qualified id. The ids are exact strings and backends advertise each one they can honor:
+
+| Rule action | Capability |
+| --- | --- |
+| any rule | `fault.arming` |
+| `ReturnError` | `fault.<phase>.error.<api>.<error>`, for example `fault.after-apply-before-response.error.produce.request-timed-out` |
+| `DisconnectConnection` | `fault.<phase>.disconnect` |
+| `ApplyMutation` | `fault.<phase>.mutation.<kind>`, plus `cluster.mutation` and `cluster.mutation.<kind>` |
+
+`<phase>` is the kebab-case `RequestPhase`; `<api>` and `<error>` are the kebab-case names of known ids, or `api-N` and `code-N` for ids without a name. The set of ids is large by design, since the kfake spike showed a backend may honor `REQUEST_TIMED_OUT` after applying a Produce but not `NOT_LEADER_OR_FOLLOWER`. If advertising them one by one becomes unwieldy, grouping or wildcards can be added later; do not weaken the exact derivation to get there.
+
+### A rejection after negotiation is a broken promise
+
+A missing capability is `Unsupported` only while it is being **negotiated**: at preflight, and when starting the session. Once negotiation has succeeded the backend has promised every required capability. If it then rejects an operation with `CapabilityMissing` while the scenario runs, that is a **backend contract violation** and is reported as `InfrastructureError`. Reporting it as `Unsupported` would let a suite using `UNSUPPORTED_IS_SKIP` skip, and so hide, a backend bug.
+
+If the rejected capability was never part of what was negotiated, it was never established, and the outcome stays `Unsupported(RUNTIME)`. If a rejection names both, it is a violation.
+
 ### Outcomes
 
 | Outcome | Meaning |

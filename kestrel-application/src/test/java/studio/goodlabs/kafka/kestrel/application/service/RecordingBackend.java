@@ -31,6 +31,9 @@ final class RecordingBackend implements ClusterBackend {
     PreflightResult preflightResult = new PreflightResult.Supported();
     BackendCapabilities sessionCapabilities = BackendCapabilities.none();
     BackendError startFailure;
+    BackendError preflightFailure;
+    /** What the service asked preflight about, so tests can see what was derived. */
+    Set<CapabilityRequirement> lastRequired = Set.of();
 
     final AtomicInteger preflightCalls = new AtomicInteger();
     final AtomicInteger startCalls = new AtomicInteger();
@@ -45,6 +48,10 @@ final class RecordingBackend implements ClusterBackend {
     @Override
     public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) {
         preflightCalls.incrementAndGet();
+        lastRequired = required;
+        if (preflightFailure != null) {
+            throw preflightFailure;
+        }
         return preflightResult;
     }
 
