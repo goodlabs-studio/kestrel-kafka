@@ -58,7 +58,7 @@ scenarios ─► domain + application port.in
 
 ## Go backend
 
-`kestrel-backends/kfake` is a standalone Go module (not part of Gradle). The backend proper (`adapter/`, `internal/`) is not implemented. What exists is the feasibility spike: `spike/` tests, `spike/transportfault`, and `cmd/spike-broker`, with verdicts in `docs/spikes/kfake-feasibility.md`. Read that report before designing the backend; its main findings are that kfake cannot natively apply a request and then lose the acknowledgment (a `ListenFn` wrapper does it), that `Fault.When` counts entities rather than requests, and that Produce identifies topics by ID.
+`kestrel-backends/kfake` is a standalone Go module (not part of Gradle). The backend proper is mostly not implemented: `adapter/requestmatch` is the one real piece (request identity and occurrence counting per ADR-0005: an occurrence counts requests, never the entities inside them, and the engine must be installed before any other control). Beyond that, what exists is the feasibility spike: `spike/` tests, `spike/transportfault`, and `cmd/spike-broker`, with verdicts in `docs/spikes/kfake-feasibility.md`. Read that report before designing the backend; its main findings are that kfake cannot natively apply a request and then lose the acknowledgment (a `ListenFn` wrapper does it), that `Fault.When` counts entities rather than requests, and that Produce identifies topics by ID.
 
 Only the kfake backend may import kfake or franz-go (its `adapter` package once it exists; the spike packages are temporary exceptions). kfake requires **Go 1.26**; `go.mod` is the source of truth and CI reads the version from it. The Java client spike lives in `kestrel-spikes/` and is excluded from the default build.
 
