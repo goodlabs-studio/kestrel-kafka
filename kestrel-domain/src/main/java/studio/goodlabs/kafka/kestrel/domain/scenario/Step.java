@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 
 /** One step of a scenario. Barriers and composition are added when a scenario needs them. */
 public sealed interface Step {
@@ -17,6 +18,13 @@ public sealed interface Step {
     /**
      * Block until the selected request occurrence has been observed. This awaits an
      * observation; it does not hold the request.
+     *
+     * <p>It is realized by arming a backend-side observation-only rule ({@code RuleAction.Observe})
+     * and waiting for that rule's {@code RuleMatched} event, subscribed from the cursor
+     * {@code arm} returned so the match cannot be missed. The engine does not count occurrences
+     * itself (ADR-0006), so it needs arming, replayable observation, and the three event types involved: a
+     * {@code RuleMatched} is always caused by a {@code RequestObserved}, so a backend cannot
+     * honestly offer the one without the other.
      */
     record WaitFor(RequestSelector selector) implements Step {
         public WaitFor {
@@ -25,7 +33,13 @@ public sealed interface Step {
 
         @Override
         public Set<CapabilityId> requiredCapabilities() {
-            return Set.of(CoreCapabilities.OBSERVATION);
+            return Set.of(
+                    CoreCapabilities.FAULT_ARMING,
+                    new CapabilityId("fault.observe.api-" + selector.api().value()),
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.RULE_ARMED,
+                    ObservationCapabilities.REQUEST_OBSERVED,
+                    ObservationCapabilities.RULE_MATCHED);
         }
     }
 

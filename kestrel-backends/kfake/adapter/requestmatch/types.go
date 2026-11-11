@@ -45,8 +45,20 @@ type Selector struct {
 
 // Entity is one topic-partition a request addresses.
 type Entity struct {
-	Topic     string // resolved name, or "id:<hex>" if the topic ID is unknown
-	Partition int32
+	// Topic is the resolved topic name. It is empty when the request named a topic ID the
+	// cluster does not know; UnresolvedTopicID is then set instead. Exactly one is set, so a
+	// consumer can tell a topic called "orders" from a topic whose ID is unknown.
+	Topic             string
+	UnresolvedTopicID string // the topic ID in hex, only when Topic is empty
+	Partition         int32
+}
+
+// label names the entity's topic for a scope key: the name, or "id:<hex>" if unresolved.
+func (e Entity) label() string {
+	if e.Topic == "" {
+		return "id:" + e.UnresolvedTopicID
+	}
+	return e.Topic
 }
 
 // Request is one Kafka request as the backend saw it.
@@ -77,6 +89,12 @@ type Rule struct {
 	// processed. That is what lets an action be atomic with the request. It must be quick
 	// and must not wait for another request.
 	OnMatch func(Match)
+	// OnArmed, if set, is called once while the rule is being installed, and before any request
+	// can be counted against it: Arm holds the engine's lock, which request matching also
+	// takes. That is what lets the observation model record RuleArmed before the rule's first
+	// match, so a rule's events can never precede its RuleArmed. Returning an error aborts the
+	// arming: the rule is not installed. It must be quick and must not call back into the engine.
+	OnArmed func() error
 }
 
 // Match reports that a rule's count reached Nth.

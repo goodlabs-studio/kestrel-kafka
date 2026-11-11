@@ -87,7 +87,7 @@ final class RecordingBackend implements ClusterBackend {
                 @Override
                 public ArmedRule arm(FaultRule rule) {
                     armCalls.incrementAndGet();
-                    return new ArmedRule(rule.id());
+                    return ArmedRule.acknowledged(rule.id());
                 }
 
                 @Override
@@ -102,7 +102,7 @@ final class RecordingBackend implements ClusterBackend {
 
         @Override
         public ClusterObservationPort observations() {
-            return (long fromSequence) -> (Flow.Publisher<ScenarioEvent>) subscriber -> {};
+            return position -> (Flow.Publisher<ScenarioEvent>) subscriber -> {};
         }
 
         @Override

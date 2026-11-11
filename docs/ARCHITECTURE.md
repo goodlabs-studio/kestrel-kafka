@@ -128,7 +128,7 @@ The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's pub
 - **Supported through public API:** request matching and counting, before-apply faults, after-apply *errors* for a short allow-list of (API, error) pairs, leader changes (including atomically with a fault, and while a request is held), request holding, session isolation, and an unmodified Java client.
 - **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping kfake's listener (`ListenFn`). It rests on undocumented behavior, so a documented upstream hook is the proper fix. Prefer narrowly scoped upstream contributions to an early fork.
 - **Partial:** state inspection (no record contents) and observation (no native event stream; events must be built from the transport layer).
-- **Resolved (#5, [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model.
+- **Resolved (#5, [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model, which records `RequestObserved`, `RuleArmed` and `RuleMatched` through a backend-local recorder (`adapter/recorder`, `adapter/observe`, [ADR-0006](adr/0006-observation-contract.md)).
 
 The three request-lifecycle cases are not interchangeable and map to different mechanisms: answering **before** processing (`Fault`, `ControlKey`), changing state **then** altering the acknowledgment (`Fault` for allow-listed errors, the transport wrapper for disconnect and drop), and acting **after** a state transition. A scenario needing a stage the backend cannot honor is unsupported, and capabilities are qualified by phase, API and action so that nothing is overclaimed.
 
@@ -142,10 +142,10 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 
 **First vertical slice (next):**
 
-1. Build the observation model on the request identity from ADR-0005 (#6).
+1. ~~Build the observation model on the request identity from ADR-0005 (#6).~~ Done: the contract is [ADR-0006](adr/0006-observation-contract.md); the Java types and ports are in place and the kfake adapter has the recorder (`adapter/recorder`) and an observer over the request engine (`adapter/observe`). `FaultApplied`, `ResponseWritten` and `ConnectionClosed` are not recorded yet.
 2. Author the control protocol and the gRPC adapter from the spike's findings.
 3. Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.
-4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; network reachability and isolation) before the backend advertises anything.
+4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; observation replay and loss; network reachability and isolation) before the backend advertises anything.
 5. Add a second backend that processes requests, to prove portability for real.
 
 ## Alternatives considered

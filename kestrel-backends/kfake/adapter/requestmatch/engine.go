@@ -59,6 +59,17 @@ func observable(api int16) bool {
 	return api >= 0 && api <= maxAPIKey && kmsg.RequestForKey(api) != nil
 }
 
+const (
+	// MaxRuleIDBytes bounds a rule id. Ids appear in the event stream as structural fields that
+	// are never truncated, so their size is bounded here, where they are created, and Arm
+	// refuses a longer one.
+	MaxRuleIDBytes = 256
+	// MaxTopicBytes is Kafka's limit on a topic name. A rule cannot select a longer one, and a
+	// request naming one is not addressing a topic that can exist, so it is not counted per
+	// partition: the scope key it would produce would be unbounded.
+	MaxTopicBytes = 249
+)
+
 // ErrUnmatchable is returned by Arm for a selector that could never match.
 var ErrUnmatchable = errors.New("selector cannot match requests of this API")
 
@@ -68,6 +79,10 @@ func (e *Engine) Arm(r Rule) error {
 	switch {
 	case r.ID == "":
 		return errors.New("rule needs an id")
+	case len(r.ID) > MaxRuleIDBytes:
+		return fmt.Errorf("rule id is %d bytes, over the %d byte limit", len(r.ID), MaxRuleIDBytes)
+	case len(r.Selector.Topic) > MaxTopicBytes:
+		return fmt.Errorf("topic is %d bytes, over Kafka's %d byte limit", len(r.Selector.Topic), MaxTopicBytes)
 	case r.Nth < 1:
 		return fmt.Errorf("occurrence is 1-based: %d", r.Nth)
 	case r.OnMatch == nil:
@@ -91,6 +106,13 @@ func (e *Engine) Arm(r Rule) error {
 	for _, a := range e.rules {
 		if a.rule.ID == r.ID && !a.disarmed {
 			return fmt.Errorf("rule %q is already armed", r.ID)
+		}
+	}
+	if r.OnArmed != nil {
+		// Under the lock on purpose: no request can be counted against the rule until its
+		// arming has been recorded (see Rule.OnArmed).
+		if err := r.OnArmed(); err != nil {
+			return fmt.Errorf("arming rule %q: %w", r.ID, err)
 		}
 	}
 	e.rules = append(e.rules, &armed{rule: r, counts: make(map[string]int)})
@@ -202,11 +224,11 @@ func (a *armed) keysFor(req Request) []string {
 		seen := make(map[Entity]bool, len(matching))
 		keys := make([]string, 0, len(matching))
 		for _, en := range matching {
-			if seen[en] {
+			if seen[en] || len(en.Topic) > MaxTopicBytes {
 				continue
 			}
 			seen[en] = true
-			keys = append(keys, fmt.Sprintf("%s-%d", en.Topic, en.Partition))
+			keys = append(keys, fmt.Sprintf("%s-%d", en.label(), en.Partition))
 		}
 		return keys
 	}

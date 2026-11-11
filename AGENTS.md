@@ -8,7 +8,7 @@ KESTREL is a framework for running repeatable Kafka failure and recovery scenari
 
 ## Commands
 
-**Before committing, run what CI runs:** `./gradlew build` and, in `kestrel-backends/kfake`, `go build ./... && go vet ./... && go test ./...`. Both must pass.
+**Before committing, run what CI runs:** `./gradlew build` and, in `kestrel-backends/kfake`, `go build ./... && go vet ./... && go test -race ./...`. Both must pass.
 
 Use the wrapper from the repo root (Git Bash or CI; it is committed with the executable bit).
 
@@ -20,7 +20,7 @@ Use the wrapper from the repo root (Git Bash or CI; it is committed with the exe
 ./gradlew :kestrel-tests:architecture:test        # ArchUnit rules only
 ./gradlew :kestrel-tests:backend-contract:test    # contract suite against the stub
 
-cd kestrel-backends/kfake && go build ./... && go vet ./... && go test ./...    # Go module incl. spike tests
+cd kestrel-backends/kfake && go build ./... && go vet ./... && go test -race ./...    # Go module incl. spike tests
 ./gradlew -Pkestrel.spikes :kestrel-spikes:kfake-java-client:test              # opt-in: Java client spike (needs Go on PATH)
 ```
 
@@ -58,7 +58,7 @@ scenarios ─► domain + application port.in
 
 ## Go backend
 
-`kestrel-backends/kfake` is a standalone Go module (not part of Gradle). The backend proper is mostly not implemented: `adapter/requestmatch` is the one real piece (request identity and occurrence counting per ADR-0005: an occurrence counts requests, never the entities inside them, and the engine must be installed before any other control). Beyond that, what exists is the feasibility spike: `spike/` tests, `spike/transportfault`, and `cmd/spike-broker`, with verdicts in `docs/spikes/kfake-feasibility.md`. Read that report before designing the backend; its main findings are that kfake cannot natively apply a request and then lose the acknowledgment (a `ListenFn` wrapper does it), that `Fault.When` counts entities rather than requests, and that Produce identifies topics by ID.
+`kestrel-backends/kfake` is a standalone Go module (not part of Gradle). The backend proper is mostly not implemented: three packages are real: `adapter/requestmatch` (request identity and occurrence counting per ADR-0005: an occurrence counts requests, never the entities inside them, and the engine must be installed before any other control), `adapter/recorder` (the backend-local event recorder of ADR-0006: atomic sequence-and-append, a count-bounded ring, strict replay, a bounded number of subscriptions, a loss that fails only the affected subscription; structural fields are never truncated) and `adapter/observe` (records the engine's `RequestObserved`, `RuleArmed` and `RuleMatched` through the recorder; nothing yet records `FaultApplied`, `ResponseWritten` or `ConnectionClosed`, so a backend must not advertise those). CI runs the Go tests under the race detector (`-race` needs cgo and a C compiler; the recorder's guarantees are about concurrency). Beyond that, what exists is the feasibility spike: `spike/` tests, `spike/transportfault`, and `cmd/spike-broker`, with verdicts in `docs/spikes/kfake-feasibility.md`. Read that report before designing the backend; its main findings are that kfake cannot natively apply a request and then lose the acknowledgment (a `ListenFn` wrapper does it), that `Fault.When` counts entities rather than requests, and that Produce identifies topics by ID.
 
 Only the kfake backend may import kfake or franz-go (its `adapter` package once it exists; the spike packages are temporary exceptions). kfake requires **Go 1.26**; `go.mod` is the source of truth and CI reads the version from it. The Java client spike lives in `kestrel-spikes/` and is excluded from the default build.
 

@@ -21,6 +21,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  *   fault.&lt;phase&gt;.error.&lt;api&gt;.&lt;error&gt;          answer with an error
  *   fault.&lt;phase&gt;.disconnect.&lt;api&gt;                disconnect the connection
  *   fault.&lt;phase&gt;.mutation.&lt;api&gt;.&lt;kind&gt;          apply a cluster mutation when a request matches
+ *   fault.observe.&lt;api&gt;                         count and record a match, apply nothing
  * </pre>
  *
  * <p>{@code <phase>} is the kebab-case {@link RequestPhase}. {@code <api>} is
@@ -52,6 +53,9 @@ public final class FaultCapabilities {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             required.add(id(prefix + "disconnect." + api));
+        } else if (action instanceof RuleAction.Observe) {
+            // Observing needs no fault, and so no phase: the match is recorded as the request arrives.
+            required.add(id("fault.observe." + api));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
             required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
         }

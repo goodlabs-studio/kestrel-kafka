@@ -526,3 +526,20 @@ func TestMatchesForOneRequestDoNotShareEntities(t *testing.T) {
 	defer first.mu.Unlock()
 	eq(t, "entities seen by the second rule", first.matches[0].Request.Entities, []requestmatch.Entity{{Topic: topic, Partition: 0}})
 }
+
+func TestArmRefusesIdentifiersThatWouldNotFitTheEventStream(t *testing.T) {
+	_, e := newCluster(t, 1)
+	long := make([]byte, requestmatch.MaxRuleIDBytes+1)
+	for i := range long {
+		long[i] = 'r'
+	}
+	rule := requestmatch.Rule{ID: string(long), Selector: requestmatch.Selector{API: 0}, Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: func(requestmatch.Match) {}}
+	if err := e.Arm(rule); err == nil {
+		t.Fatal("a rule id over the limit was armed")
+	}
+	rule.ID = "ok"
+	rule.Selector.Topic = string(make([]byte, requestmatch.MaxTopicBytes+1))
+	if err := e.Arm(rule); err == nil {
+		t.Fatal("a topic over Kafka's limit was armed")
+	}
+}

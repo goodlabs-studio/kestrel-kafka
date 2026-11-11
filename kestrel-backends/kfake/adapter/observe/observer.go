@@ -1,0 +1,151 @@
+// Package observe records what the request-matching engine sees as ADR-0006 events: it turns
+// an observed request into RequestObserved, an armed rule into RuleArmed, and a rule's Nth
+// occurrence into RuleMatched, all through one recorder.
+//
+// It records only what the engine can substantiate. FaultApplied, ResponseWritten and
+// ConnectionClosed need a view of fault execution and of the transport that this package does
+// not have, so a backend built on it must not advertise those event types until something
+// records them.
+package observe
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
+)
+
+// recentRequests bounds how many request-to-event correlations the observer keeps. A request's
+// rule matches are reported right after the request, in the same request loop, so only the
+// newest few are ever looked up.
+const recentRequests = 1024
+
+// Observer records engine activity through a recorder.
+type Observer struct {
+	eng *requestmatch.Engine
+	rec *recorder.Recorder
+
+	mu       sync.Mutex
+	observed map[string]uint64 // request ID -> the sequence of its RequestObserved event
+	order    []string          // request IDs, oldest first, to bound observed
+}
+
+// New attaches an observer to an engine. Create it before any traffic, so no request is
+// observed without being recorded.
+func New(eng *requestmatch.Engine, rec *recorder.Recorder) *Observer {
+	o := &Observer{eng: eng, rec: rec, observed: make(map[string]uint64, recentRequests)}
+	eng.Subscribe(o.onRequest)
+	return o
+}
+
+// Arm installs r in the engine and records its RuleArmed event, and returns that event's
+// sequence as the rule's replay cursor. The event is recorded before the rule can count its
+// first request (see requestmatch.Rule.OnArmed), so a rule's events never precede its
+// RuleArmed, and a subscriber that starts at the cursor cannot miss a rule that fires
+// immediately.
+//
+// r.OnMatch is optional. A rule without one is an observation-only trigger: it is counted and
+// its RuleMatched is recorded, and nothing else happens. That is the barrier behind WaitFor,
+// so the engine never counts occurrences itself. Whatever OnMatch does is the rule's action;
+// recording FaultApplied for it is the fault layer's job.
+//
+// If the rule is refused, nothing is recorded: no RuleArmed event exists for a rule that was
+// not installed.
+func (o *Observer) Arm(r requestmatch.Rule) (cursor uint64, err error) {
+	action := r.OnMatch
+	r.OnMatch = func(m requestmatch.Match) {
+		o.onMatch(m)
+		if action != nil {
+			action(m)
+		}
+	}
+	userArmed := r.OnArmed
+	r.OnArmed = func() error {
+		if userArmed != nil {
+			if err := userArmed(); err != nil {
+				return err
+			}
+		}
+		ev, err := o.rec.Record(recorder.Event{Kind: recorder.KindRuleArmed, RuleID: r.ID})
+		if err != nil {
+			return err
+		}
+		cursor = ev.Seq
+		return nil
+	}
+	if err := o.eng.Arm(r); err != nil {
+		return 0, err
+	}
+	return cursor, nil
+}
+
+// Disarm stops a rule from counting or matching.
+func (o *Observer) Disarm(id string) { o.eng.Disarm(id) }
+
+func (o *Observer) onRequest(req requestmatch.Request) {
+	// Build only the bounded summary, not a full list that the recorder would then cut.
+	parts, omitted := o.rec.Summarize(len(req.Entities), func(i int) recorder.PartitionRef {
+		en := req.Entities[i]
+		return recorder.PartitionRef{
+			Topic:     recorder.TopicRef{Name: en.Topic, UnresolvedID: en.UnresolvedTopicID},
+			Partition: en.Partition,
+		}
+	})
+	ev, ok := o.record(recorder.Event{
+		Kind:              recorder.KindRequestObserved,
+		RequestID:         req.ID,
+		API:               req.API,
+		Version:           req.Version,
+		Broker:            req.Node,
+		Partitions:        parts,
+		PartitionsOmitted: omitted,
+	})
+	if !ok {
+		return
+	}
+	o.mu.Lock()
+	o.observed[req.ID] = ev.Seq
+	o.order = append(o.order, req.ID)
+	if len(o.order) > recentRequests {
+		delete(o.observed, o.order[0])
+		o.order = o.order[1:]
+	}
+	o.mu.Unlock()
+}
+
+func (o *Observer) onMatch(m requestmatch.Match) {
+	o.mu.Lock()
+	cause, known := o.observed[m.Request.ID]
+	o.mu.Unlock()
+	if !known {
+		// ADR-0006: a RuleMatched always references the RequestObserved that caused it.
+		// Recording one without would break the contract silently, so the recorder fails.
+		o.rec.Fail(fmt.Errorf("rule %q matched request %s, which has no recorded RequestObserved", m.RuleID, m.Request.ID))
+		return
+	}
+	o.record(recorder.Event{
+		Kind:      recorder.KindRuleMatched,
+		RuleID:    m.RuleID,
+		RequestID: m.Request.ID,
+		ScopeKey:  m.ScopeKey,
+		CausedBy:  cause,
+	})
+}
+
+// record records ev. Nothing on the request path may wait or fail because of observation, so a
+// failure is not returned to it. A closed or already failed recorder means the session is
+// ending, and subscribers learn that from the recorder. Any other error is a defect (for example
+// a structural field beyond its cap), and silently dropping the event would leave a gap in what
+// scenarios assert on, so it fails the recorder, which fails every subscription loudly.
+func (o *Observer) record(ev recorder.Event) (recorder.Event, bool) {
+	recorded, err := o.rec.Record(ev)
+	if err == nil {
+		return recorded, true
+	}
+	if !errors.Is(err, recorder.ErrClosed) && !errors.Is(err, recorder.ErrRecorderFailed) {
+		o.rec.Fail(err)
+	}
+	return recorder.Event{}, false
+}

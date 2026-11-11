@@ -6,7 +6,7 @@ KESTREL is an experimental framework for testing how Kafka clients and applicati
 
 The project lives at **`kestrel-kafka`**.
 
-> **Status: foundation, plus a kfake feasibility spike.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place, and a spike has shown what kfake can and cannot do through its public API (see the [feasibility report](docs/spikes/kfake-feasibility.md)). There is no simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
+> **Status: foundation, a kfake feasibility spike, and the observation model.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place, and a spike has shown what kfake can and cannot do through its public API (see the [feasibility report](docs/spikes/kfake-feasibility.md)). The request-matching engine and the observation recorder (events, strict replay, bounded retention) exist inside the kfake adapter, but there is no complete simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
 
 ## Why KESTREL?
 
@@ -107,11 +107,12 @@ The goal is deterministic **fault and state-transition behavior**, not a claim t
 
 1. **Foundation (done):** Gradle multi-module build and wrapper, minimal domain model, session-scoped ports, capability-gated execution service, composition root, in-memory stub, layered backend contract suite, ArchUnit rules, CI, and ADRs.
 2. **kfake feasibility spike (done):** Verdicts and a recommendation for each deterministic fault-execution need, with executable evidence against franz-go and the Java client. Headline: everything is achievable through public API except an after-apply disconnect, which works through a workaround and should become an upstream kfake extension. See [docs/spikes/kfake-feasibility.md](docs/spikes/kfake-feasibility.md).
-3. **First vertical slice:** Author the control protocol and gRPC adapter from the spike's findings, implement the kfake backend, and run an unmodified Kafka producer through a kfake-backed session.
-4. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
-5. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
-6. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
-7. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
+3. **Observation model (done, #6):** The ADR-0006 contract is implemented: the event vocabulary and ports in the Java core, and a backend-local recorder with strict replay in the kfake adapter. Response and connection events are not recorded yet.
+4. **First vertical slice:** Author the control protocol and gRPC adapter from the spike's findings, implement the kfake backend, and run an unmodified Kafka producer through a kfake-backed session.
+5. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
+6. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
+7. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
+8. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
 
 ## Design principles
 
@@ -143,7 +144,7 @@ Requires a JDK (the build uses a Java 17 toolchain; change `kestrel.javaRelease`
 
 ```text
 ./gradlew build                      # compile with -Werror, unit tests, contract suite, architecture rules
-cd kestrel-backends/kfake && go build ./... && go vet ./... && go test ./...
+cd kestrel-backends/kfake && go build ./... && go vet ./... && go test -race ./...
 ./gradlew -Pkestrel.spikes :kestrel-spikes:kfake-java-client:test   # opt-in spike; needs Go on the PATH
 ```
 
