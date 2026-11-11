@@ -1,6 +1,8 @@
 package studio.goodlabs.kafka.kestrel.domain.fault;
 
 import java.util.Objects;
+import java.util.Set;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 
 /**
  * A complete, self-describing fault rule. The backend receives the whole rule before any
@@ -20,5 +22,10 @@ public record FaultRule(RuleId id, RequestSelector selector, RequestPhase phase,
         Objects.requireNonNull(selector, "selector");
         Objects.requireNonNull(phase, "phase");
         Objects.requireNonNull(action, "action");
+    }
+
+    /** The capabilities a backend must provide to honor this rule; see {@link FaultCapabilities}. */
+    public Set<CapabilityId> requiredCapabilities() {
+        return FaultCapabilities.required(this);
     }
 }
