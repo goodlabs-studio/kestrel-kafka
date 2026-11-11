@@ -5,12 +5,13 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Something a backend observed. Identity is split across three ids because they answer
- * different questions:
+ * Something a backend observed (ADR-0006). Identity is split across three ids because they
+ * answer different questions:
  *
  * <ul>
  *   <li>{@code eventId}: this observation.
@@ -20,18 +21,24 @@ import java.util.Optional;
  *       happens before any request exists, so it has none.
  * </ul>
  *
- * <p><b>Ordering.</b> {@code sequence} is assigned by the backend per session and records the
- * order in which observations were <em>recorded</em>. It is not processing order and implies no
+ * <p><b>Ordering.</b> {@code sequence} is assigned by the backend per session, at the single
+ * point where the event is recorded. It starts at 1, is gap-free, and records the order in
+ * which observations were <em>recorded</em>. It is not processing order and implies no
  * causality: two independent requests can execute concurrently while their observations
  * receive consecutive sequence numbers. Causality is expressed only by {@code causedBy} and by
- * the per-request order {@code RequestObserved} &rarr; {@code FaultApplied} &rarr;
- * {@code ResponseDelivered} or {@code ConnectionClosed}. Sequence numbers exist to support
- * replay from a position and gap detection.
+ * the per-request order {@code RequestObserved} &rarr; {@code RuleMatched} &rarr;
+ * {@code FaultApplied} &rarr; {@code ResponseWritten} or {@code ConnectionClosed}. A cause is
+ * always recorded before its effect, so it always has the lower sequence.
+ *
+ * <p>A backend records an event only if it can substantiate it, and advertises the matching
+ * {@code observation.event.<type>} capability. See
+ * {@link studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities}.
  */
 public sealed interface ScenarioEvent {
 
     EventId eventId();
 
+    /** Position in the session's event stream, from 1. Zero is never a recorded position. */
     long sequence();
 
     Instant timestamp();
@@ -48,25 +55,62 @@ public sealed interface ScenarioEvent {
         }
     }
 
-    /** A request reached the backend. {@code matchedRule} is present if a rule's selector matched it. */
+    /**
+     * A request reached the backend's request-processing entry point and was given its
+     * identity. It says nothing about whether the request was processed, and it does not say
+     * which rules matched: that is {@link RuleMatched}.
+     *
+     * <p>{@code partitionsTruncated} is true when the backend cut {@code partitions} to keep the
+     * event within its size bound (ADR-0006); the list is then a prefix of what the request
+     * addressed.
+     */
     record RequestObserved(
             EventId eventId,
             long sequence,
             Instant timestamp,
             RequestId requestId,
             KafkaApiKey api,
-            Optional<RuleId> matchedRule,
+            short version,
+            int broker,
+            List<PartitionReference> partitions,
+            boolean partitionsTruncated,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(api, "api");
-            Objects.requireNonNull(matchedRule, "matchedRule");
+            partitions = List.copyOf(partitions);
         }
     }
 
-    /** A rule's action executed against a request at {@code phase}. */
+    /**
+     * A rule's count reached its Nth occurrence for one scope key (ADR-0005). The trigger
+     * fired; the rule's action, if it has one, is about to execute. A rule that matches for
+     * several partitions, or a request matching several rules, produces several of these, each
+     * caused by the same {@link RequestObserved}.
+     */
+    record RuleMatched(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            RuleId ruleId,
+            RequestId requestId,
+            String scopeKey,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public RuleMatched {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(scopeKey, "scopeKey");
+        }
+    }
+
+    /**
+     * A rule's action <em>actually executed</em> at {@code phase}. A matched rule whose action
+     * could not be executed produces no such event, and neither does an observation-only rule.
+     */
     record FaultApplied(
             EventId eventId,
             long sequence,
@@ -74,6 +118,7 @@ public sealed interface ScenarioEvent {
             RuleId ruleId,
             RequestId requestId,
             RequestPhase phase,
+            String actionKind,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public FaultApplied {
@@ -81,11 +126,19 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(ruleId, "ruleId");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(phase, "phase");
+            Objects.requireNonNull(actionKind, "actionKind");
         }
     }
 
-    /** The response for a request was written to its connection. */
-    record ResponseDelivered(
+    /**
+     * A complete Kafka response frame was successfully written to the backend's transport
+     * abstraction. A partial write, or a response merely queued, does not qualify, and it does
+     * not mean the client received the response. (Renames {@code ResponseDelivered}.)
+     *
+     * <p>{@code error} is optional: a response can carry different errors for different
+     * partitions, and not every backend can parse responses.
+     */
+    record ResponseWritten(
             EventId eventId,
             long sequence,
             Instant timestamp,
@@ -93,7 +146,7 @@ public sealed interface ScenarioEvent {
             Optional<KafkaErrorCode> error,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
-        public ResponseDelivered {
+        public ResponseWritten {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(error, "error");
@@ -102,10 +155,16 @@ public sealed interface ScenarioEvent {
 
     /** A connection closed. {@code requestId} is present when the close is tied to a specific request. */
     record ConnectionClosed(
-            EventId eventId, long sequence, Instant timestamp, Optional<RequestId> requestId, Optional<EventId> causedBy)
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            ConnectionCloseReason reason,
+            Optional<RequestId> requestId,
+            Optional<EventId> causedBy)
             implements ScenarioEvent {
         public ConnectionClosed {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
+            Objects.requireNonNull(reason, "reason");
             Objects.requireNonNull(requestId, "requestId");
         }
     }

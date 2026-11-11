@@ -93,6 +93,13 @@ func (e *Engine) Arm(r Rule) error {
 			return fmt.Errorf("rule %q is already armed", r.ID)
 		}
 	}
+	if r.OnArmed != nil {
+		// Under the lock on purpose: no request can be counted against the rule until its
+		// arming has been recorded (see Rule.OnArmed).
+		if err := r.OnArmed(); err != nil {
+			return fmt.Errorf("arming rule %q: %w", r.ID, err)
+		}
+	}
 	e.rules = append(e.rules, &armed{rule: r, counts: make(map[string]int)})
 	return nil
 }
@@ -206,7 +213,7 @@ func (a *armed) keysFor(req Request) []string {
 				continue
 			}
 			seen[en] = true
-			keys = append(keys, fmt.Sprintf("%s-%d", en.Topic, en.Partition))
+			keys = append(keys, fmt.Sprintf("%s-%d", en.label(), en.Partition))
 		}
 		return keys
 	}

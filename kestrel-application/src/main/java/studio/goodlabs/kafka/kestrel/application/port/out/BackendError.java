@@ -14,13 +14,17 @@ import java.util.Set;
  *       not a scenario deadline.
  *   <li>{@link Cancelled}: the caller cancelled the operation.
  *   <li>{@link TransportFailure}: the backend could not be reached or broke the protocol.
+ *   <li>{@link ObservationLost}: an observation subscription needed an event the backend no
+ *       longer retains. It fails that subscription only, and an active scenario ends as an
+ *       infrastructure error; it is never silent and never {@code Unsupported}.
  * </ul>
  */
 public abstract sealed class BackendError extends RuntimeException
         permits BackendError.CapabilityMissing,
                 BackendError.Timeout,
                 BackendError.Cancelled,
-                BackendError.TransportFailure {
+                BackendError.TransportFailure,
+                BackendError.ObservationLost {
 
     private static final long serialVersionUID = 1L;
 
@@ -64,6 +68,32 @@ public abstract sealed class BackendError extends RuntimeException
 
         public TransportFailure(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * A subscription needed the event at {@code requested}, but the oldest event the backend
+     * still retains is {@code oldestRetained}.
+     */
+    public static final class ObservationLost extends BackendError {
+        private static final long serialVersionUID = 1L;
+
+        private final long requested;
+        private final long oldestRetained;
+
+        public ObservationLost(long requested, long oldestRetained) {
+            super("observation lost: needed sequence " + requested + " but the oldest retained is "
+                    + oldestRetained, null);
+            this.requested = requested;
+            this.oldestRetained = oldestRetained;
+        }
+
+        public long requested() {
+            return requested;
+        }
+
+        public long oldestRetained() {
+            return oldestRetained;
         }
     }
 }

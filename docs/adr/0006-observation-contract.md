@@ -1,6 +1,6 @@
 # ADR-0006: Observation contract
 
-**Status:** Accepted. The contract is settled; the implementation follows under #6.
+**Status:** Accepted and implemented (#6): the domain and port changes, and the first backend-local recorder in the kfake adapter. What is still pending is listed under [Implementation status](#implementation-status).
 
 ## Context
 
@@ -137,6 +137,21 @@ Every backend that advertises observation must pass tests proving each row. The 
 - Assertion and synchronization semantics no longer depend on how a backend instruments events. Two backends must record the same events at the same points, or advertise that they do not.
 - Observation cannot slow the request path, and a slow consumer cannot cause unbounded memory: the cost of falling behind is an explicit, local failure.
 - Retention is by count, so a long scenario on a busy cluster can outrun a slow subscriber. The failure is explicit, but the default capacity matters and needs measuring.
-- The domain and ports change when this is implemented: add `RuleMatched`, rename `ResponseDelivered` to `ResponseWritten`, remove `matchedRule` from `RequestObserved`, give events an explicit topic reference, add `ObservationLost` to `BackendError`, give `ArmedRule` an optional replay cursor, and replace the "zero replays everything" wording on `ClusterObservationPort`. `WaitFor` also needs a rule action that observes without effect. These land with the implementation, not with this ADR.
+- The domain and ports changed with the implementation: `RuleMatched` was added, `ResponseDelivered` became `ResponseWritten`, `RequestObserved` lost `matchedRule`, events carry an explicit topic reference, `BackendError.ObservationLost` exists, `ArmedRule` carries an optional replay cursor, and `ClusterObservationPort` takes a strict `ReplayPosition` instead of "zero replays everything". `WaitFor` is realized by a rule action that observes without effect (`RuleAction.Observe`).
 - Events that need a view of responses and connections depend on a transport-level layer in the kfake backend. That layer is experimental (#7), so those event types will not be advertised until it has contract tests.
 - A transport maps replay positions onto its own stream resume (for example a gRPC stream resumed from a sequence). The positions and failures here are the contract; the transport is not specified.
+
+## Implementation status
+
+What exists:
+
+- **Domain:** the event vocabulary above (`RuleArmed`, `RequestObserved`, `RuleMatched`, `FaultApplied`, `ResponseWritten`, `ConnectionClosed`), `TopicReference` (resolved name or unresolved ID), the per-type capabilities in `ObservationCapabilities`, and `RuleAction.Observe` with the capability `fault.observe.api-N` (an observation-only rule needs no phase, because the match is recorded as the request arrives). `WaitFor` derives `fault.arming`, `fault.observe.api-N`, `observation.events`, `observation.event.rule-armed` and `observation.event.rule-matched`. Sequences start at 1 and the event constructors reject 0.
+- **Ports:** `ReplayPosition` (`from(n)`, start of session, live), `BackendError.ObservationLost` (an infrastructure error when it ends a scenario, never `Unsupported`), and `ArmedRule.replayCursor()`.
+- **kfake adapter (Go):** `adapter/recorder` is the recorder (atomic sequence assignment and append, a count-bounded ring of 16,384 events by default, payload bound with an explicit truncation marker, strict replay, a loss that fails only the affected subscription, drain-or-`ObservationLost` on close, and an atomic live position). `adapter/observe` records the request engine's activity through it: `RequestObserved`, `RuleArmed` (recorded under the engine's lock, so a rule's events never precede its `RuleArmed`) and `RuleMatched`, each caused by the right `RequestObserved`. Each row of the acceptance table has a test, run under the race detector.
+
+What is deliberately not done, and so not advertised:
+
+- **`FaultApplied`, `ResponseWritten`, `ConnectionClosed`.** They need fault execution and a transport-level view that the kfake backend does not have yet (#7). The recorder accepts them; nothing records them, so a kfake backend must not advertise `observation.event.fault-applied`, `.response-written` or `.connection-closed` until something does.
+- **A Java observation capability contract.** The honesty check ties a capability to a contract, and a contract needs a backend that can produce traffic. It lands with the Java side of the kfake backend, when `observation.events` is first advertised. Until then the acceptance table is carried by the Go tests, and the Java side has unit tests for the types and the `ObservationLost` mapping.
+- **Transport.** How a replay position and a loss cross the control protocol is still the control-protocol work. In-process, a failure at subscribe time (an evicted start) is a returned error; over a stream it is a terminal error on that stream.
+

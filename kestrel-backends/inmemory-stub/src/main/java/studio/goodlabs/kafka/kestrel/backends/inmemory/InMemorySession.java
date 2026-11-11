@@ -68,7 +68,7 @@ final class InMemorySession implements ClusterSession {
 
     @Override
     public ClusterObservationPort observations() {
-        return fromSequence -> {
+        return position -> {
             throw missing(CoreCapabilities.OBSERVATION);
         };
     }

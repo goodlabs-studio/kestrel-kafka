@@ -8,6 +8,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
@@ -116,7 +117,7 @@ public interface CoreBackendContract extends BackendContractFixture {
                         .isInstanceOf(BackendError.CapabilityMissing.class);
             }
             if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
-                assertThatThrownBy(() -> session.observations().events(0))
+                assertThatThrownBy(() -> session.observations().events(ReplayPosition.live()))
                         .isInstanceOf(BackendError.CapabilityMissing.class);
             }
             if (!session.runtimeCapabilities().supports(CoreCapabilities.STATE_INSPECTION)) {

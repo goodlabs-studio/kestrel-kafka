@@ -1,0 +1,473 @@
+package observe_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/observe"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+const topic = "orders"
+
+type harness struct {
+	cluster *kfake.Cluster
+	obs     *observe.Observer
+	rec     *recorder.Recorder
+}
+
+func newHarness(t *testing.T, opts ...recorder.Option) *harness {
+	t.Helper()
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(2, topic))
+	if err != nil {
+		t.Fatalf("start cluster: %v", err)
+	}
+	t.Cleanup(c.Close)
+	eng := requestmatch.Install(c)
+	rec := recorder.New(opts...)
+	return &harness{cluster: c, obs: observe.New(eng, rec), rec: rec}
+}
+
+func (h *harness) client(t *testing.T) *kgo.Client {
+	t.Helper()
+	cl, err := kgo.NewClient(
+		kgo.SeedBrokers(h.cluster.ListenAddrs()...),
+		kgo.RecordPartitioner(kgo.ManualPartitioner()),
+	)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	t.Cleanup(cl.Close)
+	return cl
+}
+
+func produce(t *testing.T, cl *kgo.Client, partition int32) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cl.ProduceSync(ctx, &kgo.Record{Topic: topic, Partition: partition, Value: []byte("v")}).FirstErr(); err != nil {
+		t.Fatalf("produce: %v", err)
+	}
+}
+
+const produceAPI = int16(0)
+
+func ctx(t *testing.T) context.Context {
+	t.Helper()
+	c, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	return c
+}
+
+func read(t *testing.T, s *recorder.Subscription, n int) []recorder.Event {
+	t.Helper()
+	out := make([]recorder.Event, 0, n)
+	for len(out) < n {
+		ev, err := s.Next(ctx(t))
+		if err != nil {
+			t.Fatalf("after %d events: %v", len(out), err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func ofKind(events []recorder.Event, k recorder.Kind) []recorder.Event {
+	var out []recorder.Event
+	for _, e := range events {
+		if e.Kind == k {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func clusterRule(id string, nth int) requestmatch.Rule {
+	return requestmatch.Rule{ID: id, Selector: requestmatch.Selector{API: produceAPI}, Nth: nth, Scope: requestmatch.ScopeCluster}
+}
+
+// A subscriber that attaches after a rule has fired replays RuleArmed and RuleMatched, in order
+// and correlated to the request that triggered them.
+func TestALateSubscriberReplaysRuleArmedAndRuleMatched(t *testing.T) {
+	h := newHarness(t)
+	cursor, err := h.obs.Arm(clusterRule("wait", 1))
+	if err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+	produce(t, h.client(t), 0) // the rule fires before anyone is subscribed
+
+	s, err := h.rec.Subscribe(recorder.From(cursor))
+	if err != nil {
+		t.Fatalf("subscribe from the cursor: %v", err)
+	}
+	defer s.Close()
+
+	armed := read(t, s, 1)[0]
+	if armed.Kind != recorder.KindRuleArmed || armed.RuleID != "wait" {
+		t.Fatalf("first replayed event = %+v, want RuleArmed for wait", armed)
+	}
+	// Metadata and ApiVersions requests may also have been observed; look at the Produce ones.
+	var all []recorder.Event
+	for h.rec.Latest() >= s.Position() {
+		all = append(all, read(t, s, 1)...)
+	}
+	matched := ofKind(all, recorder.KindRuleMatched)
+	if len(matched) != 1 {
+		t.Fatalf("RuleMatched events = %d, want 1 (%+v)", len(matched), all)
+	}
+	m := matched[0]
+	if m.RuleID != "wait" || m.ScopeKey != "cluster" {
+		t.Fatalf("match = %+v", m)
+	}
+	var cause recorder.Event
+	for _, e := range all {
+		if e.Seq == m.CausedBy {
+			cause = e
+		}
+	}
+	if cause.Kind != recorder.KindRequestObserved || cause.RequestID != m.RequestID || cause.API != produceAPI {
+		t.Fatalf("RuleMatched is caused by %+v, want the Produce RequestObserved of %s", cause, m.RequestID)
+	}
+	if !(armed.Seq < cause.Seq && cause.Seq < m.Seq) {
+		t.Fatalf("order: armed %d, request %d, matched %d", armed.Seq, cause.Seq, m.Seq)
+	}
+}
+
+// arm returns the sequence of the exact RuleArmed event it recorded.
+func TestArmReturnsTheCursorOfTheExactRuleArmedEvent(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.rec.Record(recorder.Event{Kind: recorder.KindRequestObserved}); err != nil { // an earlier event
+		t.Fatal(err)
+	}
+
+	cursor, err := h.obs.Arm(clusterRule("r1", 1))
+	if err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+
+	s, err := h.rec.Subscribe(recorder.From(cursor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ev := read(t, s, 1)[0]
+	if ev.Kind != recorder.KindRuleArmed || ev.RuleID != "r1" || ev.Seq != cursor {
+		t.Fatalf("the cursor %d leads to %+v, not to r1's RuleArmed", cursor, ev)
+	}
+}
+
+// A request that matches two independent rules produces two RuleMatched events, each caused by
+// the same RequestObserved.
+func TestARequestMatchingTwoRulesProducesTwoRuleMatchedForOneRequest(t *testing.T) {
+	h := newHarness(t)
+	cursor, err := h.obs.Arm(clusterRule("a", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.obs.Arm(clusterRule("b", 1)); err != nil {
+		t.Fatal(err)
+	}
+	produce(t, h.client(t), 0)
+
+	s, err := h.rec.Subscribe(recorder.From(cursor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var all []recorder.Event
+	for h.rec.Latest() >= s.Position() {
+		all = append(all, read(t, s, 1)...)
+	}
+
+	matched := ofKind(all, recorder.KindRuleMatched)
+	if len(matched) != 2 {
+		t.Fatalf("RuleMatched = %d, want 2: %+v", len(matched), matched)
+	}
+	if matched[0].RuleID == matched[1].RuleID {
+		t.Fatalf("the two matches are for the same rule: %+v", matched)
+	}
+	if matched[0].CausedBy == 0 || matched[0].CausedBy != matched[1].CausedBy || matched[0].RequestID != matched[1].RequestID {
+		t.Fatalf("the matches are not correlated to one request: %+v", matched)
+	}
+}
+
+// A rule's RuleArmed is recorded before the rule can count its first request, even while traffic
+// is already flowing, so a rule's events never precede its RuleArmed.
+func TestRuleArmedPrecedesTheRulesFirstMatchUnderTraffic(t *testing.T) {
+	h := newHarness(t)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		cl := h.client(t)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = cl.ProduceSync(ctx, &kgo.Record{Topic: topic, Partition: 0, Value: []byte("v")}).FirstErr()
+					cancel()
+				}
+			}
+		}()
+	}
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	time.Sleep(50 * time.Millisecond) // let traffic start
+
+	var cursors [10]uint64
+	for i := range cursors {
+		var err error
+		if cursors[i], err = h.obs.Arm(clusterRule(string(rune('a'+i)), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for h.rec.Latest() < cursors[len(cursors)-1]+30 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// From the start of the session, not from a cursor: an event recorded before its rule's
+	// RuleArmed would be invisible to a subscriber that started at the cursor.
+	s, err := h.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	armedAt := map[string]uint64{}
+	end := h.rec.Latest()
+	for s.Position() <= end {
+		ev := read(t, s, 1)[0]
+		switch ev.Kind {
+		case recorder.KindRuleArmed:
+			armedAt[ev.RuleID] = ev.Seq
+		case recorder.KindRuleMatched:
+			at, ok := armedAt[ev.RuleID]
+			if !ok || at >= ev.Seq {
+				t.Fatalf("RuleMatched %d for %s is not preceded by its RuleArmed (%d, recorded=%v)", ev.Seq, ev.RuleID, at, ok)
+			}
+		}
+	}
+	if len(armedAt) != len(cursors) {
+		t.Fatalf("saw %d RuleArmed events, want %d", len(armedAt), len(cursors))
+	}
+}
+
+// Even if arming is slow, no request can be counted against the rule before its RuleArmed is
+// recorded: the engine holds its lock while the arming is recorded.
+func TestRuleArmedPrecedesTheFirstMatchEvenWhenArmingIsSlow(t *testing.T) {
+	h := newHarness(t)
+	cl := h.client(t)
+	produce(t, cl, 0) // warm up the connection so a produce is immediately ready to send
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = cl.ProduceSync(ctx, &kgo.Record{Topic: topic, Partition: 0, Value: []byte("v")}).FirstErr()
+				cancel()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	slow := clusterRule("slow", 1)
+	slow.OnArmed = func() error { time.Sleep(300 * time.Millisecond); return nil }
+	cursor, err := h.obs.Arm(slow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for h.rec.Latest() < cursor+5 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// From the start of the session: a match recorded before the rule's RuleArmed would be
+	// invisible to a subscriber that began at the cursor.
+	s, err := h.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var armedSeq uint64
+	end := h.rec.Latest()
+	for s.Position() <= end {
+		ev := read(t, s, 1)[0]
+		switch {
+		case ev.Kind == recorder.KindRuleArmed && ev.RuleID == "slow":
+			armedSeq = ev.Seq
+		case ev.Kind == recorder.KindRuleMatched && ev.RuleID == "slow" && armedSeq == 0:
+			t.Fatalf("RuleMatched %d for the slow rule precedes its RuleArmed", ev.Seq)
+		}
+	}
+	if armedSeq != cursor {
+		t.Fatalf("cursor %d does not lead to the rule's RuleArmed (%d)", cursor, armedSeq)
+	}
+}
+
+// A refused rule leaves no RuleArmed behind: an event never claims a rule that is not installed.
+func TestARefusedRuleRecordsNothing(t *testing.T) {
+	h := newHarness(t)
+	before := h.rec.Latest()
+
+	_, err := h.obs.Arm(requestmatch.Rule{
+		ID:       "bad",
+		Selector: requestmatch.Selector{API: 999}, // not a request the engine observes
+		Nth:      1,
+		Scope:    requestmatch.ScopeCluster,
+	})
+
+	if !errors.Is(err, requestmatch.ErrUnmatchable) {
+		t.Fatalf("arm = %v, want ErrUnmatchable", err)
+	}
+	if h.rec.Latest() != before {
+		t.Fatalf("a refused rule recorded an event (latest %d -> %d)", before, h.rec.Latest())
+	}
+}
+
+func TestArmingFailsAndInstallsNothingWhenTheRecorderCannotRecord(t *testing.T) {
+	h := newHarness(t)
+	h.rec.Close()
+
+	if _, err := h.obs.Arm(clusterRule("late", 1)); !errors.Is(err, recorder.ErrClosed) {
+		t.Fatalf("arm on a closed recorder = %v", err)
+	}
+	// The rule was not installed, so the id is free again.
+	h2 := newHarness(t)
+	if _, err := h2.obs.Arm(clusterRule("late", 1)); err != nil {
+		t.Fatalf("a fresh recorder: %v", err)
+	}
+}
+
+// An unresolved topic ID is reported as an ID, never formatted as a topic name.
+func TestAnUnresolvedTopicIDIsAReferenceNotAName(t *testing.T) {
+	h := newHarness(t)
+	cl := h.client(t)
+
+	known := kmsg.NewPtrProduceRequest()
+	known.Version = 13
+	unknownID := [16]byte{0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	topicReq := kmsg.NewProduceRequestTopic()
+	topicReq.TopicID = unknownID
+	part := kmsg.NewProduceRequestTopicPartition()
+	part.Partition = 0
+	topicReq.Partitions = append(topicReq.Partitions, part)
+	known.Topics = append(known.Topics, topicReq)
+	known.Acks = 1
+	known.TimeoutMillis = 1000
+
+	rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _ = cl.Request(rctx, known) // the broker rejects it; we only care what was observed
+
+	s, err := h.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var found *recorder.PartitionRef
+	end := h.rec.Latest()
+	for s.Position() <= end && found == nil {
+		ev := read(t, s, 1)[0]
+		if ev.Kind == recorder.KindRequestObserved && ev.API == produceAPI && len(ev.Partitions) > 0 {
+			found = &ev.Partitions[0]
+		}
+	}
+	if found == nil {
+		t.Fatal("the Produce request was not observed")
+	}
+	if found.Topic.Name != "" || found.Topic.UnresolvedID != "deadbeef0102030405060708090a0b0c" {
+		t.Fatalf("topic = %+v, want an unresolved ID and no name", found.Topic)
+	}
+}
+
+// Resolved topics are reported by name, including Produce v13 which only carries the ID.
+func TestAResolvedTopicIsReportedByName(t *testing.T) {
+	h := newHarness(t)
+	produce(t, h.client(t), 1)
+
+	s, err := h.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	end := h.rec.Latest()
+	for s.Position() <= end {
+		ev := read(t, s, 1)[0]
+		if ev.Kind == recorder.KindRequestObserved && ev.API == produceAPI {
+			got := ev.Partitions
+			if len(got) != 1 || got[0].Topic.Name != topic || got[0].Topic.UnresolvedID != "" || got[0].Partition != 1 {
+				t.Fatalf("partitions = %+v, want orders-1 by name", got)
+			}
+			return
+		}
+	}
+	t.Fatal("the Produce request was not observed")
+}
+
+// An observation-only trigger records RuleMatched and nothing that claims a fault was applied.
+func TestAnObservationOnlyRuleRecordsNoFault(t *testing.T) {
+	h := newHarness(t)
+	cursor, _ := h.obs.Arm(clusterRule("wait", 1))
+	produce(t, h.client(t), 0)
+
+	s, _ := h.rec.Subscribe(recorder.From(cursor))
+	defer s.Close()
+	var all []recorder.Event
+	for h.rec.Latest() >= s.Position() {
+		all = append(all, read(t, s, 1)...)
+	}
+	if len(ofKind(all, recorder.KindRuleMatched)) != 1 {
+		t.Fatalf("want one RuleMatched: %+v", all)
+	}
+	if n := len(ofKind(all, recorder.KindFaultApplied)); n != 0 {
+		t.Fatalf("an observation-only rule recorded %d FaultApplied events", n)
+	}
+}
+
+// A rule's own action still runs, after RuleMatched is recorded.
+func TestTheRulesActionRunsAfterItsMatchIsRecorded(t *testing.T) {
+	h := newHarness(t)
+	var seenInAction uint64
+	rule := clusterRule("act", 1)
+	rule.OnMatch = func(requestmatch.Match) { seenInAction = h.rec.Latest() }
+	cursor, err := h.obs.Arm(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	produce(t, h.client(t), 0)
+
+	s, _ := h.rec.Subscribe(recorder.From(cursor))
+	defer s.Close()
+	var matchedSeq uint64
+	for h.rec.Latest() >= s.Position() {
+		if ev := read(t, s, 1)[0]; ev.Kind == recorder.KindRuleMatched {
+			matchedSeq = ev.Seq
+		}
+	}
+	if matchedSeq == 0 || seenInAction < matchedSeq {
+		t.Fatalf("the action ran before the match was recorded: action saw latest=%d, match=%d", seenInAction, matchedSeq)
+	}
+}

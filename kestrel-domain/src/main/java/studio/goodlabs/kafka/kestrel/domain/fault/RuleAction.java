@@ -17,6 +17,14 @@ public sealed interface RuleAction {
     /** Close the connection the request arrived on. */
     record DisconnectConnection() implements RuleAction {}
 
+    /**
+     * Do nothing but be counted. The rule still matches (ADR-0005) and the backend still records
+     * {@code RuleMatched}; no fault is applied, so there is no {@code FaultApplied}. This is the
+     * backend-side trigger behind {@code WaitFor}: its {@code RuleMatched} event is the barrier,
+     * so the engine never counts occurrences itself.
+     */
+    record Observe() implements RuleAction {}
+
     /** Apply a cluster mutation. */
     record ApplyMutation(ClusterMutation mutation) implements RuleAction {
         public ApplyMutation {

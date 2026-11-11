@@ -17,17 +17,17 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request) (entities []Entity, known bool
 	switch req := r.(type) {
 	case *kmsg.ProduceRequest:
 		for _, t := range req.Topics {
-			name := topicName(c, t.Topic, t.TopicID)
+			name, unresolved := topicName(c, t.Topic, t.TopicID)
 			for _, p := range t.Partitions {
-				entities = append(entities, Entity{Topic: name, Partition: p.Partition})
+				entities = append(entities, entityOf(name, unresolved, p.Partition))
 			}
 		}
 		return entities, true
 	case *kmsg.FetchRequest:
 		for _, t := range req.Topics {
-			name := topicName(c, t.Topic, t.TopicID)
+			name, unresolved := topicName(c, t.Topic, t.TopicID)
 			for _, p := range t.Partitions {
-				entities = append(entities, Entity{Topic: name, Partition: p.Partition})
+				entities = append(entities, entityOf(name, unresolved, p.Partition))
 			}
 		}
 		return entities, true
@@ -44,12 +44,18 @@ func hasEntities(api int16) bool {
 	return false
 }
 
-func topicName(c *kfake.Cluster, name string, id [16]byte) string {
+// topicName resolves a topic to its name. If the ID is not known to the cluster it returns an
+// empty name and the ID in hex, so an ID is never passed on formatted as if it were a name.
+func topicName(c *kfake.Cluster, name string, id [16]byte) (resolved, unresolvedID string) {
 	if name != "" {
-		return name
+		return name, ""
 	}
 	if info := c.TopicIDInfo(id); info != nil {
-		return info.Topic
+		return info.Topic, ""
 	}
-	return "id:" + hex.EncodeToString(id[:])
+	return "", hex.EncodeToString(id[:])
+}
+
+func entityOf(name, unresolvedID string, partition int32) Entity {
+	return Entity{Topic: name, UnresolvedTopicID: unresolvedID, Partition: partition}
 }

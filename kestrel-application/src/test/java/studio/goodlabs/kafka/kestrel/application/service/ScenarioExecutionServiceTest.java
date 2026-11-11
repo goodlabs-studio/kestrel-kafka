@@ -111,6 +111,19 @@ class ScenarioExecutionServiceTest {
     }
 
     @Test
+    void aLostObservationEndsTheScenarioAsAnInfrastructureErrorNeverUnsupported() {
+        ScenarioExecutionService losing = new ScenarioExecutionService(backend, (scenario, session) -> {
+            throw new BackendError.ObservationLost(5, 40);
+        });
+
+        ScenarioOutcome outcome = losing.execute(scenarioRequiring());
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class, error ->
+                assertThat(error.detail()).contains("ObservationLost", "5", "40"));
+        assertThat(backend.sessionsClosed).hasValue(1);
+    }
+
+    @Test
     void startFailureIsAnInfrastructureErrorNotAPass() {
         backend.startFailure = new BackendError.Timeout("sidecar did not start");
 
