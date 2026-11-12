@@ -54,6 +54,8 @@ A missing capability is `Unsupported` only while it is being **negotiated**: at 
 
 Neither is a legitimate reason to skip a test. Reporting either as `Unsupported` would let a suite using `UNSUPPORTED_IS_SKIP` skip, and so hide, the defect. A dedicated scenario-definition error may replace `InfrastructureError` for the second case later.
 
+The same holds for what a runner *returns* (#17). Support and applicability are settled before the runner is called, so an `Unsupported` or `Inapplicable` outcome returned by the runner is reported as `InfrastructureError` by `ScenarioExecutionService`, as is a runner that returns nothing. The runner interface keeps `ScenarioOutcome` as its return type (a narrower type would add a second outcome hierarchy for no gain); the service is the enforcement point. A runner that discovers mid-run that a capability is missing throws `CapabilityMissing`, which is handled as above.
+
 ### Outcomes
 
 | Outcome | Meaning |

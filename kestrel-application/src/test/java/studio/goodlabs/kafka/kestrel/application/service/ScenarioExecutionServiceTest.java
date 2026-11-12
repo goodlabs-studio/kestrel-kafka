@@ -10,6 +10,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ReportStatus;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
@@ -96,6 +97,52 @@ class ScenarioExecutionServiceTest {
         assertThat(outcome.status()).isEqualTo(ReportStatus.PASSED);
         assertThat(runnerCalls).hasValue(1);
         assertThat(backend.sessionsClosed).hasValue(1);
+    }
+
+    @Test
+    void aRunnerReturningUnsupportedIsAnInfrastructureErrorSoItCannotBeSkipped() {
+        ScenarioOutcome unsupported = new ScenarioOutcome.Unsupported(
+                Set.of(AFTER_APPLY), UnsupportedStage.RUNTIME, "the runner gave up");
+        ScenarioExecutionService returning = new ScenarioExecutionService(backend, (scenario, session) -> unsupported);
+
+        ScenarioOutcome outcome = returning.execute(scenarioRequiring());
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class, error ->
+                assertThat(error.detail()).contains("Unsupported", "after negotiation succeeded"));
+        assertThat(SuitePolicy.UNSUPPORTED_IS_SKIP.failsBuild(outcome)).isTrue();
+        assertThat(backend.sessionsClosed).hasValue(1);
+    }
+
+    @Test
+    void aRunnerReturningInapplicableIsAnInfrastructureError() {
+        ScenarioExecutionService returning = new ScenarioExecutionService(
+                backend, (scenario, session) -> new ScenarioOutcome.Inapplicable("not on this release", List.of()));
+
+        ScenarioOutcome outcome = returning.execute(scenarioRequiring());
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+        assertThat(backend.sessionsClosed).hasValue(1);
+    }
+
+    @Test
+    void aRunnerReturningNothingIsAnInfrastructureError() {
+        ScenarioExecutionService returning = new ScenarioExecutionService(backend, (scenario, session) -> null);
+
+        assertThat(returning.execute(scenarioRequiring())).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+    }
+
+    @Test
+    void theOutcomesARunnerMayLegitimatelyReturnPassThroughUnchanged() {
+        for (ScenarioOutcome given : List.<ScenarioOutcome>of(
+                new ScenarioOutcome.Passed(List.of()),
+                new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED, List.of(), "x"),
+                new ScenarioOutcome.Invalid("x"),
+                new ScenarioOutcome.Cancelled("x"),
+                new ScenarioOutcome.InfrastructureError("x"))) {
+            ScenarioExecutionService returning = new ScenarioExecutionService(backend, (scenario, session) -> given);
+
+            assertThat(returning.execute(scenarioRequiring())).isEqualTo(given);
+        }
     }
 
     @Test
