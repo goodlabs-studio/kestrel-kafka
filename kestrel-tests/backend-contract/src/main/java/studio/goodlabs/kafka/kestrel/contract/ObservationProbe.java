@@ -133,6 +133,22 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         return first(type);
     }
 
+    /**
+     * The first delivered event of {@code type} that satisfies {@code matching}, waiting for it. A real
+     * client makes requests of its own before the one under test (it negotiates versions and loads
+     * metadata), and they are ordinary traffic that is recorded, so a contract looks for the request
+     * it caused rather than assuming it is the first.
+     */
+    public <T extends ScenarioEvent> Optional<T> awaitFirst(
+            Class<T> type, java.util.function.Predicate<T> matching, Duration timeout) {
+        await(() -> first(type, matching).isPresent() || error != null || completed, timeout);
+        return first(type, matching);
+    }
+
+    public <T extends ScenarioEvent> Optional<T> first(Class<T> type, java.util.function.Predicate<T> matching) {
+        return events.stream().filter(type::isInstance).map(type::cast).filter(matching).findFirst();
+    }
+
     public <T extends ScenarioEvent> Optional<T> first(Class<T> type) {
         return events.stream().filter(type::isInstance).map(type::cast).findFirst();
     }

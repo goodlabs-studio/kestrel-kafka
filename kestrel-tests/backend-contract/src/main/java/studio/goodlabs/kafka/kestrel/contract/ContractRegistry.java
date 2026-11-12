@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.contract;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -13,19 +14,39 @@ import java.util.Optional;
  */
 public final class ContractRegistry {
 
-    private static final Map<CapabilityId, Class<? extends BackendContractFixture>> CONTRACTS = Map.of(
-            CoreCapabilities.FAULT_ARMING, FaultArmingContract.class,
-            CoreCapabilities.OBSERVATION, ObservationContract.class,
-            ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class,
-            ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class,
-            ObservationCapabilities.RULE_MATCHED, RuleMatchedEventContract.class,
-            ObservationCapabilities.FAULT_APPLIED, FaultAppliedEventContract.class,
-            ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class,
-            ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
+    /** {@code cluster.mutation.<kind>} of the one mutation there is so far. */
+    private static final CapabilityId MOVE_LEADER = new CapabilityId("cluster.mutation.move-leader");
+
+    private static final Map<CapabilityId, Class<? extends BackendContractFixture>> CONTRACTS = contracts();
+
+    private static Map<CapabilityId, Class<? extends BackendContractFixture>> contracts() {
+        Map<CapabilityId, Class<? extends BackendContractFixture>> contracts = new HashMap<>();
+        contracts.put(CoreCapabilities.FAULT_ARMING, FaultArmingContract.class);
+        contracts.put(CoreCapabilities.CLUSTER_MUTATION, ClusterMutationContract.class);
+        contracts.put(MOVE_LEADER, ClusterMutationContract.class);
+        contracts.put(CoreCapabilities.OBSERVATION, ObservationContract.class);
+        contracts.put(ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class);
+        contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);
+        contracts.put(ObservationCapabilities.RULE_MATCHED, RuleMatchedEventContract.class);
+        contracts.put(ObservationCapabilities.FAULT_APPLIED, FaultAppliedEventContract.class);
+        contracts.put(ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class);
+        contracts.put(ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
+        return Map.copyOf(contracts);
+    }
 
     private ContractRegistry() {}
 
+    /**
+     * The contract for {@code capability}. The qualified fault ids ({@code fault.<phase>.error...},
+     * {@code fault.<phase>.disconnect...}, {@code fault.observe...}) are a family built from phase,
+     * API, action and error, so one contract covers every member and proves each id the backend
+     * advertises. The family is never an open door: that contract fails for an id it cannot build a
+     * rule from or cannot drive.
+     */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (FaultExecutionContract.isFaultExecutionId(capability)) {
+            return Optional.of(FaultExecutionContract.class);
+        }
         return Optional.ofNullable(CONTRACTS.get(capability));
     }
 }

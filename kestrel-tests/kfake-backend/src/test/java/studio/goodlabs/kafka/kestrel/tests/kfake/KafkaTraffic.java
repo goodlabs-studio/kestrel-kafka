@@ -1,0 +1,103 @@
+package studio.goodlabs.kafka.kestrel.tests.kfake;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.NetworkException;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+
+/**
+ * Ordinary traffic from an unmodified Apache Kafka client against a session of the kfake backend:
+ * what the system under test does, and what the contracts need to cause events and to see effects.
+ * One producer per session, so the connection and its metadata requests are made once and a
+ * stimulus is just the Produce.
+ */
+final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.LeaderView, AutoCloseable {
+
+    private final SidecarProcess sidecar;
+    private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
+
+    KafkaTraffic(SidecarProcess sidecar) {
+        this.sidecar = sidecar;
+    }
+
+    static String bootstrap(ClusterSession session) {
+        return String.join(",", session.bootstrapEndpoints().addresses());
+    }
+
+    /** A producer that does not retry on its own: the point is what the client is told. */
+    static KafkaProducer<byte[], byte[]> producer(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.RETRIES_CONFIG, 0);
+        config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false);
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5_000);
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 6_000);
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 10_000);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        return new KafkaProducer<>(config);
+    }
+
+    @Override
+    public ProduceResult produce(ClusterSession session) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value(), id -> producer(session));
+        try {
+            producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(15, TimeUnit.SECONDS);
+            return ProduceResult.ok();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof NetworkException) {
+                return ProduceResult.disconnected();
+            }
+            return ProduceResult.error(Errors.forException(e.getCause()).code());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produce neither succeeded nor failed within 15s", e);
+        }
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return sidecar.lastRecordedSequence(session.id().value());
+    }
+
+    @Override
+    public void sendRequest(ClusterSession session) {
+        produce(session);
+    }
+
+    @Override
+    public int leaderOf(ClusterSession session, TopicPartition partition) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            TopicDescription description =
+                    admin.describeTopics(List.of(partition.topic())).allTopicNames().get(15, TimeUnit.SECONDS).get(partition.topic());
+            return description.partitions().get(partition.partition()).leader().id();
+        } catch (Exception e) {
+            throw new IllegalStateException("could not read the leader of " + partition, e);
+        }
+    }
+
+    @Override
+    public void close() {
+        producers.values().forEach(p -> p.close(java.time.Duration.ofSeconds(2)));
+        producers.clear();
+    }
+}
