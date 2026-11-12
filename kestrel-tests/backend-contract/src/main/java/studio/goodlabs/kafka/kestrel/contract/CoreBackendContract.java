@@ -13,6 +13,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import java.util.Set;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -124,6 +125,17 @@ public interface CoreBackendContract extends BackendContractFixture {
                 assertThatThrownBy(() -> session.state().snapshot(ContractSamples.stateQuery()))
                         .isInstanceOf(BackendError.CapabilityMissing.class);
             }
+        }
+    }
+
+    @Test
+    default void anUnadvertisedObservationPortRejectsTheSubscriptionInsteadOfIgnoringIt() {
+        ClusterBackend backend = createBackend();
+        Assumptions.assumeFalse(backend.capabilities().supports(CoreCapabilities.OBSERVATION));
+
+        try (ClusterSession session = backend.start(sampleSpec())) {
+            assertThatThrownBy(() -> session.observations().events(ReplayPosition.live()))
+                    .isInstanceOf(BackendError.CapabilityMissing.class);
         }
     }
 }

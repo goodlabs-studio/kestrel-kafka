@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import org.junit.jupiter.api.Assumptions;
@@ -37,6 +38,21 @@ public interface FaultArmingContract extends BackendContractFixture {
             ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
 
             assertThatCode(() -> session.faults().disarm(armed.id())).doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    default void theReplayCursorIsPresentExactlyWhenObservationIsAdvertised() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.FAULT_ARMING));
+
+        ClusterBackend backend = createBackend();
+        boolean observation = backend.capabilities().supports(CoreCapabilities.OBSERVATION);
+        try (ClusterSession session = backend.start(sampleSpec())) {
+            ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
+
+            assertThat(armed.replayCursor().isPresent())
+                    .as("arm acknowledges always, and returns a cursor if and only if observation is advertised")
+                    .isEqualTo(observation);
         }
     }
 }
