@@ -1,0 +1,80 @@
+# ADR-0012: The scenario runner
+
+**Status:** Proposed (#37). It builds on ADR-0004 (capabilities and the no-silent-pass rule), ADR-0005 (occurrence counting) and ADR-0006 (observation), and uses the ports of ADR-0003.
+
+## Context
+
+`ScenarioExecutionService` settled compatibility and capabilities and owned the session lifecycle, but handed execution to a `ScenarioRunner` that did not exist. Until a runner exists nothing proves that a step, a wait and an assertion work together, or that a run can end in each outcome without ever turning a non-pass into a pass. This ADR records how `StepScenarioRunner` executes a resolved scenario and what each decision protects.
+
+## Decision
+
+### Steps
+
+Steps run in order on the thread that runs the scenario.
+
+- **`Inject`** arms the rule and continues only once the backend has acknowledged it, so a request that arrives afterwards is considered against it. An acknowledgment for a different rule is an `InfrastructureError`.
+- **`Mutate`** applies the mutation through the mutation port and continues once it is applied.
+- **`WaitFor`** arms an observation-only rule (`RuleAction.Observe`, ADR-0005, ADR-0006) and waits for that rule's `RuleMatched`. The engine never counts occurrences itself, and the wait never holds a request (#13). Observation was negotiated, so a rule acknowledged without a replay cursor is a backend contract violation and an `InfrastructureError`. The rule is disarmed once matched.
+
+### One trace per run, from the first event
+
+The runner subscribes to the session's events before it arms anything, from sequence 1, and every wait and every assertion reads that one trace. A match therefore cannot be missed whatever the cursor, and a wait and an assertion cannot disagree about what happened. The runner also checks the sequence itself: a gap is a failure even though the port promises none, because a verdict must not rest on an unchecked promise.
+
+### The workload, and when it starts
+
+The application under test is a `WorkloadDriver` supplied by the caller (a port, `port.out`): it is given the bootstrap endpoints, drives ordinary Kafka client traffic, and returns what it observed as `WorkloadObservations`, which the scenario's `ApplicationAssertion`s read. The core knows nothing about the application; protocol assertions need none.
+
+A rule must be armed before the traffic it is meant for, and traffic is what makes an occurrence happen. So the `Inject` and `Mutate` steps listed before a scenario's first `WaitFor` run with the cluster idle, the wait's rule is armed, and only then is the workload started on its own thread; it runs while the remaining steps execute. A scenario with no `WaitFor` starts it after its steps. The run always waits for the workload to finish.
+
+A rule counts occurrences from the moment it is armed (ADR-0005), so only the first `WaitFor` is guaranteed to be armed before the traffic it targets. A later `WaitFor` counts what happens after it is armed, and an author who wants to await something that may already have happened has to arrange the order. This is a stated limit, not a defect to hide: a barrier on past events would need the engine to count, which ADR-0006 rejects.
+
+The workload's declared `ClientProfile` (ADR-0007) now has a home: the runner checks it against the profile the scenario's compatibility was settled with, and a mismatch is `Invalid`, because a requirement settled against one client says nothing about another. The profile is still a claim and not evidence.
+
+### A trace is complete only when the backend says so
+
+Assertions are evaluated on a trace whose completeness is known. The observation port has one way to say a subscriber has everything: it completes after the session closed and every recorded event was delivered (ADR-0006). A subscription that is merely quiet proves nothing, because delivery lags the workload, most of all behind a control protocol.
+
+So when the steps and the workload are done the runner **closes the session** and waits for the subscription to complete, up to a drain timeout. Closing it again, which the service does, is a no-op, and the session is not usable afterwards. A failure of the subscription, whether `ObservationLost` or a gap, or no completion within the timeout, is an `InfrastructureError`: an event that was lost is never read as an event that did not happen. Assertions that read cluster state would need the session open; none exists, because state inspection is not carried by protocol version 1.
+
+### Outcomes
+
+Every way a run ends is a distinct outcome, and nothing but an assertion verdict reached on a complete trace is `Passed`.
+
+| Situation | Outcome |
+|---|---|
+| every assertion held on a complete trace | `Passed` |
+| an assertion did not hold | `Failed(ASSERTION_FAILED)`, with every result |
+| the deadline passed (steps and workload) | `Failed(DEADLINE_EXCEEDED)`, with no results: no assertion is evaluated on a trace that is not complete |
+| the run's thread was interrupted | `Cancelled`, and the interrupt stays set |
+| observation lost, a gap, no completion, a workload that threw, a backend contract violation | `InfrastructureError` |
+| no assertions; an application assertion with no workload; a `WaitFor` with no workload to satisfy it; a workload whose client is not the settled one; an assertion that throws or returns nothing; a session with assertions but no observation | `Invalid` |
+
+A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` with no workload could never be satisfied, so it is `Invalid` at once instead of a wait for the deadline. The runner never returns `Unsupported` or `Inapplicable`; both are settled first, and the service reports either from a runner as an `InfrastructureError` (ADR-0004). A `BackendError` thrown by a port keeps its kind through the service.
+
+The workload is interrupted when the run ends for any reason, so a stuck workload cannot outlive a deadline.
+
+### What is deliberately not here
+
+- **The premise trace (#34).** `PremiseTrace` still has no production implementation. Its integrity contract (which events, up to what point, by what proof of completeness) is not settled, and the runner closes the session, so a trace taken from the session afterwards would be a different object. Until #34, a scenario with runtime premises stays `Unsupported(PREFLIGHT)`.
+- Barriers and composition beyond the three steps, a scenario catalog, YAML or a CLI, and a JUnit extension (#30).
+- Evaluating assertions while the run is in progress. They are decided once, at the end, on the complete trace.
+
+## Alternatives considered
+
+- **Evaluate on what has arrived once the workload returns.** Simple, and wrong: the trace is a prefix, so an assertion about absence passes on events that have not arrived. This is the silent pass the whole design exists to prevent.
+- **Ask the backend for its latest sequence and read up to it.** Needs a new port operation, a protocol change and Go work; closing the session already gives a proof the contract defines.
+- **Start the workload at the beginning of the run.** Traffic could then precede an `Inject`, which would make a scenario's order meaningless.
+- **Add a `StartWorkload` step to the domain.** Explicit, but it changes the step vocabulary before a scenario needs it; the first `WaitFor` already marks the point where waiting for traffic begins.
+
+## Consequences
+
+- A fault, an observation wait and assertions run end to end against the in-memory double and against the production sidecar, with an unmodified Kafka client as the workload.
+- The session is closed by the runner, so a runner that needs the cluster after the assertions would need a different completeness proof.
+- An interrupted run leaves the interrupt set; a caller that interrupts a run must expect to see it.
+- The kfake backend tests grew a scenario test; the application tests grew a scripted cluster that matches rules, delivers late and from another thread, and can lose events, skip a sequence number or never complete, so each rule above is shown to bite.
+
+## Open questions
+
+- #34: the integrity contract of the premise trace, and what the runner provides once it is settled.
+- A later `WaitFor` that must target something already past (needs a different barrier).
+- Whether a run should be able to keep the cluster open for state assertions once state inspection exists.

@@ -1,0 +1,176 @@
+package studio.goodlabs.kafka.kestrel.application.service;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.Flow;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.Lock;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+
+/**
+ * One subscription to a session's events, from the first event of the session, kept for the whole
+ * run. Every wait and every assertion of a run reads this one trace, so they cannot disagree about
+ * what happened.
+ *
+ * <p>The trace is checked as it arrives: a sequence that is not the next one is a failure here too
+ * (the port promises none, but a verdict must not rest on a promise nobody checked). A failure,
+ * including {@code ObservationLost}, is kept and never turned into an absent event.
+ *
+ * <p>A trace is <em>complete</em> only once its subscription has completed normally, which the port
+ * defines as: the session is closed and every event it recorded has been delivered. Until then
+ * {@link #events()} is a prefix of what happened.
+ *
+ * <p>State is guarded by the lock of the {@link Signal} it shares with the runner; methods that say
+ * so must be called with it held.
+ */
+final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
+
+    /** The lock and condition a run's waits share, so any change wakes the thread that is waiting. */
+    static final class Signal {
+        final Lock lock;
+        final Condition changed;
+
+        Signal(Lock lock) {
+            this.lock = lock;
+            this.changed = lock.newCondition();
+        }
+
+        void signal() {
+            lock.lock();
+            try {
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private static final int BATCH = 128;
+
+    private final Signal signal;
+    private final List<ScenarioEvent> events = new ArrayList<>();
+    private long expected = 1;
+    private int consumed;
+    private Flow.Subscription subscription;
+    private Throwable failure;
+    private boolean completed;
+
+    private ObservedTrace(Signal signal) {
+        this.signal = signal;
+    }
+
+    /** Subscribes from the start of the session. Call before anything is armed. */
+    static ObservedTrace subscribe(ClusterSession session, Signal signal) {
+        ObservedTrace trace = new ObservedTrace(signal);
+        session.observations().events(ReplayPosition.startOfSession()).subscribe(trace);
+        return trace;
+    }
+
+    @Override
+    public void onSubscribe(Flow.Subscription s) {
+        signal.lock.lock();
+        try {
+            subscription = s;
+        } finally {
+            signal.lock.unlock();
+        }
+        s.request(BATCH);
+    }
+
+    @Override
+    public void onNext(ScenarioEvent event) {
+        Flow.Subscription toCancel = null;
+        boolean more = false;
+        signal.lock.lock();
+        try {
+            if (failure != null || completed) {
+                return;
+            }
+            if (event.sequence() != expected) {
+                failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
+                        + expected + " but received " + event.sequence());
+                toCancel = subscription;
+            } else {
+                events.add(event);
+                expected++;
+                more = ++consumed % (BATCH / 2) == 0;
+            }
+            signal.changed.signalAll();
+        } finally {
+            signal.lock.unlock();
+        }
+        if (toCancel != null) {
+            toCancel.cancel();
+        } else if (more) {
+            subscription.request(BATCH / 2);
+        }
+    }
+
+    @Override
+    public void onError(Throwable error) {
+        signal.lock.lock();
+        try {
+            if (failure == null) {
+                failure = error;
+            }
+            signal.changed.signalAll();
+        } finally {
+            signal.lock.unlock();
+        }
+    }
+
+    @Override
+    public void onComplete() {
+        signal.lock.lock();
+        try {
+            completed = true;
+            signal.changed.signalAll();
+        } finally {
+            signal.lock.unlock();
+        }
+    }
+
+    void cancel() {
+        Flow.Subscription s;
+        signal.lock.lock();
+        try {
+            s = subscription;
+        } finally {
+            signal.lock.unlock();
+        }
+        if (s != null) {
+            s.cancel();
+        }
+    }
+
+    /** Why the trace cannot be relied on, if it cannot. Lock held. */
+    Optional<Throwable> failure() {
+        return Optional.ofNullable(failure);
+    }
+
+    /** True once the subscription completed normally: the trace is everything the session recorded. Lock held. */
+    boolean isComplete() {
+        return completed && failure == null;
+    }
+
+    /** The {@code RuleMatched} of {@code rule} at or after {@code cursor}, if it has been delivered. Lock held. */
+    Optional<ScenarioEvent.RuleMatched> matchOf(RuleId rule, long cursor) {
+        for (ScenarioEvent event : events) {
+            if (event.sequence() >= cursor
+                    && event instanceof ScenarioEvent.RuleMatched matched
+                    && matched.ruleId().equals(rule)) {
+                return Optional.of(matched);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** A copy of what has been delivered so far. Lock held. */
+    List<ScenarioEvent> events() {
+        return List.copyOf(events);
+    }
+}

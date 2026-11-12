@@ -1,0 +1,346 @@
+package studio.goodlabs.kafka.kestrel.application.service;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.Flow;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongFunction;
+import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
+import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+
+/**
+ * A backend that does what the runner needs and nothing more: it matches rules against the requests
+ * a test sends it, records events with a gap-free sequence, and delivers them to subscribers from
+ * another thread, a little late, as a backend behind a control protocol would. Deliberate defects
+ * (a gap, a lost event, a stream that never completes) are switches, so each rule the runner
+ * enforces can be shown to bite. A double for the runner's tests, not a simulator.
+ */
+final class ScriptedCluster implements ClusterBackend {
+
+    static final Set<CapabilityId> EVERYTHING = Set.of(
+            CoreCapabilities.FAULT_ARMING,
+            CoreCapabilities.OBSERVATION,
+            CoreCapabilities.CLUSTER_MUTATION,
+            new CapabilityId("cluster.mutation.move-leader"),
+            ObservationCapabilities.RULE_ARMED,
+            ObservationCapabilities.REQUEST_OBSERVED,
+            ObservationCapabilities.RULE_MATCHED,
+            ObservationCapabilities.FAULT_APPLIED,
+            new CapabilityId("fault.observe.api-0"),
+            new CapabilityId("fault.before-apply.error.api-0.code-10"),
+            new CapabilityId("fault.before-apply.disconnect.api-0"));
+
+    /** Deliver this many events, then fail the subscription with ObservationLost. 0 means never. */
+    volatile int loseAfter;
+    /** Skip a sequence number at this event (1-based). 0 means never. */
+    volatile int gapAt;
+    /** Never complete a subscription after the session closed. */
+    volatile boolean neverComplete;
+    /** Acknowledge arming without a replay cursor. */
+    volatile boolean noCursor;
+    /** Milliseconds between deliveries, to model the lag of a networked backend. */
+    volatile int deliveryLagMillis = 1;
+
+    private final Set<CapabilityId> advertised;
+    final List<Session> sessions = new ArrayList<>();
+    final AtomicInteger closes = new AtomicInteger();
+
+    ScriptedCluster() {
+        this(EVERYTHING);
+    }
+
+    ScriptedCluster(Set<CapabilityId> advertised) {
+        this.advertised = Set.copyOf(advertised);
+    }
+
+    @Override
+    public BackendCapabilities capabilities() {
+        return new BackendCapabilities(advertised);
+    }
+
+    @Override
+    public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) {
+        Set<CapabilityId> missing = capabilities().missing(required);
+        return missing.isEmpty() ? new PreflightResult.Supported() : new PreflightResult.Unsupported(missing, "missing " + missing);
+    }
+
+    @Override
+    public ClusterSession start(ClusterSpecification spec) {
+        Session session = new Session("scripted-" + (sessions.size() + 1));
+        sessions.add(session);
+        return session;
+    }
+
+    /** The most recently started session (tests run one scenario per cluster, or read the last of several). */
+    Session only() {
+        return sessions.get(sessions.size() - 1);
+    }
+
+    final class Session implements ClusterSession {
+        private final ClusterSessionId id;
+        private final Object lock = new Object();
+        private final List<ScenarioEvent> log = new ArrayList<>();
+        private final List<FaultRule> rules = new ArrayList<>();
+        private final Map<RuleId, Integer> counts = new HashMap<>();
+        private final List<String> operations = new ArrayList<>();
+        private long nextSequence = 1;
+        private int requests;
+        private boolean closed;
+
+        Session(String id) {
+            this.id = new ClusterSessionId(id);
+        }
+
+        /** The order the runner called the cluster in: "arm:<rule>", "mutate:<kind>", "request", "disarm:<rule>". */
+        List<String> operations() {
+            synchronized (lock) {
+                return List.copyOf(operations);
+            }
+        }
+
+        boolean isClosed() {
+            synchronized (lock) {
+                return closed;
+            }
+        }
+
+        /**
+         * One Kafka request reaches the cluster: it is observed, matched against the armed rules, and
+         * faulted if a rule that applies a fault reaches its occurrence. Returns the error answered, if any.
+         */
+        Optional<KafkaErrorCode> request(KafkaApiKey api, String topic, int partition) {
+            synchronized (lock) {
+                operations.add("request");
+                RequestId request = new RequestId("r" + (++requests));
+                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
+                Optional<KafkaErrorCode> answered = Optional.empty();
+                for (FaultRule rule : List.copyOf(rules)) {
+                    if (!rule.selector().api().equals(api)
+                            || rule.selector().topic().map(t -> !t.equals(topic)).orElse(false)
+                            || rule.selector().partition().map(p -> p != partition).orElse(false)) {
+                        continue;
+                    }
+                    int seen = counts.merge(rule.id(), 1, Integer::sum);
+                    if (seen != rule.selector().occurrence().nth()) {
+                        continue;
+                    }
+                    EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed)));
+                    if (!(rule.action() instanceof RuleAction.Observe)) {
+                        record(seq -> new ScenarioEvent.FaultApplied(
+                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched)));
+                        if (rule.action() instanceof RuleAction.ReturnError error) {
+                            answered = Optional.of(error.error());
+                        }
+                    }
+                }
+                return answered;
+            }
+        }
+
+        private String kind(RuleAction action) {
+            return action instanceof RuleAction.ReturnError ? "return-error" : "disconnect";
+        }
+
+        private EventId eventId(long sequence) {
+            return new EventId("e" + sequence);
+        }
+
+        private EventId record(LongFunction<ScenarioEvent> event) {
+            long sequence = nextSequence++;
+            if (gapAt != 0 && log.size() + 1 == gapAt) {
+                sequence = nextSequence++;
+            }
+            ScenarioEvent recorded = event.apply(sequence);
+            log.add(recorded);
+            lock.notifyAll();
+            return recorded.eventId();
+        }
+
+        @Override
+        public ClusterSessionId id() {
+            return id;
+        }
+
+        @Override
+        public BootstrapEndpoints bootstrapEndpoints() {
+            return new BootstrapEndpoints(List.of(id.value() + ":9092"));
+        }
+
+        @Override
+        public BackendCapabilities runtimeCapabilities() {
+            return capabilities();
+        }
+
+        @Override
+        public FaultInjectionPort faults() {
+            return new FaultInjectionPort() {
+                @Override
+                public ArmedRule arm(FaultRule rule) {
+                    synchronized (lock) {
+                        operations.add("arm:" + rule.id());
+                        rules.add(rule);
+                        EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
+                                eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                        long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
+                        return noCursor ? ArmedRule.acknowledged(rule.id()) : new ArmedRule(rule.id(), OptionalLong.of(cursor));
+                    }
+                }
+
+                @Override
+                public void disarm(RuleId rule) {
+                    synchronized (lock) {
+                        operations.add("disarm:" + rule);
+                        rules.removeIf(r -> r.id().equals(rule));
+                    }
+                }
+            };
+        }
+
+        @Override
+        public ClusterMutationPort mutations() {
+            return (ClusterMutation mutation) -> {
+                synchronized (lock) {
+                    operations.add("mutate:" + mutation.kind());
+                }
+            };
+        }
+
+        @Override
+        public ClusterObservationPort observations() {
+            return position -> subscriber -> subscribe((ReplayPosition.From) position, subscriber);
+        }
+
+        @Override
+        public StateInspectionPort state() {
+            return (StateQuery query) -> {
+                throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state");
+            };
+        }
+
+        @Override
+        public void close() {
+            synchronized (lock) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                closes.incrementAndGet();
+                lock.notifyAll();
+            }
+        }
+
+        private void subscribe(ReplayPosition.From from, Flow.Subscriber<? super ScenarioEvent> subscriber) {
+            Subscription subscription = new Subscription(subscriber, from.sequence());
+            subscriber.onSubscribe(subscription);
+            Thread thread = new Thread(subscription::run, "scripted-delivery");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        private final class Subscription implements Flow.Subscription {
+            private final Flow.Subscriber<? super ScenarioEvent> subscriber;
+            private final long first;
+            private long demand;
+            private boolean cancelled;
+
+            Subscription(Flow.Subscriber<? super ScenarioEvent> subscriber, long first) {
+                this.subscriber = subscriber;
+                this.first = first;
+            }
+
+            @Override
+            public void request(long n) {
+                synchronized (lock) {
+                    demand += n;
+                    lock.notifyAll();
+                }
+            }
+
+            @Override
+            public void cancel() {
+                synchronized (lock) {
+                    cancelled = true;
+                    lock.notifyAll();
+                }
+            }
+
+            void run() {
+                int delivered = 0;
+                int index = 0;
+                try {
+                    while (true) {
+                        ScenarioEvent next;
+                        synchronized (lock) {
+                            while (true) {
+                                if (cancelled) {
+                                    return;
+                                }
+                                while (index < log.size() && log.get(index).sequence() < first) {
+                                    index++;
+                                }
+                                if (index < log.size() && demand > 0) {
+                                    next = log.get(index++);
+                                    demand--;
+                                    break;
+                                }
+                                if (closed && index >= log.size()) {
+                                    if (neverComplete) {
+                                        lock.wait();
+                                        continue;
+                                    }
+                                    subscriber.onComplete();
+                                    return;
+                                }
+                                lock.wait();
+                            }
+                        }
+                        if (loseAfter != 0 && delivered >= loseAfter) {
+                            subscriber.onError(new BackendError.ObservationLost(next.sequence(), next.sequence() + 1));
+                            return;
+                        }
+                        Thread.sleep(deliveryLagMillis);
+                        subscriber.onNext(next);
+                        delivered++;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+}
