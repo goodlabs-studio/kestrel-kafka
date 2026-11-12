@@ -29,6 +29,13 @@ public record CompatibilityRequirements(List<CompatibilityRequirement> all) {
         return new CompatibilityRequirements(List.of(requirements));
     }
 
+    /** These requirements together with {@code other}'s; a contradiction between them is rejected. */
+    public CompatibilityRequirements and(CompatibilityRequirements other) {
+        List<CompatibilityRequirement> merged = new ArrayList<>(all);
+        merged.addAll(other.all);
+        return new CompatibilityRequirements(merged);
+    }
+
     public boolean isEmpty() {
         return all.isEmpty();
     }

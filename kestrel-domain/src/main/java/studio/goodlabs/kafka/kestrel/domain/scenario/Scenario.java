@@ -4,8 +4,10 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -30,7 +32,20 @@ public record Scenario(
         List<Step> steps,
         List<Assertion> assertions,
         Duration deadline,
-        ScenarioCompatibility compatibility) {
+        ScenarioCompatibility compatibility,
+        List<ScenarioVariant> variants) {
+
+    /** A scenario with a single way to run: no variants. */
+    public Scenario(
+            String name,
+            ClusterSpecification cluster,
+            Set<CapabilityRequirement> requirements,
+            List<Step> steps,
+            List<Assertion> assertions,
+            Duration deadline,
+            ScenarioCompatibility compatibility) {
+        this(name, cluster, requirements, steps, assertions, deadline, compatibility, List.of());
+    }
 
     /** A scenario with no compatibility requirements. */
     public Scenario(
@@ -54,16 +69,63 @@ public record Scenario(
         assertions = List.copyOf(assertions);
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(compatibility, "compatibility");
+        variants = List.copyOf(variants);
+        if (!variants.isEmpty()) {
+            if (!steps.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "a scenario with variants takes its steps from the selected variant, not shared steps");
+            }
+            Set<String> names = new HashSet<>();
+            for (ScenarioVariant variant : variants) {
+                if (!names.add(variant.name())) {
+                    throw new IllegalArgumentException("duplicate variant name: " + variant.name());
+                }
+                // Rejects a variant whose own requirements contradict the shared ones.
+                compatibility.requirements().and(variant.applicability());
+            }
+        }
         if (deadline.isZero() || deadline.isNegative()) {
             throw new IllegalArgumentException("deadline must be positive: " + deadline);
         }
     }
 
+    public boolean hasVariants() {
+        return !variants.isEmpty();
+    }
+
+    /** The shared requirements together with the variant's own: everything that must hold for it to run. */
+    public CompatibilityRequirements requirementsOf(ScenarioVariant variant) {
+        return compatibility.requirements().and(variant.applicability());
+    }
+
     /**
-     * What the steps and assertions need, derived from them. A scenario cannot under-declare
+     * The scenario as it runs once {@code variant} is selected: the variant's steps, the shared
+     * assertions, and the shared and variant requirements together. Nothing of an unselected
+     * variant remains, so what is derived from the result is exactly what will be used.
+     */
+    public Scenario resolve(ScenarioVariant variant) {
+        if (!variants.contains(variant)) {
+            throw new IllegalArgumentException("not a variant of " + name + ": " + variant.name());
+        }
+        return new Scenario(
+                name,
+                cluster,
+                requirements,
+                variant.steps(),
+                assertions,
+                deadline,
+                new ScenarioCompatibility(requirementsOf(variant), compatibility.client()),
+                List.of());
+    }
+
+    /**
+     * What the steps and assertions need, derived from them. Undefined until a variant is
+     * selected: steps belong to the variant, so asking earlier would negotiate for steps that may
+     * never run. A scenario cannot under-declare
      * this: an injected fault always requires its phase-, API- and action-qualified capability.
      */
     public Set<CapabilityRequirement> derivedRequirements() {
+        requireResolved();
         Set<CapabilityRequirement> derived = new LinkedHashSet<>();
         for (Step step : steps) {
             for (CapabilityId id : step.requiredCapabilities()) {
@@ -76,8 +138,15 @@ public record Scenario(
         return Set.copyOf(derived);
     }
 
+    private void requireResolved() {
+        if (hasVariants()) {
+            throw new IllegalStateException("scenario " + name + " has variants; select one with resolve() first");
+        }
+    }
+
     /** Everything a backend must provide: the derived requirements plus any stated ones. */
     public Set<CapabilityRequirement> requiredCapabilities() {
+        requireResolved();
         Set<CapabilityRequirement> all = new LinkedHashSet<>(requirements);
         all.addAll(derivedRequirements());
         return Set.copyOf(all);
