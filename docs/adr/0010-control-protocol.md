@@ -1,0 +1,97 @@
+# ADR-0010: The control protocol and the gRPC adapter
+
+**Status:** Proposed, for protocol version 1 (#35). The Go side implements the same schema in #36; until then the Java adapter is verified against a Java host of the protocol, not against the production backend.
+
+(ADR-0008, the consumer API and distribution strategy, is reserved by #30 and ADR-0009 is the conformance contract; this ADR takes the next number.)
+
+## Context
+
+ADR-0002 chose a Java core with a Go sidecar and gRPC for the control plane between them. ADR-0003 deferred the schema on purpose: writing messages before the Java ports had been exercised and kfake's interception hooks validated would have frozen a second, premature copy of the domain model. Both conditions are met. The ports have a contract suite (ADR-0004, ADR-0006), and the feasibility spike (`docs/spikes/kfake-feasibility.md`) listed what the protocol must carry: start and stop a cluster, arm a rule and receive an acknowledgment, disarm, apply a mutation, a replayable event stream with per-session sequence numbers, granular capability declaration and state queries. Records are read over the ordinary Kafka protocol and never over this one.
+
+## Decision
+
+The schema is `kestrel-protocol/src/main/proto/kestrel/control/v1/control.proto`, one service, `KestrelControl`. It is an infrastructure contract. It is not the domain model: ids (capabilities, features, rules, events, requests) are opaque strings, Kafka API keys and error codes are plain numbers, so the Kafka and KESTREL vocabularies can grow without a schema change and unknown values stay representable.
+
+### What the messages carry, and why
+
+| RPC | Port it serves | Derived from |
+|---|---|---|
+| `Negotiate` | none: the first call on a connection | #30 (explicit, checked version negotiation) |
+| `GetCapabilities` | `ClusterBackend.capabilities` | ADR-0004: static capabilities, independent of the protocol version |
+| `Preflight` | `ClusterBackend.preflight` | ADR-0004: asked before provisioning, provisions nothing |
+| `ResolveCompatibility` | `ClusterBackend.resolveCompatibility` | ADR-0007 stage 2; only broker-side requirements are sent |
+| `StartSession` | `ClusterBackend.start` | spike: one session per cluster, a sidecar hosts many; the response carries the runtime capabilities and the effective compatibility the core checks against the promise |
+| `CloseSession` | `ClusterSession.close` | idempotent by contract; spike verified cleanup and isolation |
+| `ArmRule`, `DisarmRule` | `FaultInjectionPort` | ADR-0003/0005: the response is the acknowledgment (a rule is active before the call returns); `replay_cursor` is present exactly when observation is negotiated (ADR-0006) |
+| `ExecuteMutation` | `ClusterMutationPort` | spike: leader moves; the response means the mutation is applied |
+| `Observe` (server stream) | `ClusterObservationPort` | ADR-0006: strict replay, gap detection, per-subscription loss |
+
+Rules and mutations are self-describing messages (selector with occurrence and scope, phase, action as a `oneof`): the engine arms them ahead of time and is never in the request path (ADR-0003).
+
+### Version negotiation (#30)
+
+`Negotiate` is the first call. The client states the inclusive range of control-protocol versions it speaks, the backend picks the highest common one, or answers `compatible = false` with both ranges, its name and version, and a reason. The adapter performs it in `GrpcClusterBackend.connect`, before anything else, so an incompatible backend is rejected before a scenario runs with a message that names both ranges. A server that does not know `Negotiate` (`UNIMPLEMENTED`) is reported as not speaking this control protocol. A backend that chooses a version the adapter does not speak is a protocol violation.
+
+Four versions stay distinct (ADR-0008, proposed): the control-protocol version here, the capabilities (ADR-0004), the Kafka compatibility (ADR-0007), and the KESTREL and client library versions. Negotiation involves only the first. The KESTREL and backend versions travel in the handshake for diagnostics; no decision depends on them in version 1. Version 1 is the only version.
+
+### Failures
+
+A failed call is a gRPC status with a typed `ControlError` in the trailing metadata (`kestrel-error-bin`). The status code alone is too coarse: the core maps each `BackendError` kind to a different outcome and must not collapse them. So the kind travels explicitly (`CAPABILITY_MISSING` with the exact missing ids, `TIMEOUT`, `CANCELLED`, `OBSERVATION_LOST` with both sequences, `INTERNAL`), and a status without it is read conservatively from its code: never as a capability, never as a pass. A deadline on any call is a `Timeout` (an infrastructure problem, not a scenario deadline); an unreachable or broken backend is a `TransportFailure`. A successful response never encodes a failure, except where a negative answer is the answer (`Negotiate`, `Preflight`, `ResolveCompatibility`).
+
+Unknown enum values, unset `oneof`s, and numbers the domain refuses are protocol violations (`TransportFailure`), never defaults: a missing field cannot be mistaken for a real value. Enum zero values are `UNSPECIFIED` for this reason.
+
+### Observation
+
+`Observe` is one server-streaming call per subscription. The first message is always `Subscribed`, sent once the subscription is registered with the backend's recorder and its position is fixed; the adapter calls `onSubscribe` only then, so an established live subscription has a fixed position (ADR-0006). Events follow in sequence order.
+
+- **Gap detection is end to end.** `Subscribed.next_sequence` says where delivery starts (required for a replay from a position, and it must equal the position; optional for a live position, where the first event received is the baseline). The adapter checks every event against the sequence it expects. A skipped or repeated event breaks the protocol and fails the subscription with a `TransportFailure`; the event is never delivered.
+- **Strict replay and loss.** An evicted position, or a subscriber that falls behind past retention, ends the stream with `OBSERVATION_LOST` and its two sequences. It fails that subscription only. A subscriber is always given its subscription before a failure.
+- **Flow control is per message.** Reactive-streams demand is passed to gRPC one for one, and a backend relays one event per demand while the stream is ready, so a slow subscriber makes its own backend subscription lag (and, past retention, fail) instead of buffering without bound anywhere in between.
+- **Close drains.** Closing a session lets each stream drain what it still needs and then complete. A normal completion after `Subscribed` is the backend's drain finishing. A connection that breaks is never a completion, and a stream that ends before `Subscribed` is a protocol violation.
+- **Cancellation** of the Java subscription cancels the call, and the backend cancels its subscription.
+
+### What version 1 does not carry
+
+- **State inspection.** `StateQuery` and `StateSnapshot` are marker types with no content, so there is nothing to serialize. The adapter therefore never advertises `state.inspection`, whatever the backend says, answers a preflight that requires it as unsupported, and rejects the port with `CapabilityMissing`: a capability that cannot be exercised through the adapter is not advertised through it. State queries need their own types in the domain first, and then a protocol version.
+- **Starting or stopping the backend process, port allocation, health checking and binary distribution.** That is #30 and #31 (and the process side of #36). The adapter is given a connected `Channel` and owns neither.
+- **Authentication and TLS.** The control plane is for a local sidecar on the loopback interface. A remote backend would need both before use.
+- **Backend-initiated calls.** Everything is client-initiated.
+
+### The adapter
+
+`kestrel-adapters/grpc` (`studio.goodlabs.kafka.kestrel.adapters.grpc`) implements `ClusterBackend` and `ClusterSession` and their ports. Its public surface is `GrpcClusterBackend` and `GrpcBackendOptions` (call and start timeouts; clients introduce themselves for diagnostics); it exposes only application and JDK types and `io.grpc.Channel`. Everything else is in `.internal`, and the generated classes are in `.wire`. All domain-to-wire mapping lives in one class, `WireMapper`, in both directions, so a Java host of the protocol (the test server) and the adapter agree by construction and a round-trip test proves it. `close()` is idempotent: only the first call reaches the backend, and the session is marked closed before the call, so an unreachable backend cannot leave it half open (the failure is still reported). `observations()` rejects a session without observation when subscribing, not later on the stream, as its contract requires.
+
+### Build
+
+The schema lives in `kestrel-protocol` as the single source of truth for Java and, in #36, Go. Java classes are generated by Gradle in `kestrel-adapters:grpc` with `protoc` and `protoc-gen-grpc-java` fetched as pinned Maven artifacts (platform classifier chosen from the build machine, so the same build runs on a Windows workstation and on Linux CI). Nothing is installed locally, no generated source is checked in, and a clean checkout generates it. Versions (gRPC, protobuf, the Gradle plugin) are pinned in `gradle/libs.versions.toml`. Consumers of a published adapter need no `protoc`.
+
+`go_package` in the schema is a proposal for #36 and is verified there.
+
+### Enforcement
+
+- ArchUnit: only `adapters.grpc..` may depend on `io.grpc`, protobuf or the generated types; the adapter's public classes expose no generated type in a signature.
+- A dependency check resolves the runtime classpath of domain, application and scenarios on its own and fails if a transport library appears on it.
+- The backend contract suite runs against the adapter talking to a hosted double: every guarantee of the ports has to survive the trip, with synchronous and asynchronous delivery, and the stub runs the mandatory contracts through it too.
+
+## Alternatives considered
+
+- **One bidirectional stream per session.** Fewer connections, but it couples every operation's failure and ordering to one stream, makes per-subscription loss ambiguous, and cancellation per operation awkward. Unary calls and one stream per subscription map one to one onto the ports.
+- **JSON over HTTP or WebSocket.** No code generation, but no schema evolution, no flow control and a weaker contract for the Go side. ADR-0002 settled on gRPC.
+- **Generated types in a `kestrel-protocol` Gradle module.** Separates the schema from the adapter, but the generated classes would then sit outside `adapters.grpc`, and the transport-isolation rule would need an exception. Compiling the schema inside the adapter keeps every transport type in one package tree.
+- **Closed enums for Kafka API keys, error codes and capability ids.** Unknown values would be unrepresentable. Numbers and strings pass through.
+- **The adapter trusting the backend's capability claims for ports it cannot exercise.** Rejected for state inspection above.
+
+## Consequences
+
+- A backend can run out of process, and the same contract suite applies to it as to an in-process one.
+- The wire is a second place a vocabulary change must be reflected, but only in `WireMapper`, and unknown ids pass through it unchanged.
+- Observation continuity is verified by the client as well as promised by the backend.
+- The schema is verified against a Java host. The Go implementation can still disagree about details (for example how it reports a live position), and #36 must run the same contract suite against it.
+
+## Open questions
+
+- Health checking and readiness of a launched sidecar (#30, #31, #36).
+- Security of a non-loopback control plane.
+- Whether `Subscribed.next_sequence` should be required for live subscriptions once the Go recorder is wired (it can always say it).
+- Maximum message sizes for large partition lists in `RequestObserved`.
+- A `BackendProvider` for the adapter (configuration of the target address) belongs with the process lifecycle in #36 and #30.

@@ -1,13 +1,17 @@
 # kestrel-protocol
 
-Reserved for the language-neutral control-plane schema (Protocol Buffers / gRPC) that lets the Java core talk to a backend running in another process, such as the Go kfake sidecar.
+The language-neutral control-plane schema (Protocol Buffers / gRPC) that lets the Java core talk to a backend running in another process, such as the Go kfake sidecar. Version 1 is `src/main/proto/kestrel/control/v1/control.proto`; the rationale and what each message is derived from are in [ADR-0010](../docs/adr/0010-control-protocol.md).
 
-**Nothing is defined here yet, on purpose.** Writing the messages now would create a second, premature copy of the domain model. They are authored in the first vertical slice, after the Java ports have been exercised against a stub and kfake's request-interception hooks have been validated.
+This module holds the schema only. It has no build of its own: `kestrel-adapters/grpc` compiles it (Gradle fetches pinned `protoc` and `protoc-gen-grpc-java`; nothing is installed locally and no generated source is checked in), and the Go backend will generate from the same file (#36).
 
-## Rules (already enforced)
+## Rules (enforced)
 
-- The schema is an **infrastructure contract**, not the domain model. Generated types never cross into `kestrel-domain`, `kestrel-application` or `kestrel-scenarios`.
-- Only `kestrel-adapters/grpc` and the Go backend may depend on this module. The ArchUnit rule `only_the_grpc_adapter_touches_transport_types` fails the build otherwise.
-- Domain to protobuf mapping lives in exactly one place, the gRPC adapter.
-- A backend written in Java can implement the application's ports directly and never touch this module.
+- The schema is an **infrastructure contract**, not the domain model. Ids are opaque strings and Kafka API keys and error codes are plain numbers, so the vocabulary can grow without a schema change and unknown values stay representable.
+- Generated types never cross into `kestrel-domain`, `kestrel-application` or `kestrel-scenarios`. Only `kestrel-adapters/grpc` and the Go backend may depend on them; ArchUnit rules fail the build otherwise, and so does a transport library on the core's runtime classpath.
+- Domain to wire mapping lives in exactly one place, `WireMapper` in the gRPC adapter.
+- A backend written in Java can implement the application's ports directly and never touch this schema.
 - The control plane carries setup, rules, mutations, observations and results. It never carries Kafka request traffic: the system under test talks to simulated brokers over ordinary TCP.
+
+## Changing the schema
+
+Version 1 is the only version. A change that older peers cannot read needs a new protocol version and an update to the negotiation range; a compatible addition (a new field) does not. Either way, update ADR-0010 in the same change.
