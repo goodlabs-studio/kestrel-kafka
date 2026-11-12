@@ -10,6 +10,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -220,55 +221,92 @@ public interface ObservationContract extends ObservationFixture {
     int CONCURRENT_SUBSCRIPTIONS = 4;
 
     @Test
-    default void subscribingWhileEventsAreRecordedConcurrentlyNeverShowsAGapOrADuplicate() {
+    default void subscribingWhileEventsAreRecordedConcurrentlyNeverShowsAGapOrADuplicate() throws InterruptedException {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe witness = witness(session);
             int steps = 24;
-            // The producer waits for each subscription to be about to start, so recording and
-            // establishing a subscription are in flight together, however the threads are scheduled.
-            CountDownLatch[] aboutToSubscribe = new CountDownLatch[CONCURRENT_SUBSCRIPTIONS];
-            for (int i = 0; i < aboutToSubscribe.length; i++) {
-                aboutToSubscribe[i] = new CountDownLatch(1);
+            Duration timeout = observationTimeout();
+            // A two-way handshake per subscription: the producer records some events and signals that it
+            // has reached a gate; the test establishes a subscription and waits until the backend reports it
+            // established; only then does the producer resume. So every subscription is established after
+            // some recording and before more, however the threads are scheduled.
+            CountDownLatch[] reached = new CountDownLatch[CONCURRENT_SUBSCRIPTIONS];
+            CountDownLatch[] resumed = new CountDownLatch[CONCURRENT_SUBSCRIPTIONS];
+            for (int i = 0; i < reached.length; i++) {
+                reached[i] = new CountDownLatch(1);
+                resumed[i] = new CountDownLatch(1);
             }
             AtomicReference<Throwable> producerFailure = new AtomicReference<>();
+            AtomicReference<ObservationProbe> current = new AtomicReference<>();
             AtomicLong lastRecorded = new AtomicLong();
+            long[] recordedAtGate = new long[CONCURRENT_SUBSCRIPTIONS];
             Thread producer = new Thread(() -> {
                 try {
                     int gate = 0;
                     for (int step = 0; step < steps; step++) {
-                        if (step % 4 == 1 && gate < aboutToSubscribe.length) {
-                            aboutToSubscribe[gate++].await();
+                        if (step % 4 == 1 && gate < reached.length) {
+                            recordedAtGate[gate] = lastRecorded.get();
+                            reached[gate].countDown();
+                            if (!resumed[gate].await(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
+                                throw new AssertionError("the subscription was never established");
+                            }
+                            gate++;
                         }
-                        lastRecorded.set(produceOne(session, step));
+                        long boundary = produceOne(session, step);
+                        lastRecorded.set(boundary);
+                        // One subscriber is kept demonstrably current, so continuity is really exercised.
+                        ObservationProbe keptCurrent = current.get();
+                        if (keptCurrent != null) {
+                            keptCurrent.awaitSequence(boundary, timeout);
+                        }
                     }
                 } catch (Throwable t) {
                     producerFailure.set(t);
                 }
-            });
+            }, "observation-contract-producer");
+            producer.setDaemon(true);
             List<ObservationProbe> live = new ArrayList<>();
             producer.start();
-            for (CountDownLatch gate : aboutToSubscribe) {
-                gate.countDown();
-                live.add(ObservationProbe.subscribe(session, ReplayPosition.live()));
-            }
             try {
-                producer.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                for (int i = 0; i < CONCURRENT_SUBSCRIPTIONS; i++) {
+                    assertThat(reached[i].await(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS))
+                            .as("the producer reached gate %d", i)
+                            .isTrue();
+                    ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+                    assertThat(probe.awaitSubscribed(timeout)).as("subscription %d was established", i).isTrue();
+                    live.add(probe);
+                    current.compareAndSet(null, probe);
+                    resumed[i].countDown();
+                }
+            } finally {
+                // However the test ends, the producer is never left waiting.
+                for (CountDownLatch gate : resumed) {
+                    gate.countDown();
+                }
+                producer.join(timeout.toMillis());
+                if (producer.isAlive()) {
+                    producer.interrupt();
+                    throw new AssertionError("the producer did not finish within " + timeout);
+                }
             }
             assertThat(producerFailure.get()).isNull();
-            assertThat(live).as("every subscription was established while events were being recorded")
-                    .hasSize(CONCURRENT_SUBSCRIPTIONS);
             long last = lastRecorded.get();
-            // A subscriber that could not keep up with this burst may legitimately have lost events and
-            // says so, so waiting stops at the loss; at the boundary it has everything or a failure.
-            boolean witnessCurrent = witness.awaitSequence(last, observationTimeout());
+            // Subscribers other than the one kept current may legitimately lose events in this burst, and say so.
+            boolean witnessCurrent = witness.awaitSequence(last, timeout);
             List<ScenarioEvent> recorded = witness.events();
 
+            ObservationProbe kept = live.get(0);
+            assertThat(kept.awaitSequence(last, timeout)).as("the subscriber kept current received everything").isTrue();
+            assertThat(kept.error()).as("the subscriber kept current did not fail").isEmpty();
+            assertThat(kept.events()).isNotEmpty();
+            assertThat(kept.events().get(0).sequence())
+                    .as("a live subscription starts after what was recorded when it was established")
+                    .isGreaterThan(recordedAtGate[0]);
+
             for (ObservationProbe probe : live) {
-                probe.awaitSequence(last, observationTimeout());
+                probe.awaitSequence(last, timeout);
                 List<ScenarioEvent> seen = probe.events();
                 for (int i = 1; i < seen.size(); i++) {
                     assertThat(seen.get(i).sequence())
@@ -278,9 +316,7 @@ public interface ObservationContract extends ObservationFixture {
                 probe.error().ifPresent(error -> assertThat(error).isInstanceOf(BackendError.ObservationLost.class));
                 if (probe.error().isEmpty()) {
                     assertThat(probe.lastSequence()).as("a subscription that did not fail received everything").isEqualTo(last);
-                    assertThat(seen).as("a live subscription received events recorded after it was established")
-                            .isNotEmpty();
-                    if (witnessCurrent) {
+                    if (witnessCurrent && !seen.isEmpty()) {
                         long first = seen.get(0).sequence();
                         assertThat(seen).as("a live subscription misses nothing after its first event")
                                 .isEqualTo(recorded.stream().filter(e -> e.sequence() >= first).toList());

@@ -19,6 +19,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     private final List<ScenarioEvent> events = new CopyOnWriteArrayList<>();
     private final long initialDemand;
+    private final java.util.concurrent.CountDownLatch subscribed = new java.util.concurrent.CountDownLatch(1);
     private volatile Flow.Subscription subscription;
     private volatile Throwable error;
     private volatile boolean completed;
@@ -42,6 +43,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     @Override
     public void onSubscribe(Flow.Subscription subscription) {
         this.subscription = subscription;
+        subscribed.countDown();
         if (initialDemand > 0) {
             subscription.request(initialDemand);
         }
@@ -60,6 +62,19 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     @Override
     public void onComplete() {
         completed = true;
+    }
+
+    /**
+     * Waits until the backend has established the subscription (it called {@code onSubscribe}), which
+     * is the observable point at which a live position has been fixed. False on timeout.
+     */
+    public boolean awaitSubscribed(Duration timeout) {
+        try {
+            return subscribed.await(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     public void request(long n) {

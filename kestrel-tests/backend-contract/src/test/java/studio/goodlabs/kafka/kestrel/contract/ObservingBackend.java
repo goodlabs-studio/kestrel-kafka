@@ -72,7 +72,9 @@ final class ObservingBackend implements ClusterBackend {
         /** ConnectionClosed is recorded before the request that caused it. */
         CLOSE_BEFORE_REQUEST,
         /** A close caused by a fault does not name the fault. */
-        FAULT_CLOSE_WITHOUT_CAUSE
+        FAULT_CLOSE_WITHOUT_CAUSE,
+        /** Subscribing fails once a session already has subscribers: the contract must fail, not hang. */
+        SUBSCRIBE_FAILS_UNDER_LOAD
     }
 
     static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -248,6 +250,9 @@ final class ObservingBackend implements ClusterBackend {
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
+                if (delivery != null) {
+                    delivery.shutdown();
+                }
             }
         }
 
@@ -319,6 +324,9 @@ final class ObservingBackend implements ClusterBackend {
         private Flow.Publisher<ScenarioEvent> publisher(ReplayPosition position) {
             return subscriber -> {
                 synchronized (lock) {
+                    if (flaw == Flaw.SUBSCRIBE_FAILS_UNDER_LOAD && subscriptions.size() >= 2) {
+                        throw new BackendError.TransportFailure("subscription refused", null);
+                    }
                     long start;
                     if (position instanceof ReplayPosition.From from) {
                         start = from.sequence();
