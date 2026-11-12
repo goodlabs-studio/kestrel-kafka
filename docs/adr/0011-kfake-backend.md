@@ -32,7 +32,7 @@ Not advertised, and refused when asked (`CapabilityMissing` with exactly the mis
 
 A rule is armed through the request-matching engine and its occurrence is counted in kfake's one request loop. The engine's control is registered first, so a request is observed and counted before anything acts on it. A second control, the **executor**, is registered after it for Produce and turns what the engine just matched into what happens to the request: answer with an error code (a response is built for every entity of the request; the request is not applied) or close the connection (not applied). Both run in the same turn of the loop, so the action is atomic with the request, at the phase the rule names (ADR-0003). `FaultApplied` is recorded as the action takes effect, caused by the `RuleMatched` event of that match, whose sequence the observer now hands to the rule's action.
 
-An error fault on a Produce with `acks=0` closes the connection instead: that request has no response, so an error cannot be delivered and an unsolicited frame would desynchronise the client. It is not applied either way.
+An error fault on a Produce with `acks=0` is **executed and recorded as a disconnect**: that request has no response, so an error cannot be delivered and an unsolicited frame would desynchronise the client. `FaultApplied.actionKind` is `disconnect` there, because it names the action actually taken (ADR-0006), not the one the rule asked for. The request is not applied either way.
 
 **One fault applies to a request.** If two fault rules match the same request, the first to match is applied; the other is recorded as matched and applies nothing, which is visible in the stream rather than silent.
 
@@ -43,7 +43,12 @@ The registry implements the ownership of ADR-0010 under real concurrency (it is 
 - Start is idempotent per id; a concurrent start waits for the one in progress.
 - Close is valid in any state, returns only once the session is released (also for a close that raced another), and remembers the id, so a start that arrives later is `ABORTED` and provisions nothing.
 - A session belongs to the control **connection** that started it: when the connection ends, its sessions are released, so a client that disappeared cannot leave a cluster running. The cost is stated: a gRPC channel that reconnects (a network blip, a keepalive timeout) loses the sessions of the connection it dropped, later calls on them are `NOT_FOUND`, and a retried start of the same id is `ABORTED` because the id is closed for good. A client sees that as a failure, never as a silent loss; the Java adapter does not recreate a session behind the caller. A start whose caller has already gone when it is admitted is released too, so the narrow window between accepting a call and registering its session cannot leak a cluster.
-- Closed ids are remembered for the life of the process, because a start can arrive arbitrarily late. The memory is bounded by **failing closed**: past a limit (default one million) new ids are refused (`RESOURCE_EXHAUSTED`); a remembered id never becomes startable again to make room.
+- Closed ids are remembered for the life of the process, because a start can arrive arbitrarily late. The memory is bounded by **failing closed**: past a limit (default one million) new ids are refused (`RESOURCE_EXHAUSTED`), and a close of an id the registry has never seen stops being remembered at the limit (it cannot be started anyway, so forgetting it is safe, and closing ids that never existed cannot grow the set). An id that had a session is always remembered, so the set is bounded by the limit plus the sessions that exist. A remembered id never becomes startable again to make room.
+- A start of an id whose session belongs to **another connection** is refused (`ALREADY_EXISTS`): idempotent retries are for the owning connection. Answering another connection with success would hand it a session the owner's cleanup is about to release; a reconnecting client must start a new session.
+
+### Credit allows some prefetch
+
+Credit is bounded, not instantaneous: the backend may be up to the credit granted ahead of what the subscriber has consumed, so the recorder and the subscriber do not advance at the same instant. That is acceptable because the replay, backpressure and loss contracts hold: nothing is sent without credit, and a subscriber that stops asking falls behind retention and fails at the evicted event.
 
 ### Compatibility (ADR-0007)
 

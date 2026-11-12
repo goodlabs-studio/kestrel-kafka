@@ -175,7 +175,7 @@ func (s *Session) matched(r Rule, m requestmatch.Match, matched uint64) {
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
-func (s *Session) decide() cluster.Decision {
+func (s *Session) decide(req cluster.Request) cluster.Decision {
 	s.mu.Lock()
 	p := s.pending
 	s.pending = nil
@@ -185,6 +185,12 @@ func (s *Session) decide() cluster.Decision {
 	}
 	switch p.action {
 	case ActionReturnError:
+		if req.NoResponse {
+			// An error cannot be delivered for a request nobody answers, so what is executed, and
+			// what is recorded, is the disconnect: FaultApplied names the action actually taken.
+			s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+			return cluster.Decision{Kind: cluster.Disconnect}
+		}
 		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
 	case ActionDisconnect:

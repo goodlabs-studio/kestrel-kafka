@@ -127,7 +127,7 @@ func translate(ctx context.Context, err error) error {
 		return missing(ctx, m)
 	case errors.Is(err, session.ErrAborted):
 		return internal(ctx, codes.Aborted, "%v", err)
-	case errors.Is(err, session.ErrAlreadyExists):
+	case errors.Is(err, session.ErrAlreadyExists), errors.Is(err, session.ErrOwnedElsewhere):
 		return internal(ctx, codes.AlreadyExists, "%v", err)
 	case errors.Is(err, session.ErrExhausted):
 		return internal(ctx, codes.ResourceExhausted, "%v", err)

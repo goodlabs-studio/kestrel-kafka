@@ -836,4 +836,27 @@ func TestAProduceWithNoAcknowledgementIsNeverAnsweredByAnErrorFault(t *testing.T
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatal("the fault must close the connection: the request is not applied and cannot be answered")
 	}
+
+	// FaultApplied names the action actually executed, which here is the disconnect, not the error asked for.
+	events := h.collectUntil("s1", isApplied)
+	if kind := events[len(events)-1].GetFaultApplied().ActionKind; kind != "disconnect" {
+		t.Fatalf("an error fault on a Produce nobody answers is executed and recorded as a disconnect, not %q", kind)
+	}
+}
+
+func TestADuplicateStartFromAnotherConnectionIsRefusedOverTheWire(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("mine", spec(1, nil))
+	other, err := grpc.NewClient(h.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	_, err = wire.NewKestrelControlClient(other).StartSession(context.Background(),
+		&wire.StartSessionRequest{SessionId: "mine", Spec: spec(1, nil)})
+
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("a connection that does not own the session is refused, got %v", err)
+	}
 }

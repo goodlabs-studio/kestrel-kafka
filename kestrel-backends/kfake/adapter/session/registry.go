@@ -11,6 +11,9 @@ var (
 	ErrAborted = errors.New("session was closed before it started")
 	// ErrAlreadyExists is returned for a start under an id that exists with another specification.
 	ErrAlreadyExists = errors.New("session exists with another specification")
+	// ErrOwnedElsewhere is returned for a start of an id whose session belongs to another control
+	// connection: a connection never takes over, or shares, a session another one will release.
+	ErrOwnedElsewhere = errors.New("session belongs to another control connection")
 	// ErrExhausted is returned when the registry refuses to admit a new session id because it
 	// remembers too many closed ones. It fails closed: a refused id can never be started later.
 	ErrExhausted = errors.New("too many closed sessions remembered; restart the backend")
@@ -76,6 +79,12 @@ func (r *Registry) Start(ctx context.Context, id, spec string, owner any, provis
 		return nil, ErrAborted
 	}
 	if e, ok := r.entries[id]; ok {
+		if e.owner != owner {
+			// Idempotent retries are for the owning connection. Answering another one with success
+			// would hand it a session that the owner's cleanup will release.
+			r.mu.Unlock()
+			return nil, ErrOwnedElsewhere
+		}
 		r.mu.Unlock()
 		return r.await(ctx, e, spec)
 	}
@@ -133,8 +142,14 @@ func (r *Registry) await(ctx context.Context, e *entry, spec string) (*Session, 
 // Close releases the session for id, whatever state it is in, and returns once it is released.
 func (r *Registry) Close(id string) {
 	r.mu.Lock()
-	r.closedID[id] = struct{}{}
 	e, ok := r.entries[id]
+	if ok || len(r.closedID) < r.maxRemembered {
+		// An id with a session is always remembered (the set is then bounded by the sessions that
+		// exist). An id the registry has never seen is remembered only below the limit: past it, new
+		// ids are refused at Start anyway, so not remembering one cannot make it startable, and the
+		// set cannot be grown without bound by closing ids that never existed.
+		r.closedID[id] = struct{}{}
+	}
 	if !ok {
 		r.mu.Unlock()
 		return

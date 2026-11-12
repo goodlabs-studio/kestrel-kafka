@@ -126,13 +126,21 @@ const (
 	Disconnect
 )
 
+// Request is what the executor knows about the request it is deciding for.
+type Request struct {
+	// NoResponse is true for a request the broker never answers (a Produce with acks=0), so an
+	// error cannot be delivered for it.
+	NoResponse bool
+}
+
 // Execute registers decide as the executor for requests of api. decide is called in kfake's request
 // loop right after the engine counted the request, so it can consult what rule matches the
 // engine just reported; it must be quick and must not wait for another request.
-func (c *Cluster) Execute(api int16, decide func() Decision) {
+func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 	c.c.ControlKey(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 		c.c.KeepControl()
-		d := decide()
+		p, isProduce := r.(*kmsg.ProduceRequest)
+		d := decide(Request{NoResponse: isProduce && p.Acks == 0})
 		switch d.Kind {
 		case Answer:
 			if p, ok := r.(*kmsg.ProduceRequest); ok && p.Acks == 0 {

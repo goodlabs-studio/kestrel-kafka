@@ -248,3 +248,65 @@ func TestAStartWhoseCallerIsAlreadyGoneLeavesNoSessionBehind(t *testing.T) {
 		t.Fatal("nobody can release a session started for a caller that is gone, so none may remain")
 	}
 }
+
+func TestClosingIdsThatNeverExistedCannotGrowTheRememberedSetWithoutBound(t *testing.T) {
+	r, tr := NewRegistry(3), &tracker{}
+	for i := 0; i < 50; i++ {
+		r.Close(fmt.Sprintf("never-%d", i))
+	}
+
+	r.mu.Lock()
+	remembered := len(r.closedID)
+	r.mu.Unlock()
+	if remembered > 3 {
+		t.Fatalf("the remembered set must stay within its limit of 3, it holds %d", remembered)
+	}
+	// Every id the registry has not seen is still refused, remembered or not, so none can be started late.
+	for i := 0; i < 50; i++ {
+		_, err := r.Start(context.Background(), fmt.Sprintf("never-%d", i), "spec", nil, tr.provision("x"))
+		if !errors.Is(err, ErrAborted) && !errors.Is(err, ErrExhausted) {
+			t.Fatalf("a late start of never-%d must be refused, got %v", i, err)
+		}
+	}
+	if tr.count.Load() != 0 {
+		t.Fatalf("nothing may be provisioned, %d were", tr.count.Load())
+	}
+}
+
+func TestASessionStillClosesAndIsRememberedWhenTheRegistryIsSaturated(t *testing.T) {
+	r, tr := NewRegistry(1), &tracker{}
+	live, err := r.Start(context.Background(), "live", "spec", nil, tr.provision("live"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close("never-1") // fills the limit
+
+	r.Close("live")
+
+	if !live.Closed() {
+		t.Fatal("a live session is released whatever the registry remembers")
+	}
+	if _, err := r.Start(context.Background(), "live", "spec", nil, tr.provision("live")); !errors.Is(err, ErrAborted) {
+		t.Fatalf("a closed session is never restarted, got %v", err)
+	}
+}
+
+func TestADuplicateStartFromAnotherConnectionIsRefusedNotAnOwnershipTransfer(t *testing.T) {
+	r, tr := NewRegistry(0), &tracker{}
+	a, b := new(int), new(int)
+	first, err := r.Start(context.Background(), "s", "spec", a, tr.provision("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.Start(context.Background(), "s", "spec", b, tr.provision("s")); !errors.Is(err, ErrOwnedElsewhere) {
+		t.Fatalf("another connection must not be told it has the session, got %v", err)
+	}
+	if again, err := r.Start(context.Background(), "s", "spec", a, tr.provision("s")); err != nil || again != first {
+		t.Fatalf("the owner may still retry idempotently: %v", err)
+	}
+	r.ConnectionClosed(a)
+	if !first.Closed() {
+		t.Fatal("the owner's connection ending releases its session")
+	}
+}
