@@ -36,7 +36,9 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
  *       and the backend is never started.
  *   <li>Start a session. A session that lacks a required capability is
  *       {@code Unsupported(RUNTIME)} and is closed without arming anything.
- *   <li>Hand the session to the {@link ScenarioRunner}.
+ *   <li>Hand the session to the {@link ScenarioRunner}. Its outcome cannot be {@code Unsupported}
+ *       or {@code Inapplicable}: negotiation has settled both, so a runner that returns one is an
+ *       {@code InfrastructureError}, never a skippable result.
  * </ol>
  *
  * <p>The capabilities checked are {@link Scenario#requiredCapabilities()}: derived from the
@@ -143,6 +145,10 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                 // Negotiation succeeded. From here the backend has promised every required capability.
                 stage = Stage.RUN;
                 ScenarioOutcome outcome = runner.run(resolved, session);
+                Optional<ScenarioOutcome> rejected = rejectNegotiationOutcome(outcome);
+                if (rejected.isPresent()) {
+                    return rejected.get();
+                }
                 return premises.isEmpty() ? outcome : checkPremises(premises, outcome, session);
             }
         } catch (BackendError.CapabilityMissing e) {
@@ -152,6 +158,24 @@ public final class ScenarioExecutionService implements ExecuteScenario {
         } catch (BackendError e) {
             return new ScenarioOutcome.InfrastructureError(e.getClass().getSimpleName() + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Applicability and support are settled by negotiation, before the runner is called. A runner
+     * that returns {@code Unsupported} or {@code Inapplicable} anyway would hand a suite that skips
+     * those outcomes a way to hide a defect, so it is an {@code InfrastructureError}: either the
+     * runner or the negotiation is wrong, and neither is a skippable result.
+     */
+    private static Optional<ScenarioOutcome> rejectNegotiationOutcome(ScenarioOutcome outcome) {
+        if (outcome == null) {
+            return Optional.of(new ScenarioOutcome.InfrastructureError("the scenario runner returned no outcome"));
+        }
+        if (outcome instanceof ScenarioOutcome.Unsupported || outcome instanceof ScenarioOutcome.Inapplicable) {
+            return Optional.of(new ScenarioOutcome.InfrastructureError("the scenario runner returned "
+                    + outcome.getClass().getSimpleName() + " after negotiation succeeded; support and applicability "
+                    + "are settled before the runner is called, so this is a runner or negotiation defect: " + outcome));
+        }
+        return Optional.empty();
     }
 
     /**
