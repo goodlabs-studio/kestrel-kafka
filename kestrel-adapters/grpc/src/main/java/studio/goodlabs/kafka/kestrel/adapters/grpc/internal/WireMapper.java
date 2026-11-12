@@ -1,0 +1,634 @@
+package studio.goodlabs.kafka.kestrel.adapters.grpc.internal;
+
+import com.google.protobuf.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.wire.ControlProto;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureId;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureState;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
+import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+
+/**
+ * The one place domain types are mapped to and from the generated wire types (ADR-0010).
+ *
+ * <p>Both directions live here: the client direction is what the adapter uses, and the server
+ * direction is its mirror, used by a Java host of the protocol (the in-process test server) and
+ * by the round-trip tests that prove the two agree. Anything on the wire that is not a legal
+ * value, such as an unset oneof, an unspecified enum or a number the domain refuses, is a
+ * protocol violation and surfaces as {@link BackendError.TransportFailure}: it is never defaulted.
+ */
+public final class WireMapper {
+
+    private WireMapper() {}
+
+    // --- failures ---
+
+    static BackendError.TransportFailure violation(String what) {
+        return new BackendError.TransportFailure("control protocol violation: " + what, null);
+    }
+
+    /** Runs a mapping, turning a domain refusal of a wire value into a protocol violation. */
+    public static <T> T checked(String what, java.util.function.Supplier<T> mapping) {
+        try {
+            return mapping.get();
+        } catch (BackendError e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new BackendError.TransportFailure("control protocol violation: " + what + ": " + e.getMessage(), e);
+        }
+    }
+
+    // --- capabilities ---
+
+    public static Set<CapabilityId> capabilities(List<String> ids) {
+        Set<CapabilityId> result = new LinkedHashSet<>();
+        for (String id : ids) {
+            result.add(checked("capability id", () -> new CapabilityId(id)));
+        }
+        return result;
+    }
+
+    public static List<String> capabilityIds(Set<CapabilityId> capabilities) {
+        List<String> ids = new ArrayList<>();
+        capabilities.forEach(c -> ids.add(c.value()));
+        return ids;
+    }
+
+    public static List<String> requirementIds(Set<CapabilityRequirement> required) {
+        List<String> ids = new ArrayList<>();
+        required.forEach(r -> ids.add(r.id().value()));
+        return ids;
+    }
+
+    public static Set<CapabilityRequirement> requirements(List<String> ids) {
+        Set<CapabilityRequirement> result = new LinkedHashSet<>();
+        for (String id : ids) {
+            result.add(checked("capability requirement", () -> CapabilityRequirement.of(id)));
+        }
+        return result;
+    }
+
+    // --- cluster specification ---
+
+    public static ControlProto.ClusterSpec toWire(ClusterSpecification spec) {
+        ControlProto.ClusterSpec.Builder builder = ControlProto.ClusterSpec.newBuilder()
+                .setBrokers(spec.brokers())
+                .setKafkaRelease(toWire(spec.target().release()))
+                .putAllBrokerSettings(spec.target().brokerSettings());
+        for (TopicSpec topic : spec.topics()) {
+            builder.addTopics(ControlProto.TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()));
+        }
+        return builder.build();
+    }
+
+    public static ClusterSpecification fromWire(ControlProto.ClusterSpec spec) {
+        return checked("cluster specification", () -> {
+            List<TopicSpec> topics = new ArrayList<>();
+            for (ControlProto.TopicSpec topic : spec.getTopicsList()) {
+                topics.add(new TopicSpec(topic.getName(), topic.getPartitions()));
+            }
+            if (!spec.hasKafkaRelease()) {
+                throw new IllegalArgumentException("the cluster specification names no Kafka release");
+            }
+            KafkaTarget target = new KafkaTarget(fromWire(spec.getKafkaRelease()), spec.getBrokerSettingsMap());
+            return new ClusterSpecification(spec.getBrokers(), topics, target);
+        });
+    }
+
+    static ControlProto.KafkaRelease toWire(KafkaRelease release) {
+        return ControlProto.KafkaRelease.newBuilder().setMajor(release.major()).setMinor(release.minor()).build();
+    }
+
+    static KafkaRelease fromWire(ControlProto.KafkaRelease release) {
+        return new KafkaRelease(release.getMajor(), release.getMinor());
+    }
+
+    // --- compatibility ---
+
+    private static ControlProto.ApiVersionRange toWire(ApiVersionRange range) {
+        return ControlProto.ApiVersionRange.newBuilder().setMin(range.min()).setMax(range.max()).build();
+    }
+
+    private static ApiVersionRange fromWire(ControlProto.ApiVersionRange range) {
+        return ApiVersionRange.of(range.getMin(), range.getMax());
+    }
+
+    private static ControlProto.FeatureState toWire(FeatureState state) {
+        switch (state) {
+            case ABSENT:
+                return ControlProto.FeatureState.FEATURE_STATE_ABSENT;
+            case DISABLED:
+                return ControlProto.FeatureState.FEATURE_STATE_DISABLED;
+            case ENABLED:
+                return ControlProto.FeatureState.FEATURE_STATE_ENABLED;
+            case UNKNOWN:
+                return ControlProto.FeatureState.FEATURE_STATE_UNKNOWN;
+            default:
+                throw new IllegalStateException("unmapped feature state " + state);
+        }
+    }
+
+    private static FeatureState fromWire(ControlProto.FeatureState state) {
+        switch (state) {
+            case FEATURE_STATE_ABSENT:
+                return FeatureState.ABSENT;
+            case FEATURE_STATE_DISABLED:
+                return FeatureState.DISABLED;
+            case FEATURE_STATE_ENABLED:
+                return FeatureState.ENABLED;
+            case FEATURE_STATE_UNKNOWN:
+                return FeatureState.UNKNOWN;
+            default:
+                throw new IllegalArgumentException("feature state is not a known value: " + state);
+        }
+    }
+
+    /**
+     * A broker-side requirement. Client-side requirements are settled in the core and never sent: a
+     * caller that passes one has a defect.
+     */
+    public static ControlProto.BrokerRequirement toWire(CompatibilityRequirement requirement) {
+        ControlProto.BrokerRequirement.Builder builder = ControlProto.BrokerRequirement.newBuilder();
+        if (requirement instanceof CompatibilityRequirement.ApiVersions api) {
+            builder.setApiVersions(ControlProto.BrokerRequirement.ApiVersions.newBuilder()
+                    .setApiKey(api.api().value())
+                    .setAccepted(toWire(api.accepted())));
+        } else if (requirement instanceof CompatibilityRequirement.Feature feature) {
+            ControlProto.BrokerRequirement.Feature.Builder wire = ControlProto.BrokerRequirement.Feature.newBuilder()
+                    .setFeatureId(feature.feature().value())
+                    .setRequired(toWire(feature.required()));
+            if (feature.minLevel().isPresent()) {
+                wire.setMinLevel(feature.minLevel().getAsInt());
+            }
+            builder.setFeature(wire);
+        } else {
+            throw new IllegalArgumentException(
+                    "only broker-side requirements are sent to a backend, not: " + requirement);
+        }
+        return builder.build();
+    }
+
+    public static CompatibilityRequirement fromWire(ControlProto.BrokerRequirement requirement) {
+        return checked("broker requirement", () -> {
+            switch (requirement.getRequirementCase()) {
+                case API_VERSIONS: {
+                    ControlProto.BrokerRequirement.ApiVersions api = requirement.getApiVersions();
+                    if (!api.hasAccepted()) {
+                        throw new IllegalArgumentException("the API requirement names no accepted versions");
+                    }
+                    return new CompatibilityRequirement.ApiVersions(
+                            KafkaApiKey.of(api.getApiKey()), fromWire(api.getAccepted()));
+                }
+                case FEATURE: {
+                    ControlProto.BrokerRequirement.Feature feature = requirement.getFeature();
+                    return new CompatibilityRequirement.Feature(
+                            new FeatureId(feature.getFeatureId()),
+                            fromWire(feature.getRequired()),
+                            feature.hasMinLevel() ? OptionalInt.of(feature.getMinLevel()) : OptionalInt.empty());
+                }
+                default:
+                    throw new IllegalArgumentException("no requirement is set");
+            }
+        });
+    }
+
+    public static ControlProto.ClusterCompatibility toWire(ClusterCompatibility compatibility) {
+        ControlProto.ClusterCompatibility.Builder builder = ControlProto.ClusterCompatibility.newBuilder();
+        compatibility.brokers().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey((a, b) -> Integer.compare(a.value(), b.value())))
+                .forEach(entry -> builder.addBrokers(ControlProto.ClusterCompatibility.Broker.newBuilder()
+                        .setBrokerId(entry.getKey().value())
+                        .setProfile(toWire(entry.getValue()))));
+        return builder.build();
+    }
+
+    private static ControlProto.CompatibilityProfile toWire(CompatibilityProfile profile) {
+        ControlProto.CompatibilityProfile.Builder builder =
+                ControlProto.CompatibilityProfile.newBuilder().setRelease(toWire(profile.release()));
+        profile.apis().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey((a, b) -> Short.compare(a.value(), b.value())))
+                .forEach(entry -> builder.addApis(ControlProto.CompatibilityProfile.Api.newBuilder()
+                        .setApiKey(entry.getKey().value())
+                        .setVersions(toWire(entry.getValue()))));
+        profile.features().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey((a, b) -> a.value().compareTo(b.value())))
+                .forEach(entry -> {
+                    FeatureStatus status = entry.getValue();
+                    ControlProto.CompatibilityProfile.Feature.Builder feature =
+                            ControlProto.CompatibilityProfile.Feature.newBuilder()
+                                    .setFeatureId(entry.getKey().value())
+                                    .setState(toWire(status.state()))
+                                    .setBasis(status.basis());
+                    if (status.level().isPresent()) {
+                        feature.setLevel(status.level().getAsInt());
+                    }
+                    builder.addFeatures(feature);
+                });
+        return builder.build();
+    }
+
+    public static ClusterCompatibility fromWire(ControlProto.ClusterCompatibility compatibility) {
+        return checked("cluster compatibility", () -> {
+            Map<BrokerId, CompatibilityProfile> brokers = new LinkedHashMap<>();
+            for (ControlProto.ClusterCompatibility.Broker broker : compatibility.getBrokersList()) {
+                BrokerId id = new BrokerId(broker.getBrokerId());
+                if (!broker.hasProfile()) {
+                    throw new IllegalArgumentException("broker " + id + " is reported with no profile");
+                }
+                if (brokers.put(id, fromWire(broker.getProfile())) != null) {
+                    throw new IllegalArgumentException("broker " + id + " is reported twice");
+                }
+            }
+            return new ClusterCompatibility(brokers);
+        });
+    }
+
+    private static CompatibilityProfile fromWire(ControlProto.CompatibilityProfile profile) {
+        Map<KafkaApiKey, ApiVersionRange> apis = new LinkedHashMap<>();
+        if (!profile.hasRelease()) {
+            throw new IllegalArgumentException("a compatibility profile names no release");
+        }
+        for (ControlProto.CompatibilityProfile.Api api : profile.getApisList()) {
+            if (!api.hasVersions()) {
+                throw new IllegalArgumentException("API key " + api.getApiKey() + " is reported with no versions");
+            }
+            if (apis.put(KafkaApiKey.of(api.getApiKey()), fromWire(api.getVersions())) != null) {
+                throw new IllegalArgumentException("API key " + api.getApiKey() + " is reported twice");
+            }
+        }
+        Map<FeatureId, FeatureStatus> features = new LinkedHashMap<>();
+        for (ControlProto.CompatibilityProfile.Feature feature : profile.getFeaturesList()) {
+            FeatureStatus status = new FeatureStatus(
+                    fromWire(feature.getState()),
+                    feature.hasLevel() ? OptionalInt.of(feature.getLevel()) : OptionalInt.empty(),
+                    feature.getBasis());
+            if (features.put(new FeatureId(feature.getFeatureId()), status) != null) {
+                throw new IllegalArgumentException("feature " + feature.getFeatureId() + " is reported twice");
+            }
+        }
+        return new CompatibilityProfile(fromWire(profile.getRelease()), apis, features);
+    }
+
+    // --- fault rules and mutations ---
+
+    private static ControlProto.RequestPhase toWire(RequestPhase phase) {
+        switch (phase) {
+            case BEFORE_APPLY:
+                return ControlProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY;
+            case AFTER_APPLY_BEFORE_RESPONSE:
+                return ControlProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE;
+            case BEFORE_SEND:
+                return ControlProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND;
+            default:
+                throw new IllegalStateException("unmapped request phase " + phase);
+        }
+    }
+
+    private static RequestPhase fromWire(ControlProto.RequestPhase phase) {
+        switch (phase) {
+            case REQUEST_PHASE_BEFORE_APPLY:
+                return RequestPhase.BEFORE_APPLY;
+            case REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE:
+                return RequestPhase.AFTER_APPLY_BEFORE_RESPONSE;
+            case REQUEST_PHASE_BEFORE_SEND:
+                return RequestPhase.BEFORE_SEND;
+            default:
+                throw new IllegalArgumentException("request phase is not a known value: " + phase);
+        }
+    }
+
+    private static ControlProto.OccurrenceScope toWire(OccurrenceScope scope) {
+        switch (scope) {
+            case CLUSTER:
+                return ControlProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER;
+            case BROKER:
+                return ControlProto.OccurrenceScope.OCCURRENCE_SCOPE_BROKER;
+            case TOPIC_PARTITION:
+                return ControlProto.OccurrenceScope.OCCURRENCE_SCOPE_TOPIC_PARTITION;
+            default:
+                throw new IllegalStateException("unmapped occurrence scope " + scope);
+        }
+    }
+
+    private static OccurrenceScope fromWire(ControlProto.OccurrenceScope scope) {
+        switch (scope) {
+            case OCCURRENCE_SCOPE_CLUSTER:
+                return OccurrenceScope.CLUSTER;
+            case OCCURRENCE_SCOPE_BROKER:
+                return OccurrenceScope.BROKER;
+            case OCCURRENCE_SCOPE_TOPIC_PARTITION:
+                return OccurrenceScope.TOPIC_PARTITION;
+            default:
+                throw new IllegalArgumentException("occurrence scope is not a known value: " + scope);
+        }
+    }
+
+    public static ControlProto.ClusterMutation toWire(ClusterMutation mutation) {
+        if (mutation instanceof ClusterMutation.MoveLeader move) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setMoveLeader(ControlProto.ClusterMutation.MoveLeader.newBuilder()
+                            .setPartition(ControlProto.TopicPartition.newBuilder()
+                                    .setTopic(move.partition().topic())
+                                    .setPartition(move.partition().partition()))
+                            .setNewLeader(move.newLeader().value()))
+                    .build();
+        }
+        throw new IllegalStateException("no wire mapping for cluster mutation " + mutation.getClass().getName()
+                + ": add it to the control protocol and to WireMapper");
+    }
+
+    public static ClusterMutation fromWire(ControlProto.ClusterMutation mutation) {
+        return checked("cluster mutation", () -> {
+            if (mutation.getMutationCase() == ControlProto.ClusterMutation.MutationCase.MOVE_LEADER) {
+                ControlProto.ClusterMutation.MoveLeader move = mutation.getMoveLeader();
+                if (!move.hasPartition()) {
+                    throw new IllegalArgumentException("a leader move names no partition");
+                }
+                return new ClusterMutation.MoveLeader(
+                        new TopicPartition(move.getPartition().getTopic(), move.getPartition().getPartition()),
+                        new BrokerId(move.getNewLeader()));
+            }
+            throw new IllegalArgumentException("no mutation is set or it is not known to this version");
+        });
+    }
+
+    public static ControlProto.FaultRule toWire(FaultRule rule) {
+        RequestSelector selector = rule.selector();
+        ControlProto.RequestSelector.Builder wireSelector = ControlProto.RequestSelector.newBuilder()
+                .setApiKey(selector.api().value())
+                .setOccurrenceNth(selector.occurrence().nth())
+                .setOccurrenceScope(toWire(selector.occurrence().scope()));
+        selector.topic().ifPresent(wireSelector::setTopic);
+        selector.partition().ifPresent(wireSelector::setPartition);
+        return ControlProto.FaultRule.newBuilder()
+                .setRuleId(rule.id().value())
+                .setSelector(wireSelector)
+                .setPhase(toWire(rule.phase()))
+                .setAction(toWire(rule.action()))
+                .build();
+    }
+
+    private static ControlProto.RuleAction toWire(RuleAction action) {
+        ControlProto.RuleAction.Builder builder = ControlProto.RuleAction.newBuilder();
+        if (action instanceof RuleAction.ReturnError e) {
+            builder.setReturnError(ControlProto.RuleAction.ReturnError.newBuilder().setErrorCode(e.error().value()));
+        } else if (action instanceof RuleAction.DisconnectConnection) {
+            builder.setDisconnect(ControlProto.RuleAction.Disconnect.getDefaultInstance());
+        } else if (action instanceof RuleAction.Observe) {
+            builder.setObserve(ControlProto.RuleAction.Observe.getDefaultInstance());
+        } else if (action instanceof RuleAction.ApplyMutation m) {
+            builder.setApplyMutation(ControlProto.RuleAction.ApplyMutation.newBuilder().setMutation(toWire(m.mutation())));
+        } else {
+            throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
+                    + ": add it to the control protocol and to WireMapper");
+        }
+        return builder.build();
+    }
+
+    public static FaultRule fromWire(ControlProto.FaultRule rule) {
+        return checked("fault rule", () -> {
+            if (!rule.hasSelector() || !rule.hasAction()) {
+                throw new IllegalArgumentException("a rule needs a selector and an action");
+            }
+            ControlProto.RequestSelector selector = rule.getSelector();
+            RequestSelector domainSelector = new RequestSelector(
+                    KafkaApiKey.of(selector.getApiKey()),
+                    selector.hasTopic() ? Optional.of(selector.getTopic()) : Optional.empty(),
+                    selector.hasPartition() ? Optional.of(selector.getPartition()) : Optional.empty(),
+                    new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope())));
+            return new FaultRule(
+                    new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
+        });
+    }
+
+    private static RuleAction fromWire(ControlProto.RuleAction action) {
+        switch (action.getActionCase()) {
+            case RETURN_ERROR:
+                return new RuleAction.ReturnError(KafkaErrorCode.of(action.getReturnError().getErrorCode()));
+            case DISCONNECT:
+                return new RuleAction.DisconnectConnection();
+            case OBSERVE:
+                return new RuleAction.Observe();
+            case APPLY_MUTATION:
+                return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
+            default:
+                throw new IllegalArgumentException("no rule action is set or it is not known to this version");
+        }
+    }
+
+    // --- events ---
+
+    private static Timestamp toWire(Instant instant) {
+        return Timestamp.newBuilder().setSeconds(instant.getEpochSecond()).setNanos(instant.getNano()).build();
+    }
+
+    private static ControlProto.ConnectionCloseReason toWire(ConnectionCloseReason reason) {
+        switch (reason) {
+            case FAULT:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_FAULT;
+            case PEER:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_PEER;
+            case SHUTDOWN:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_SHUTDOWN;
+            default:
+                throw new IllegalStateException("unmapped connection close reason " + reason);
+        }
+    }
+
+    private static ConnectionCloseReason fromWire(ControlProto.ConnectionCloseReason reason) {
+        switch (reason) {
+            case CONNECTION_CLOSE_REASON_FAULT:
+                return ConnectionCloseReason.FAULT;
+            case CONNECTION_CLOSE_REASON_PEER:
+                return ConnectionCloseReason.PEER;
+            case CONNECTION_CLOSE_REASON_SHUTDOWN:
+                return ConnectionCloseReason.SHUTDOWN;
+            default:
+                throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
+        }
+    }
+
+    public static ControlProto.ScenarioEvent toWire(ScenarioEvent event) {
+        ControlProto.ScenarioEvent.Builder builder = ControlProto.ScenarioEvent.newBuilder()
+                .setEventId(event.eventId().value())
+                .setSequence(event.sequence())
+                .setTimestamp(toWire(event.timestamp()));
+        event.causedBy().ifPresent(cause -> builder.setCausedBy(cause.value()));
+        if (event instanceof ScenarioEvent.RuleArmed e) {
+            builder.setRuleArmed(ControlProto.ScenarioEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value()));
+        } else if (event instanceof ScenarioEvent.RequestObserved e) {
+            ControlProto.ScenarioEvent.RequestObserved.Builder observed =
+                    ControlProto.ScenarioEvent.RequestObserved.newBuilder()
+                            .setRequestId(e.requestId().value())
+                            .setApiKey(e.api().value())
+                            .setApiVersion(e.version())
+                            .setBroker(e.broker())
+                            .setPartitionsTruncated(e.partitionsTruncated());
+            for (PartitionReference partition : e.partitions()) {
+                ControlProto.PartitionReference.Builder wire =
+                        ControlProto.PartitionReference.newBuilder().setPartition(partition.partition());
+                if (partition.topic() instanceof TopicReference.Resolved resolved) {
+                    wire.setTopicName(resolved.name());
+                } else if (partition.topic() instanceof TopicReference.Unresolved unresolved) {
+                    wire.setTopicId(unresolved.id());
+                } else {
+                    throw new IllegalStateException("unmapped topic reference " + partition.topic());
+                }
+                observed.addPartitions(wire);
+            }
+            builder.setRequestObserved(observed);
+        } else if (event instanceof ScenarioEvent.RuleMatched e) {
+            builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value())
+                    .setScopeKey(e.scopeKey()));
+        } else if (event instanceof ScenarioEvent.FaultApplied e) {
+            builder.setFaultApplied(ControlProto.ScenarioEvent.FaultApplied.newBuilder()
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value())
+                    .setPhase(toWire(e.phase()))
+                    .setActionKind(e.actionKind()));
+        } else if (event instanceof ScenarioEvent.ResponseWritten e) {
+            ControlProto.ScenarioEvent.ResponseWritten.Builder written =
+                    ControlProto.ScenarioEvent.ResponseWritten.newBuilder().setRequestId(e.requestId().value());
+            e.error().ifPresent(error -> written.setErrorCode(error.value()));
+            builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
+            ControlProto.ScenarioEvent.ConnectionClosed.Builder closed =
+                    ControlProto.ScenarioEvent.ConnectionClosed.newBuilder().setReason(toWire(e.reason()));
+            e.requestId().ifPresent(request -> closed.setRequestId(request.value()));
+            builder.setConnectionClosed(closed);
+        } else {
+            throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
+                    + ": add it to the control protocol and to WireMapper");
+        }
+        return builder.build();
+    }
+
+    public static ScenarioEvent fromWire(ControlProto.ScenarioEvent event) {
+        return checked("event " + event.getSequence(), () -> {
+            EventId id = new EventId(event.getEventId());
+            long sequence = event.getSequence();
+            if (!event.hasTimestamp()) {
+                throw new IllegalArgumentException("the event has no timestamp");
+            }
+            Instant timestamp = Instant.ofEpochSecond(event.getTimestamp().getSeconds(), event.getTimestamp().getNanos());
+            Optional<EventId> causedBy = event.hasCausedBy() ? Optional.of(new EventId(event.getCausedBy())) : Optional.empty();
+            switch (event.getBodyCase()) {
+                case RULE_ARMED:
+                    return new ScenarioEvent.RuleArmed(
+                            id, sequence, timestamp, new RuleId(event.getRuleArmed().getRuleId()), causedBy);
+                case REQUEST_OBSERVED: {
+                    ControlProto.ScenarioEvent.RequestObserved e = event.getRequestObserved();
+                    List<PartitionReference> partitions = new ArrayList<>();
+                    for (ControlProto.PartitionReference partition : e.getPartitionsList()) {
+                        TopicReference topic;
+                        if (partition.getTopicCase() == ControlProto.PartitionReference.TopicCase.TOPIC_NAME) {
+                            topic = new TopicReference.Resolved(partition.getTopicName());
+                        } else if (partition.getTopicCase() == ControlProto.PartitionReference.TopicCase.TOPIC_ID) {
+                            topic = new TopicReference.Unresolved(partition.getTopicId());
+                        } else {
+                            throw new IllegalArgumentException("a partition reference names no topic");
+                        }
+                        partitions.add(new PartitionReference(topic, partition.getPartition()));
+                    }
+                    if (e.getApiVersion() < Short.MIN_VALUE || e.getApiVersion() > Short.MAX_VALUE) {
+                        throw new IllegalArgumentException("API version out of range: " + e.getApiVersion());
+                    }
+                    return new ScenarioEvent.RequestObserved(
+                            id,
+                            sequence,
+                            timestamp,
+                            new RequestId(e.getRequestId()),
+                            KafkaApiKey.of(e.getApiKey()),
+                            (short) e.getApiVersion(),
+                            e.getBroker(),
+                            partitions,
+                            e.getPartitionsTruncated(),
+                            causedBy);
+                }
+                case RULE_MATCHED: {
+                    ControlProto.ScenarioEvent.RuleMatched e = event.getRuleMatched();
+                    return new ScenarioEvent.RuleMatched(
+                            id,
+                            sequence,
+                            timestamp,
+                            new RuleId(e.getRuleId()),
+                            new RequestId(e.getRequestId()),
+                            e.getScopeKey(),
+                            causedBy);
+                }
+                case FAULT_APPLIED: {
+                    ControlProto.ScenarioEvent.FaultApplied e = event.getFaultApplied();
+                    return new ScenarioEvent.FaultApplied(
+                            id,
+                            sequence,
+                            timestamp,
+                            new RuleId(e.getRuleId()),
+                            new RequestId(e.getRequestId()),
+                            fromWire(e.getPhase()),
+                            e.getActionKind(),
+                            causedBy);
+                }
+                case RESPONSE_WRITTEN: {
+                    ControlProto.ScenarioEvent.ResponseWritten e = event.getResponseWritten();
+                    return new ScenarioEvent.ResponseWritten(
+                            id,
+                            sequence,
+                            timestamp,
+                            new RequestId(e.getRequestId()),
+                            e.hasErrorCode() ? Optional.of(KafkaErrorCode.of(e.getErrorCode())) : Optional.empty(),
+                            causedBy);
+                }
+                case CONNECTION_CLOSED: {
+                    ControlProto.ScenarioEvent.ConnectionClosed e = event.getConnectionClosed();
+                    return new ScenarioEvent.ConnectionClosed(
+                            id,
+                            sequence,
+                            timestamp,
+                            fromWire(e.getReason()),
+                            e.hasRequestId() ? Optional.of(new RequestId(e.getRequestId())) : Optional.empty(),
+                            causedBy);
+                }
+                default:
+                    throw new IllegalArgumentException("the event has no body or one this version does not know");
+            }
+        });
+    }
+}

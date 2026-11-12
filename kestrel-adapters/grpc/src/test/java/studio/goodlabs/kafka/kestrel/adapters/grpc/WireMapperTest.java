@@ -1,0 +1,274 @@
+package studio.goodlabs.kafka.kestrel.adapters.grpc;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.internal.WireMapper;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.wire.ControlProto;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProtocolMode;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureId;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
+import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+
+/** What goes over the wire comes back unchanged, and nothing illegal is accepted as a default. */
+class WireMapperTest {
+
+    private static final Instant WHEN = Instant.parse("2026-01-02T03:04:05.123456789Z");
+
+    @Test
+    void aClusterSpecificationSurvivesTheTrip() {
+        ClusterSpecification spec = new ClusterSpecification(
+                3,
+                List.of(new TopicSpec("a", 1), new TopicSpec("b", 12)),
+                new KafkaTarget(new KafkaRelease(3, 7), Map.of("auto.create.topics.enable", "false")));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+    }
+
+    @Test
+    void everyRuleActionAndSelectorShapeSurvivesTheTrip() {
+        List<RuleAction> actions = List.of(
+                new RuleAction.ReturnError(KafkaErrorCode.of(7)),
+                new RuleAction.ReturnError(KafkaErrorCode.of(-1)),
+                new RuleAction.DisconnectConnection(),
+                new RuleAction.Observe(),
+                new RuleAction.ApplyMutation(new ClusterMutation.MoveLeader(new TopicPartition("t", 2), new BrokerId(1))));
+        List<RequestSelector> selectors = List.of(
+                new RequestSelector(KnownKafkaIds.PRODUCE, Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
+                new RequestSelector(KafkaApiKey.of(1000), Optional.of("t"), Optional.empty(), new Occurrence(2, OccurrenceScope.BROKER)),
+                RequestSelector.of(KnownKafkaIds.FETCH, "t", 0, new Occurrence(3, OccurrenceScope.TOPIC_PARTITION)));
+        int n = 0;
+        for (RuleAction action : actions) {
+            for (RequestSelector selector : selectors) {
+                for (RequestPhase phase : RequestPhase.values()) {
+                    FaultRule rule = new FaultRule(new RuleId("rule-" + n++), selector, phase, action);
+                    assertThat(WireMapper.fromWire(WireMapper.toWire(rule))).isEqualTo(rule);
+                }
+            }
+        }
+    }
+
+    @Test
+    void anUnknownApiKeyAndErrorCodeStayRepresentable() {
+        FaultRule rule = new FaultRule(
+                new RuleId("x"),
+                new RequestSelector(KafkaApiKey.of(32000), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_SEND,
+                new RuleAction.ReturnError(KafkaErrorCode.of(31999)));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(rule))).isEqualTo(rule);
+    }
+
+    @Test
+    void everyEventTypeSurvivesTheTripWithEveryOptionalField() {
+        EventId cause = new EventId("cause");
+        RequestId request = new RequestId("req");
+        List<ScenarioEvent> events = List.of(
+                new ScenarioEvent.RuleArmed(new EventId("e1"), 1, WHEN, new RuleId("r"), Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2"), 2, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 2,
+                        List.of(new PartitionReference(new TopicReference.Resolved("t"), 0),
+                                new PartitionReference(new TopicReference.Unresolved("uuid-1"), 3)),
+                        true, Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2b"), 3, WHEN, request, KafkaApiKey.of(1000), (short) -1, 0, List.of(), false, Optional.empty()),
+                new ScenarioEvent.RuleMatched(new EventId("e3"), 4, WHEN, new RuleId("r"), request, "scope", Optional.of(cause)),
+                new ScenarioEvent.FaultApplied(
+                        new EventId("e4"), 5, WHEN, new RuleId("r"), request, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "ReturnError", Optional.of(cause)),
+                new ScenarioEvent.ResponseWritten(new EventId("e5"), 6, WHEN, request, Optional.of(KafkaErrorCode.of(7)), Optional.of(cause)),
+                new ScenarioEvent.ResponseWritten(new EventId("e5b"), 7, WHEN, request, Optional.empty(), Optional.of(cause)),
+                new ScenarioEvent.ConnectionClosed(new EventId("e6"), 8, WHEN, ConnectionCloseReason.FAULT, Optional.of(request), Optional.of(cause)),
+                new ScenarioEvent.ConnectionClosed(new EventId("e6b"), 9, WHEN, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()),
+                new ScenarioEvent.ConnectionClosed(new EventId("e6c"), 10, WHEN, ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty()));
+
+        for (ScenarioEvent event : events) {
+            assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
+        }
+    }
+
+    @Test
+    void aCompatibilityProfileSurvivesTheTripIncludingWhatItDoesNotKnow() {
+        CompatibilityProfile profile = new CompatibilityProfile(
+                new KafkaRelease(3, 7),
+                Map.of(KnownKafkaIds.PRODUCE, ApiVersionRange.of(0, 11), KafkaApiKey.of(1000), ApiVersionRange.of(2, 2)),
+                Map.of(
+                        new FeatureId("kip-848"), FeatureStatus.absent("3.7 has no consumer protocol"),
+                        new FeatureId("group.version"), FeatureStatus.enabledAtLevel(1, "finalized"),
+                        new FeatureId("x"), FeatureStatus.unknown("not stated")));
+        ClusterCompatibility compatibility = new ClusterCompatibility(Map.of(new BrokerId(0), profile, new BrokerId(5), profile));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(compatibility))).isEqualTo(compatibility);
+    }
+
+    @Test
+    void brokerRequirementsSurviveTheTripAndClientRequirementsAreNeverSent() {
+        List<CompatibilityRequirement> requirements = List.of(
+                new CompatibilityRequirement.ApiVersions(KnownKafkaIds.PRODUCE, ApiVersionRange.of(3, 9)),
+                CompatibilityRequirement.Feature.enabled(new FeatureId("a")),
+                CompatibilityRequirement.Feature.enabledAtLevel(new FeatureId("b"), 2),
+                CompatibilityRequirement.Feature.disabled(new FeatureId("c")),
+                CompatibilityRequirement.Feature.absent(new FeatureId("d")));
+        for (CompatibilityRequirement requirement : requirements) {
+            assertThat(WireMapper.fromWire(WireMapper.toWire(requirement))).isEqualTo(requirement);
+        }
+
+        assertThatThrownBy(() -> WireMapper.toWire(new CompatibilityRequirement.ClientMode(new ClientProtocolMode("classic"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("broker-side");
+    }
+
+    @Test
+    void aMutationSurvivesTheTrip() {
+        ClusterMutation mutation = new ClusterMutation.MoveLeader(new TopicPartition("t", 4), new BrokerId(2));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(mutation))).isEqualTo(mutation);
+    }
+
+    // --- nothing illegal is defaulted ---
+
+    @Test
+    void anUnsetOneofIsAProtocolViolationNotADefault() {
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterMutation.getDefaultInstance()))
+                .isInstanceOf(BackendError.TransportFailure.class)
+                .hasMessageContaining("protocol violation");
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.BrokerRequirement.getDefaultInstance()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ScenarioEvent.newBuilder()
+                        .setEventId("e").setSequence(1).setTimestamp(com.google.protobuf.Timestamp.getDefaultInstance()).build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void anUnspecifiedOrUnknownEnumIsAProtocolViolation() {
+        ControlProto.FaultRule valid = WireMapper.toWire(new FaultRule(
+                new RuleId("r"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.Observe()));
+
+        assertThatThrownBy(() -> WireMapper.fromWire(valid.toBuilder().setPhase(ControlProto.RequestPhase.REQUEST_PHASE_UNSPECIFIED).build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(valid.toBuilder().setPhaseValue(99).build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(valid.toBuilder()
+                        .setSelector(valid.getSelector().toBuilder().setOccurrenceScope(ControlProto.OccurrenceScope.OCCURRENCE_SCOPE_UNSPECIFIED))
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void aValueTheDomainRefusesIsAProtocolViolation() {
+        // occurrence_nth 0 is not a 1-based occurrence; a negative broker count is not a cluster.
+        ControlProto.FaultRule rule = WireMapper.toWire(new FaultRule(
+                new RuleId("r"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.Observe()));
+        assertThatThrownBy(() -> WireMapper.fromWire(rule.toBuilder()
+                        .setSelector(rule.getSelector().toBuilder().setOccurrenceNth(0))
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterSpec.getDefaultInstance()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterCompatibility.getDefaultInstance()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void anAbsentMessageTheDomainNeedsIsNotReadAsItsZeroValue() {
+        ControlProto.ClusterSpec spec = WireMapper.toWire(new ClusterSpecification(
+                1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)));
+        assertThatThrownBy(() -> WireMapper.fromWire(spec.toBuilder().clearKafkaRelease().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        ControlProto.BrokerRequirement requirement = WireMapper.toWire(
+                new CompatibilityRequirement.ApiVersions(KnownKafkaIds.PRODUCE, ApiVersionRange.of(3, 9)));
+        assertThatThrownBy(() -> WireMapper.fromWire(requirement.toBuilder()
+                        .setApiVersions(requirement.getApiVersions().toBuilder().clearAccepted())
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        ControlProto.CompatibilityProfile profile = ControlProto.CompatibilityProfile.newBuilder()
+                .setRelease(ControlProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7))
+                .addApis(ControlProto.CompatibilityProfile.Api.newBuilder().setApiKey(0))
+                .build();
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterCompatibility.newBuilder()
+                        .addBrokers(ControlProto.ClusterCompatibility.Broker.newBuilder().setBrokerId(0).setProfile(profile))
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterCompatibility.newBuilder()
+                        .addBrokers(ControlProto.ClusterCompatibility.Broker.newBuilder().setBrokerId(0))
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        ControlProto.FaultRule rule = WireMapper.toWire(new FaultRule(
+                new RuleId("r"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.Observe()));
+        assertThatThrownBy(() -> WireMapper.fromWire(rule.toBuilder().clearSelector().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(rule.toBuilder().clearAction().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void aBrokerOrApiReportedTwiceIsAProtocolViolation() {
+        ControlProto.ClusterCompatibility.Broker broker = ControlProto.ClusterCompatibility.Broker.newBuilder()
+                .setBrokerId(0)
+                .setProfile(ControlProto.CompatibilityProfile.newBuilder()
+                        .setRelease(ControlProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
+                .build();
+
+        assertThatThrownBy(() -> WireMapper.fromWire(
+                        ControlProto.ClusterCompatibility.newBuilder().addBrokers(broker).addBrokers(broker).build()))
+                .isInstanceOf(BackendError.TransportFailure.class)
+                .hasMessageContaining("twice");
+    }
+
+    @Test
+    void featureLevelPresenceIsPreserved() {
+        FeatureStatus withoutLevel = FeatureStatus.enabled("on");
+        assertThat(withoutLevel.level()).isEqualTo(OptionalInt.empty());
+        CompatibilityProfile profile = new CompatibilityProfile(
+                new KafkaRelease(4, 0), Map.of(), Map.of(new FeatureId("f"), withoutLevel));
+
+        CompatibilityProfile back = WireMapper.fromWire(WireMapper.toWire(new ClusterCompatibility(Map.of(new BrokerId(0), profile))))
+                .brokers().get(new BrokerId(0));
+
+        assertThat(back.feature(new FeatureId("f")).level()).isEmpty();
+    }
+}

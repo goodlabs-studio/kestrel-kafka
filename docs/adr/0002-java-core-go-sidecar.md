@@ -10,7 +10,7 @@ KESTREL's difficulty is orchestrating scenarios, matching protocol conditions, e
 
 - **Java** for the domain, application layer, assertions and public testing API. Java 17 baseline, set through a single `kestrel.javaRelease` property and a Gradle toolchain rather than the local JDK.
 - **Go** for the initial kfake-based backend, run as a **sidecar process**.
-- **Protocol Buffers / gRPC** for the control plane between them, introduced in the first vertical slice (see ADR-0003).
+- **Protocol Buffers / gRPC** for the control plane between them, introduced in the first vertical slice (see ADR-0003); the schema and the Java adapter are [ADR-0010](0010-control-protocol.md).
 - **JUnit 5** is an optional adapter, never a dependency of the core.
 - No application framework in the core.
 

@@ -157,8 +157,8 @@ What exists:
 What is deliberately not done, and so not advertised:
 
 - **`FaultApplied`, `ResponseWritten`, `ConnectionClosed`.** They need fault execution and a transport-level view that the kfake backend does not have yet (#7). The recorder accepts them; nothing records them, so a kfake backend must not advertise `observation.event.fault-applied`, `.response-written` or `.connection-closed` until something does.
-- **A Java backend passing the observation contract.** The contract is written (below), but no Java-visible backend advertises `observation.events` yet: that needs the control protocol and the production backend (#35, #36). Until then the Go tests carry the acceptance table for the kfake adapter, and the contract is proven against a test double.
-- **Transport.** How a replay position and a loss cross the control protocol is still the control-protocol work. In-process, a failure at subscribe time (an evicted start) is a returned error; over a stream it is a terminal error on that stream.
+- **A production backend passing the observation contract.** The contract is written (below) and the gRPC adapter passes it against a Java host of the control protocol (#35, [ADR-0010](0010-control-protocol.md)), but no production backend advertises `observation.events` yet: that needs the Go side (#36). Until then the Go tests carry the acceptance table for the kfake adapter.
+- **Transport.** Decided in ADR-0010: a replay position and a loss cross the control protocol as one server stream per subscription, with an explicit `Subscribed` message, a typed terminal error carrying both sequences, and gap detection by the client. In-process, a failure at subscribe time (an evicted start) is a returned error; over a stream it is a terminal error on that stream, delivered after the subscription.
 
 ### The Java observation capability contract (#21)
 
@@ -176,4 +176,6 @@ What is deliberately not done, and so not advertised:
 
 **What the contract cannot show.** The atomic live boundary (reading the latest sequence and registering the subscriber at one instant) cannot be observed from outside: the concurrent test establishes that a subscriber never sees a gap or duplicate and misses nothing after its first event, which a racy implementation can still pass. Subscription-limit enforcement and immutable delivery are not covered by the Java contract and are carried by the Go recorder tests until the Java side needs them.
 
-How a position and a loss cross the control protocol remains #35.
+**A live subscription is established when `onSubscribe` is called.** Nothing recorded before is promised and nothing after is missed. A backend behind a control protocol establishes it asynchronously, so a test that stimulates right after subscribing live must wait for that point: `ObservationProbe.subscribe` for a live position now waits for it. This was found by running the contract against the gRPC adapter (#35), where the round trip made the assumption visible. The same run found a reentrancy defect in the test double (a subscriber may request more from inside `onNext`, as the reactive-streams rules allow; the double updated its position after delivering and re-delivered an event), now fixed.
+
+How a position and a loss cross the control protocol is [ADR-0010](0010-control-protocol.md) (#35).

@@ -1,7 +1,7 @@
 # KESTREL architecture
 
 **Project:** [kestrel-kafka](../README.md)
-**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub). No simulator backend, scenario engine or control protocol yet.
+**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub). The control protocol (version 1) and the Java gRPC adapter exist ([ADR-0010](adr/0010-control-protocol.md)); there is no simulator backend or scenario engine yet.
 
 The decisions are recorded as ADRs and are authoritative where this overview is shorter:
 
@@ -57,7 +57,7 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
 | `kestrel-adapters/*` | Entry points (driving) and transports (driven) | Scenario logic |
 | `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
 | `kestrel-bootstrap` | Discovery and wiring | Business logic |
-| `kestrel-protocol` | (Later) the control-plane schema, an infrastructure contract | The domain model |
+| `kestrel-protocol` | The control-plane schema (`.proto`, version 1), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
 | `kestrel-tests/*` | Architecture rules, backend contract suite, later conformance and end-to-end | |
 
 ## Backend contract
@@ -150,7 +150,7 @@ Kafka compatibility profiles and their evaluation exist in the core with a first
 **First vertical slice (next):**
 
 1. ~~Build the observation model on the request identity from ADR-0005 (#6).~~ Done: the contract is [ADR-0006](adr/0006-observation-contract.md); the Java types and ports are in place and the kfake adapter has the recorder (`adapter/recorder`) and an observer over the request engine (`adapter/observe`). `FaultApplied`, `ResponseWritten` and `ConnectionClosed` are not recorded yet.
-2. Author the control protocol and the gRPC adapter from the spike's findings.
+2. ~~Author the control protocol and the gRPC adapter from the spike's findings.~~ Done (#35): [ADR-0010](adr/0010-control-protocol.md). The adapter passes the backend contract suite against a Java host of the protocol; the Go side implements the same schema in #36.
 3. Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.
 4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; observation replay and loss; network reachability and isolation) before the backend advertises anything.
 5. Add a second backend that processes requests, to prove portability for real.

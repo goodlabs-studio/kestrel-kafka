@@ -49,7 +49,7 @@ Stream policy: bounded retention, replay from a sequence number, no silent loss 
 
 ### Transport
 
-Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, not the domain model. Generated types never cross into the core, and a Java backend implements the ports directly without them. The schema is **deferred** until the first vertical slice so that we do not freeze a second, premature copy of the domain model before the Java ports have been exercised and kfake's interception hooks validated. Kafka request traffic never passes through the control plane.
+Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, not the domain model. Generated types never cross into the core, and a Java backend implements the ports directly without them. The schema was **deferred** until the first vertical slice so that we did not freeze a second, premature copy of the domain model before the Java ports had been exercised and kfake's interception hooks validated; it is now authored (#35, [ADR-0010](0010-control-protocol.md)) from what the spike showed. Kafka request traffic never passes through the control plane.
 
 ### Proof of portability
 

@@ -1,13 +1,22 @@
 package studio.goodlabs.kafka.kestrel.architecture;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.codeUnits;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaCodeUnit;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
+import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The dependency rule, enforced. Gradle module boundaries stop the wrong module being on a
@@ -63,6 +72,36 @@ class ArchitectureRulesTest {
             .resideInAnyPackage(TRANSPORT)
             .allowEmptyShould(true)
             .because("protobuf and gRPC types are an infrastructure contract and never enter the core");
+
+    /** The generated protobuf and gRPC classes, which live inside the adapter and nowhere else. */
+    private static final String WIRE = "studio.goodlabs.kafka.kestrel.adapters.grpc.wire";
+
+    private static final ArchCondition<JavaCodeUnit> NOT_EXPOSE_GENERATED_TYPES =
+            new ArchCondition<>("not expose generated wire types in their signature") {
+                @Override
+                public void check(JavaCodeUnit unit, ConditionEvents events) {
+                    List<JavaClass> types = new ArrayList<>(unit.getRawParameterTypes());
+                    if (unit instanceof JavaMethod method) {
+                        types.add(method.getRawReturnType());
+                    }
+                    for (JavaClass type : types) {
+                        if (type.getPackageName().startsWith(WIRE)) {
+                            events.add(SimpleConditionEvent.violated(unit, unit.getFullName() + " exposes " + type.getName()));
+                        }
+                    }
+                }
+            };
+
+    @ArchTest
+    static final ArchRule the_grpc_adapter_public_api_exposes_no_generated_types = codeUnits()
+            .that()
+            .areDeclaredInClassesThat()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.adapters.grpc")
+            .and()
+            .arePublic()
+            .should(NOT_EXPOSE_GENERATED_TYPES)
+            .allowEmptyShould(true)
+            .because("callers of the adapter see only the application ports, never the wire types");
 
     @ArchTest
     static final ArchRule scenarios_use_only_domain_and_inbound_ports = classes()

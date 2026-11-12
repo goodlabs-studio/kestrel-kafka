@@ -42,10 +42,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * that the contract can be passed and, with a {@link Flaw}, that each rule it states is really
  * checked. It is a double for the contract suite, not a simulator.
  */
-final class ObservingBackend implements ClusterBackend {
+public final class ObservingBackend implements ClusterBackend {
 
     /** One deliberate departure from the contract. */
-    enum Flaw {
+    public enum Flaw {
         NONE,
         /** arm acknowledges but never returns the cursor. */
         NO_CURSOR,
@@ -77,7 +77,7 @@ final class ObservingBackend implements ClusterBackend {
         SUBSCRIBE_FAILS_UNDER_LOAD
     }
 
-    static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
+    public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
             CoreCapabilities.FAULT_ARMING,
             CoreCapabilities.OBSERVATION,
             ObservationCapabilities.RULE_ARMED,
@@ -94,7 +94,7 @@ final class ObservingBackend implements ClusterBackend {
     private final AtomicLong sessions = new AtomicLong();
     private final List<Session> started = new ArrayList<>();
 
-    ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw) {
+    public ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw) {
         this(advertised, retention, flaw, false);
     }
 
@@ -102,7 +102,7 @@ final class ObservingBackend implements ClusterBackend {
      * @param asynchronousDelivery deliver to subscribers from another thread after a short delay, as a
      *     backend behind a control protocol would, so the contracts cannot rely on synchronous delivery
      */
-    ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery) {
+    public ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery) {
         this.advertised = Set.copyOf(advertised);
         this.retention = retention;
         this.flaw = flaw;
@@ -132,7 +132,7 @@ final class ObservingBackend implements ClusterBackend {
     }
 
     /** What a backend's test class supplies: one request handled, with the events a real backend would record. */
-    ObservationTraffic traffic() {
+    public ObservationTraffic traffic() {
         return new ObservationTraffic() {
             @Override
             public long lastRecordedSequence(ClusterSession session) {
@@ -349,6 +349,7 @@ final class ObservingBackend implements ClusterBackend {
             private long needed;
             private long demand;
             private boolean ended;
+            private boolean draining;
 
             Subscription(Flow.Subscriber<? super ScenarioEvent> subscriber, long needed) {
                 this.subscriber = subscriber;
@@ -371,8 +372,25 @@ final class ObservingBackend implements ClusterBackend {
                 }
             }
 
-            /** Delivers what is needed and available; fails at an evicted event; completes after close once drained. */
+            /**
+             * Delivers what is needed and available; fails at an evicted event; completes after close once
+             * drained. A subscriber may request more from inside {@code onNext} (the reactive-streams
+             * rules allow it): the state is updated before delivering, and a nested call only adds demand
+             * for the loop already running, so recursion is bounded.
+             */
             void drain() {
+                if (draining) {
+                    return;
+                }
+                draining = true;
+                try {
+                    drainLoop();
+                } finally {
+                    draining = false;
+                }
+            }
+
+            private void drainLoop() {
                 if (ended) {
                     return;
                 }
@@ -399,11 +417,11 @@ final class ObservingBackend implements ClusterBackend {
                     if (next.isEmpty()) {
                         break;
                     }
-                    subscriber.onNext(next.get());
                     needed = next.get().sequence() + 1;
                     if (demand != Long.MAX_VALUE) {
                         demand--;
                     }
+                    subscriber.onNext(next.get());
                 }
                 if (!ended && closed && find(needed).isEmpty() && needed >= oldest() && !hasLater()) {
                     finish(null);
