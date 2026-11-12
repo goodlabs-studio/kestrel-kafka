@@ -47,6 +47,10 @@ public record ClusterCompatibility(Map<BrokerId, CompatibilityProfile> brokers) 
                 deviations.add(id + ": " + deviation);
             }
         });
+        brokers.keySet().stream()
+                .filter(id -> !promised.brokers.containsKey(id))
+                .sorted((a, b) -> Integer.compare(a.value(), b.value()))
+                .forEach(id -> deviations.add(id + " is reported but was not promised"));
         return List.copyOf(deviations);
     }
 }

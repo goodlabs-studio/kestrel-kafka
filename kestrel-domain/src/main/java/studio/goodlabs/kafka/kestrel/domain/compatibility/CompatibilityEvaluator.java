@@ -21,6 +21,9 @@ public final class CompatibilityEvaluator {
         if (requirement instanceof CompatibilityRequirement.ClientMode mode) {
             return evaluateClient(mode, client);
         }
+        if (requirement instanceof CompatibilityRequirement.ApiVersions api) {
+            return evaluateApi(api, cluster);
+        }
         RequirementVerdict result = null;
         for (Map.Entry<BrokerId, CompatibilityProfile> broker : cluster.brokers().entrySet()) {
             RequirementVerdict one = evaluateBroker(requirement, broker.getValue());
@@ -30,6 +33,38 @@ public final class CompatibilityEvaluator {
             }
         }
         return result;
+    }
+
+    /**
+     * An API requirement is about one version every broker can speak, so it is judged on the common
+     * intersection of the brokers' ranges, not broker by broker: brokers supporting 0..1 and 2..3
+     * share no version even though each overlaps an accepted 0..3. A broker that does not state a
+     * range leaves the answer unknown unless the ranges already known prove it unsatisfied.
+     */
+    private static RequirementVerdict evaluateApi(CompatibilityRequirement.ApiVersions required, ClusterCompatibility cluster) {
+        int min = required.accepted().min();
+        int max = required.accepted().max();
+        boolean unstated = false;
+        for (Map.Entry<BrokerId, CompatibilityProfile> broker : cluster.brokers().entrySet()) {
+            Optional<ApiVersionRange> supported = broker.getValue().api(required.api());
+            if (supported.isEmpty()) {
+                unstated = true;
+                continue;
+            }
+            min = Math.max(min, supported.get().min());
+            max = Math.min(max, supported.get().max());
+            if (min > max) {
+                return new RequirementVerdict(required, Verdict.UNSATISFIED,
+                        "no version of " + required.api() + " is supported by every broker within " + required.accepted()
+                                + " (conflict at " + broker.getKey() + ", which supports " + supported.get() + ")");
+            }
+        }
+        if (unstated) {
+            return new RequirementVerdict(required, Verdict.INDETERMINATE,
+                    "not every broker's profile states " + required.api());
+        }
+        return new RequirementVerdict(required, Verdict.SATISFIED,
+                "every broker supports " + required.api() + " versions " + min + ".." + max + " within " + required.accepted());
     }
 
     private static int rank(Verdict verdict) {

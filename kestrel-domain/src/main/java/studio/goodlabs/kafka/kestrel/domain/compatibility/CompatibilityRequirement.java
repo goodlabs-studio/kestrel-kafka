@@ -49,6 +49,9 @@ public sealed interface CompatibilityRequirement {
             if (required == FeatureState.UNKNOWN) {
                 throw new IllegalArgumentException("a requirement cannot demand that a feature be unknown");
             }
+            if (minLevel.isPresent() && minLevel.getAsInt() < 0) {
+                throw new IllegalArgumentException("a feature level is not negative: " + minLevel.getAsInt());
+            }
             if (minLevel.isPresent() && required != FeatureState.ENABLED) {
                 throw new IllegalArgumentException("a feature level only applies to an enabled feature");
             }

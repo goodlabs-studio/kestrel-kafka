@@ -236,6 +236,55 @@ class CompatibilityNegotiationTest {
         assertThat(backend.startCalls).hasValue(0);
     }
 
+    private static ClusterCompatibility presentingRelease(int brokers, KafkaRelease release) {
+        return ClusterCompatibility.uniform(
+                brokers,
+                new CompatibilityProfile(
+                        release,
+                        Map.of(API, ApiVersionRange.of(0, 3)),
+                        Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, FeatureStatus.enabled("promised"))));
+    }
+
+    @Test
+    void aBackendPresentingAnotherReleaseThanRequestedIsUnsupportedBeforeProvisioning() {
+        CompatibilityRequirement api = new CompatibilityRequirement.ApiVersions(API, ApiVersionRange.of(0, 3));
+        backend.compatibilityResolution =
+                new CompatibilityResolution.Presents(presentingRelease(3, new KafkaRelease(3, 6)));
+
+        ScenarioOutcome outcome = service(registryStating(FeatureStatus.enabled("registry")))
+                .execute(scenario(requiring(api)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Unsupported.class);
+        assertThat(((ScenarioOutcome.Unsupported) outcome).stage()).isEqualTo(UnsupportedStage.PREFLIGHT);
+        assertThat(backend.startCalls).hasValue(0);
+    }
+
+    @Test
+    void aBackendPresentingFewerBrokersThanRequestedIsUnsupportedBeforeProvisioning() {
+        CompatibilityRequirement api = new CompatibilityRequirement.ApiVersions(API, ApiVersionRange.of(0, 3));
+        backend.compatibilityResolution =
+                new CompatibilityResolution.Presents(presentingRelease(1, new KafkaRelease(4, 0)));
+
+        ScenarioOutcome outcome = service(registryStating(FeatureStatus.enabled("registry")))
+                .execute(scenario(requiring(api)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Unsupported.class);
+        assertThat(backend.startCalls).hasValue(0);
+    }
+
+    @Test
+    void aSessionWithAnExtraBrokerBeyondThePromiseIsAnInfrastructureError() {
+        backend.compatibilityResolution =
+                new CompatibilityResolution.Presents(presentingRelease(3, new KafkaRelease(4, 0)));
+        backend.effectiveCompatibility = Optional.of(presentingRelease(4, new KafkaRelease(4, 0)));
+
+        ScenarioOutcome outcome = service(registryStating(FeatureStatus.enabled("registry")))
+                .execute(scenario(requiring(CONSUMER_PROTOCOL)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+        assertThat(runnerCalls).hasValue(0);
+    }
+
     @Test
     void aClientThatDoesNotSelectTheProtocolIsInapplicableEvenThoughTheBrokerSupportsIt() {
         ScenarioCompatibility needsClient = new ScenarioCompatibility(

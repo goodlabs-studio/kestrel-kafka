@@ -5,11 +5,13 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.RequirementVerdict;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.Verdict;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -93,6 +95,14 @@ final class CompatibilityGate {
         }
         ClusterCompatibility promised = ((CompatibilityResolution.Presents) resolution).promised();
 
+        // The promise must be about the cluster that was asked for, whatever the requirements say.
+        List<String> mismatches = targetMismatches(scenario, promised);
+        if (!mismatches.isEmpty()) {
+            return Negotiation.stop(new ScenarioOutcome.Unsupported(
+                    Set.of(), UnsupportedStage.PREFLIGHT,
+                    "backend promised a cluster other than the requested Kafka target: " + mismatches));
+        }
+
         // A statically settled fact stays settled; an unresolved one takes the backend's promise. A
         // promise that contradicts a requirement is a backend that cannot present what is needed.
         List<RequirementVerdict> unmet = new ArrayList<>();
@@ -113,6 +123,25 @@ final class CompatibilityGate {
             return Negotiation.stop(unresolved("backend's promised profile does not meet the requirements", unmet));
         }
         return Negotiation.proceed(promised);
+    }
+
+    private static List<String> targetMismatches(Scenario scenario, ClusterCompatibility promised) {
+        List<String> mismatches = new ArrayList<>();
+        int expected = scenario.cluster().brokers();
+        if (promised.brokers().size() != expected) {
+            mismatches.add("requested " + expected + " brokers but promised " + promised.brokers().size());
+        }
+        for (int i = 0; i < expected; i++) {
+            BrokerId id = new BrokerId(i);
+            CompatibilityProfile profile = promised.brokers().get(id);
+            if (profile == null) {
+                mismatches.add(id + " was requested but is not promised");
+            } else if (!profile.release().equals(scenario.cluster().target().release())) {
+                mismatches.add(id + " is promised at release " + profile.release() + " but "
+                        + scenario.cluster().target().release() + " was requested");
+            }
+        }
+        return mismatches;
     }
 
     /** After start: the effective profile must match the promise and still satisfy the requirements. */

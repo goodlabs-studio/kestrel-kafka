@@ -182,4 +182,60 @@ class CompatibilityEvaluatorTest {
         assertThat(narrower.deviationsFrom(promised)).singleElement().asString().contains("supports 2..4");
         assertThat(flipped.deviationsFrom(promised)).hasSize(2);
     }
+
+    private static ClusterCompatibility clusterOf(CompatibilityProfile... profiles) {
+        Map<BrokerId, CompatibilityProfile> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < profiles.length; i++) {
+            map.put(new BrokerId(i), profiles[i]);
+        }
+        return new ClusterCompatibility(map);
+    }
+
+    private static CompatibilityProfile supporting(int min, int max) {
+        return new CompatibilityProfile(RELEASE, Map.of(KafkaApiKey.of(1), ApiVersionRange.of(min, max)), Map.of());
+    }
+
+    private static Verdict clusterVerdict(int accMin, int accMax, ClusterCompatibility cluster) {
+        return CompatibilityEvaluator.evaluate(
+                        new CompatibilityRequirement.ApiVersions(KafkaApiKey.of(1), ApiVersionRange.of(accMin, accMax)),
+                        cluster,
+                        ClientProfile.undeclared())
+                .verdict();
+    }
+
+    @Test
+    void brokersWithDisjointApiRangesShareNoVersionEvenWhenEachOverlapsTheAcceptedRange() {
+        assertThat(clusterVerdict(0, 3, clusterOf(supporting(0, 1), supporting(2, 3)))).isEqualTo(Verdict.UNSATISFIED);
+    }
+
+    @Test
+    void aSharedVersionInsideTheAcceptedRangeSatisfiesAndOneOutsideDoesNot() {
+        assertThat(clusterVerdict(0, 3, clusterOf(supporting(0, 2), supporting(2, 3)))).isEqualTo(Verdict.SATISFIED);
+        assertThat(clusterVerdict(3, 5, clusterOf(supporting(0, 2), supporting(2, 5)))).isEqualTo(Verdict.UNSATISFIED);
+    }
+
+    @Test
+    void aBrokerThatStatesNoRangeIsIndeterminateUnlessKnownRangesAlreadyConflict() {
+        CompatibilityProfile unstated = CompatibilityProfile.ofRelease(RELEASE);
+
+        assertThat(clusterVerdict(0, 3, clusterOf(supporting(0, 3), unstated))).isEqualTo(Verdict.INDETERMINATE);
+        assertThat(clusterVerdict(0, 3, clusterOf(supporting(0, 1), supporting(2, 3), unstated)))
+                .isEqualTo(Verdict.UNSATISFIED);
+    }
+
+    @Test
+    void anEffectiveClusterWithAnExtraOrMissingBrokerDeviatesFromThePromise() {
+        ClusterCompatibility one = clusterOf(supporting(0, 1));
+        ClusterCompatibility two = clusterOf(supporting(0, 1), supporting(0, 1));
+
+        assertThat(two.deviationsFrom(one)).hasSize(1).first().asString().contains("not promised");
+        assertThat(one.deviationsFrom(two)).hasSize(1).first().asString().contains("not reported");
+        assertThat(one.deviationsFrom(one)).isEmpty();
+    }
+
+    @Test
+    void aNegativeFeatureLevelIsRejected() {
+        assertThatThrownBy(() -> CompatibilityRequirement.Feature.enabledAtLevel(FEATURE, -1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }
