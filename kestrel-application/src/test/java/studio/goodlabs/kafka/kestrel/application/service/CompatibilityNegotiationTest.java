@@ -16,6 +16,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KnownCompatibilityIds;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -243,6 +244,42 @@ class CompatibilityNegotiationTest {
                         release,
                         Map.of(API, ApiVersionRange.of(0, 3)),
                         Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, FeatureStatus.enabled("promised"))));
+    }
+
+    private static ClusterCompatibility withBrokerIds(int... ids) {
+        CompatibilityProfile profile = new CompatibilityProfile(
+                new KafkaRelease(4, 0),
+                Map.of(API, ApiVersionRange.of(0, 3)),
+                Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, FeatureStatus.enabled("promised")));
+        Map<BrokerId, CompatibilityProfile> brokers = new java.util.LinkedHashMap<>();
+        for (int id : ids) {
+            brokers.put(new BrokerId(id), profile);
+        }
+        return new ClusterCompatibility(brokers);
+    }
+
+    @Test
+    void nonConsecutiveBrokerIdsAreAcceptedWhenCountAndReleaseMatch() {
+        backend.compatibilityResolution = new CompatibilityResolution.Presents(withBrokerIds(11, 22, 33));
+        backend.effectiveCompatibility = Optional.of(withBrokerIds(11, 22, 33));
+
+        ScenarioOutcome outcome = service(registryStating(FeatureStatus.enabled("registry")))
+                .execute(scenario(requiring(CONSUMER_PROTOCOL)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(backend.startCalls).hasValue(1);
+    }
+
+    @Test
+    void aSessionThatReplacesAPromisedBrokerIdIsAnInfrastructureError() {
+        backend.compatibilityResolution = new CompatibilityResolution.Presents(withBrokerIds(11, 22, 33));
+        backend.effectiveCompatibility = Optional.of(withBrokerIds(11, 44, 33));
+
+        ScenarioOutcome outcome = service(registryStating(FeatureStatus.enabled("registry")))
+                .execute(scenario(requiring(CONSUMER_PROTOCOL)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+        assertThat(runnerCalls).hasValue(0);
     }
 
     @Test

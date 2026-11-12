@@ -5,13 +5,11 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
-import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.RequirementVerdict;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.Verdict;
-import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -131,16 +129,13 @@ final class CompatibilityGate {
         if (promised.brokers().size() != expected) {
             mismatches.add("requested " + expected + " brokers but promised " + promised.brokers().size());
         }
-        for (int i = 0; i < expected; i++) {
-            BrokerId id = new BrokerId(i);
-            CompatibilityProfile profile = promised.brokers().get(id);
-            if (profile == null) {
-                mismatches.add(id + " was requested but is not promised");
-            } else if (!profile.release().equals(scenario.cluster().target().release())) {
+        // The target fixes a count and a release, not broker identities, so ids are not constrained here.
+        promised.brokers().forEach((id, profile) -> {
+            if (!profile.release().equals(scenario.cluster().target().release())) {
                 mismatches.add(id + " is promised at release " + profile.release() + " but "
                         + scenario.cluster().target().release() + " was requested");
             }
-        }
+        });
         return mismatches;
     }
 
