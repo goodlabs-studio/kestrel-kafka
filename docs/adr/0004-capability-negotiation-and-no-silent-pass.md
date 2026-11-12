@@ -14,9 +14,11 @@ Backends declare fine-grained capabilities as open string ids (`CapabilityId`), 
 
 `CoreCapabilities` names the four optional parts of a session (fault arming, cluster mutation, observation, state inspection). A port whose capability is not advertised rejects operations with `BackendError.CapabilityMissing`; it never ignores them.
 
+> **Refined by [ADR-0007](0007-kafka-compatibility.md) (proposed).** Kafka release, API-version and feature compatibility is a separate axis from backend capabilities, evaluated and resolved before capability negotiation and checked again against the started session, and the taxonomy gains `Inapplicable` and `Invalid`. Capability ids, derivation and the no-silent-pass rule are unchanged.
+
 ### Preflight and runtime
 
-- **Preflight** (`ClusterBackend.preflight`) combines static capabilities with the requested configuration, such as the protocol version. It provisions nothing and runs before any cluster exists. A miss is `Unsupported(PREFLIGHT)`.
+- **Preflight** (`ClusterBackend.preflight`) combines static capabilities with the requested configuration. Under ADR-0007 compatibility resolution precedes it, and it negotiates the capabilities of the selected variant. It provisions nothing and runs before any cluster exists. A miss is `Unsupported(PREFLIGHT)`.
 - **Runtime** (`ClusterSession.runtimeCapabilities`) is what the started session actually supports, always a subset of what the backend advertises. It is checked again after start. A miss is `Unsupported(RUNTIME)` and the session is closed without anything being armed.
 
 `ScenarioExecutionService` enforces both gates and owns session lifecycle.

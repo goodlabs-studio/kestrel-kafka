@@ -11,6 +11,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md): Capability negotiation and the outcome taxonomy
 - [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md): Request identity and occurrence counting
 - [ADR-0006](adr/0006-observation-contract.md): Observation contract: events, recorder, replay and failure
+- [ADR-0007](adr/0007-kafka-compatibility.md) (proposed): Kafka release, protocol and feature compatibility
 
 ## Context
 
@@ -163,4 +164,4 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 - Which upstream kfake changes (a documented after-apply disconnect action, connection identity, a request-lifecycle callback) should we propose, and when?
 - What is the minimum useful inspection API for groups, transactions, records and offsets?
 - How should the runner represent acceptable concurrent outcomes and partial-order traces?
-- What are the initial Kafka versions and client/runtime compatibility targets?
+- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) (proposed) defines the compatibility model; the initial targets are chosen when it is implemented (#24) and the matrix is built (#26).
