@@ -115,3 +115,32 @@ class ObservationWithoutArmingContractTest implements CoreBackendContract, Hones
         return Optional.of(backend.traffic());
     }
 }
+
+/**
+ * The same backend, delivering to subscribers from another thread after a delay, as one behind a
+ * control protocol would. The contracts must pass without assuming delivery is synchronous.
+ */
+class AsynchronousObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE, true);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+}

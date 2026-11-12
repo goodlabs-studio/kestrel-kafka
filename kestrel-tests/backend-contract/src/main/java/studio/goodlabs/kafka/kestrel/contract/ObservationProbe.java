@@ -83,6 +83,18 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         return await(() -> events.size() >= count || error != null || completed, timeout) && events.size() >= count;
     }
 
+    /** The sequence of the last event received, or 0 if none. */
+    public long lastSequence() {
+        List<ScenarioEvent> seen = events();
+        return seen.isEmpty() ? 0 : seen.get(seen.size() - 1).sequence();
+    }
+
+    /** Waits until an event with at least {@code sequence} has arrived, or the stream ended. False unless it arrived. */
+    public boolean awaitSequence(long sequence, Duration timeout) {
+        return await(() -> lastSequence() >= sequence || error != null || completed, timeout)
+                && lastSequence() >= sequence;
+    }
+
     /** Waits until the subscription has ended, normally or with a failure. False on timeout. */
     public boolean awaitEnd(Duration timeout) {
         return await(() -> error != null || completed, timeout);

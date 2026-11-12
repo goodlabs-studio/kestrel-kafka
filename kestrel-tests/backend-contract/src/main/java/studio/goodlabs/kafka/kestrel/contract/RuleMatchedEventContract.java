@@ -53,8 +53,7 @@ public interface RuleMatchedEventContract extends ObservationFixture {
 
             traffic.sendRequest(session);
 
-            assertThat(probe.awaitEvents(4, observationTimeout())).isTrue();
-            List<ScenarioEvent> events = settled(probe);
+            List<ScenarioEvent> events = catchUp(probe, traffic.lastRecordedSequence(session));
             List<ScenarioEvent.RuleMatched> matches = events.stream()
                     .filter(e -> e instanceof ScenarioEvent.RuleMatched)
                     .map(e -> (ScenarioEvent.RuleMatched) e)

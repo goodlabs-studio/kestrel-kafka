@@ -15,6 +15,16 @@ import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 public interface ObservationTraffic {
 
     /**
+     * The sequence of the last event the backend has recorded for {@code session} (0 if none).
+     * It is read after a stimulus has returned, so every event that stimulus caused is recorded
+     * and its sequence is at most this: the contracts use it as the completion boundary of a
+     * stimulus, and wait for subscribers to reach it, instead of guessing from silence. How a
+     * backend's test class learns it is the backend's business (a control-plane query, a
+     * backend-local accessor).
+     */
+    long lastRecordedSequence(ClusterSession session);
+
+    /**
      * Sends one ordinary Produce request to {@code contract-topic}, partition 0, and returns once
      * the backend has finished handling it (the response was written, or the connection closed).
      * Rules armed in the session that select it apply to it.

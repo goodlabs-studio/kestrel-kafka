@@ -88,13 +88,23 @@ final class ObservingBackend implements ClusterBackend {
     private final Set<CapabilityId> advertised;
     private final int retention;
     private final Flaw flaw;
+    private final boolean asynchronousDelivery;
     private final AtomicLong sessions = new AtomicLong();
     private final List<Session> started = new ArrayList<>();
 
     ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw) {
+        this(advertised, retention, flaw, false);
+    }
+
+    /**
+     * @param asynchronousDelivery deliver to subscribers from another thread after a short delay, as a
+     *     backend behind a control protocol would, so the contracts cannot rely on synchronous delivery
+     */
+    ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery) {
         this.advertised = Set.copyOf(advertised);
         this.retention = retention;
         this.flaw = flaw;
+        this.asynchronousDelivery = asynchronousDelivery;
     }
 
     @Override
@@ -123,6 +133,11 @@ final class ObservingBackend implements ClusterBackend {
     ObservationTraffic traffic() {
         return new ObservationTraffic() {
             @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
             public void sendRequest(ClusterSession session) {
                 ((Session) session).handleRequest();
             }
@@ -142,6 +157,7 @@ final class ObservingBackend implements ClusterBackend {
         private final List<Subscription> subscriptions = new ArrayList<>();
         private long nextSequence = 1;
         private long requests;
+        private long lastSequence;
         private boolean closed;
         private final List<FaultRule> armedRules = new ArrayList<>();
 
@@ -249,13 +265,46 @@ final class ObservingBackend implements ClusterBackend {
                     sequence = nextSequence++;
                 }
                 retained.add(event.apply(sequence));
+                lastSequence = sequence;
                 while (retained.size() > retention) {
                     retained.remove(0);
                 }
+                if (delivery != null) {
+                    delivery.execute(this::deliverLater);
+                } else {
+                    for (Subscription subscription : List.copyOf(subscriptions)) {
+                        subscription.drain();
+                    }
+                }
+                return sequence;
+            }
+        }
+
+        private final java.util.concurrent.ExecutorService delivery = asynchronousDelivery
+                ? java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "observing-double-delivery");
+                    thread.setDaemon(true);
+                    return thread;
+                })
+                : null;
+
+        private void deliverLater() {
+            try {
+                Thread.sleep(2);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            synchronized (lock) {
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
-                return sequence;
+            }
+        }
+
+        long lastRecorded() {
+            synchronized (lock) {
+                return lastSequence;
             }
         }
 

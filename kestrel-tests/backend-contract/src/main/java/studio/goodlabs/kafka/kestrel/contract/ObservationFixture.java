@@ -106,58 +106,58 @@ public interface ObservationFixture extends BackendContractFixture {
 
     /**
      * Causes one step of events: ordinary traffic when the backend supplies it, otherwise one more
-     * armed rule. Fails when the backend can do neither, because then nothing can show it records.
+     * armed rule. Returns the sequence of the last event the step recorded, which is the step's
+     * completion boundary. Fails when the backend can do neither, because then nothing can show it
+     * records.
      */
-    default void produceOne(ClusterSession session, int step) {
+    default long produceOne(ClusterSession session, int step) {
         if (observationTraffic().isPresent()) {
-            observationTraffic().get().sendRequest(session);
-        } else if (session.runtimeCapabilities().supports(CoreCapabilities.FAULT_ARMING)) {
-            session.faults().arm(observationFaultRule("stimulus-" + step));
-        } else {
-            throw new AssertionError("the backend advertises observation but supplies no ObservationTraffic and "
-                    + "does not advertise fault.arming, so nothing can cause an event");
+            ObservationTraffic traffic = observationTraffic().get();
+            traffic.sendRequest(session);
+            return traffic.lastRecordedSequence(session);
         }
+        if (session.runtimeCapabilities().supports(CoreCapabilities.FAULT_ARMING)) {
+            // Arming records exactly one event, RuleArmed, and returns its sequence.
+            return session.faults()
+                    .arm(observationFaultRule("stimulus-" + step))
+                    .replayCursor()
+                    .orElseThrow(() -> new AssertionError("observation is negotiated, so arm must return a cursor"));
+        }
+        throw new AssertionError("the backend advertises observation but supplies no ObservationTraffic and "
+                + "does not advertise fault.arming, so nothing can cause an event");
     }
 
     /**
-     * Causes steps of events until {@code witness} has received at least {@code atLeast} more, waiting
-     * for the witness after each step so that it keeps up and is never itself the subscriber that
-     * falls behind. Delivery may be asynchronous; this makes no assumption about it.
+     * Causes steps of events until {@code witness} has received at least {@code atLeast} more. After
+     * each step the witness is waited for up to that step's completion boundary (the last sequence it
+     * recorded), so the witness is demonstrably current before the next step and is never itself the
+     * subscriber that falls behind. Delivery may be asynchronous; no timing is assumed, and silence
+     * is never taken as completion.
      *
-     * @return the events the witness has received in total
+     * @return the sequence of the last event recorded, which the witness has received
      */
-    default int stimulate(ClusterSession session, ObservationProbe witness, int atLeast) {
+    default long stimulate(ClusterSession session, ObservationProbe witness, int atLeast) {
         int target = witness.events().size() + atLeast;
+        long boundary = witness.lastSequence();
         int step = 0;
         while (witness.events().size() < target) {
-            int before = witness.events().size();
-            produceOne(session, step++);
-            assertThat(witness.awaitEvents(before + 1, observationTimeout()))
-                    .as("a stimulus must cause an event the witness receives")
+            long next = produceOne(session, step++);
+            assertThat(next).as("a stimulus must record an event").isGreaterThan(boundary);
+            boundary = next;
+            assertThat(witness.awaitSequence(boundary, observationTimeout()))
+                    .as("the witness must receive everything up to the step's last event (%d)", boundary)
                     .isTrue();
             assertThat(witness.error()).as("the witness subscriber is kept current, so it must not fail").isEmpty();
         }
-        return witness.events().size();
+        return boundary;
     }
 
-    /** Waits until the witness has stopped receiving and returns what it has. */
-    default List<ScenarioEvent> settled(ObservationProbe witness) {
-        int size = -1;
-        long deadline = System.nanoTime() + observationTimeout().toNanos();
-        while (System.nanoTime() < deadline) {
-            int now = witness.events().size();
-            if (now == size) {
-                break;
-            }
-            size = now;
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
-        return witness.events();
+    /** Waits until {@code probe} has received an event with at least {@code sequence} and returns what it has. */
+    default List<ScenarioEvent> catchUp(ObservationProbe probe, long sequence) {
+        assertThat(probe.awaitSequence(sequence, observationTimeout()))
+                .as("the subscriber must receive everything up to sequence %d", sequence)
+                .isTrue();
+        return probe.events();
     }
 
     /**

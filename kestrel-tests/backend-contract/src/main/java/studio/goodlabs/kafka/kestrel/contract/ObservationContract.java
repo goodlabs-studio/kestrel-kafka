@@ -10,6 +10,8 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -30,14 +32,6 @@ public interface ObservationContract extends ObservationFixture {
 
     private ObservationProbe witness(ClusterSession session) {
         return ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
-    }
-
-    private static void sleepQuietly() {
-        try {
-            Thread.sleep(1);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private static List<Long> sequences(List<ScenarioEvent> events) {
@@ -71,10 +65,10 @@ public interface ObservationContract extends ObservationFixture {
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe witness = witness(session);
-            int total = stimulate(session, witness, 5);
+            long last = stimulate(session, witness, 5);
 
-            List<Long> sequences = sequences(settled(witness));
-            assertThat(sequences).hasSizeGreaterThanOrEqualTo(total);
+            List<Long> sequences = sequences(catchUp(witness, last));
+            assertThat(sequences).hasSize((int) last);
             for (int i = 0; i < sequences.size(); i++) {
                 assertThat(sequences.get(i)).isEqualTo(i + 1L);
             }
@@ -87,13 +81,12 @@ public interface ObservationContract extends ObservationFixture {
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe witness = witness(session);
-            stimulate(session, witness, 3);
-            List<ScenarioEvent> recorded = settled(witness);
+            long last = stimulate(session, witness, 3);
+            List<ScenarioEvent> recorded = catchUp(witness, last);
 
             ObservationProbe late = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
-            assertThat(late.awaitEvents(recorded.size(), observationTimeout())).isTrue();
-            assertThat(late.events().subList(0, recorded.size())).isEqualTo(recorded);
+            assertThat(catchUp(late, last)).isEqualTo(recorded);
         }
     }
 
@@ -103,16 +96,15 @@ public interface ObservationContract extends ObservationFixture {
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe witness = witness(session);
-            stimulate(session, witness, 2);
-            int before = settled(witness).size();
+            long before = stimulate(session, witness, 2);
+            int seenBefore = catchUp(witness, before).size();
 
             ObservationProbe live = ObservationProbe.subscribe(session, ReplayPosition.live());
-            stimulate(session, witness, 2);
-            List<ScenarioEvent> all = settled(witness);
-            List<ScenarioEvent> after = all.subList(before, all.size());
+            long last = stimulate(session, witness, 2);
+            List<ScenarioEvent> all = catchUp(witness, last);
+            List<ScenarioEvent> after = all.subList(seenBefore, all.size());
 
-            assertThat(live.awaitEvents(after.size(), observationTimeout())).isTrue();
-            assertThat(live.events().subList(0, after.size())).isEqualTo(after);
+            assertThat(catchUp(live, last)).isEqualTo(after);
         }
     }
 
@@ -123,7 +115,6 @@ public interface ObservationContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe witness = witness(session);
             stimulate(session, witness, observationRetention() + 1);
-            settled(witness);
 
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
@@ -175,10 +166,11 @@ public interface ObservationContract extends ObservationFixture {
             assertThat(lagging.awaitEnd(observationTimeout())).isTrue();
             assertThat(lagging.error()).containsInstanceOf(BackendError.ObservationLost.class);
 
-            stimulate(session, current, 1);
+            long last = stimulate(session, current, 1);
+            catchUp(current, last);
 
             assertThat(current.error()).as("the subscriber that kept up is unaffected").isEmpty();
-            List<Long> sequences = sequences(settled(current));
+            List<Long> sequences = sequences(current.events());
             for (int i = 0; i < sequences.size(); i++) {
                 assertThat(sequences.get(i)).isEqualTo(i + 1L);
             }
@@ -192,8 +184,8 @@ public interface ObservationContract extends ObservationFixture {
         ClusterSession session = createBackend().start(sampleSpec());
         ObservationProbe witness = witness(session);
         ObservationProbe slow = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
-        stimulate(session, witness, 3);
-        List<ScenarioEvent> recorded = settled(witness);
+        long last = stimulate(session, witness, 3);
+        List<ScenarioEvent> recorded = catchUp(witness, last);
         assertThat(slow.awaitEvents(1, observationTimeout())).isTrue();
 
         session.close();
@@ -224,17 +216,32 @@ public interface ObservationContract extends ObservationFixture {
         assertThat(slow.error()).containsInstanceOf(BackendError.ObservationLost.class);
     }
 
+    /** How many live subscriptions the concurrency test opens: few, so it never presses a backend's limit on them. */
+    int CONCURRENT_SUBSCRIPTIONS = 4;
+
     @Test
     default void subscribingWhileEventsAreRecordedConcurrentlyNeverShowsAGapOrADuplicate() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe witness = witness(session);
+            int steps = 24;
+            // The producer waits for each subscription to be about to start, so recording and
+            // establishing a subscription are in flight together, however the threads are scheduled.
+            CountDownLatch[] aboutToSubscribe = new CountDownLatch[CONCURRENT_SUBSCRIPTIONS];
+            for (int i = 0; i < aboutToSubscribe.length; i++) {
+                aboutToSubscribe[i] = new CountDownLatch(1);
+            }
             AtomicReference<Throwable> producerFailure = new AtomicReference<>();
+            AtomicLong lastRecorded = new AtomicLong();
             Thread producer = new Thread(() -> {
                 try {
-                    for (int step = 0; step < 30; step++) {
-                        produceOne(session, step);
+                    int gate = 0;
+                    for (int step = 0; step < steps; step++) {
+                        if (step % 4 == 1 && gate < aboutToSubscribe.length) {
+                            aboutToSubscribe[gate++].await();
+                        }
+                        lastRecorded.set(produceOne(session, step));
                     }
                 } catch (Throwable t) {
                     producerFailure.set(t);
@@ -242,9 +249,9 @@ public interface ObservationContract extends ObservationFixture {
             });
             List<ObservationProbe> live = new ArrayList<>();
             producer.start();
-            while (producer.isAlive()) {
+            for (CountDownLatch gate : aboutToSubscribe) {
+                gate.countDown();
                 live.add(ObservationProbe.subscribe(session, ReplayPosition.live()));
-                sleepQuietly();
             }
             try {
                 producer.join();
@@ -252,23 +259,32 @@ public interface ObservationContract extends ObservationFixture {
                 Thread.currentThread().interrupt();
             }
             assertThat(producerFailure.get()).isNull();
-            List<ScenarioEvent> recorded = settled(witness);
+            assertThat(live).as("every subscription was established while events were being recorded")
+                    .hasSize(CONCURRENT_SUBSCRIPTIONS);
+            long last = lastRecorded.get();
+            // A subscriber that could not keep up with this burst may legitimately have lost events and
+            // says so, so waiting stops at the loss; at the boundary it has everything or a failure.
+            boolean witnessCurrent = witness.awaitSequence(last, observationTimeout());
+            List<ScenarioEvent> recorded = witness.events();
 
             for (ObservationProbe probe : live) {
-                List<ScenarioEvent> seen = settled(probe);
+                probe.awaitSequence(last, observationTimeout());
+                List<ScenarioEvent> seen = probe.events();
                 for (int i = 1; i < seen.size(); i++) {
                     assertThat(seen.get(i).sequence())
                             .as("a subscription never skips or repeats an event")
                             .isEqualTo(seen.get(i - 1).sequence() + 1);
                 }
-                // A subscriber that could not keep up with this burst may legitimately have lost events,
-                // and says so; what it must never do is complete or continue past a gap.
                 probe.error().ifPresent(error -> assertThat(error).isInstanceOf(BackendError.ObservationLost.class));
-                if (!seen.isEmpty() && probe.error().isEmpty() && witness.error().isEmpty()) {
-                    long first = seen.get(0).sequence();
-                    List<ScenarioEvent> expected =
-                            recorded.stream().filter(e -> e.sequence() >= first).toList();
-                    assertThat(seen).as("a live subscription misses nothing after its first event").isEqualTo(expected);
+                if (probe.error().isEmpty()) {
+                    assertThat(probe.lastSequence()).as("a subscription that did not fail received everything").isEqualTo(last);
+                    assertThat(seen).as("a live subscription received events recorded after it was established")
+                            .isNotEmpty();
+                    if (witnessCurrent) {
+                        long first = seen.get(0).sequence();
+                        assertThat(seen).as("a live subscription misses nothing after its first event")
+                                .isEqualTo(recorded.stream().filter(e -> e.sequence() >= first).toList());
+                    }
                 }
             }
         }
