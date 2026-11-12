@@ -80,3 +80,38 @@ class ArmingOnlyContractTest implements CoreBackendContract, HonestyContract, Fa
         return backend;
     }
 }
+
+/**
+ * Observation is independent of fault injection (ADR-0006): a backend that records ordinary requests,
+ * responses and closed connections but supports no fault arming advertises exactly that, and is
+ * held to the observation contracts without being asked to arm anything.
+ */
+class ObservationWithoutArmingContractTest implements CoreBackendContract, HonestyContract, ObservationContract,
+        RequestObservedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            Set.<CapabilityId>of(
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.REQUEST_OBSERVED,
+                    ObservationCapabilities.RESPONSE_WRITTEN,
+                    ObservationCapabilities.CONNECTION_CLOSED),
+            RETENTION,
+            ObservingBackend.Flaw.NONE);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+}

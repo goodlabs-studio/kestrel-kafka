@@ -8,24 +8,46 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
  * Required of a backend that advertises {@link CoreCapabilities#OBSERVATION} (ADR-0006): a
- * recorder with a gap-free sequence that starts at 1, strict replay, an atomic live position, and
- * a loss that fails only the affected subscription and is never concealed. Skipped only when the
+ * recorder with a gap-free sequence that starts at 1, strict replay, a live position, and a loss
+ * that fails only the affected subscription and is never concealed. Skipped only when the
  * capability is not advertised.
  *
- * <p>These tests drive the recorder by arming rules, which records {@code RuleArmed} and needs no
- * Kafka client. What arises from requests is proven by the per-event contracts.
+ * <p>Observation is independent of fault injection, so these tests cause events with whatever the
+ * backend's test class supplies (ordinary traffic, or armed rules as a fallback) and say nothing
+ * about which event types arise. A <em>witness</em> subscriber, which the test keeps current by
+ * waiting for it after every stimulus, supplies what was recorded, so no test assumes delivery is
+ * synchronous: a subscriber that is not kept current may legitimately lose events, and only the
+ * subscribers a test deliberately holds back are expected to.
  */
 public interface ObservationContract extends ObservationFixture {
+
+    private ObservationProbe witness(ClusterSession session) {
+        return ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+    }
+
+    private static void sleepQuietly() {
+        try {
+            Thread.sleep(1);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static List<Long> sequences(List<ScenarioEvent> events) {
+        return events.stream().map(ScenarioEvent::sequence).toList();
+    }
 
     @Test
     default void armReturnsTheCursorOfExactlyItsRuleArmedEvent() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
+        assumeAdvertised(CoreCapabilities.FAULT_ARMING);
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
@@ -44,61 +66,64 @@ public interface ObservationContract extends ObservationFixture {
     }
 
     @Test
-    default void aLateSubscriberReplaysWhatWasRecordedBeforeItSubscribed() {
+    default void sequencesStartAtOneAreGapFreeAndStrictlyIncreasing() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
-            session.faults().arm(ContractSamples.faultRule("first"));
-            session.faults().arm(ContractSamples.faultRule("second"));
+            ObservationProbe witness = witness(session);
+            int total = stimulate(session, witness, 5);
 
-            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
-
-            assertThat(probe.awaitEvents(2, observationTimeout())).isTrue();
-            assertThat(probe.events())
-                    .extracting(event -> ((ScenarioEvent.RuleArmed) event).ruleId().value())
-                    .containsExactly("first", "second");
+            List<Long> sequences = sequences(settled(witness));
+            assertThat(sequences).hasSizeGreaterThanOrEqualTo(total);
+            for (int i = 0; i < sequences.size(); i++) {
+                assertThat(sequences.get(i)).isEqualTo(i + 1L);
+            }
         }
     }
 
     @Test
-    default void sequencesStartAtOneAreGapFreeAndStrictlyIncreasing() {
+    default void aLateSubscriberReplaysExactlyWhatWasRecordedBeforeItSubscribed() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
-            armRules(session, "r", 5);
+            ObservationProbe witness = witness(session);
+            stimulate(session, witness, 3);
+            List<ScenarioEvent> recorded = settled(witness);
 
-            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+            ObservationProbe late = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
-            assertThat(probe.awaitEvents(5, observationTimeout())).isTrue();
-            assertThat(probe.events()).extracting(ScenarioEvent::sequence).containsExactly(1L, 2L, 3L, 4L, 5L);
+            assertThat(late.awaitEvents(recorded.size(), observationTimeout())).isTrue();
+            assertThat(late.events().subList(0, recorded.size())).isEqualTo(recorded);
         }
     }
 
     @Test
     default void aLiveSubscriptionSeesOnlyWhatIsRecordedAfterItWasEstablished() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
-            session.faults().arm(ContractSamples.faultRule("before"));
-            ObservationProbe live = ObservationProbe.subscribe(session, ReplayPosition.live());
-            session.faults().arm(ContractSamples.faultRule("after"));
+            ObservationProbe witness = witness(session);
+            stimulate(session, witness, 2);
+            int before = settled(witness).size();
 
-            assertThat(live.awaitEvents(1, observationTimeout())).isTrue();
-            assertThat(live.events()).hasSize(1);
-            assertThat(((ScenarioEvent.RuleArmed) live.events().get(0)).ruleId().value()).isEqualTo("after");
+            ObservationProbe live = ObservationProbe.subscribe(session, ReplayPosition.live());
+            stimulate(session, witness, 2);
+            List<ScenarioEvent> all = settled(witness);
+            List<ScenarioEvent> after = all.subList(before, all.size());
+
+            assertThat(live.awaitEvents(after.size(), observationTimeout())).isTrue();
+            assertThat(live.events().subList(0, after.size())).isEqualTo(after);
         }
     }
 
     @Test
     default void anEvictedPositionFailsAtOnceAndNeverStartsFromTheOldestRetained() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
-            armRules(session, "r", observationRetention() + 1);
+            ObservationProbe witness = witness(session);
+            stimulate(session, witness, observationRetention() + 1);
+            settled(witness);
 
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
@@ -106,61 +131,69 @@ public interface ObservationContract extends ObservationFixture {
             assertThat(probe.events()).as("nothing is delivered from a position that was evicted").isEmpty();
             assertThat(probe.error().orElseThrow(() -> new AssertionError("the subscription did not fail")))
                     .isInstanceOfSatisfying(BackendError.ObservationLost.class, lost -> {
-                assertThat(lost.requested()).isEqualTo(1);
-                assertThat(lost.oldestRetained()).isGreaterThan(1);
-            });
-        }
-    }
-
-    @Test
-    default void aLossFailsOnlyTheAffectedSubscription() {
-        assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
-
-        try (ClusterSession session = createBackend().start(sampleSpec())) {
-            ObservationProbe unaffected = ObservationProbe.subscribe(session, ReplayPosition.live());
-            int total = observationRetention() + 1;
-            armRules(session, "r", total);
-
-            ObservationProbe lost = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
-
-            assertThat(lost.awaitEnd(observationTimeout())).isTrue();
-            assertThat(lost.error()).containsInstanceOf(BackendError.ObservationLost.class);
-            assertThat(unaffected.awaitEvents(total, observationTimeout())).isTrue();
-            assertThat(unaffected.error()).isEmpty();
-            assertThat(unaffected.events()).extracting(ScenarioEvent::sequence).isSorted().doesNotHaveDuplicates();
+                        assertThat(lost.requested()).isEqualTo(1);
+                        assertThat(lost.oldestRetained()).isGreaterThan(1);
+                    });
         }
     }
 
     @Test
     default void aSubscriberThatFallsBehindFailsAtTheEvictedEventAndIsNeverHandedALaterOne() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
-            session.faults().arm(ContractSamples.faultRule("first"));
-            ObservationProbe slow = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
-            assertThat(slow.awaitEvents(1, observationTimeout())).isTrue();
+            ObservationProbe witness = witness(session);
+            ObservationProbe lagging = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
+            stimulate(session, witness, 1);
+            assertThat(lagging.awaitEvents(1, observationTimeout())).isTrue();
 
-            armRules(session, "r", observationRetention() + 1);
-            slow.request(Long.MAX_VALUE);
+            stimulate(session, witness, observationRetention() + 1);
+            lagging.request(Long.MAX_VALUE);
 
-            assertThat(slow.awaitEnd(observationTimeout())).isTrue();
-            assertThat(slow.events()).extracting(ScenarioEvent::sequence).containsExactly(1L);
-            assertThat(slow.error().orElseThrow(() -> new AssertionError("the subscription did not fail")))
+            assertThat(lagging.awaitEnd(observationTimeout())).isTrue();
+            List<Long> delivered = sequences(lagging.events());
+            for (int i = 0; i < delivered.size(); i++) {
+                assertThat(delivered.get(i)).as("no event is skipped").isEqualTo(i + 1L);
+            }
+            assertThat(lagging.error().orElseThrow(() -> new AssertionError("the subscription did not fail")))
                     .isInstanceOfSatisfying(BackendError.ObservationLost.class, lost ->
-                    assertThat(lost.requested()).isEqualTo(2));
+                            assertThat(lost.requested()).isEqualTo(delivered.size() + 1L));
+        }
+    }
+
+    @Test
+    default void aLossFailsOnlyTheAffectedSubscriptionNotOneThatKeptUp() {
+        assumeAdvertised(CoreCapabilities.OBSERVATION);
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe current = witness(session);
+            ObservationProbe lagging = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
+            stimulate(session, current, 1);
+            assertThat(lagging.awaitEvents(1, observationTimeout())).isTrue();
+            stimulate(session, current, observationRetention() + 1);
+            lagging.request(Long.MAX_VALUE);
+            assertThat(lagging.awaitEnd(observationTimeout())).isTrue();
+            assertThat(lagging.error()).containsInstanceOf(BackendError.ObservationLost.class);
+
+            stimulate(session, current, 1);
+
+            assertThat(current.error()).as("the subscriber that kept up is unaffected").isEmpty();
+            List<Long> sequences = sequences(settled(current));
+            for (int i = 0; i < sequences.size(); i++) {
+                assertThat(sequences.get(i)).isEqualTo(i + 1L);
+            }
         }
     }
 
     @Test
     default void closingTheSessionDrainsWhatIsStillRetainedThenCompletes() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         ClusterSession session = createBackend().start(sampleSpec());
-        armRules(session, "r", 3);
+        ObservationProbe witness = witness(session);
         ObservationProbe slow = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
+        stimulate(session, witness, 3);
+        List<ScenarioEvent> recorded = settled(witness);
         assertThat(slow.awaitEvents(1, observationTimeout())).isTrue();
 
         session.close();
@@ -169,20 +202,19 @@ public interface ObservationContract extends ObservationFixture {
         assertThat(slow.awaitEnd(observationTimeout())).isTrue();
         assertThat(slow.error()).isEmpty();
         assertThat(slow.completed()).isTrue();
-        List<Long> sequences = slow.events().stream().map(ScenarioEvent::sequence).toList();
-        assertThat(sequences).containsExactly(1L, 2L, 3L);
+        assertThat(slow.events()).isEqualTo(recorded);
     }
 
     @Test
     default void aNormalCompletionNeverConcealsAGap() {
         assumeAdvertised(CoreCapabilities.OBSERVATION);
-        requireArming();
 
         ClusterSession session = createBackend().start(sampleSpec());
-        session.faults().arm(ContractSamples.faultRule("first"));
+        ObservationProbe witness = witness(session);
         ObservationProbe slow = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
+        stimulate(session, witness, 1);
         assertThat(slow.awaitEvents(1, observationTimeout())).isTrue();
-        armRules(session, "r", observationRetention() + 1);
+        stimulate(session, witness, observationRetention() + 1);
 
         session.close();
         slow.request(Long.MAX_VALUE);
@@ -190,5 +222,55 @@ public interface ObservationContract extends ObservationFixture {
         assertThat(slow.awaitEnd(observationTimeout())).isTrue();
         assertThat(slow.completed()).as("closing must not complete a stream that missed events").isFalse();
         assertThat(slow.error()).containsInstanceOf(BackendError.ObservationLost.class);
+    }
+
+    @Test
+    default void subscribingWhileEventsAreRecordedConcurrentlyNeverShowsAGapOrADuplicate() {
+        assumeAdvertised(CoreCapabilities.OBSERVATION);
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe witness = witness(session);
+            AtomicReference<Throwable> producerFailure = new AtomicReference<>();
+            Thread producer = new Thread(() -> {
+                try {
+                    for (int step = 0; step < 30; step++) {
+                        produceOne(session, step);
+                    }
+                } catch (Throwable t) {
+                    producerFailure.set(t);
+                }
+            });
+            List<ObservationProbe> live = new ArrayList<>();
+            producer.start();
+            while (producer.isAlive()) {
+                live.add(ObservationProbe.subscribe(session, ReplayPosition.live()));
+                sleepQuietly();
+            }
+            try {
+                producer.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            assertThat(producerFailure.get()).isNull();
+            List<ScenarioEvent> recorded = settled(witness);
+
+            for (ObservationProbe probe : live) {
+                List<ScenarioEvent> seen = settled(probe);
+                for (int i = 1; i < seen.size(); i++) {
+                    assertThat(seen.get(i).sequence())
+                            .as("a subscription never skips or repeats an event")
+                            .isEqualTo(seen.get(i - 1).sequence() + 1);
+                }
+                // A subscriber that could not keep up with this burst may legitimately have lost events,
+                // and says so; what it must never do is complete or continue past a gap.
+                probe.error().ifPresent(error -> assertThat(error).isInstanceOf(BackendError.ObservationLost.class));
+                if (!seen.isEmpty() && probe.error().isEmpty() && witness.error().isEmpty()) {
+                    long first = seen.get(0).sequence();
+                    List<ScenarioEvent> expected =
+                            recorded.stream().filter(e -> e.sequence() >= first).toList();
+                    assertThat(seen).as("a live subscription misses nothing after its first event").isEqualTo(expected);
+                }
+            }
+        }
     }
 }

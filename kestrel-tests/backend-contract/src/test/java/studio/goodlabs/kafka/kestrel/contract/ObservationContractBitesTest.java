@@ -97,13 +97,15 @@ class ObservationContractBitesTest {
         assertThat(failures(ObservingBackend.Flaw.SKIPS_AHEAD))
                 .contains("ObservationContract.aSubscriberThatFallsBehindFailsAtTheEvictedEventAndIsNeverHandedALaterOne");
         assertThat(failures(ObservingBackend.Flaw.LOSS_POISONS_ALL))
-                .contains("ObservationContract.aLossFailsOnlyTheAffectedSubscription");
+                .contains("ObservationContract.aLossFailsOnlyTheAffectedSubscriptionNotOneThatKeptUp");
         assertThat(failures(ObservingBackend.Flaw.CLOSE_COMPLETES_OVER_GAP))
                 .contains("ObservationContract.aNormalCompletionNeverConcealsAGap");
         assertThat(failures(ObservingBackend.Flaw.CLOSE_DROPS_RETAINED))
                 .contains("ObservationContract.closingTheSessionDrainsWhatIsStillRetainedThenCompletes");
         assertThat(failures(ObservingBackend.Flaw.OMITS_RESPONSE_WRITTEN))
-                .contains("ResponseWrittenEventContract.aWrittenResponseIsRecordedAfterItsCauseWithTheErrorItCarried");
+                .contains("ResponseWrittenEventContract.anOrdinaryResponseIsRecordedForItsRequestAfterItsCause");
+        assertThat(failures(ObservingBackend.Flaw.FAULT_CLOSE_WITHOUT_CAUSE))
+                .contains("ConnectionClosedEventContract.aConnectionClosedByAFaultNamesTheFaultThatClosedIt");
         assertThat(Stream.of(ObservingBackend.Flaw.values()).count()).isGreaterThan(10);
     }
 }

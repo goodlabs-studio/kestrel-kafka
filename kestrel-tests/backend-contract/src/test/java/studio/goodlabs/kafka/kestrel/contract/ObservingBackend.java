@@ -25,6 +25,8 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,7 +70,9 @@ final class ObservingBackend implements ClusterBackend {
         /** RuleMatched is recorded with no relation to its request. */
         MATCHED_WITHOUT_CAUSE_ORDER,
         /** ConnectionClosed is recorded before the request that caused it. */
-        CLOSE_BEFORE_REQUEST
+        CLOSE_BEFORE_REQUEST,
+        /** A close caused by a fault does not name the fault. */
+        FAULT_CLOSE_WITHOUT_CAUSE
     }
 
     static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -117,7 +121,17 @@ final class ObservingBackend implements ClusterBackend {
 
     /** What a backend's test class supplies: one request handled, with the events a real backend would record. */
     ObservationTraffic traffic() {
-        return (session, rule) -> ((Session) session).handle(rule);
+        return new ObservationTraffic() {
+            @Override
+            public void sendRequest(ClusterSession session) {
+                ((Session) session).handleRequest();
+            }
+
+            @Override
+            public void closeConnection(ClusterSession session) {
+                ((Session) session).closeClientConnection();
+            }
+        };
     }
 
     private final class Session implements ClusterSession {
@@ -129,6 +143,7 @@ final class ObservingBackend implements ClusterBackend {
         private long nextSequence = 1;
         private long requests;
         private boolean closed;
+        private final List<FaultRule> armedRules = new ArrayList<>();
 
         Session(String id) {
             this.id = new ClusterSessionId(id);
@@ -157,6 +172,9 @@ final class ObservingBackend implements ClusterBackend {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
+                    synchronized (lock) {
+                        armedRules.add(rule);
+                    }
                     if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
                         return ArmedRule.acknowledged(rule.id());
                     }
@@ -172,6 +190,9 @@ final class ObservingBackend implements ClusterBackend {
                 public void disarm(RuleId ruleId) {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
+                    }
+                    synchronized (lock) {
+                        armedRules.removeIf(r -> r.id().equals(ruleId));
                     }
                 }
             };
@@ -362,56 +383,79 @@ final class ObservingBackend implements ClusterBackend {
 
         // --- traffic ---
 
+        private boolean has(CapabilityId type) {
+            return advertised.contains(type);
+        }
+
+        private boolean executes(FaultRule rule) {
+            return rule.action() instanceof RuleAction.ReturnError || rule.action() instanceof RuleAction.DisconnectConnection;
+        }
+
         /**
-         * One matching request: the events a backend would record for it, each only if the backend
-         * advertises that type (an event type is never recorded, or advertised, without its cause).
+         * One ordinary request, with every armed rule that selects it: the events a backend would
+         * record, each only if the backend advertises that type (an event type is never recorded, or
+         * advertised, without its cause). Rules are matched in arming order, and the first that
+         * executes is applied, so a later rule's match can follow the first rule's fault.
          */
-        void handle(FaultRule rule) {
+        void handleRequest() {
             long requestNumber;
+            List<FaultRule> rules;
             synchronized (lock) {
                 requestNumber = ++requests;
+                rules = List.copyOf(armedRules);
             }
             RequestId request = new RequestId("req-" + requestNumber);
-            boolean disconnect = rule.action() instanceof RuleAction.DisconnectConnection;
-            boolean closes = advertised.contains(ObservationCapabilities.CONNECTION_CLOSED);
-            if (flaw == Flaw.CLOSE_BEFORE_REQUEST && disconnect && closes) {
+            boolean disconnects = rules.stream().anyMatch(r -> r.action() instanceof RuleAction.DisconnectConnection);
+            if (flaw == Flaw.CLOSE_BEFORE_REQUEST && disconnects && has(ObservationCapabilities.CONNECTION_CLOSED)) {
                 record(seq -> new ScenarioEvent.ConnectionClosed(
                         eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request), Optional.empty()));
             }
-            EventId cause = null;
-            if (advertised.contains(ObservationCapabilities.REQUEST_OBSERVED)) {
-                cause = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, rule.selector().api(), (short) 9, 0, List.of(), false,
+            EventId observed = null;
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         Optional.empty())));
-                EventId observed = cause;
-                if (advertised.contains(ObservationCapabilities.RULE_MATCHED)) {
-                    cause = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+            }
+            EventId last = observed;
+            FaultRule applied = null;
+            if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
+                for (FaultRule rule : rules) {
+                    EventId requestEvent = observed;
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
                             eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
-                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : observed))));
-                    EventId matched = cause;
-                    if (advertised.contains(ObservationCapabilities.FAULT_APPLIED)) {
-                        cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent))));
+                    if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
+                        applied = rule;
+                        last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
                                 rule.action().getClass().getSimpleName(), Optional.of(matched))));
                     }
                 }
             }
-            if (cause == null) {
+            if (last == null) {
                 return;
             }
-            EventId last = cause;
-            if (disconnect) {
-                if (closes && flaw != Flaw.CLOSE_BEFORE_REQUEST) {
+            EventId cause = last;
+            if (applied != null && applied.action() instanceof RuleAction.DisconnectConnection) {
+                if (has(ObservationCapabilities.CONNECTION_CLOSED) && flaw != Flaw.CLOSE_BEFORE_REQUEST) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
                             eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
-                            Optional.of(last)));
+                            flaw == Flaw.FAULT_CLOSE_WITHOUT_CAUSE ? Optional.empty() : Optional.of(cause)));
                 }
-            } else if (advertised.contains(ObservationCapabilities.RESPONSE_WRITTEN)
-                    && flaw != Flaw.OMITS_RESPONSE_WRITTEN) {
-                Optional<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode> error =
-                        rule.action() instanceof RuleAction.ReturnError e ? Optional.of(e.error()) : Optional.empty();
+            } else if (has(ObservationCapabilities.RESPONSE_WRITTEN) && flaw != Flaw.OMITS_RESPONSE_WRITTEN) {
+                Optional<KafkaErrorCode> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
+                        ? Optional.of(e.error())
+                        : Optional.empty();
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, error, Optional.of(last)));
+                        eventId(seq), seq, Instant.now(), request, error, Optional.of(cause)));
+            }
+        }
+
+        /** The client closes a connection with no fault involved. */
+        void closeClientConnection() {
+            if (has(ObservationCapabilities.CONNECTION_CLOSED)) {
+                record(seq -> new ScenarioEvent.ConnectionClosed(
+                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()));
             }
         }
 

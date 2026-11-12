@@ -42,16 +42,17 @@ public interface FaultArmingContract extends BackendContractFixture {
     }
 
     @Test
-    default void theReplayCursorIsPresentExactlyWhenObservationIsAdvertised() {
+    default void theReplayCursorIsPresentExactlyWhenTheSessionSupportsObservation() {
         Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.FAULT_ARMING));
 
         ClusterBackend backend = createBackend();
-        boolean observation = backend.capabilities().supports(CoreCapabilities.OBSERVATION);
         try (ClusterSession session = backend.start(sampleSpec())) {
+            // What the session negotiated, not what the backend advertises in general.
+            boolean observation = session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION);
             ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
 
             assertThat(armed.replayCursor().isPresent())
-                    .as("arm acknowledges always, and returns a cursor if and only if observation is advertised")
+                    .as("arm acknowledges always, and returns a cursor if and only if the session supports observation")
                     .isEqualTo(observation);
         }
     }
