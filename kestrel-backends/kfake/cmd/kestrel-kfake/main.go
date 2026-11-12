@@ -1,13 +1,102 @@
-// Command kestrel-kfake will run the kfake-based KESTREL backend as a sidecar process.
-// It is a skeleton: it does nothing yet.
+// Command kestrel-kfake runs the kfake-based KESTREL backend as a sidecar process: it serves the
+// control protocol (ADR-0010) and hosts one kfake cluster per session.
+//
+// The control plane has no authentication and no TLS, so it listens on a loopback address only and
+// refuses anything else. It prints "listening <address>" on standard output once it is ready, so a
+// launcher can read the port it was given when it asked for port 0.
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control"
 )
 
+// version is set at build time (-ldflags "-X main.version=...").
+var version = "0.1.0-dev"
+
 func main() {
-	fmt.Fprintln(os.Stderr, "kestrel-kfake: not implemented yet")
-	os.Exit(1)
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "kestrel-kfake:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("kestrel-kfake", flag.ContinueOnError)
+	listen := fs.String("listen", "127.0.0.1:0", "loopback address of the control plane")
+	debug := fs.String("debug-listen", "", "loopback address of the read-only test-support endpoint (off by default)")
+	retention := fs.Int("retention", 0, "events retained per session (0 for the default)")
+	maxRemembered := fs.Int("max-remembered-sessions", 0, "closed session ids remembered before new ones are refused (0 for the default)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := requireLoopback(*listen); err != nil {
+		return err
+	}
+	lis, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	srv := control.NewServer(control.Options{Version: version, Retention: *retention, MaxRemembered: *maxRemembered})
+	g := srv.GRPCServer()
+
+	var dbg *http.Server
+	if *debug != "" {
+		if err := requireLoopback(*debug); err != nil {
+			return err
+		}
+		dl, err := net.Listen("tcp", *debug)
+		if err != nil {
+			return err
+		}
+		dbg = &http.Server{Handler: srv.DebugHandler(), ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = dbg.Serve(dl) }()
+		fmt.Printf("debug %s\n", dl.Addr())
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- g.Serve(lis) }()
+	fmt.Printf("listening %s\n", lis.Addr())
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	select {
+	case <-stop:
+	case err := <-serveErr:
+		srv.Registry().CloseAll()
+		return err
+	}
+	g.Stop() // streams are cancelled; sessions are released below
+	srv.Registry().CloseAll()
+	if dbg != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = dbg.Shutdown(ctx)
+	}
+	return nil
+}
+
+// requireLoopback refuses an address that is not on the loopback interface.
+func requireLoopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid address %q: %w", addr, err)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return errors.New("the control plane has no authentication or TLS, so " + addr + " is refused: use a loopback address")
 }

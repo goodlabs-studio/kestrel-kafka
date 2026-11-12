@@ -15,6 +15,8 @@ allprojects {
 
 subprojects {
     if (childProjects.isNotEmpty()) return@subprojects
+    // The kfake backend is a Go module; its build file only drives Go and protoc.
+    if (path == ":kestrel-backends:kfake") return@subprojects
 
     apply(plugin = "java-library")
 

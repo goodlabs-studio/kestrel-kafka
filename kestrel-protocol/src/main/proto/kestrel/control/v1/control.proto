@@ -22,7 +22,7 @@ import "google/protobuf/timestamp.proto";
 option java_multiple_files = false;
 option java_package = "studio.goodlabs.kafka.kestrel.adapters.grpc.wire";
 option java_outer_classname = "ControlProto";
-option go_package = "github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control/controlv1;controlv1";
+option go_package = "github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire;wire";
 
 service KestrelControl {
   // The first call on a connection. Both sides state the control-protocol versions they speak and
@@ -58,13 +58,18 @@ service KestrelControl {
   // Applies a cluster mutation and responds once it has been applied.
   rpc ExecuteMutation(ExecuteMutationRequest) returns (ExecuteMutationResponse);
 
-  // Observation (ADR-0006). The first message is always Subscribed, sent once the subscription is
-  // registered with the backend recorder and its position is fixed; then events in strictly
-  // increasing, gap-free sequence order. A subscription that cannot continue ends with a status
-  // carrying ControlError.KIND_OBSERVATION_LOST; it never skips an event. Flow control is per
-  // message: a slow client makes its own subscription lag and, if the backend retention runs out,
-  // fail.
-  rpc Observe(ObserveRequest) returns (stream ObserveResponse);
+  // Observation (ADR-0006). The client opens the stream with one ObserveRequest (start) and then
+  // grants credit as its subscriber asks for events. The first message from the backend is always
+  // Subscribed, sent once the subscription is registered with the backend recorder and its position
+  // is fixed (it needs no credit); then events in strictly increasing, gap-free sequence order, never
+  // more than the credit granted so far. A subscription that cannot continue ends with a status
+  // carrying ControlError.KIND_OBSERVATION_LOST; it never skips an event.
+  //
+  // Flow control is per event and end to end: a backend takes the next event from its recorder only
+  // against credit, so a subscriber that is slow, or has not asked for more, makes its own
+  // subscription lag and, once the backend retention runs out, fail. Transport windows are measured
+  // in bytes, so they cannot do this for small events; credit can.
+  rpc Observe(stream ObserveClientMessage) returns (stream ObserveResponse);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -221,7 +226,9 @@ message ResolveCompatibilityResponse {
 //    is released; a start in progress is awaited or cancelled and then released; an id the backend
 //    has never seen is remembered as abandoned. After a close, a StartSession for that id is rejected
 //    (ABORTED) and provisions nothing, so a late or duplicated start cannot recreate a session the
-//    client has given up. The backend keeps abandoned ids at least as long as its own process.
+//    client has given up. The backend keeps abandoned ids as long as its own process, or up to a
+//    limit past which it refuses every id it is not already running (RESOURCE_EXHAUSTED); either way
+//    a closed id is never started.
 //
 // A client that gets no usable answer to StartSession (timeout, broken connection, malformed
 // response) therefore sends CloseSession for the id it chose before reporting the failure.
@@ -342,6 +349,23 @@ message ExecuteMutationResponse {}
 
 // ---------------------------------------------------------------------------------------------
 // Observation
+
+// What a client sends on an Observe stream: exactly one start, first, then credit. A credit before
+// the start, a second start, or a credit of zero is a protocol violation (INVALID_ARGUMENT). The
+// client never half-closes; it ends the stream by cancelling it.
+message ObserveClientMessage {
+  oneof message {
+    ObserveRequest start = 1;
+    ObserveCredit credit = 2;
+  }
+}
+
+// Permission for the backend to send this many more events. Credit is cumulative: the backend may
+// send as many events as the credit granted, minus the events already sent. It saturates rather than
+// overflowing.
+message ObserveCredit {
+  uint32 events = 1;
+}
 
 message ObserveRequest {
   message From {

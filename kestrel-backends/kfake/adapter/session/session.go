@@ -1,0 +1,234 @@
+// Package session is one KESTREL session on the kfake backend: a cluster, a recorder, and the
+// rules armed on them. It turns a rule into the three things the request engine needs (a
+// selector, an occurrence and an action) and executes the action atomically with the request, at
+// the phase the rule names, inside kfake's request loop (ADR-0003, ADR-0005).
+//
+// A rule is honored or refused when it is armed, against the capabilities the backend advertises,
+// never ignored later: an unsupported rule is a *MissingError, not a rule that quietly does nothing.
+package session
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/observe"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
+)
+
+// MissingError says which advertised-capability ids an operation needs and the backend lacks.
+type MissingError struct {
+	IDs    []string
+	Reason string
+}
+
+func (e *MissingError) Error() string { return fmt.Sprintf("%s: missing %v", e.Reason, e.IDs) }
+
+// ActionKind is what a rule does when its occurrence is reached.
+type ActionKind int
+
+const (
+	ActionObserve ActionKind = iota + 1
+	ActionReturnError
+	ActionDisconnect
+	ActionApplyMutation
+)
+
+// Rule is a fault rule in backend vocabulary.
+type Rule struct {
+	ID        string
+	API       int16
+	Topic     string // "" for any
+	Partition *int32 // nil for any
+	Nth       int
+	Scope     requestmatch.Scope
+	Phase     string // "before-apply", "after-apply-before-response", "before-send"
+	Action    ActionKind
+	ErrorCode int16 // ActionReturnError
+}
+
+// Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
+func (r Rule) Required() ([]string, error) {
+	ids := []string{capability.FaultArming}
+	switch r.Action {
+	case ActionObserve:
+		ids = append(ids, capability.ObserveID(r.API))
+	case ActionReturnError:
+		ids = append(ids, capability.ErrorID(r.Phase, r.API, r.ErrorCode))
+	case ActionDisconnect:
+		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
+	case ActionApplyMutation:
+		ids = append(ids, fmt.Sprintf("fault.%s.mutation.api-%d.move-leader", r.Phase, r.API))
+	default:
+		return nil, fmt.Errorf("unknown action %d", r.Action)
+	}
+	return ids, nil
+}
+
+// Session is a cluster with its recorder and armed rules.
+type Session struct {
+	id        string
+	cl        *cluster.Cluster
+	rec       *recorder.Recorder
+	obs       *observe.Observer
+	effective map[int32][]cluster.APIRange
+
+	done chan struct{} // closed by Close
+
+	mu      sync.Mutex
+	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
+	closed  bool
+}
+
+type pendingFault struct {
+	rule    string
+	request string
+	phase   string
+	action  ActionKind
+	code    int16
+	matched uint64 // sequence of the RuleMatched event
+}
+
+// New starts a session on a fresh cluster. retention is the recorder's event capacity (0 for the default).
+//
+// The session asks its own brokers what API versions they present before anything observes them,
+// so that probe is part of provisioning and never appears in the session's events: the stream holds
+// what the system under test did, not what the backend did to check itself.
+func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Session, error) {
+	cl, err := cluster.Start(spec)
+	if err != nil {
+		return nil, err
+	}
+	effective, err := cl.Compatibility(ctx)
+	if err != nil {
+		cl.Close()
+		return nil, err
+	}
+	var opts []recorder.Option
+	if retention > 0 {
+		opts = append(opts, recorder.WithCapacity(retention))
+	}
+	rec := recorder.New(opts...)
+	s := &Session{id: id, cl: cl, rec: rec, effective: effective, done: make(chan struct{})}
+	s.obs = observe.New(cl.Engine(), rec)
+	// The executor for Produce, registered after the engine's controls so it runs after the request
+	// was counted and its matches were reported.
+	cl.Execute(capability.ProduceAPI, s.decide)
+	return s, nil
+}
+
+// ID is the session id the client chose.
+func (s *Session) ID() string { return s.id }
+
+// Addrs are the bootstrap addresses of the session's brokers.
+func (s *Session) Addrs() []string { return s.cl.Addrs() }
+
+// Effective is what each broker presented when the session started (ADR-0007).
+func (s *Session) Effective() map[int32][]cluster.APIRange { return s.effective }
+
+// Recorder is the session's event recorder.
+func (s *Session) Recorder() *recorder.Recorder { return s.rec }
+
+// Arm installs r and returns the sequence of its RuleArmed event. It returns only after the rule is
+// active: a request that arrives afterwards is counted against it.
+func (s *Session) Arm(r Rule) (uint64, error) {
+	required, err := r.Required()
+	if err != nil {
+		return 0, err
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
+		return 0, &MissingError{IDs: missing, Reason: "rule " + r.ID + " cannot be honored by this backend"}
+	}
+	rule := requestmatch.Rule{
+		ID:       r.ID,
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition},
+		Nth:      r.Nth,
+		Scope:    r.Scope,
+	}
+	cursor, err := s.obs.ArmWithAction(rule, func(m requestmatch.Match, matched uint64) { s.matched(r, m, matched) })
+	if err != nil {
+		return 0, err
+	}
+	return cursor, nil
+}
+
+// Disarm stops a rule from counting or matching.
+func (s *Session) Disarm(id string) { s.obs.Disarm(id) }
+
+// matched runs in the request loop when a rule's occurrence is reached. An observing rule is done:
+// its RuleMatched is the whole effect. A faulting rule hands its action to the executor, which runs
+// next for the same request. Only one fault is applied to a request: a second matching rule is
+// recorded as matched (visible in the stream) and applies nothing.
+func (s *Session) matched(r Rule, m requestmatch.Match, matched uint64) {
+	if r.Action == ActionObserve {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending != nil {
+		return
+	}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched}
+}
+
+// decide is the executor: it turns what the engine just matched into what happens to the request.
+func (s *Session) decide(req cluster.Request) cluster.Decision {
+	s.mu.Lock()
+	p := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	if p == nil {
+		return cluster.Decision{Kind: cluster.Proceed}
+	}
+	switch p.action {
+	case ActionReturnError:
+		if req.NoResponse {
+			// An error cannot be delivered for a request nobody answers, so what is executed, and
+			// what is recorded, is the disconnect: FaultApplied names the action actually taken.
+			s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+			return cluster.Decision{Kind: cluster.Disconnect}
+		}
+		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
+		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+	case ActionDisconnect:
+		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+		return cluster.Decision{Kind: cluster.Disconnect}
+	}
+	return cluster.Decision{Kind: cluster.Proceed}
+}
+
+// MoveLeader executes the standalone leader-move mutation.
+func (s *Session) MoveLeader(topic string, partition, node int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveLeader}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.MoveLeader(topic, partition, node)
+}
+
+// Done is closed once the session has been released and its recorder ended.
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// Closed reports whether Close has been called.
+func (s *Session) Closed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// Close releases the cluster and then ends the recorder, so a subscription drains what it still
+// needs and completes. It is idempotent.
+func (s *Session) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+	s.cl.Close()
+	s.rec.Close()
+	close(s.done)
+}

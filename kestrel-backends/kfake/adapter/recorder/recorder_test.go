@@ -257,8 +257,13 @@ func TestAnEvictedPositionFailsImmediatelyAndExplicitly(t *testing.T) {
 
 // A live subscription starts at exactly the first event recorded after it is established, even
 // while other goroutines are recording, with no event lost or repeated at the boundary.
+//
+// The writers are paced. Unthrottled, four goroutines can record more than the ring holds while the
+// reader is descheduled (a loaded CI runner, -race, one CPU), and the reader is then rightly told it
+// lost events: that is the recorder working, not the boundary being wrong. The test is about the
+// boundary, so it must not depend on the reader out-running the writers.
 func TestALiveSubscriptionStartsWithoutLosingOrRepeatingAtTheBoundary(t *testing.T) {
-	r := recorder.New(recorder.WithCapacity(1 << 16))
+	r := recorder.New(recorder.WithCapacity(1 << 18))
 	stop := make(chan struct{})
 	var recording sync.WaitGroup
 	for w := 0; w < 4; w++ {
@@ -273,6 +278,7 @@ func TestALiveSubscriptionStartsWithoutLosingOrRepeatingAtTheBoundary(t *testing
 					if _, err := r.Record(recorder.Event{Kind: recorder.KindRequestObserved}); err != nil {
 						return
 					}
+					time.Sleep(50 * time.Microsecond)
 				}
 			}
 		}()

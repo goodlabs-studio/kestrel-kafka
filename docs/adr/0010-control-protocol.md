@@ -1,6 +1,6 @@
 # ADR-0010: The control protocol and the gRPC adapter
 
-**Status:** Proposed, for protocol version 1 (#35). The Go side implements the same schema in #36; until then the Java adapter is verified against a Java host of the protocol, not against the production backend.
+**Status:** Proposed, for protocol version 1 (#35, refined in #36). The Go sidecar implements the schema (ADR-0011) and the Java adapter is verified against it as well as against a Java host of the protocol.
 
 (ADR-0008, the consumer API and distribution strategy, is reserved by #30 and ADR-0009 is the conformance contract; this ADR takes the next number.)
 
@@ -24,7 +24,7 @@ The schema is `kestrel-protocol/src/main/proto/kestrel/control/v1/control.proto`
 | `CloseSession` | `ClusterSession.close` | idempotent by contract; valid for an id in any state; spike verified cleanup and isolation |
 | `ArmRule`, `DisarmRule` | `FaultInjectionPort` | ADR-0003/0005: the response is the acknowledgment (a rule is active before the call returns); `replay_cursor` is present exactly when observation is negotiated (ADR-0006) |
 | `ExecuteMutation` | `ClusterMutationPort` | spike: leader moves; the response means the mutation is applied |
-| `Observe` (server stream) | `ClusterObservationPort` | ADR-0006: strict replay, gap detection, per-subscription loss |
+| `Observe` (bidirectional stream: start, then credit; the server streams events) | `ClusterObservationPort` | ADR-0006: strict replay, gap detection, per-subscription loss |
 
 Rules and mutations are self-describing messages (selector with occurrence and scope, phase, action as a `oneof`): the engine arms them ahead of time and is never in the request path (ADR-0003).
 
@@ -40,7 +40,7 @@ A session belongs to the client from the moment it asks for one, not from the mo
 
 - **The client chooses the session id** (`StartSessionRequest.session_id`: opaque, non-empty, unique; the adapter uses a random UUID). The backend uses it as the session's id and echoes it; any other value is a protocol violation.
 - **`StartSession` is idempotent per id.** Repeating it with the same id and specification returns the same session (waiting for a start in progress) and provisions nothing more; the same id with another specification is `ALREADY_EXISTS`.
-- **`CloseSession` is valid in any state and always succeeds idempotently.** A running session is released; a start in progress is awaited or cancelled and then released; an id the backend has never seen is remembered as abandoned. After a close, a `StartSession` for that id is rejected (`ABORTED`) and provisions nothing, so a late or duplicated start cannot recreate a session the client abandoned. A backend keeps abandoned ids at least as long as its own process. The contract is order-independent: a close that overtakes its start and a start that overtakes its close both end with no session left.
+- **`CloseSession` is valid in any state and always succeeds idempotently.** A running session is released; a start in progress is awaited or cancelled and then released; an id the backend has never seen is remembered as abandoned. After a close, a `StartSession` for that id is rejected (`ABORTED`) and provisions nothing, so a late or duplicated start cannot recreate a session the client abandoned. A backend keeps abandoned ids as long as its own process, or, to bound that memory, up to a limit past which it refuses every id it is not already running (`RESOURCE_EXHAUSTED`): a closed id is then refused with `ABORTED` or `RESOURCE_EXHAUSTED`, and is never started either way. The contract is order-independent: a close that overtakes its start and a start that overtakes its close both end with no session left.
 - **The adapter closes the id it chose whenever a start does not end in a usable session**: a timeout, a broken connection, a malformed or contradictory response, or a refusal. If that close fails too, the failure is attached to the one reported as a suppressed exception. A `close()` that fails leaves the session open, so closing again retries it; only a close the backend confirmed makes later closes no-ops.
 
 What a client cannot repair is a backend it can no longer reach at all; a sidecar should therefore also release sessions whose control connection is gone (open question below).
@@ -53,11 +53,11 @@ Unknown enum values, unset `oneof`s, absent messages the domain needs (a release
 
 ### Observation
 
-`Observe` is one server-streaming call per subscription. The first message is always `Subscribed`, sent once the subscription is registered with the backend's recorder and its position is fixed; the adapter calls `onSubscribe` only then, so an established live subscription has a fixed position (ADR-0006). Events follow in sequence order.
+`Observe` is one call per subscription. The client opens it with a single `start` and then grants `credit` as its subscriber asks for events; it never half-closes and ends the stream by cancelling it. The first message from the backend is always `Subscribed`, sent once the subscription is registered with the backend's recorder and its position is fixed; the adapter calls `onSubscribe` only then, so an established live subscription has a fixed position (ADR-0006). Events follow in sequence order.
 
 - **Gap detection is end to end.** `Subscribed.next_sequence` says where delivery starts (required for a replay from a position, and it must equal the position; optional for a live position, where the first event received is the baseline). The adapter checks every event against the sequence it expects. A skipped or repeated event breaks the protocol and fails the subscription with a `TransportFailure`; the event is never delivered.
 - **Strict replay and loss.** An evicted position, or a subscriber that falls behind past retention, ends the stream with `OBSERVATION_LOST` and its two sequences. It fails that subscription only. A subscriber is always given its subscription before a failure.
-- **Flow control is per message.** Reactive-streams demand is accounted in the adapter and passed to gRPC at most a window ahead of what has arrived (gRPC sums demand in an int, so it is never forwarded blindly), and a backend relays one event per demand while the stream is ready, so a slow subscriber makes its own backend subscription lag (and, past retention, fail) instead of buffering without bound anywhere in between.
+- **Flow control is credit, per event and end to end.** Reactive-streams demand is accounted in the adapter and granted to the backend as credit, at most a window ahead of what has arrived (gRPC sums demand in an int, so it is never forwarded blindly). A backend takes an event from its recorder only against credit, so a subscriber that is slow, or has not asked for more, makes its own backend subscription lag (and, past retention, fail) instead of being buffered by the transport. Byte-based transport windows cannot give this guarantee for small events, and the in-process transport, which credits per message, hides that: this was found by running the contract suite against the real sidecar (ADR-0011). Credit is cumulative and saturates; a credit before the start, a second start, or a credit of zero is a protocol violation (`INVALID_ARGUMENT`). `Subscribed` needs no credit.
 - **Close drains.** Closing a session lets each stream drain what it still needs and then complete. A normal completion after `Subscribed` is the backend's drain finishing. A connection that breaks is never a completion, and a stream that ends before `Subscribed` is a protocol violation.
 - **Cancellation** of the Java subscription cancels the call, and the backend cancels its subscription.
 
@@ -74,7 +74,7 @@ Unknown enum values, unset `oneof`s, absent messages the domain needs (a release
 
 ### Build
 
-The schema lives in `kestrel-protocol` as the single source of truth for Java and, in #36, Go. Java classes are generated by Gradle in `kestrel-adapters:grpc` with `protoc` and `protoc-gen-grpc-java` fetched as pinned Maven artifacts (platform classifier chosen from the build machine, so the same build runs on a Windows workstation and on Linux CI). Nothing is installed locally, no generated source is checked in, and a clean checkout generates it. Versions (gRPC, protobuf, the Gradle plugin) are pinned in `gradle/libs.versions.toml`. Consumers of a published adapter need no `protoc`.
+The schema lives in `kestrel-protocol` as the single source of truth for Java and Go. Java classes are generated by Gradle in `kestrel-adapters:grpc` with `protoc` and `protoc-gen-grpc-java` fetched as pinned Maven artifacts (platform classifier chosen from the build machine, so the same build runs on a Windows workstation and on Linux CI); Go bindings are generated by Gradle into the git-ignored `internal/wire` of the sidecar with the same `protoc` and the Go plugins pinned in `go.mod` (ADR-0011). Nothing is installed locally, no generated source is checked in, and a clean checkout generates it. Versions (gRPC, protobuf, the Gradle plugin) are pinned in `gradle/libs.versions.toml`. Consumers of a published adapter need no `protoc`.
 
 `go_package` in the schema is a proposal for #36 and is verified there.
 
@@ -97,7 +97,7 @@ The schema lives in `kestrel-protocol` as the single source of truth for Java an
 - A backend can run out of process, and the same contract suite applies to it as to an in-process one.
 - The wire is a second place a vocabulary change must be reflected, but only in `WireMapper`, and unknown ids pass through it unchanged.
 - Observation continuity is verified by the client as well as promised by the backend.
-- The schema is verified against a Java host. The Go implementation can still disagree about details (for example how it reports a live position), and #36 must run the same contract suite against it.
+- The schema is verified against a Java host and against the Go sidecar, which the same contract suite runs against through the adapter (#36).
 
 ## Open questions
 
@@ -106,4 +106,4 @@ The schema lives in `kestrel-protocol` as the single source of truth for Java an
 - Security of a non-loopback control plane.
 - Whether `Subscribed.next_sequence` should be required for live subscriptions once the Go recorder is wired (it can always say it).
 - Maximum message sizes for large partition lists in `RequestObserved`.
-- A `BackendProvider` for the adapter (configuration of the target address) belongs with the process lifecycle in #36 and #30.
+- A `BackendProvider` for the adapter (configuration of the target address) belongs with the process lifecycle in #30 and #31.

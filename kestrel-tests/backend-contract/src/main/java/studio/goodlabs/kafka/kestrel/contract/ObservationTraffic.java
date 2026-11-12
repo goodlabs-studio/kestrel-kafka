@@ -40,6 +40,33 @@ public interface ObservationTraffic {
     }
 
     /**
+     * The result of one ordinary Produce, as the client saw it. {@link #sendRequest} returns when
+     * the backend is done; this also reports what the client was told, which is what a fault
+     * capability promises. A backend that advertises a fault capability must supply it.
+     */
+    default ProduceResult produce(ClusterSession session) {
+        throw new UnsupportedOperationException("this traffic driver cannot report what a client was told");
+    }
+
+    /**
+     * What a Produce looked like from the client. Exactly one of the three holds: it was
+     * acknowledged, it failed with a Kafka error code, or its connection was lost.
+     */
+    record ProduceResult(boolean acknowledged, java.util.OptionalInt errorCode, boolean connectionLost) {
+        public static ProduceResult ok() {
+            return new ProduceResult(true, java.util.OptionalInt.empty(), false);
+        }
+
+        public static ProduceResult error(int code) {
+            return new ProduceResult(false, java.util.OptionalInt.of(code), false);
+        }
+
+        public static ProduceResult disconnected() {
+            return new ProduceResult(false, java.util.OptionalInt.empty(), true);
+        }
+    }
+
+    /**
      * Opens a connection and closes it from the client side, without a fault, and returns once
      * the backend has noticed. Needed only by a backend that advertises
      * {@code observation.event.connection-closed}.

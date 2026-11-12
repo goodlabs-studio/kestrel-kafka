@@ -16,7 +16,13 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      # Compiles with -Werror, runs unit tests, the backend contract suite and the architecture rules.
+      # The kfake backend is a Go sidecar: Gradle builds it and runs the backend contract suite against it
+      # through the gRPC adapter, so Go must be on the PATH. go.mod is the single source of truth.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+      # Compiles with -Werror, runs unit tests, the backend contract suite (including against the real
+      # sidecar), the architecture rules, and the Go vet and race tests of the sidecar.
       - run: ./gradlew build
 
   go:
@@ -27,6 +33,15 @@ jobs:
         with:
           # kfake sets the minimum Go version; go.mod is the single source of truth.
           go-version-file: kestrel-backends/kfake/go.mod
+      # The Go bindings of the control protocol are generated, never checked in. Gradle builds them from
+      # kestrel-protocol with the pinned protoc and the plugin versions in go.mod, so a clean checkout
+      # needs nothing installed beyond Go and a JDK.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :kestrel-backends:kfake:generateGoWire
       - run: go build ./...
         working-directory: kestrel-backends/kfake
       - run: go vet ./...

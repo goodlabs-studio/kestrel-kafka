@@ -253,8 +253,92 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
         });
     }
 
+    /** Credit a client granted on one Observe stream: events the host may still send. */
+    static final class Credits {
+        private final java.util.concurrent.atomic.AtomicLong available = new java.util.concurrent.atomic.AtomicLong();
+        private volatile Runnable onGranted = () -> {};
+
+        void grant(long events) {
+            available.accumulateAndGet(events, (have, add) -> have > Long.MAX_VALUE - add ? Long.MAX_VALUE : have + add);
+            onGranted.run();
+        }
+
+        boolean any() {
+            return available.get() > 0;
+        }
+
+        void spend() {
+            available.updateAndGet(have -> have == Long.MAX_VALUE || have == 0 ? have : have - 1);
+        }
+
+        void whenGranted(Runnable callback) {
+            onGranted = callback;
+        }
+
+        // gRPC lets a cancel handler be set only before the service returns its request observer, so it
+        // is installed at once and forwards to whatever relay is serving the stream by then.
+        private volatile boolean cancelled;
+        private volatile Runnable onCancelled = () -> {};
+
+        void cancel() {
+            cancelled = true;
+            onCancelled.run();
+        }
+
+        void whenCancelled(Runnable callback) {
+            onCancelled = callback;
+            if (cancelled) {
+                callback.run();
+            }
+        }
+    }
+
+    /**
+     * The client opens the stream with one start and then grants credit (ADR-0010). The host sends
+     * events only against credit, which is what makes a slow subscriber lag across a real transport.
+     */
     @Override
-    public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
+    public StreamObserver<ControlProto.ObserveClientMessage> observe(StreamObserver<ControlProto.ObserveResponse> out) {
+        Credits credits = new Credits();
+        ((ServerCallStreamObserver<ControlProto.ObserveResponse>) out).setOnCancelHandler(credits::cancel);
+        return new StreamObserver<>() {
+            private boolean started;
+
+            @Override
+            public void onNext(ControlProto.ObserveClientMessage message) {
+                switch (message.getMessageCase()) {
+                    case START:
+                        if (started) {
+                            out.onError(Status.INVALID_ARGUMENT.withDescription("a second start").asRuntimeException());
+                            return;
+                        }
+                        started = true;
+                        observe(message.getStart(), out, credits);
+                        return;
+                    case CREDIT:
+                        if (!started || message.getCredit().getEvents() == 0) {
+                            out.onError(Status.INVALID_ARGUMENT.withDescription("credit before the start, or of zero").asRuntimeException());
+                            return;
+                        }
+                        credits.grant(message.getCredit().getEvents());
+                        return;
+                    default:
+                        out.onError(Status.INVALID_ARGUMENT.withDescription("an empty client message").asRuntimeException());
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // The client cancelled; the cancel handler of the relay ends the backend subscription.
+            }
+
+            @Override
+            public void onCompleted() {}
+        };
+    }
+
+    /** Serves one observation once the client has started it. Tests that script a server override this. */
+    void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out, Credits credits) {
         ServerCallStreamObserver<ControlProto.ObserveResponse> stream = (ServerCallStreamObserver<ControlProto.ObserveResponse>) out;
         Flow.Publisher<ScenarioEvent> publisher;
         try {
@@ -274,31 +358,33 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
         Long next = request.getPositionCase() == ControlProto.ObserveRequest.PositionCase.FROM
                 ? request.getFrom().getSequence()
                 : null;
-        new Relay(stream, next).subscribeTo(publisher);
+        new Relay(stream, next, credits).subscribeTo(publisher);
     }
 
     /**
-     * Passes a backend subscription to a gRPC stream one event at a time, and only when the stream
-     * is ready, so a slow client makes its own subscription lag (and, past retention, fail) rather
-     * than buffering without bound.
+     * Passes a backend subscription to a gRPC stream one event at a time, and only against credit,
+     * so a slow client makes its own subscription lag (and, past retention, fail) rather than
+     * buffering without bound.
      */
     private static final class Relay implements Flow.Subscriber<ScenarioEvent> {
 
         private final ServerCallStreamObserver<ControlProto.ObserveResponse> stream;
+        private final Credits credits;
         private final AtomicInteger work = new AtomicInteger();
         private final AtomicBoolean requested = new AtomicBoolean();
         private volatile Flow.Subscription subscription;
         private volatile boolean done;
         private final Long nextSequence;
 
-        Relay(ServerCallStreamObserver<ControlProto.ObserveResponse> stream, Long nextSequence) {
+        Relay(ServerCallStreamObserver<ControlProto.ObserveResponse> stream, Long nextSequence, Credits credits) {
             this.stream = stream;
             this.nextSequence = nextSequence;
+            this.credits = credits;
         }
 
         void subscribeTo(Flow.Publisher<ScenarioEvent> publisher) {
-            stream.setOnReadyHandler(this::pump);
-            stream.setOnCancelHandler(() -> {
+            credits.whenGranted(this::pump);
+            credits.whenCancelled(() -> {
                 done = true;
                 Flow.Subscription current = subscription;
                 if (current != null) {
@@ -324,6 +410,7 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
         public void onNext(ScenarioEvent event) {
             requested.set(false);
             if (!done) {
+                credits.spend();
                 stream.onNext(ControlProto.ObserveResponse.newBuilder().setEvent(WireMapper.toWire(event)).build());
             }
             pump();
@@ -349,7 +436,7 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
             }
             do {
                 Flow.Subscription current = subscription;
-                if (!done && current != null && stream.isReady() && requested.compareAndSet(false, true)) {
+                if (!done && current != null && credits.any() && requested.compareAndSet(false, true)) {
                     current.request(1);
                 }
             } while (work.decrementAndGet() != 0);

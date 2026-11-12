@@ -52,11 +52,21 @@ class HonestyCheckTest {
 
     @Test
     void advertisingACapabilityWithNoRegisteredContractIsAViolation() {
-        // Cluster mutation has no contract yet, so it cannot be advertised even by a class that runs every contract.
-        assertThat(HonestyCheck.violations(claiming(CoreCapabilities.CLUSTER_MUTATION), RunsFaultArmingContract.class))
+        // State inspection has no contract yet, so it cannot be advertised even by a class that runs every contract.
+        assertThat(HonestyCheck.violations(claiming(CoreCapabilities.STATE_INSPECTION), RunsFaultArmingContract.class))
                 .singleElement()
                 .asString()
-                .contains("cluster.mutation", "no contract is registered");
+                .contains("state.inspection", "no contract is registered");
+    }
+
+    @Test
+    void aFaultCapabilityOfTheQualifiedFamilyIsProvenByTheFaultExecutionContractAndNoOther() {
+        var id = new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.before-apply.error.api-0.code-7");
+
+        assertThat(HonestyCheck.violations(claiming(id), RunsFaultArmingContract.class))
+                .singleElement()
+                .asString()
+                .contains("fault.before-apply.error.api-0.code-7", "does not implement FaultExecutionContract");
     }
 
     @Test

@@ -1,0 +1,103 @@
+package studio.goodlabs.kafka.kestrel.tests.kfake;
+
+import java.util.Optional;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
+import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
+import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
+import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
+import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
+import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
+
+/**
+ * The production kfake backend against the whole backend contract suite: the sidecar is a real
+ * process, reached through the gRPC adapter, and the requests that cause events are made by an
+ * unmodified Apache Kafka client. It implements exactly the contracts for what the backend advertises,
+ * and the honesty contract fails if that ever stops being true.
+ *
+ * <p>It does not implement {@code ResponseWrittenEventContract} or {@code ConnectionClosedEventContract}:
+ * the backend does not advertise those events (they need a view of the transport that does not exist
+ * yet), and {@link #theBackendDoesNotAdvertiseWhatItCannotRecord} keeps it that way.
+ */
+class KfakeBackendContractTest
+        implements CoreBackendContract,
+                HonestyContract,
+                FaultArmingContract,
+                FaultExecutionContract,
+                ClusterMutationContract,
+                ObservationContract,
+                RuleArmedEventContract,
+                RequestObservedEventContract,
+                RuleMatchedEventContract,
+                FaultAppliedEventContract {
+
+    /** The observation contracts evict events to prove strict replay, so the retention is small. */
+    private static final int RETENTION = 16;
+
+    private static SidecarProcess sidecar;
+
+    private KafkaTraffic traffic;
+
+    @BeforeAll
+    static void startSidecar() {
+        sidecar = new SidecarProcess(RETENTION);
+    }
+
+    @AfterAll
+    static void stopSidecar() {
+        sidecar.close();
+    }
+
+    @AfterEach
+    void closeTraffic() {
+        if (traffic != null) {
+            traffic.close();
+        }
+    }
+
+    @Override
+    public ClusterBackend createBackend() {
+        return GrpcClusterBackend.connect(sidecar.channel());
+    }
+
+    private KafkaTraffic traffic() {
+        if (traffic == null) {
+            traffic = new KafkaTraffic(sidecar);
+        }
+        return traffic;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<LeaderView> leaderView() {
+        return Optional.of(traffic());
+    }
+
+    @org.junit.jupiter.api.Test
+    void theBackendDoesNotAdvertiseWhatItCannotRecord() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .doesNotContain(
+                        "observation.event.response-written",
+                        "observation.event.connection-closed",
+                        "state.inspection");
+    }
+}

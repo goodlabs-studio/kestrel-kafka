@@ -11,8 +11,10 @@ include(
     ":kestrel-adapters:cli",
     ":kestrel-adapters:scenario-yaml",
     ":kestrel-backends:inmemory-stub",
+    ":kestrel-backends:kfake",
     ":kestrel-tests:architecture",
     ":kestrel-tests:backend-contract",
+    ":kestrel-tests:kfake-backend",
     ":kestrel-tests:simulator-conformance",
     ":kestrel-tests:end-to-end",
 )

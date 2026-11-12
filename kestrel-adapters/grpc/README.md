@@ -9,5 +9,6 @@ try (ClusterSession session = backend.start(spec)) { ... }
 ```
 
 - Public API: `GrpcClusterBackend`, `GrpcBackendOptions`. Generated classes are in `.wire` and are never exposed.
-- Starting and stopping the backend process, port allocation, health checking and distribution are not here (#30, #31, #36).
+- Starting and stopping the backend process, port allocation, health checking and distribution are not here (#30, #31).
+- Observation grants the backend credit as the subscriber requests events, so flow control is per event over any transport. The Go sidecar runs the same contract suite in `kestrel-tests/kfake-backend`.
 - Tests run the backend contract suite through the adapter against `HostedBackend`, a Java host of the protocol that serves any `ClusterBackend` (test code, the reference for the server side). `./gradlew :kestrel-adapters:grpc:test`.

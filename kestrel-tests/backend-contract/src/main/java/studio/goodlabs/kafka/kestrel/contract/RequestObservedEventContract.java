@@ -31,9 +31,9 @@ public interface RequestObservedEventContract extends ObservationFixture {
 
             traffic.sendRequest(session);
 
-            ScenarioEvent.RequestObserved observed =
-                    probe.awaitFirst(ScenarioEvent.RequestObserved.class, observationTimeout())
-                            .orElseThrow(() -> new AssertionError("no RequestObserved was delivered"));
+            ScenarioEvent.RequestObserved observed = probe.awaitFirst(
+                            ScenarioEvent.RequestObserved.class, r -> r.api().equals(KnownKafkaIds.PRODUCE), observationTimeout())
+                    .orElseThrow(() -> new AssertionError("no RequestObserved of the Produce was delivered"));
             assertThat(observed.api()).isEqualTo(KnownKafkaIds.PRODUCE);
             assertThat(observed.causedBy()).isEmpty();
         }

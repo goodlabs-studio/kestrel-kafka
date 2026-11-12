@@ -19,3 +19,7 @@
 # OS
 .DS_Store
 Thumbs.db
+
+# Generated from kestrel-protocol by Gradle (generateGoWire); never checked in
+/kestrel-backends/kfake/internal/wire/
+/kestrel-backends/kfake/build/
