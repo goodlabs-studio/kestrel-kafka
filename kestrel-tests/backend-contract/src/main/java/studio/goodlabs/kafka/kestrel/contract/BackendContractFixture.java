@@ -3,7 +3,7 @@ package studio.goodlabs.kafka.kestrel.contract;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaVersion;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import java.util.List;
 
 /**
@@ -18,6 +18,6 @@ public interface BackendContractFixture {
 
     /** A cluster the backend under test is expected to be able to start. */
     default ClusterSpecification sampleSpec() {
-        return new ClusterSpecification(1, List.of(new TopicSpec("contract-topic", 1)), new KafkaVersion(3, 7));
+        return new ClusterSpecification(1, List.of(new TopicSpec("contract-topic", 1)), KafkaTarget.of(3, 7));
     }
 }

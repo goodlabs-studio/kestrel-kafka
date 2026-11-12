@@ -2,6 +2,7 @@ package studio.goodlabs.kafka.kestrel.domain.outcome;
 
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.RequirementVerdict;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -57,6 +58,38 @@ public sealed interface ScenarioOutcome {
         @Override
         public ReportStatus status() {
             return ReportStatus.UNSUPPORTED;
+        }
+    }
+
+    /**
+     * The scenario cannot meaningfully run on this Kafka target: a fact about Kafka, not about
+     * the simulator (ADR-0007). For example a KIP-848 requirement against a release that lacks
+     * the feature. The evidence is the verdicts that established it. Never a pass.
+     */
+    record Inapplicable(String detail, List<RequirementVerdict> evidence) implements ScenarioOutcome {
+        public Inapplicable {
+            Objects.requireNonNull(detail, "detail");
+            evidence = List.copyOf(evidence);
+        }
+
+        @Override
+        public ReportStatus status() {
+            return ReportStatus.INAPPLICABLE;
+        }
+    }
+
+    /**
+     * The scenario or its configuration is wrong; neither the backend nor the property under
+     * test is at fault. Never skippable and never a pass.
+     */
+    record Invalid(String detail) implements ScenarioOutcome {
+        public Invalid {
+            Objects.requireNonNull(detail, "detail");
+        }
+
+        @Override
+        public ReportStatus status() {
+            return ReportStatus.INVALID;
         }
     }
 

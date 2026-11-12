@@ -26,7 +26,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaVersion;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
@@ -49,7 +49,7 @@ class ScenarioRequirementsTest {
     private static Scenario scenario(Set<CapabilityRequirement> declared, List<Step> steps, List<Assertion> assertions) {
         return new Scenario(
                 "s",
-                new ClusterSpecification(3, List.of(new TopicSpec("orders", 1)), new KafkaVersion(3, 7)),
+                new ClusterSpecification(3, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)),
                 declared,
                 steps,
                 assertions,

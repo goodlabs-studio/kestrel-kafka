@@ -37,4 +37,33 @@ class SuitePolicyTest {
             assertThat(policy.failsBuild(new ScenarioOutcome.Passed(List.of()))).isFalse();
         }
     }
+
+    @Test
+    void inapplicableFollowsItsOwnPolicyIndependentlyOfUnsupportedAndStaysVisible() {
+        ScenarioOutcome inapplicable = new ScenarioOutcome.Inapplicable("no KIP-848 on 3.6", List.of());
+
+        assertThat(inapplicable.status()).isEqualTo(ReportStatus.INAPPLICABLE);
+        assertThat(SuitePolicy.UNSUPPORTED_IS_FAILURE.failsBuild(inapplicable, InapplicablePolicy.INAPPLICABLE_IS_SKIP))
+                .isFalse();
+        assertThat(SuitePolicy.UNSUPPORTED_IS_SKIP.failsBuild(inapplicable, InapplicablePolicy.INAPPLICABLE_IS_FAILURE))
+                .isTrue();
+    }
+
+    @Test
+    void invalidAlwaysFailsTheBuildUnderEveryPolicy() {
+        ScenarioOutcome invalid = new ScenarioOutcome.Invalid("ambiguous variants");
+
+        assertThat(invalid.status()).isEqualTo(ReportStatus.INVALID);
+        for (SuitePolicy policy : SuitePolicy.values()) {
+            for (InapplicablePolicy inapplicable : InapplicablePolicy.values()) {
+                assertThat(policy.failsBuild(invalid, inapplicable)).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void neitherNewOutcomeIsEverAPass() {
+        assertThat(new ScenarioOutcome.Inapplicable("x", List.of()).status()).isNotEqualTo(ReportStatus.PASSED);
+        assertThat(new ScenarioOutcome.Invalid("x").status()).isNotEqualTo(ReportStatus.PASSED);
+    }
 }

@@ -6,7 +6,7 @@ KESTREL is an experimental framework for testing how Kafka clients and applicati
 
 The project lives at **`kestrel-kafka`**.
 
-> **Status: foundation, a kfake feasibility spike, and the observation model.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place, and a spike has shown what kfake can and cannot do through its public API (see the [feasibility report](docs/spikes/kfake-feasibility.md)). The request-matching engine and the observation recorder (events, strict replay, bounded retention) exist inside the kfake adapter, but there is no complete simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
+> **Status: foundation, a kfake feasibility spike, and the observation model.** The Java module structure, domain contracts, capability model, architecture tests and an in-memory test double are in place, and a spike has shown what kfake can and cannot do through its public API (see the [feasibility report](docs/spikes/kfake-feasibility.md)). The request-matching engine and the observation recorder (events, strict replay, bounded retention) exist inside the kfake adapter, the Java core evaluates Kafka release, API-version and feature compatibility apart from backend capabilities (ADR-0007, proposed), but there is no complete simulator backend, scenario engine or control protocol yet. The architecture below describes the intended direction, not completed functionality or compatibility guarantees.
 
 ## Why KESTREL?
 
@@ -108,11 +108,12 @@ The goal is deterministic **fault and state-transition behavior**, not a claim t
 1. **Foundation (done):** Gradle multi-module build and wrapper, minimal domain model, session-scoped ports, capability-gated execution service, composition root, in-memory stub, layered backend contract suite, ArchUnit rules, CI, and ADRs.
 2. **kfake feasibility spike (done):** Verdicts and a recommendation for each deterministic fault-execution need, with executable evidence against franz-go and the Java client. Headline: everything is achievable through public API except an after-apply disconnect, which works through a workaround and should become an upstream kfake extension. See [docs/spikes/kfake-feasibility.md](docs/spikes/kfake-feasibility.md).
 3. **Observation model (done, #6):** The ADR-0006 contract is implemented: the event vocabulary and ports in the Java core, and a backend-local recorder with strict replay in the kfake adapter. Response and connection events are not recorded yet.
-4. **First vertical slice:** Author the control protocol and gRPC adapter from the spike's findings, implement the kfake backend, and run an unmodified Kafka producer through a kfake-backed session.
-5. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
-6. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
-7. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
-8. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
+4. **Kafka compatibility profiles (done, #24):** A Kafka target replaces the protocol version, a profile states what a cluster presents, and requirements are evaluated apart from capabilities: inapplicable targets, unresolved compatibility and a session that deviates from its backend's promise each end differently ([ADR-0007](docs/adr/0007-kafka-compatibility.md), still proposed). Scenario variants (#25) and the conformance matrix (#26) follow.
+5. **First vertical slice:** Author the control protocol and gRPC adapter from the spike's findings, implement the kfake backend, and run an unmodified Kafka producer through a kfake-backed session.
+6. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
+7. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
+8. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
+9. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
 
 ## Design principles
 
@@ -130,7 +131,7 @@ kestrel-domain/        domain model (JDK only)
 kestrel-application/   use cases and ports
 kestrel-bootstrap/     composition root; backend discovery and wiring
 kestrel-scenarios/     scenario catalog (empty so far)
-kestrel-adapters/      grpc, junit5, cli, scenario-yaml (placeholders)
+kestrel-adapters/      compatibility-registry (the first verified Kafka facts); grpc, junit5, cli, scenario-yaml (placeholders)
 kestrel-backends/      inmemory-stub (Java test double), kfake (Go: spike code, backend not yet built)
 kestrel-protocol/      control-plane schema (deferred; see its README)
 kestrel-spikes/        exploratory spikes, opt-in (Java client against kfake)
@@ -160,6 +161,7 @@ The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the 
 - [ADR-0004: Capability negotiation and the outcome taxonomy](docs/adr/0004-capability-negotiation-and-no-silent-pass.md)
 - [ADR-0005: Request identity and occurrence counting](docs/adr/0005-request-identity-and-occurrence-counting.md)
 - [ADR-0006: Observation contract](docs/adr/0006-observation-contract.md)
+- [ADR-0007: Kafka release, protocol and feature compatibility](docs/adr/0007-kafka-compatibility.md) (proposed)
 
 ## Contributing
 

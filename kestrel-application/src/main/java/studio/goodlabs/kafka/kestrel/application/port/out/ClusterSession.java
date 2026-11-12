@@ -3,6 +3,8 @@ package studio.goodlabs.kafka.kestrel.application.port.out;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import java.util.Optional;
 
 /**
  * One isolated cluster, owned by one test. Every operation on the cluster goes through the
@@ -21,6 +23,15 @@ public interface ClusterSession extends AutoCloseable {
 
     /** What this session actually supports. Always a subset of its backend's {@code capabilities()}. */
     BackendCapabilities runtimeCapabilities();
+
+    /**
+     * The Kafka compatibility this session actually presents, per broker (ADR-0007): the
+     * <em>effective</em> profile, to be compared with what the backend promised. Empty means the
+     * session does not report one; for a backend that made a promise that is a broken promise.
+     */
+    default Optional<ClusterCompatibility> effectiveCompatibility() {
+        return Optional.empty();
+    }
 
     FaultInjectionPort faults();
 

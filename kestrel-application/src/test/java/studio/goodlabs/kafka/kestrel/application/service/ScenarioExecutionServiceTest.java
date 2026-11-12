@@ -9,7 +9,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaVersion;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ReportStatus;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
@@ -46,7 +46,7 @@ class ScenarioExecutionServiceTest {
     private static Scenario scenarioRequiring(CapabilityId... required) {
         return new Scenario(
                 "ack-lost",
-                new ClusterSpecification(3, List.of(new TopicSpec("orders", 1)), new KafkaVersion(3, 7)),
+                new ClusterSpecification(3, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)),
                 Set.of(java.util.Arrays.stream(required)
                         .map(CapabilityRequirement::new)
                         .toArray(CapabilityRequirement[]::new)),
@@ -168,7 +168,7 @@ class ScenarioExecutionServiceTest {
     private static Scenario scenarioInjectingATimeout() {
         return new Scenario(
                 "ack-lost",
-                new ClusterSpecification(3, List.of(new TopicSpec("orders", 1)), new KafkaVersion(3, 7)),
+                new ClusterSpecification(3, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)),
                 Set.of(),
                 List.of(new Step.Inject(TIMEOUT_AFTER_APPLY)),
                 List.of(),

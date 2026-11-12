@@ -1,20 +1,28 @@
 package studio.goodlabs.kafka.kestrel.application.service;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
 /**
- * Owns the lifecycle of a scenario's cluster and gates execution on capabilities:
+ * Owns the lifecycle of a scenario's cluster and gates execution on Kafka compatibility and on
+ * capabilities. Compatibility (ADR-0007) is a separate axis and is settled first, entirely before
+ * anything is provisioned, by {@link CompatibilityGate}: a target that cannot meet the scenario's
+ * requirements is {@code Inapplicable}, one the backend cannot present is {@code Unsupported}, and
+ * after start a session that deviates from what the backend promised is an
+ * {@code InfrastructureError}. Then capabilities:
  *
  * <ol>
  *   <li>Preflight, before anything is provisioned. A miss is {@code Unsupported(PREFLIGHT)}
@@ -46,10 +54,17 @@ public final class ScenarioExecutionService implements ExecuteScenario {
 
     private final ClusterBackend backend;
     private final ScenarioRunner runner;
+    private final CompatibilityGate compatibility;
 
+    /** A service whose registry knows nothing: compatibility requirements it cannot settle stay unknown. */
     public ScenarioExecutionService(ClusterBackend backend, ScenarioRunner runner) {
+        this(backend, runner, CompatibilityRegistry.knowingNothing());
+    }
+
+    public ScenarioExecutionService(ClusterBackend backend, ScenarioRunner runner, CompatibilityRegistry registry) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.runner = Objects.requireNonNull(runner, "runner");
+        this.compatibility = new CompatibilityGate(Objects.requireNonNull(registry, "registry"));
     }
 
     @Override
@@ -57,6 +72,11 @@ public final class ScenarioExecutionService implements ExecuteScenario {
         Set<CapabilityRequirement> required = scenario.requiredCapabilities();
         Stage stage = Stage.PREFLIGHT;
         try {
+            CompatibilityGate.Negotiation negotiation = compatibility.negotiate(backend, scenario);
+            if (negotiation.outcome().isPresent()) {
+                return negotiation.outcome().get();
+            }
+
             PreflightResult preflight = backend.preflight(scenario.cluster(), required);
             if (preflight instanceof PreflightResult.Unsupported unsupported) {
                 return new ScenarioOutcome.Unsupported(
@@ -69,6 +89,14 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                 if (!missing.isEmpty()) {
                     return new ScenarioOutcome.Unsupported(
                             missing, UnsupportedStage.RUNTIME, "session does not support " + missing);
+                }
+
+                Optional<ClusterCompatibility> promised = negotiation.promised();
+                if (promised.isPresent()) {
+                    Optional<ScenarioOutcome> broken = compatibility.verify(scenario, session, promised.get());
+                    if (broken.isPresent()) {
+                        return broken.get();
+                    }
                 }
 
                 // Negotiation succeeded. From here the backend has promised every required capability.

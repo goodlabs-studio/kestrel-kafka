@@ -4,6 +4,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -17,6 +18,10 @@ import java.util.Set;
  * <p>{@code requirements} holds <em>additional</em> capabilities the author states, such as
  * one tied to the cluster configuration. What the steps and assertions need is derived from
  * them, not trusted from this set: see {@link #requiredCapabilities()}.
+ *
+ * <p>{@code compatibility} is the separate Kafka axis (ADR-0007): what the scenario needs from
+ * the Kafka release, API versions, features and client, evaluated before and independently of
+ * capabilities.
  */
 public record Scenario(
         String name,
@@ -24,7 +29,19 @@ public record Scenario(
         Set<CapabilityRequirement> requirements,
         List<Step> steps,
         List<Assertion> assertions,
-        Duration deadline) {
+        Duration deadline,
+        ScenarioCompatibility compatibility) {
+
+    /** A scenario with no compatibility requirements. */
+    public Scenario(
+            String name,
+            ClusterSpecification cluster,
+            Set<CapabilityRequirement> requirements,
+            List<Step> steps,
+            List<Assertion> assertions,
+            Duration deadline) {
+        this(name, cluster, requirements, steps, assertions, deadline, ScenarioCompatibility.none());
+    }
 
     public Scenario {
         Objects.requireNonNull(name, "name");
@@ -36,6 +53,7 @@ public record Scenario(
         steps = List.copyOf(steps);
         assertions = List.copyOf(assertions);
         Objects.requireNonNull(deadline, "deadline");
+        Objects.requireNonNull(compatibility, "compatibility");
         if (deadline.isZero() || deadline.isNegative()) {
             throw new IllegalArgumentException("deadline must be positive: " + deadline);
         }
