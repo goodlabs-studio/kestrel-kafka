@@ -259,12 +259,13 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
 
         @Override
         public void onSubscribe(Flow.Subscription subscription) {
-            this.subscription = subscription;
             ControlProto.ObserveResponse.Subscribed.Builder subscribed = ControlProto.ObserveResponse.Subscribed.newBuilder();
             if (nextSequence != null) {
                 subscribed.setNextSequence(nextSequence);
             }
+            // Subscribed goes first and alone: only once it is sent may anything pump events.
             stream.onNext(ControlProto.ObserveResponse.newBuilder().setSubscribed(subscribed).build());
+            this.subscription = subscription;
             pump();
         }
 

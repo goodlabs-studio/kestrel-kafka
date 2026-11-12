@@ -104,15 +104,6 @@ class ArchitectureRulesTest {
             .because("callers of the adapter see only the application ports, never the wire types");
 
     @ArchTest
-    static final ArchRule only_the_grpc_adapter_depends_on_its_generated_types = noClasses()
-            .that()
-            .resideOutsideOfPackage("studio.goodlabs.kafka.kestrel.adapters.grpc..")
-            .should()
-            .dependOnClassesThat()
-            .resideInAPackage(WIRE + "..")
-            .allowEmptyShould(true);
-
-    @ArchTest
     static final ArchRule scenarios_use_only_domain_and_inbound_ports = classes()
             .that()
             .resideInAPackage("studio.goodlabs.kafka.kestrel.scenarios..")

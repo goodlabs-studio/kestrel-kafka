@@ -77,7 +77,13 @@ public final class ControlErrors {
             case DEADLINE_EXCEEDED:
                 return new BackendError.Timeout(operation + " did not complete in time");
             case CANCELLED:
-                return new BackendError.Cancelled(operation + " was cancelled");
+                // Untyped, it is a cancellation only if this thread was asked to stop. Otherwise the
+                // backend or the connection went away, and that is an infrastructure failure.
+                if (Thread.currentThread().isInterrupted()) {
+                    return new BackendError.Cancelled(operation + " was cancelled");
+                }
+                return new BackendError.TransportFailure(
+                        operation + " was cancelled by the connection or the backend", failure);
             case UNIMPLEMENTED:
                 return new BackendError.TransportFailure(
                         operation + " is not implemented by the backend, which does not speak this control protocol", failure);

@@ -621,6 +621,45 @@ class ProtocolBehaviourTest {
     }
 
     @Test
+    void repeatedUnboundedDemandDoesNotOverflowAndStallTheStream() throws Exception {
+        ObservingBackend double_ = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 64, ObservingBackend.Flaw.NONE);
+        try (HostedFixture fixture = new HostedFixture(double_); ClusterSession session = fixture.connect().start(SPEC)) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 5);
+            assertThat(probe.awaitSubscribed(WAIT)).isTrue();
+            probe.request(Long.MAX_VALUE);
+            probe.request(Long.MAX_VALUE);
+            probe.request(Integer.MAX_VALUE);
+            for (int i = 0; i < 20; i++) {
+                session.faults().arm(rule("r" + i));
+            }
+
+            assertThat(probe.awaitEvents(20, WAIT)).as("demand summed past the int range must still deliver").isTrue();
+            assertThat(probe.error()).isEmpty();
+        }
+    }
+
+    @Test
+    void aFailureWhoseDetailCannotBeReadStillReachesTheSubscriber() throws Exception {
+        HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {
+            @Override
+            public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
+                io.grpc.Metadata trailers = new io.grpc.Metadata();
+                trailers.put(ControlErrors.ERROR_KEY, ControlProto.ControlError.newBuilder()
+                        .setKind(ControlProto.ControlError.Kind.KIND_CAPABILITY_MISSING)
+                        .addMissingCapabilityIds("")
+                        .build());
+                out.onError(Status.FAILED_PRECONDITION.asRuntimeException(trailers));
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+
+            assertThat(probe.awaitEnd(WAIT)).as("the subscriber must be told, not left waiting").isTrue();
+            assertThat(probe.error()).containsInstanceOf(BackendError.TransportFailure.class);
+        }
+    }
+
+    @Test
     void cancellingASubscriptionReachesTheBackend() throws Exception {
         CountDownLatch cancelled = new CountDownLatch(1);
         HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {

@@ -36,9 +36,9 @@ Four versions stay distinct (ADR-0008, proposed): the control-protocol version h
 
 ### Failures
 
-A failed call is a gRPC status with a typed `ControlError` in the trailing metadata (`kestrel-error-bin`). The status code alone is too coarse: the core maps each `BackendError` kind to a different outcome and must not collapse them. So the kind travels explicitly (`CAPABILITY_MISSING` with the exact missing ids, `TIMEOUT`, `CANCELLED`, `OBSERVATION_LOST` with both sequences, `INTERNAL`), and a status without it is read conservatively from its code: never as a capability, never as a pass. A deadline on any call is a `Timeout` (an infrastructure problem, not a scenario deadline); an unreachable or broken backend is a `TransportFailure`. A successful response never encodes a failure, except where a negative answer is the answer (`Negotiate`, `Preflight`, `ResolveCompatibility`).
+A failed call is a gRPC status with a typed `ControlError` in the trailing metadata (`kestrel-error-bin`). The status code alone is too coarse: the core maps each `BackendError` kind to a different outcome and must not collapse them. So the kind travels explicitly (`CAPABILITY_MISSING` with the exact missing ids, `TIMEOUT`, `CANCELLED`, `OBSERVATION_LOST` with both sequences, `INTERNAL`), and a status without it is read conservatively from its code: never as a capability, never as a pass. An untyped `CANCELLED` is a cancellation only if the calling thread was interrupted; otherwise the connection or backend went away, which is a `TransportFailure`. A deadline on any unary call is a `Timeout` (an observation stream has no deadline) (an infrastructure problem, not a scenario deadline); an unreachable or broken backend is a `TransportFailure`. A successful response never encodes a failure, except where a negative answer is the answer (`Negotiate`, `Preflight`, `ResolveCompatibility`).
 
-Unknown enum values, unset `oneof`s, and numbers the domain refuses are protocol violations (`TransportFailure`), never defaults: a missing field cannot be mistaken for a real value. Enum zero values are `UNSPECIFIED` for this reason.
+Unknown enum values, unset `oneof`s, absent messages the domain needs (a release, a version range, a profile, a selector) and numbers the domain refuses are protocol violations (`TransportFailure`), never defaults. Enum zero values are `UNSPECIFIED` for this reason. A scalar that is zero is a legal zero: proto3 cannot tell it from unset, so a field where zero would be a plausible mistake must be `optional` or wrapped (none is in version 1).
 
 ### Observation
 
@@ -46,7 +46,7 @@ Unknown enum values, unset `oneof`s, and numbers the domain refuses are protocol
 
 - **Gap detection is end to end.** `Subscribed.next_sequence` says where delivery starts (required for a replay from a position, and it must equal the position; optional for a live position, where the first event received is the baseline). The adapter checks every event against the sequence it expects. A skipped or repeated event breaks the protocol and fails the subscription with a `TransportFailure`; the event is never delivered.
 - **Strict replay and loss.** An evicted position, or a subscriber that falls behind past retention, ends the stream with `OBSERVATION_LOST` and its two sequences. It fails that subscription only. A subscriber is always given its subscription before a failure.
-- **Flow control is per message.** Reactive-streams demand is passed to gRPC one for one, and a backend relays one event per demand while the stream is ready, so a slow subscriber makes its own backend subscription lag (and, past retention, fail) instead of buffering without bound anywhere in between.
+- **Flow control is per message.** Reactive-streams demand is accounted in the adapter and passed to gRPC at most a window ahead of what has arrived (gRPC sums demand in an int, so it is never forwarded blindly), and a backend relays one event per demand while the stream is ready, so a slow subscriber makes its own backend subscription lag (and, past retention, fail) instead of buffering without bound anywhere in between.
 - **Close drains.** Closing a session lets each stream drain what it still needs and then complete. A normal completion after `Subscribed` is the backend's drain finishing. A connection that breaks is never a completion, and a stream that ends before `Subscribed` is a protocol violation.
 - **Cancellation** of the Java subscription cancels the call, and the backend cancels its subscription.
 
@@ -69,7 +69,7 @@ The schema lives in `kestrel-protocol` as the single source of truth for Java an
 
 ### Enforcement
 
-- ArchUnit: only `adapters.grpc..` may depend on `io.grpc`, protobuf or the generated types; the adapter's public classes expose no generated type in a signature.
+- ArchUnit: only `adapters.grpc..` may depend on `io.grpc`, protobuf or the generated types; the public classes in the adapter's root package (`GrpcClusterBackend`, `GrpcBackendOptions`) expose no generated type in a signature; `.internal` is public for the package split only and is not API.
 - A dependency check resolves the runtime classpath of domain, application and scenarios on its own and fails if a transport library appears on it.
 - The backend contract suite runs against the adapter talking to a hosted double: every guarantee of the ports has to survive the trip, with synchronous and asynchronous delivery, and the stub runs the mandatory contracts through it too.
 

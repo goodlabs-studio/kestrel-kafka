@@ -208,6 +208,44 @@ class WireMapperTest {
     }
 
     @Test
+    void anAbsentMessageTheDomainNeedsIsNotReadAsItsZeroValue() {
+        ControlProto.ClusterSpec spec = WireMapper.toWire(new ClusterSpecification(
+                1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)));
+        assertThatThrownBy(() -> WireMapper.fromWire(spec.toBuilder().clearKafkaRelease().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        ControlProto.BrokerRequirement requirement = WireMapper.toWire(
+                new CompatibilityRequirement.ApiVersions(KnownKafkaIds.PRODUCE, ApiVersionRange.of(3, 9)));
+        assertThatThrownBy(() -> WireMapper.fromWire(requirement.toBuilder()
+                        .setApiVersions(requirement.getApiVersions().toBuilder().clearAccepted())
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        ControlProto.CompatibilityProfile profile = ControlProto.CompatibilityProfile.newBuilder()
+                .setRelease(ControlProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7))
+                .addApis(ControlProto.CompatibilityProfile.Api.newBuilder().setApiKey(0))
+                .build();
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterCompatibility.newBuilder()
+                        .addBrokers(ControlProto.ClusterCompatibility.Broker.newBuilder().setBrokerId(0).setProfile(profile))
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(ControlProto.ClusterCompatibility.newBuilder()
+                        .addBrokers(ControlProto.ClusterCompatibility.Broker.newBuilder().setBrokerId(0))
+                        .build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        ControlProto.FaultRule rule = WireMapper.toWire(new FaultRule(
+                new RuleId("r"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.Observe()));
+        assertThatThrownBy(() -> WireMapper.fromWire(rule.toBuilder().clearSelector().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(rule.toBuilder().clearAction().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
     void aBrokerOrApiReportedTwiceIsAProtocolViolation() {
         ControlProto.ClusterCompatibility.Broker broker = ControlProto.ClusterCompatibility.Broker.newBuilder()
                 .setBrokerId(0)

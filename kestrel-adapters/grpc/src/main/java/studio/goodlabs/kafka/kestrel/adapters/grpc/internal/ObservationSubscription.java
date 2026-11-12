@@ -51,7 +51,12 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
 
     private volatile Flow.Subscriber<? super ScenarioEvent> subscriber;
     private volatile ClientCallStreamObserver<ControlProto.ObserveRequest> call;
-    private volatile boolean unbounded;
+
+    // Demand is accounted here, never forwarded blindly: gRPC sums what it is asked for in an int.
+    private static final int WINDOW = 1024;
+    private final Object demand = new Object();
+    private long owed; // requested by the subscriber, not yet asked of gRPC; Long.MAX_VALUE is unbounded
+    private int inFlight; // asked of gRPC, not yet received
 
     // Touched only by gRPC callbacks, which are serial.
     private boolean subscribed;
@@ -100,6 +105,8 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
             }
         } catch (BackendError e) {
             fail(e);
+        } catch (RuntimeException e) {
+            fail(new BackendError.TransportFailure("observation message could not be handled: " + e, e));
         }
     }
 
@@ -145,6 +152,9 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
             return;
         }
         expected++;
+        synchronized (demand) {
+            inFlight--;
+        }
         try {
             subscriber.onNext(event);
         } catch (RuntimeException e) {
@@ -154,14 +164,33 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
             }
             return;
         }
-        if (unbounded) {
-            call.request(1);
+        pump();
+    }
+
+    /** Asks gRPC for what the subscriber is owed, never more than a window ahead of what has arrived. */
+    private void pump() {
+        synchronized (demand) {
+            while (owed > 0 && inFlight < WINDOW && !terminated.get()) {
+                int take = (int) Math.min(owed, WINDOW - inFlight);
+                inFlight += take;
+                if (owed != Long.MAX_VALUE) {
+                    owed -= take;
+                }
+                call.request(take);
+            }
         }
     }
 
     @Override
     public void onError(Throwable failure) {
-        fail(ControlErrors.toBackendError(failure, "observation"));
+        BackendError error;
+        try {
+            error = ControlErrors.toBackendError(failure, "observation");
+        } catch (RuntimeException e) {
+            // A failure that cannot be read is still a failure, and the subscriber must hear it.
+            error = new BackendError.TransportFailure("observation failed and its detail was malformed: " + e, failure);
+        }
+        fail(error);
     }
 
     @Override
@@ -203,12 +232,10 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
             }
             return;
         }
-        if (n >= Integer.MAX_VALUE) {
-            unbounded = true;
-            call.request(Integer.MAX_VALUE);
-        } else {
-            call.request((int) n);
+        synchronized (demand) {
+            owed = owed > Long.MAX_VALUE - n ? Long.MAX_VALUE : owed + n;
         }
+        pump();
     }
 
     @Override

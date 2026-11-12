@@ -123,6 +123,9 @@ public final class WireMapper {
             for (ControlProto.TopicSpec topic : spec.getTopicsList()) {
                 topics.add(new TopicSpec(topic.getName(), topic.getPartitions()));
             }
+            if (!spec.hasKafkaRelease()) {
+                throw new IllegalArgumentException("the cluster specification names no Kafka release");
+            }
             KafkaTarget target = new KafkaTarget(fromWire(spec.getKafkaRelease()), spec.getBrokerSettingsMap());
             return new ClusterSpecification(spec.getBrokers(), topics, target);
         });
@@ -206,6 +209,9 @@ public final class WireMapper {
             switch (requirement.getRequirementCase()) {
                 case API_VERSIONS: {
                     ControlProto.BrokerRequirement.ApiVersions api = requirement.getApiVersions();
+                    if (!api.hasAccepted()) {
+                        throw new IllegalArgumentException("the API requirement names no accepted versions");
+                    }
                     return new CompatibilityRequirement.ApiVersions(
                             KafkaApiKey.of(api.getApiKey()), fromWire(api.getAccepted()));
                 }
@@ -262,6 +268,9 @@ public final class WireMapper {
             Map<BrokerId, CompatibilityProfile> brokers = new LinkedHashMap<>();
             for (ControlProto.ClusterCompatibility.Broker broker : compatibility.getBrokersList()) {
                 BrokerId id = new BrokerId(broker.getBrokerId());
+                if (!broker.hasProfile()) {
+                    throw new IllegalArgumentException("broker " + id + " is reported with no profile");
+                }
                 if (brokers.put(id, fromWire(broker.getProfile())) != null) {
                     throw new IllegalArgumentException("broker " + id + " is reported twice");
                 }
@@ -272,7 +281,13 @@ public final class WireMapper {
 
     private static CompatibilityProfile fromWire(ControlProto.CompatibilityProfile profile) {
         Map<KafkaApiKey, ApiVersionRange> apis = new LinkedHashMap<>();
+        if (!profile.hasRelease()) {
+            throw new IllegalArgumentException("a compatibility profile names no release");
+        }
         for (ControlProto.CompatibilityProfile.Api api : profile.getApisList()) {
+            if (!api.hasVersions()) {
+                throw new IllegalArgumentException("API key " + api.getApiKey() + " is reported with no versions");
+            }
             if (apis.put(KafkaApiKey.of(api.getApiKey()), fromWire(api.getVersions())) != null) {
                 throw new IllegalArgumentException("API key " + api.getApiKey() + " is reported twice");
             }
@@ -362,6 +377,9 @@ public final class WireMapper {
         return checked("cluster mutation", () -> {
             if (mutation.getMutationCase() == ControlProto.ClusterMutation.MutationCase.MOVE_LEADER) {
                 ControlProto.ClusterMutation.MoveLeader move = mutation.getMoveLeader();
+                if (!move.hasPartition()) {
+                    throw new IllegalArgumentException("a leader move names no partition");
+                }
                 return new ClusterMutation.MoveLeader(
                         new TopicPartition(move.getPartition().getTopic(), move.getPartition().getPartition()),
                         new BrokerId(move.getNewLeader()));
@@ -405,6 +423,9 @@ public final class WireMapper {
 
     public static FaultRule fromWire(ControlProto.FaultRule rule) {
         return checked("fault rule", () -> {
+            if (!rule.hasSelector() || !rule.hasAction()) {
+                throw new IllegalArgumentException("a rule needs a selector and an action");
+            }
             ControlProto.RequestSelector selector = rule.getSelector();
             RequestSelector domainSelector = new RequestSelector(
                     KafkaApiKey.of(selector.getApiKey()),
