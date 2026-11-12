@@ -304,6 +304,57 @@ class StepScenarioRunnerTest {
     }
 
     @Test
+    void aWorkloadIsNeverStartedOnceAnEarlierStepHasUsedTheDeadline() {
+        cluster.mutationMillis = 250;
+        AtomicBoolean started = new AtomicBoolean();
+        WorkloadDriver driver = endpoints -> {
+            started.set(true);
+            return new Answers(List.of());
+        };
+        Scenario scenario = scenario(
+                List.of(
+                        new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0))),
+                        new Step.WaitFor(produce(1))),
+                List.of(faultAppliedOnce()),
+                Duration.ofMillis(50));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(driver));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+        assertThat(started).as("aborted at the earliest safe boundary").isFalse();
+        assertThat(cluster.only().operations()).doesNotContain("arm:kestrel-wait-1");
+    }
+
+    @Test
+    void anAssertionThatSwallowsTheInterruptAndPassesIsStillCancelled() throws Exception {
+        CountDownLatch assertionStarted = new CountDownLatch(1);
+        Assertion swallowsInterrupt = protocol("swallows the interrupt", trace -> {
+            assertionStarted.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt(); // keeps the flag, like well-behaved code
+            }
+            return AssertionResult.pass("swallows the interrupt");
+        });
+        ScenarioOutcome[] outcome = new ScenarioOutcome[1];
+        AtomicBoolean interruptStillSet = new AtomicBoolean();
+        Thread runner = new Thread(() -> {
+            outcome[0] = run(scenario(List.of(), List.of(swallowsInterrupt)), StepScenarioRunner.withWorkload(produces(1)));
+            interruptStillSet.set(Thread.currentThread().isInterrupted());
+        });
+        runner.start();
+        assertThat(assertionStarted.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        runner.interrupt();
+        runner.join(10_000);
+
+        assertThat(outcome[0]).isInstanceOf(ScenarioOutcome.Cancelled.class);
+        assertThat(interruptStillSet).as("the caller still sees its interrupt").isTrue();
+    }
+
+    @Test
     void aWorkloadThatReturnsNoObservationsIsAnInfrastructureErrorNotAPass() {
         WorkloadDriver silent = endpoints -> null;
         Assertion ignoresEvidence = application("ignores its evidence", answers -> AssertionResult.pass("ignores its evidence"));

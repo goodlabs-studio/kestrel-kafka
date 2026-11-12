@@ -62,7 +62,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * the assertions: expiry is {@code Failed(DEADLINE_EXCEEDED)}. It is enforced while waiting and at
  * every operation boundary (after each step, before and after the assertions are evaluated), so a
  * run that took longer than its deadline can never pass. A port call that never returns cannot be
- * bounded by looking at the clock afterwards; the runner does not interrupt a blocked backend call. Interrupting the thread that runs the scenario cancels it:
+ * bounded by looking at the clock afterwards; the runner does not interrupt a blocked backend call.
+ * Interruption is checked at the same boundaries (without clearing it), so a run cancelled while an
+ * assertion ran is {@code Cancelled} even if the assertion swallowed the interrupt and passed. When
+ * several apply the precedence is: cancelled, then deadline exceeded, then the assertions' verdict
+ * (so an {@code Invalid} verdict from a slow assertion is reported as the deadline failure). Interrupting the thread that runs the scenario cancels it:
  * {@code Cancelled}, with the interrupt left set. A failed assertion is
  * {@code Failed(ASSERTION_FAILED)} and carries every result. A scenario that cannot be run as
  * described (no assertions, an application assertion with no workload, a {@code WaitFor} nothing
@@ -196,13 +200,18 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 for (int i = 0; i < steps.size(); i++) {
                     step(i + 1, steps.get(i));
                     failIfUnreliable();
-                    requireWithinDeadline("step " + (i + 1));
+                    requireRunning("step " + (i + 1));
                 }
                 startWorkload();
                 WorkloadObservations observations = awaitWorkload();
                 List<ScenarioEvent> complete = completeTrace();
-                requireWithinDeadline("the trace to complete");
+                requireRunning("the trace to complete");
                 ScenarioOutcome verdict = assertions(complete, observations);
+                if (Thread.currentThread().isInterrupted()) {
+                    // An assertion may swallow the interrupt and still return a result.
+                    return new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted while the assertions "
+                            + "were evaluated, so their verdict is not reported");
+                }
                 if (System.nanoTime() - deadline > 0) {
                     List<AssertionResult> results = verdict instanceof ScenarioOutcome.Passed passed
                             ? passed.assertions()
@@ -262,8 +271,15 @@ public final class StepScenarioRunner implements ScenarioRunner {
             session.faults().disarm(id);
         }
 
-        /** A run that outlived its deadline is not a pass, however its last operation ended. */
-        private void requireWithinDeadline(String after) {
+        /**
+         * The run's status at an operation boundary: cancelled if the thread was interrupted (checked
+         * without clearing the flag, so the caller still sees it), failed if the deadline passed. A run
+         * that was cancelled or outlived its deadline is not a pass, however its last operation ended.
+         */
+        private void requireRunning(String after) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new Abort(new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted after " + after));
+            }
             if (System.nanoTime() - deadline > 0) {
                 throw new Abort(new ScenarioOutcome.Failed(
                         FailureReason.DEADLINE_EXCEEDED,
