@@ -1,0 +1,86 @@
+# ADR-0011: The production kfake backend
+
+**Status:** Proposed (#36). It implements ADR-0010 (the control protocol) on ADR-0005 (request matching) and ADR-0006 (observation), under ADR-0003 and ADR-0004. The feasibility evidence is `docs/spikes/kfake-feasibility.md`.
+
+## Context
+
+Until #36 there was no process that started a kfake cluster, served the control protocol, armed rules, applied faults or reported what a cluster presents. The spike showed what kfake can do through its public API; the Java side had a gRPC adapter checked only against a Java host of the protocol. This ADR records what the Go sidecar is, what it advertises and why, and the decisions that were not obvious.
+
+## Decision
+
+### Shape
+
+`cmd/kestrel-kfake` is a sidecar that serves `KestrelControl` and hosts **one kfake cluster per session**, many sessions per process. It listens on a loopback address only and refuses any other: the control plane has no authentication or TLS (ADR-0010). It prints `listening <address>` when ready so a launcher can read the port it was given.
+
+| Package | Role | Imports |
+|---|---|---|
+| `adapter/capability` | what the backend advertises and what a rule needs, as exact capability ids | nothing external |
+| `adapter/cluster` | one kfake cluster: broker count, topics, Kafka target, the executor control, the effective profile | kfake, franz-go |
+| `adapter/requestmatch`, `adapter/recorder`, `adapter/observe` | request identity and counting, the event recorder, recording of engine activity (ADR-0005, ADR-0006) | kfake (requestmatch only) |
+| `adapter/session` | a session: cluster, recorder, armed rules; the registry that owns session lifecycle | none of the above externals |
+| `adapter/control` | the gRPC service and all translation to and from the generated wire types | generated wire, gRPC |
+
+Import rules are tests, not conventions (`internal/boundaries`): production code never imports the spike packages (#12), only `adapter/cluster` and `adapter/requestmatch` import kfake or franz-go, and only `adapter/control` imports the generated types.
+
+### Capabilities: advertised only when proven
+
+The backend advertises `fault.arming`, `observation.events` and the event types it records (`rule-armed`, `request-observed`, `rule-matched`, `fault-applied`), `cluster.mutation` and `cluster.mutation.move-leader`, and the qualified fault ids it can honor: **before apply, on Produce**: `fault.before-apply.error.api-0.code-{-1,3,6,7,10}`, `fault.before-apply.disconnect.api-0`, and `fault.observe.api-0`. Every one has a registered contract: the existing arming and observation contracts, a new `ClusterMutationContract` (the move is read from the cluster the way a client reads it), and a new `FaultExecutionContract`, which builds the rule each advertised `fault.*` id names, arms it, makes an unmodified Kafka client produce, and checks what the id promises (the client is told that error code, or its connection is lost, and the fault is recorded at that phase, caused by its match; the rule fires once). The qualified family is covered by one contract that fails for an id it cannot build a rule from, so it is never an open door.
+
+Not advertised, and refused when asked (`CapabilityMissing` with exactly the missing ids, never a no-op): `ResponseWritten` and `ConnectionClosed` events, after-apply and before-send faults, rule-triggered mutations, and state inspection. The first four need a view of the transport that does not exist yet (the `ListenFn` wrapper of #7, deliberately kept out of production until it has its own contract); state inspection is not carried by protocol version 1. Whether an advertised fault was applied *before* the request was applied is not something a contract without a consumer can see; it is covered by the sidecar's own Go tests (a faulted request leaves no record), and a contract for after-apply faults must read the log.
+
+### Fault execution
+
+A rule is armed through the request-matching engine and its occurrence is counted in kfake's one request loop. The engine's control is registered first, so a request is observed and counted before anything acts on it. A second control, the **executor**, is registered after it for Produce and turns what the engine just matched into what happens to the request: answer with an error code (a response is built for every entity of the request; the request is not applied) or close the connection (not applied). Both run in the same turn of the loop, so the action is atomic with the request, at the phase the rule names (ADR-0003). `FaultApplied` is recorded as the action takes effect, caused by the `RuleMatched` event of that match, whose sequence the observer now hands to the rule's action.
+
+An error fault on a Produce with `acks=0` closes the connection instead: that request has no response, so an error cannot be delivered and an unsolicited frame would desynchronise the client. It is not applied either way.
+
+**One fault applies to a request.** If two fault rules match the same request, the first to match is applied; the other is recorded as matched and applies nothing, which is visible in the stream rather than silent.
+
+### Sessions
+
+The registry implements the ownership of ADR-0010 under real concurrency (it is tested with the race detector, with starts and closes of one id racing in every order):
+
+- Start is idempotent per id; a concurrent start waits for the one in progress.
+- Close is valid in any state, returns only once the session is released (also for a close that raced another), and remembers the id, so a start that arrives later is `ABORTED` and provisions nothing.
+- A session belongs to the control **connection** that started it: when the connection ends, its sessions are released, so a client that disappeared cannot leave a cluster running. The cost is stated: a gRPC channel that reconnects (a network blip, a keepalive timeout) loses the sessions of the connection it dropped, later calls on them are `NOT_FOUND`, and a retried start of the same id is `ABORTED` because the id is closed for good. A client sees that as a failure, never as a silent loss; the Java adapter does not recreate a session behind the caller. A start whose caller has already gone when it is admitted is released too, so the narrow window between accepting a call and registering its session cannot leak a cluster.
+- Closed ids are remembered for the life of the process, because a start can arrive arbitrarily late. The memory is bounded by **failing closed**: past a limit (default one million) new ids are refused (`RESOURCE_EXHAUSTED`); a remembered id never becomes startable again to make room.
+
+### Compatibility (ADR-0007)
+
+A session asks its own brokers for their API versions before observation starts (so the probe never appears in the session's events), and reports that as the effective profile. The promise made before provisioning is what a throwaway cluster for the same Kafka target presents, so promise and effective profile can differ only if kfake behaves differently between two identical starts. A release kfake cannot present is `Unsupported` at resolution, preflight and start. The profile lists API ranges only; no feature is claimed, so every feature stays unknown.
+
+### Observation flow control is credit, not byte windows
+
+ADR-0010 originally said a backend relays one event per demand while the stream is ready. Against the real backend that did not hold: HTTP/2 flow control is measured in bytes, so a slow subscriber of small events is buffered by the transport and never lags past retention; the in-process transport used until now credits per message and hid it. The backend contract (a subscriber that falls behind fails at the evicted event; closing never completes a stream that missed events) failed against the sidecar for exactly this reason.
+
+`Observe` is therefore bidirectional: the client sends `start`, then `credit` as its subscriber requests events, and the backend takes an event from its recorder only against credit. That makes the guarantee true over any transport. Credit is cumulative, saturates, and zero or out-of-order credit is a protocol violation. ADR-0010 is updated.
+
+### Go bindings are generated, never checked in
+
+Gradle (`:kestrel-backends:kfake:generateGoWire`) compiles `kestrel-protocol` for Go with the same pinned `protoc` the Java adapter uses and with `protoc-gen-go` and `protoc-gen-go-grpc` built from the versions pinned as `tool` directives in `go.mod`, into the git-ignored `internal/wire`. Nothing is installed, nothing generated is committed, and CI (the Go job and the Gradle job) generates from a clean checkout. The Go job therefore needs a JDK, and the Gradle job needs Go: the sidecar is built and launched by the Java contract tests.
+
+### The spike (#12)
+
+The spike packages stay as backend-local tests and a canary for kfake behavior until production tests replace them; they are isolated by the import test above, and nothing in production imports `spike/transportfault`.
+
+## Alternatives considered
+
+- **Weaken the observation contract for a networked backend.** Rejected: the contract encodes a guarantee scenarios rely on (a lost event is never concealed). Moving the guarantee into the protocol is the fix.
+- **Check in the generated Go.** Simplest for `go build`, but it contradicts the rule that nothing generated is committed and invites drift from the schema.
+- **Advertise fault ids by family without per-id proof.** Rejected: that is the over-claiming the honesty check exists to prevent.
+- **Release a session only when the client asks.** A lost control connection would leak the cluster; ownership by connection is the cheapest guarantee that holds when the client is gone.
+- **Evict old closed ids to bound memory.** Rejected: an evicted id could be recreated by a late start. Failing closed bounds the memory without that.
+
+## Consequences
+
+- An unmodified Kafka client can produce through a kfake-backed session, with a deterministic fault applied to one request and the events observed, through the Java core's ports.
+- The backend contract suite runs against the real sidecar through the gRPC adapter; the suite grew a mutation contract, a fault-execution contract, and a way for a real client's handshake traffic to precede the request under test.
+- The build needs Go as well as a JDK.
+- What a scenario can ask of this backend is exactly its advertised ids; a scenario needing more is `Unsupported`, with the missing ids named.
+
+## Open questions
+
+- A transport layer (ResponseWritten, ConnectionClosed, after-apply and before-send faults) with its own contracts, and the upstream kfake extension of #7.
+- Rule-triggered mutations (`fault.<phase>.mutation...`) and further APIs beyond Produce.
+- Process lifecycle and launching the sidecar from the Java side (#30, #31).
+- Other Kafka clients against the same contracts (only the Apache Java client is used so far).

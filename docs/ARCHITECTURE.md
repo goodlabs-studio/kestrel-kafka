@@ -149,9 +149,9 @@ Kafka compatibility profiles and their evaluation exist in the core with a first
 
 **First vertical slice (next):**
 
-1. ~~Build the observation model on the request identity from ADR-0005 (#6).~~ Done: the contract is [ADR-0006](adr/0006-observation-contract.md); the Java types and ports are in place and the kfake adapter has the recorder (`adapter/recorder`) and an observer over the request engine (`adapter/observe`). `FaultApplied`, `ResponseWritten` and `ConnectionClosed` are not recorded yet.
-2. ~~Author the control protocol and the gRPC adapter from the spike's findings.~~ Done (#35): [ADR-0010](adr/0010-control-protocol.md). The adapter passes the backend contract suite against a Java host of the protocol; the Go side implements the same schema in #36.
-3. Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.
+1. ~~Build the observation model on the request identity from ADR-0005 (#6).~~ Done: the contract is [ADR-0006](adr/0006-observation-contract.md); the Java types and ports are in place and the kfake adapter has the recorder (`adapter/recorder`) and an observer over the request engine (`adapter/observe`). `FaultApplied` is recorded by the fault layer of the kfake backend (#36); `ResponseWritten` and `ConnectionClosed` are not recorded yet.
+2. ~~Author the control protocol and the gRPC adapter from the spike's findings.~~ Done (#35): [ADR-0010](adr/0010-control-protocol.md). The adapter passes the backend contract suite against a Java host of the protocol and against the Go sidecar.
+3. ~~Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.~~ Done (#36): [ADR-0011](adr/0011-kfake-backend.md). The backend contract suite passes against the real sidecar through the adapter, with an unmodified Kafka client making the traffic; it advertises only what a contract proves, so response and connection events and after-apply faults wait for a transport layer (#7).
 4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; observation replay and loss; network reachability and isolation) before the backend advertises anything.
 5. Add a second backend that processes requests, to prove portability for real.
 
