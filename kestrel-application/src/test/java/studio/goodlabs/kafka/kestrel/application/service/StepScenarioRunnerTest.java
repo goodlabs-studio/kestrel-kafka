@@ -265,6 +265,69 @@ class StepScenarioRunnerTest {
         throw new AssertionError("the cluster was never asked to " + operation);
     }
 
+    @Test
+    void aStepThatConsumedTheWholeDeadlineCannotBeFollowedByAPass() {
+        // A slow synchronous step used to leave the deadline unchecked, so the run passed 5x late.
+        // (Break it by removing the checks at the operation boundaries.)
+        cluster.mutationMillis = 250;
+        Assertion alwaysPasses = protocol("always passes", trace -> AssertionResult.pass("always passes"));
+        Scenario scenario = scenario(
+                List.of(new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0)))),
+                List.of(alwaysPasses),
+                Duration.ofMillis(50));
+
+        // No workload: nothing else waits, so only the check after the step can notice.
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withoutWorkload());
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+    }
+
+    @Test
+    void assertionsThatTakeLongerThanTheDeadlineAreNotAPass() {
+        Assertion slow = protocol("slow", trace -> {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return AssertionResult.pass("slow");
+        });
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(slow), Duration.ofMillis(100)),
+                StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
+            assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
+            assertThat(failed.assertions()).as("what was evaluated is kept").hasSize(1);
+        });
+    }
+
+    @Test
+    void aWorkloadThatReturnsNoObservationsIsAnInfrastructureErrorNotAPass() {
+        WorkloadDriver silent = endpoints -> null;
+        Assertion ignoresEvidence = application("ignores its evidence", answers -> AssertionResult.pass("ignores its evidence"));
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(ignoresEvidence)), StepScenarioRunner.withWorkload(silent));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("no observations"));
+    }
+
+    @Test
+    void aScenarioRuleCannotTakeTheIdOfTheRunnersOwnWaitRule() {
+        // An injected rule named like the runner's wait rule used to satisfy the wait with its own match.
+        Scenario scenario = scenario(
+                List.of(new Step.Inject(tooLargeOn("kestrel-wait-1", 1)), new Step.WaitFor(produce(99))),
+                List.of(faultAppliedOnce()));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
+                invalid -> assertThat(invalid.detail()).contains("kestrel-wait-1").contains("reserves"));
+        assertThat(cluster.only().operations()).as("detected before anything was armed").isEmpty();
+    }
+
     // --- assertions ---
 
     @Test

@@ -73,6 +73,8 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean noCursor;
     /** Milliseconds between deliveries, to model the lag of a networked backend. */
     volatile int deliveryLagMillis = 1;
+    /** How long a standalone mutation takes, to model a slow backend call. */
+    volatile int mutationMillis;
 
     private final Set<CapabilityId> advertised;
     final List<Session> sessions = new ArrayList<>();
@@ -234,6 +236,11 @@ final class ScriptedCluster implements ClusterBackend {
         @Override
         public ClusterMutationPort mutations() {
             return (ClusterMutation mutation) -> {
+                try {
+                    Thread.sleep(mutationMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
                 synchronized (lock) {
                     operations.add("mutate:" + mutation.kind());
                 }

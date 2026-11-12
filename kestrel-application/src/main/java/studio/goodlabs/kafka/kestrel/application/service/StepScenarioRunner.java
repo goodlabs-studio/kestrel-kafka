@@ -58,12 +58,17 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * or a gap, or does not complete within {@code drainTimeout}, the run is an
  * {@code InfrastructureError}: an event that was lost is never read as an event that did not happen.
  *
- * <p><b>Outcomes.</b> The scenario's deadline covers the steps and the workload: expiry is
- * {@code Failed(DEADLINE_EXCEEDED)}. Interrupting the thread that runs the scenario cancels it:
+ * <p><b>Outcomes.</b> The scenario's deadline covers the steps, the workload and the evaluation of
+ * the assertions: expiry is {@code Failed(DEADLINE_EXCEEDED)}. It is enforced while waiting and at
+ * every operation boundary (after each step, before and after the assertions are evaluated), so a
+ * run that took longer than its deadline can never pass. A port call that never returns cannot be
+ * bounded by looking at the clock afterwards; the runner does not interrupt a blocked backend call. Interrupting the thread that runs the scenario cancels it:
  * {@code Cancelled}, with the interrupt left set. A failed assertion is
  * {@code Failed(ASSERTION_FAILED)} and carries every result. A scenario that cannot be run as
  * described (no assertions, an application assertion with no workload, a {@code WaitFor} nothing
- * will satisfy, a client profile the workload does not have) is {@code Invalid}. A runner never
+ * will satisfy, a client profile the workload does not have, an injected rule using the reserved
+ * {@code kestrel-wait-} id prefix) is {@code Invalid}. A workload that returns no observations is an
+ * {@code InfrastructureError}: missing evidence is never left for an assertion to accept. A runner never
  * returns {@code Unsupported} or {@code Inapplicable}: both are settled before it is called.
  *
  * <p>The premise trace of #34 is deliberately not provided here: its integrity contract is not
@@ -73,6 +78,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     /** How long the trace may take to complete once the session has been closed. */
     public static final Duration DEFAULT_DRAIN_TIMEOUT = Duration.ofSeconds(30);
+
+    /** Rule ids the runner generates for {@code WaitFor}; a scenario's own rules may not use it. */
+    static final String WAIT_RULE_PREFIX = "kestrel-wait-";
 
     private final WorkloadDriver workload;
     private final Duration drainTimeout;
@@ -114,6 +122,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
         if (scenario.assertions().isEmpty()) {
             return invalid("scenario " + scenario.name() + " has no assertions: a run that asserts nothing "
                     + "proves nothing, so it cannot pass");
+        }
+        for (Step step : scenario.steps()) {
+            if (step instanceof Step.Inject inject && inject.rule().id().value().startsWith(WAIT_RULE_PREFIX)) {
+                return invalid("rule id " + inject.rule().id() + " uses the prefix " + WAIT_RULE_PREFIX
+                        + ", which the runner reserves for its own WaitFor rules: a match of one must never "
+                        + "be taken for the other");
+            }
         }
         if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
             return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
@@ -181,11 +196,23 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 for (int i = 0; i < steps.size(); i++) {
                     step(i + 1, steps.get(i));
                     failIfUnreliable();
+                    requireWithinDeadline("step " + (i + 1));
                 }
                 startWorkload();
                 WorkloadObservations observations = awaitWorkload();
                 List<ScenarioEvent> complete = completeTrace();
-                return assertions(complete, observations);
+                requireWithinDeadline("the trace to complete");
+                ScenarioOutcome verdict = assertions(complete, observations);
+                if (System.nanoTime() - deadline > 0) {
+                    List<AssertionResult> results = verdict instanceof ScenarioOutcome.Passed passed
+                            ? passed.assertions()
+                            : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
+                    return new ScenarioOutcome.Failed(
+                            FailureReason.DEADLINE_EXCEEDED,
+                            results,
+                            "the deadline of " + scenario.deadline() + " passed while the assertions were evaluated");
+                }
+                return verdict;
             } catch (Abort abort) {
                 return abort.outcome;
             } finally {
@@ -220,7 +247,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void waitFor(int number, Step.WaitFor waitFor) {
-            RuleId id = new RuleId("kestrel-wait-" + (++waits));
+            RuleId id = new RuleId(WAIT_RULE_PREFIX + (++waits));
             FaultRule observe =
                     new FaultRule(id, waitFor.selector(), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
             ArmedRule armed = session.faults().arm(observe);
@@ -233,6 +260,16 @@ public final class StepScenarioRunner implements ScenarioRunner {
             startWorkload();
             await("step " + number + " (WaitFor " + waitFor.selector() + ")", () -> trace.matchOf(id, cursor).orElse(null));
             session.faults().disarm(id);
+        }
+
+        /** A run that outlived its deadline is not a pass, however its last operation ended. */
+        private void requireWithinDeadline(String after) {
+            if (System.nanoTime() - deadline > 0) {
+                throw new Abort(new ScenarioOutcome.Failed(
+                        FailureReason.DEADLINE_EXCEEDED,
+                        List.of(),
+                        "the deadline of " + scenario.deadline() + " had passed after " + after));
+            }
         }
 
         private void startWorkload() {
@@ -260,7 +297,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 return null;
             }
             await("the workload to finish", () -> workloadResult.isDone() ? Boolean.TRUE : null);
-            return workloadResult.join();
+            WorkloadObservations observations = workloadResult.join();
+            if (observations == null) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("the workload returned no observations: a "
+                        + "workload that reports nothing has supplied no evidence, and an assertion must not be left "
+                        + "to decide whether that is acceptable"));
+            }
+            return observations;
         }
 
         /**

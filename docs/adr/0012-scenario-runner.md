@@ -44,14 +44,18 @@ Every way a run ends is a distinct outcome, and nothing but an assertion verdict
 |---|---|
 | every assertion held on a complete trace | `Passed` |
 | an assertion did not hold | `Failed(ASSERTION_FAILED)`, with every result |
-| the deadline passed (steps and workload) | `Failed(DEADLINE_EXCEEDED)`, with no results: no assertion is evaluated on a trace that is not complete |
+| the deadline passed (steps, workload, evaluating the assertions) | `Failed(DEADLINE_EXCEEDED)`; with no results when it passed before the trace was complete, and with the results when it passed during evaluation |
 | the run's thread was interrupted | `Cancelled`, and the interrupt stays set |
-| observation lost, a gap, no completion, a workload that threw, a backend contract violation | `InfrastructureError` |
-| no assertions; an application assertion with no workload; a `WaitFor` with no workload to satisfy it; a workload whose client is not the settled one; an assertion that throws or returns nothing; a session with assertions but no observation | `Invalid` |
+| observation lost, a gap, no completion, a workload that threw or returned no observations, a backend contract violation | `InfrastructureError` |
+| no assertions; an injected rule with the reserved `kestrel-wait-` id prefix; an application assertion with no workload; a `WaitFor` with no workload to satisfy it; a workload whose client is not the settled one; an assertion that throws or returns nothing; a session with assertions but no observation | `Invalid` |
 
 A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` with no workload could never be satisfied, so it is `Invalid` at once instead of a wait for the deadline. The runner never returns `Unsupported` or `Inapplicable`; both are settled first, and the service reports either from a runner as an `InfrastructureError` (ADR-0004). A `BackendError` thrown by a port keeps its kind through the service.
 
-The workload is interrupted when the run ends for any reason, so a stuck workload cannot outlive a deadline.
+**The deadline is enforced at operation boundaries.** It is checked while waiting, after every step, after the trace completes and after the assertions are evaluated, so a run that took longer than its deadline never passes, whichever operation consumed the time. A port call that blocks forever (`arm`, `execute`, `close`) cannot be bounded by looking at the clock afterwards, and the runner does not interrupt it; bounding a hung backend call is the adapter's job (its own timeouts, `BackendError.Timeout`).
+
+**A workload that returns no observations is a contract violation** (`InfrastructureError`), so an assertion is never left to decide whether missing evidence is acceptable. **The id prefix `kestrel-wait-` is reserved** for the rules the runner generates for `WaitFor`, and a scenario rule that uses it is `Invalid` before anything is armed, so a match of an injected rule can never satisfy a wait.
+
+**Cancellation of the workload is cooperative.** The workload thread is interrupted when the run ends for any reason, but the runner does not wait for it to stop: a workload that ignores interruption can outlive the run. Forcibly stopping arbitrary Java code is not safe, so the contract is that `WorkloadDriver.run` honors interruption.
 
 ### What is deliberately not here
 
@@ -75,6 +79,8 @@ The workload is interrupted when the run ends for any reason, so a stuck workloa
 
 ## Open questions
 
+- Performance and resource bounds of the trace: `WaitFor` rescans the delivered events when it wakes, and the trace keeps every delivered event regardless of the backend's retention. Fine for the first vertical slice; large workloads need incremental rule-match indexing and a configurable trace-size limit with an explicit failure outcome.
+- A bounded termination check for the workload thread, for lifecycle diagnostics.
 - #34: the integrity contract of the premise trace, and what the runner provides once it is settled.
 - A later `WaitFor` that must target something already past (needs a different barrier).
 - Whether a run should be able to keep the cluster open for state assertions once state inspection exists.

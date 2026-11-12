@@ -11,8 +11,9 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
  * hands what it reports to the scenario's {@code ApplicationAssertion}s.
  *
  * <p>The scenario runner starts the workload on its own thread, at the point
- * {@code StepScenarioRunner} documents, and interrupts that thread if the scenario's deadline
- * passes or the run is cancelled, so {@link #run} must stop promptly when interrupted.
+ * {@code StepScenarioRunner} documents, and interrupts that thread when the run ends for any
+ * reason. Cancellation is cooperative: {@link #run} must stop promptly when interrupted, because
+ * the runner does not wait for the thread and cannot stop code that ignores the interrupt.
  */
 public interface WorkloadDriver {
 
@@ -30,8 +31,9 @@ public interface WorkloadDriver {
      * Runs the workload to completion against {@code endpoints} and returns what the application
      * observed. Returning means the workload is finished: the runner then ends the cluster's
      * recording and evaluates the assertions. An exception means the workload itself failed,
-     * which is an infrastructure error and never a pass or an assertion failure: a client that
-     * saw an injected fault is reporting an observation, not failing.
+     * which is an infrastructure error and never a pass or an assertion failure, and so is a
+     * {@code null} result: a workload that reports nothing supplies no evidence. A client that saw
+     * an injected fault is reporting an observation, not failing.
      */
     WorkloadObservations run(BootstrapEndpoints endpoints) throws Exception;
 }
