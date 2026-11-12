@@ -15,9 +15,17 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
  */
 public final class ControlErrors {
 
+    /**
+     * The wire name of the trailing-metadata key carrying the typed error. It is part of the
+     * protocol (ADR-0010), spelled out here rather than derived: {@code ProtoUtils.keyForProto}
+     * would name it after the message ({@code kestrel.control.v1.ControlError-bin}), and a backend
+     * in another language must be able to implement the documented name.
+     */
+    public static final String ERROR_KEY_NAME = "kestrel-error-bin";
+
     /** The trailing-metadata key carrying the typed error. */
-    public static final Metadata.Key<ControlProto.ControlError> ERROR_KEY =
-            ProtoUtils.keyForProto(ControlProto.ControlError.getDefaultInstance());
+    public static final Metadata.Key<ControlProto.ControlError> ERROR_KEY = Metadata.Key.of(
+            ERROR_KEY_NAME, ProtoUtils.metadataMarshaller(ControlProto.ControlError.getDefaultInstance()));
 
     private ControlErrors() {}
 
@@ -55,24 +63,40 @@ public final class ControlErrors {
             return backendError;
         }
         Status status = Status.fromThrowable(failure);
-        Metadata trailers = Status.trailersFromThrowable(failure);
-        ControlProto.ControlError detail = trailers == null ? null : trailers.get(ERROR_KEY);
-        if (detail != null) {
-            switch (detail.getKind()) {
-                case KIND_CAPABILITY_MISSING:
-                    return new BackendError.CapabilityMissing(
-                            WireMapper.capabilities(detail.getMissingCapabilityIdsList()), detail.getMessage());
-                case KIND_TIMEOUT:
-                    return new BackendError.Timeout(detail.getMessage());
-                case KIND_CANCELLED:
-                    return new BackendError.Cancelled(detail.getMessage());
-                case KIND_OBSERVATION_LOST:
-                    return new BackendError.ObservationLost(
-                            detail.getRequestedSequence(), detail.getOldestRetainedSequence());
-                default:
-                    return new BackendError.TransportFailure(operation + " failed in the backend: " + detail.getMessage(), failure);
+        ControlProto.ControlError detail;
+        try {
+            Metadata trailers = Status.trailersFromThrowable(failure);
+            detail = trailers == null ? null : trailers.get(ERROR_KEY);
+            if (detail != null) {
+                return typed(detail, operation, failure);
             }
+        } catch (RuntimeException e) {
+            // A failure whose detail cannot be read is still a failure, and never an exception of
+            // some other kind: every caller, unary or streaming, gets a typed error.
+            return new BackendError.TransportFailure(
+                    operation + " failed (" + status.getCode() + ") and its error detail was malformed: " + e, failure);
         }
+        return fromStatus(status, operation, failure);
+    }
+
+    private static BackendError typed(ControlProto.ControlError detail, String operation, Throwable failure) {
+        switch (detail.getKind()) {
+            case KIND_CAPABILITY_MISSING:
+                return new BackendError.CapabilityMissing(
+                        WireMapper.capabilities(detail.getMissingCapabilityIdsList()), detail.getMessage());
+            case KIND_TIMEOUT:
+                return new BackendError.Timeout(detail.getMessage());
+            case KIND_CANCELLED:
+                return new BackendError.Cancelled(detail.getMessage());
+            case KIND_OBSERVATION_LOST:
+                return new BackendError.ObservationLost(
+                        detail.getRequestedSequence(), detail.getOldestRetainedSequence());
+            default:
+                return new BackendError.TransportFailure(operation + " failed in the backend: " + detail.getMessage(), failure);
+        }
+    }
+
+    private static BackendError fromStatus(Status status, String operation, Throwable failure) {
         switch (status.getCode()) {
             case DEADLINE_EXCEEDED:
                 return new BackendError.Timeout(operation + " did not complete in time");

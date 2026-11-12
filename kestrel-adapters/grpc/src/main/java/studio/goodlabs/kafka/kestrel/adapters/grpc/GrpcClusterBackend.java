@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.adapters.grpc;
 import io.grpc.Channel;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.UUID;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.internal.ControlProtocol;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.internal.GrpcSession;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.internal.Rpc;
@@ -164,12 +165,31 @@ public final class GrpcClusterBackend implements ClusterBackend {
         }
     }
 
+    /**
+     * Starts a session under an id this client chooses, so that it owns the session even if the
+     * answer never arrives. When the start does not end in a usable session (a timeout, a broken
+     * connection, a malformed or contradictory response, a refusal) the id is closed on the backend
+     * before the failure is reported: the backend may have provisioned a cluster that no response
+     * named, and {@code CloseSession} is valid for an id in any state (ADR-0010). If that close
+     * also fails, it is attached to the reported failure as a suppressed exception.
+     */
     @Override
     public ClusterSession start(ClusterSpecification spec) {
-        ControlProto.StartSessionResponse response = rpc.unary("starting a session", rpc.options().startTimeout(), stub ->
-                stub.startSession(ControlProto.StartSessionRequest.newBuilder()
-                        .setSpec(WireMapper.toWire(spec))
-                        .build()));
-        return GrpcSession.open(rpc, response, NOT_CARRIED_BY_THE_WIRE);
+        String sessionId = UUID.randomUUID().toString();
+        try {
+            ControlProto.StartSessionResponse response = rpc.unary("starting a session", rpc.options().startTimeout(), stub ->
+                    stub.startSession(ControlProto.StartSessionRequest.newBuilder()
+                            .setSessionId(sessionId)
+                            .setSpec(WireMapper.toWire(spec))
+                            .build()));
+            return GrpcSession.open(rpc, sessionId, response, NOT_CARRIED_BY_THE_WIRE);
+        } catch (RuntimeException failure) {
+            try {
+                GrpcSession.close(rpc, sessionId);
+            } catch (RuntimeException closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure;
+        }
     }
 }

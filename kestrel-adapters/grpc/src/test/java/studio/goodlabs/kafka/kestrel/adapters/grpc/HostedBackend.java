@@ -70,6 +70,8 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
             observer.onCompleted();
         } catch (BackendError e) {
             observer.onError(ControlErrors.toStatus(e));
+        } catch (io.grpc.StatusRuntimeException e) {
+            observer.onError(e);
         } catch (RuntimeException e) {
             observer.onError(ControlErrors.toStatus(new BackendError.TransportFailure(e.toString(), e)));
         }
@@ -148,30 +150,75 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
         });
     }
 
+    /** What the host answered for each session it started, so that a repeated start gets the same answer. */
+    private record Started(ControlProto.ClusterSpec spec, ControlProto.StartSessionResponse response) {}
+
+    private final Object lifecycle = new Object();
+    private final Map<String, Started> started = new java.util.HashMap<>();
+    private final Set<String> abandoned = new java.util.HashSet<>();
+
+    /**
+     * The session lifecycle of ADR-0010. The client names the session. Starting is idempotent per
+     * id; closing is valid in any state and remembers the id, so a start that arrives afterwards
+     * (late, duplicated) provisions nothing. One lock orders a start and a close of the same id, so
+     * whichever comes first, no session outlives the close.
+     */
     @Override
     public void startSession(ControlProto.StartSessionRequest request, StreamObserver<ControlProto.StartSessionResponse> out) {
         respond(out, () -> {
-            ClusterSession session = backend.start(WireMapper.fromWire(request.getSpec()));
-            sessions.put(session.id().value(), session);
-            ControlProto.StartSessionResponse.Builder response = ControlProto.StartSessionResponse.newBuilder()
-                    .setSessionId(session.id().value())
-                    .addAllBootstrapAddresses(session.bootstrapEndpoints().addresses())
-                    .addAllRuntimeCapabilityIds(WireMapper.capabilityIds(session.runtimeCapabilities().supported()));
-            session.effectiveCompatibility().ifPresent(c -> response.setEffectiveCompatibility(WireMapper.toWire(c)));
-            return response.build();
+            String id = request.getSessionId();
+            if (id.isBlank()) {
+                throw Status.INVALID_ARGUMENT.withDescription("a session needs an id chosen by the client").asRuntimeException();
+            }
+            synchronized (lifecycle) {
+                if (abandoned.contains(id)) {
+                    throw Status.ABORTED.withDescription("session " + id + " was closed before it started").asRuntimeException();
+                }
+                Started prior = started.get(id);
+                if (prior != null) {
+                    if (!prior.spec().equals(request.getSpec())) {
+                        throw Status.ALREADY_EXISTS.withDescription("session " + id + " exists with another specification")
+                                .asRuntimeException();
+                    }
+                    return prior.response();
+                }
+                provisioned++;
+                ClusterSession session = backend.start(WireMapper.fromWire(request.getSpec()));
+                sessions.put(id, session);
+                ControlProto.StartSessionResponse.Builder response = ControlProto.StartSessionResponse.newBuilder()
+                        .setSessionId(id)
+                        .addAllBootstrapAddresses(session.bootstrapEndpoints().addresses())
+                        .addAllRuntimeCapabilityIds(WireMapper.capabilityIds(session.runtimeCapabilities().supported()));
+                session.effectiveCompatibility().ifPresent(c -> response.setEffectiveCompatibility(WireMapper.toWire(c)));
+                started.put(id, new Started(request.getSpec(), response.build()));
+                return response.build();
+            }
         });
     }
 
     @Override
     public void closeSession(ControlProto.CloseSessionRequest request, StreamObserver<ControlProto.CloseSessionResponse> out) {
         respond(out, () -> {
-            ClusterSession session = sessions.remove(request.getSessionId());
-            if (session != null) {
-                session.close();
+            synchronized (lifecycle) {
+                abandoned.add(request.getSessionId());
+                started.remove(request.getSessionId());
+                ClusterSession session = sessions.remove(request.getSessionId());
+                if (session != null) {
+                    session.close();
+                }
             }
             return ControlProto.CloseSessionResponse.getDefaultInstance();
         });
     }
+
+    /** How many times the hosted backend was asked to provision a cluster. */
+    int sessionsEverProvisioned() {
+        synchronized (lifecycle) {
+            return provisioned;
+        }
+    }
+
+    private int provisioned;
 
     @Override
     public void armRule(ControlProto.ArmRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {

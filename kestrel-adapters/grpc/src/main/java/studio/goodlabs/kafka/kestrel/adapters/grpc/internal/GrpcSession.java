@@ -4,7 +4,6 @@ import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.wire.ControlProto;
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
@@ -44,7 +43,8 @@ public final class GrpcSession implements ClusterSession {
     private final BootstrapEndpoints endpoints;
     private final BackendCapabilities capabilities;
     private final Optional<ClusterCompatibility> effective;
-    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Object closeLock = new Object();
+    private boolean closed; // guarded by closeLock
 
     private GrpcSession(
             Rpc rpc,
@@ -59,7 +59,16 @@ public final class GrpcSession implements ClusterSession {
         this.effective = effective;
     }
 
-    public static GrpcSession open(Rpc rpc, ControlProto.StartSessionResponse response, Set<CapabilityId> notCarried) {
+    /**
+     * The session the backend started for {@code requestedId}, the id this client chose. A backend
+     * that answers with another id has broken the protocol.
+     */
+    public static GrpcSession open(
+            Rpc rpc, String requestedId, ControlProto.StartSessionResponse response, Set<CapabilityId> notCarried) {
+        if (!requestedId.equals(response.getSessionId())) {
+            throw new BackendError.TransportFailure("control protocol violation: session " + requestedId
+                    + " was started but the backend answered with session '" + response.getSessionId() + "'", null);
+        }
         ClusterSessionId id = WireMapper.checked("session id", () -> new ClusterSessionId(response.getSessionId()));
         BootstrapEndpoints endpoints =
                 WireMapper.checked("bootstrap endpoints", () -> new BootstrapEndpoints(response.getBootstrapAddressesList()));
@@ -149,16 +158,25 @@ public final class GrpcSession implements ClusterSession {
     }
 
     /**
-     * Releases the cluster. Idempotent: only the first call reaches the backend. The session is
-     * marked closed before the call, so a backend that cannot be reached cannot leave it half open;
-     * the failure is still reported.
+     * Releases the cluster. Idempotent: once the backend has confirmed, further calls do nothing.
+     * A close that fails (the backend cannot be reached, the deadline passes) is reported and the
+     * session stays open, so closing again retries it: {@code CloseSession} is idempotent on the
+     * backend, and a session whose release was never confirmed must not be forgotten.
      */
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
+        synchronized (closeLock) {
+            if (closed) {
+                return;
+            }
+            close(rpc, id.value());
+            closed = true;
         }
-        rpc.unary("closing session " + id, stub ->
-                stub.closeSession(ControlProto.CloseSessionRequest.newBuilder().setSessionId(id.value()).build()));
+    }
+
+    /** {@code CloseSession} for an id in any state, including one whose start was never confirmed. */
+    public static void close(Rpc rpc, String sessionId) {
+        rpc.unary("closing session " + sessionId, stub ->
+                stub.closeSession(ControlProto.CloseSessionRequest.newBuilder().setSessionId(sessionId).build()));
     }
 }

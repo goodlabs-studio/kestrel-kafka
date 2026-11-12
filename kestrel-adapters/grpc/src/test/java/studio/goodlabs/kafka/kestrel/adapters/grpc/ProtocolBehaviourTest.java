@@ -20,6 +20,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.internal.ControlErrors;
@@ -380,8 +381,228 @@ class ProtocolBehaviourTest {
 
         assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOf(BackendError.TransportFailure.class);
         assertThatThrownBy(session::close).isInstanceOf(BackendError.TransportFailure.class);
-        assertThatCode(session::close).as("the second close does nothing").doesNotThrowAnyException();
+        assertThatThrownBy(session::close)
+                .as("a close the backend never confirmed is retried and reported again, not forgotten")
+                .isInstanceOf(BackendError.TransportFailure.class);
         fixture.close();
+    }
+
+    @Test
+    void aCloseThatFailedCanBeRetriedAndOnceConfirmedLaterClosesDoNothing() {
+        AtomicInteger closes = new AtomicInteger();
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void closeSession(
+                    ControlProto.CloseSessionRequest request, StreamObserver<ControlProto.CloseSessionResponse> out) {
+                if (closes.incrementAndGet() == 1) {
+                    out.onError(Status.UNAVAILABLE.withDescription("first attempt lost").asRuntimeException());
+                    return;
+                }
+                super.closeSession(request, out);
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            ClusterSession session = fixture.connect().start(SPEC);
+
+            assertThatThrownBy(session::close).isInstanceOf(BackendError.TransportFailure.class);
+            assertThat(host.openSessions()).as("nothing was released yet").isEqualTo(1);
+
+            session.close();
+            assertThat(host.openSessions()).isZero();
+
+            session.close();
+            assertThat(closes).as("once confirmed, closing again does not reach the backend").hasValue(2);
+        }
+    }
+
+    // --- who owns a session while its start is uncertain ---
+
+    private static final StreamObserver<ControlProto.StartSessionResponse> DISCARD = new StreamObserver<>() {
+        @Override
+        public void onNext(ControlProto.StartSessionResponse value) {}
+
+        @Override
+        public void onError(Throwable t) {}
+
+        @Override
+        public void onCompleted() {}
+    };
+
+    private static GrpcClusterBackend connectWithShortStart(HostedFixture fixture) {
+        return GrpcClusterBackend.connect(
+                fixture.channel, GrpcBackendOptions.defaults().withStartTimeout(Duration.ofMillis(300)));
+    }
+
+    @Test
+    void aClusterWhoseStartResponseNeverArrivedIsStillReleased() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void startSession(
+                    ControlProto.StartSessionRequest request, StreamObserver<ControlProto.StartSessionResponse> out) {
+                super.startSession(request, DISCARD); // provisioned, and nobody is ever told
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            assertThatThrownBy(() -> connectWithShortStart(fixture).start(SPEC)).isInstanceOf(BackendError.Timeout.class);
+
+            assertThat(host.sessionsEverProvisioned()).as("the backend did provision it").isEqualTo(1);
+            assertThat(host.openSessions()).as("and the client released it by the id it chose").isZero();
+        }
+    }
+
+    @Test
+    void aClusterWhoseStartResponseWasLostOnTheWireIsStillReleased() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void startSession(
+                    ControlProto.StartSessionRequest request, StreamObserver<ControlProto.StartSessionResponse> out) {
+                super.startSession(request, DISCARD);
+                out.onError(Status.UNAVAILABLE.withDescription("connection dropped").asRuntimeException());
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            assertThatThrownBy(() -> fixture.connect().start(SPEC)).isInstanceOf(BackendError.TransportFailure.class);
+
+            assertThat(host.sessionsEverProvisioned()).isEqualTo(1);
+            assertThat(host.openSessions()).isZero();
+        }
+    }
+
+    @Test
+    void aStartResponseNamingAnotherSessionIsAViolationAndTheClusterIsStillReleased() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void startSession(
+                    ControlProto.StartSessionRequest request, StreamObserver<ControlProto.StartSessionResponse> out) {
+                super.startSession(request, new StreamObserver<>() {
+                    @Override
+                    public void onNext(ControlProto.StartSessionResponse value) {
+                        out.onNext(value.toBuilder().setSessionId("someone-else").build());
+                    }
+
+                    @Override
+                    public void onError(Throwable t) {
+                        out.onError(t);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        out.onCompleted();
+                    }
+                });
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            assertThatThrownBy(() -> fixture.connect().start(SPEC))
+                    .isInstanceOf(BackendError.TransportFailure.class)
+                    .hasMessageContaining("someone-else");
+
+            assertThat(host.openSessions()).isZero();
+        }
+    }
+
+    @Test
+    void aStartThatArrivesAfterItsSessionWasClosedProvisionsNothing() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend());
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            KestrelControlGrpc.KestrelControlBlockingStub stub = KestrelControlGrpc.newBlockingStub(fixture.channel);
+            stub.closeSession(ControlProto.CloseSessionRequest.newBuilder().setSessionId("abandoned").build());
+
+            assertThatThrownBy(() -> stub.startSession(ControlProto.StartSessionRequest.newBuilder()
+                            .setSessionId("abandoned")
+                            .setSpec(WireMapper.toWire(SPEC))
+                            .build()))
+                    .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class,
+                            e -> assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.ABORTED));
+
+            assertThat(host.sessionsEverProvisioned()).isZero();
+            assertThat(host.openSessions()).isZero();
+        }
+    }
+
+    @Test
+    void startingTheSameSessionAgainReturnsItAndProvisionsNothingMore() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend());
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            KestrelControlGrpc.KestrelControlBlockingStub stub = KestrelControlGrpc.newBlockingStub(fixture.channel);
+            ControlProto.StartSessionRequest request = ControlProto.StartSessionRequest.newBuilder()
+                    .setSessionId("mine")
+                    .setSpec(WireMapper.toWire(SPEC))
+                    .build();
+
+            ControlProto.StartSessionResponse first = stub.startSession(request);
+            ControlProto.StartSessionResponse again = stub.startSession(request);
+
+            assertThat(again).isEqualTo(first);
+            assertThat(first.getSessionId()).isEqualTo("mine");
+            assertThat(host.sessionsEverProvisioned()).isEqualTo(1);
+            assertThatThrownBy(() -> stub.startSession(request.toBuilder()
+                            .setSpec(WireMapper.toWire(new ClusterSpecification(
+                                    2, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7))))
+                            .build()))
+                    .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class,
+                            e -> assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.ALREADY_EXISTS));
+
+            stub.closeSession(ControlProto.CloseSessionRequest.newBuilder().setSessionId("mine").build());
+            assertThat(host.openSessions()).isZero();
+        }
+    }
+
+    // --- the typed error travels under the documented key ---
+
+    @Test
+    void theTypedErrorIsSentUnderTheDocumentedKeyAndNoOther() {
+        io.grpc.Metadata trailers =
+                Status.trailersFromThrowable(ControlErrors.toStatus(new BackendError.Timeout("too slow")));
+
+        assertThat(trailers.keys()).containsExactly("kestrel-error-bin");
+    }
+
+    @Test
+    void aBackendThatSendsTheDocumentedKeyIsUnderstood() {
+        // The key is spelled out here, not taken from the adapter: this is what another
+        // implementation of the protocol (the Go backend) sends.
+        io.grpc.Metadata.Key<byte[]> documented =
+                io.grpc.Metadata.Key.of("kestrel-error-bin", io.grpc.Metadata.BINARY_BYTE_MARSHALLER);
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void armRule(ControlProto.ArmRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {
+                io.grpc.Metadata trailers = new io.grpc.Metadata();
+                trailers.put(documented, ControlProto.ControlError.newBuilder()
+                        .setKind(ControlProto.ControlError.Kind.KIND_CAPABILITY_MISSING)
+                        .addMissingCapabilityIds("fault.arming")
+                        .setMessage("not armed")
+                        .build()
+                        .toByteArray());
+                out.onError(Status.FAILED_PRECONDITION.asRuntimeException(trailers));
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
+            assertThatThrownBy(() -> session.faults().arm(rule("r")))
+                    .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, e -> {
+                        assertThat(e.missing()).extracting(CapabilityId::value).containsExactly("fault.arming");
+                        assertThat(e).hasMessageContaining("not armed");
+                    });
+        }
+    }
+
+    @Test
+    void malformedErrorMetadataOnAUnaryCallIsATransportFailureNotSomeOtherException() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void armRule(ControlProto.ArmRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {
+                io.grpc.Metadata trailers = new io.grpc.Metadata();
+                trailers.put(
+                        io.grpc.Metadata.Key.of(ControlErrors.ERROR_KEY_NAME, io.grpc.Metadata.BINARY_BYTE_MARSHALLER),
+                        new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF});
+                out.onError(Status.FAILED_PRECONDITION.asRuntimeException(trailers));
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
+            assertThatThrownBy(() -> session.faults().arm(rule("r")))
+                    .isInstanceOf(BackendError.TransportFailure.class)
+                    .hasMessageContaining("malformed");
+        }
     }
 
     @Test

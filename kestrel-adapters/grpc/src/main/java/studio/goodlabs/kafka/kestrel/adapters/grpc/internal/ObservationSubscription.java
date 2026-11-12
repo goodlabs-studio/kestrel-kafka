@@ -23,9 +23,10 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
  *   <li><b>No gaps, no duplicates.</b> Every event is checked against the sequence the backend
  *       promised next. A backend that skips or repeats one breaks the protocol, and the
  *       subscription fails with a {@link BackendError.TransportFailure}; it is never delivered.
- *   <li><b>Demand is flow control.</b> Reactive-streams demand is passed to gRPC one for one, so a
- *       slow subscriber slows the backend side of its own subscription and nothing is buffered
- *       here without bound.
+ *   <li><b>Demand is flow control.</b> Reactive-streams demand is counted here and passed to gRPC
+ *       at most a window ahead of what has arrived (gRPC sums what it is asked for in an int, so
+ *       it is never forwarded blindly), so a slow subscriber slows the backend side of its own
+ *       subscription and nothing is buffered here without bound.
  *   <li><b>A loss is typed and terminal.</b> The backend reports a lost observation with its
  *       sequences, and that fails this subscription only.
  *   <li><b>Completion is the backend's.</b> A stream that ends normally is a drain that finished.
@@ -183,14 +184,7 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
 
     @Override
     public void onError(Throwable failure) {
-        BackendError error;
-        try {
-            error = ControlErrors.toBackendError(failure, "observation");
-        } catch (RuntimeException e) {
-            // A failure that cannot be read is still a failure, and the subscriber must hear it.
-            error = new BackendError.TransportFailure("observation failed and its detail was malformed: " + e, failure);
-        }
-        fail(error);
+        fail(ControlErrors.toBackendError(failure, "observation"));
     }
 
     @Override

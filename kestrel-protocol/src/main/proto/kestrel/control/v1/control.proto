@@ -208,11 +208,30 @@ message ResolveCompatibilityResponse {
 // ---------------------------------------------------------------------------------------------
 // Sessions
 
+// A session is owned by the client from the moment it asks for one, not from the moment the backend
+// answers. The client names the session (`session_id`), so a lost, late or corrupted response can
+// never leave a cluster that nobody can release:
+//
+//  * `session_id` is chosen by the client: opaque, non-empty, unique among sessions (a random UUID).
+//    The backend uses it as the session's id and echoes it.
+//  * StartSession is idempotent per id. A repeat with the same id and spec returns the same session
+//    (waiting for a start that is still in progress) and provisions nothing more. The same id with a
+//    different spec is ALREADY_EXISTS.
+//  * CloseSession is valid for an id in any state and always succeeds idempotently: a running session
+//    is released; a start in progress is awaited or cancelled and then released; an id the backend
+//    has never seen is remembered as abandoned. After a close, a StartSession for that id is rejected
+//    (ABORTED) and provisions nothing, so a late or duplicated start cannot recreate a session the
+//    client has given up. The backend keeps abandoned ids at least as long as its own process.
+//
+// A client that gets no usable answer to StartSession (timeout, broken connection, malformed
+// response) therefore sends CloseSession for the id it chose before reporting the failure.
 message StartSessionRequest {
-  ClusterSpec spec = 1;
+  string session_id = 1;
+  ClusterSpec spec = 2;
 }
 
 message StartSessionResponse {
+  // Echoes StartSessionRequest.session_id; a different value is a protocol violation.
   string session_id = 1;
   // Where the system under test connects, over the ordinary Kafka protocol.
   repeated string bootstrap_addresses = 2;

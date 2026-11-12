@@ -20,8 +20,8 @@ The schema is `kestrel-protocol/src/main/proto/kestrel/control/v1/control.proto`
 | `GetCapabilities` | `ClusterBackend.capabilities` | ADR-0004: static capabilities, independent of the protocol version |
 | `Preflight` | `ClusterBackend.preflight` | ADR-0004: asked before provisioning, provisions nothing |
 | `ResolveCompatibility` | `ClusterBackend.resolveCompatibility` | ADR-0007 stage 2; only broker-side requirements are sent |
-| `StartSession` | `ClusterBackend.start` | spike: one session per cluster, a sidecar hosts many; the response carries the runtime capabilities and the effective compatibility the core checks against the promise |
-| `CloseSession` | `ClusterSession.close` | idempotent by contract; spike verified cleanup and isolation |
+| `StartSession` | `ClusterBackend.start` | spike: one session per cluster, a sidecar hosts many; the client names the session (see Session ownership); the response carries the runtime capabilities and the effective compatibility the core checks against the promise |
+| `CloseSession` | `ClusterSession.close` | idempotent by contract; valid for an id in any state; spike verified cleanup and isolation |
 | `ArmRule`, `DisarmRule` | `FaultInjectionPort` | ADR-0003/0005: the response is the acknowledgment (a rule is active before the call returns); `replay_cursor` is present exactly when observation is negotiated (ADR-0006) |
 | `ExecuteMutation` | `ClusterMutationPort` | spike: leader moves; the response means the mutation is applied |
 | `Observe` (server stream) | `ClusterObservationPort` | ADR-0006: strict replay, gap detection, per-subscription loss |
@@ -34,9 +34,20 @@ Rules and mutations are self-describing messages (selector with occurrence and s
 
 Four versions stay distinct (ADR-0008, proposed): the control-protocol version here, the capabilities (ADR-0004), the Kafka compatibility (ADR-0007), and the KESTREL and client library versions. Negotiation involves only the first. The KESTREL and backend versions travel in the handshake for diagnostics; no decision depends on them in version 1. Version 1 is the only version.
 
+### Session ownership
+
+A session belongs to the client from the moment it asks for one, not from the moment the backend answers. If the backend assigned the id, a start whose response is lost, late or corrupted would leave a running cluster that nobody can name, and with several sessions per sidecar that is a leak the client cannot repair. So:
+
+- **The client chooses the session id** (`StartSessionRequest.session_id`: opaque, non-empty, unique; the adapter uses a random UUID). The backend uses it as the session's id and echoes it; any other value is a protocol violation.
+- **`StartSession` is idempotent per id.** Repeating it with the same id and specification returns the same session (waiting for a start in progress) and provisions nothing more; the same id with another specification is `ALREADY_EXISTS`.
+- **`CloseSession` is valid in any state and always succeeds idempotently.** A running session is released; a start in progress is awaited or cancelled and then released; an id the backend has never seen is remembered as abandoned. After a close, a `StartSession` for that id is rejected (`ABORTED`) and provisions nothing, so a late or duplicated start cannot recreate a session the client abandoned. A backend keeps abandoned ids at least as long as its own process. The contract is order-independent: a close that overtakes its start and a start that overtakes its close both end with no session left.
+- **The adapter closes the id it chose whenever a start does not end in a usable session**: a timeout, a broken connection, a malformed or contradictory response, or a refusal. If that close fails too, the failure is attached to the one reported as a suppressed exception. A `close()` that fails leaves the session open, so closing again retries it; only a close the backend confirmed makes later closes no-ops.
+
+What a client cannot repair is a backend it can no longer reach at all; a sidecar should therefore also release sessions whose control connection is gone (open question below).
+
 ### Failures
 
-A failed call is a gRPC status with a typed `ControlError` in the trailing metadata (`kestrel-error-bin`). The status code alone is too coarse: the core maps each `BackendError` kind to a different outcome and must not collapse them. So the kind travels explicitly (`CAPABILITY_MISSING` with the exact missing ids, `TIMEOUT`, `CANCELLED`, `OBSERVATION_LOST` with both sequences, `INTERNAL`), and a status without it is read conservatively from its code: never as a capability, never as a pass. An untyped `CANCELLED` is a cancellation only if the calling thread was interrupted; otherwise the connection or backend went away, which is a `TransportFailure`. A deadline on any unary call is a `Timeout` (an observation stream has no deadline) (an infrastructure problem, not a scenario deadline); an unreachable or broken backend is a `TransportFailure`. A successful response never encodes a failure, except where a negative answer is the answer (`Negotiate`, `Preflight`, `ResolveCompatibility`).
+A failed call is a gRPC status with a typed `ControlError` in the trailing metadata under the binary key `kestrel-error-bin`. The key is part of the protocol and is spelled out in code: gRPC-Java's `ProtoUtils.keyForProto` would derive `kestrel.control.v1.ControlError-bin` from the message name, which another implementation could not guess. A test sends the literal key from outside the adapter's own constants. The status code alone is too coarse: the core maps each `BackendError` kind to a different outcome and must not collapse them. So the kind travels explicitly (`CAPABILITY_MISSING` with the exact missing ids, `TIMEOUT`, `CANCELLED`, `OBSERVATION_LOST` with both sequences, `INTERNAL`), and a status without it is read conservatively from its code: never as a capability, never as a pass. Detail that cannot be decoded (invalid protobuf, ids the domain refuses) is itself a `TransportFailure`, for unary calls and streams alike: it is handled in the one decoder, so no other exception type escapes the transport boundary. An untyped `CANCELLED` is a cancellation only if the calling thread was interrupted; otherwise the connection or backend went away, which is a `TransportFailure`. A deadline on any unary call is a `Timeout` (an observation stream has no deadline) (an infrastructure problem, not a scenario deadline); an unreachable or broken backend is a `TransportFailure`. A successful response never encodes a failure, except where a negative answer is the answer (`Negotiate`, `Preflight`, `ResolveCompatibility`).
 
 Unknown enum values, unset `oneof`s, absent messages the domain needs (a release, a version range, a profile, a selector) and numbers the domain refuses are protocol violations (`TransportFailure`), never defaults. Enum zero values are `UNSPECIFIED` for this reason. A scalar that is zero is a legal zero: proto3 cannot tell it from unset, so a field where zero would be a plausible mistake must be `optional` or wrapped (none is in version 1).
 
@@ -59,7 +70,7 @@ Unknown enum values, unset `oneof`s, absent messages the domain needs (a release
 
 ### The adapter
 
-`kestrel-adapters/grpc` (`studio.goodlabs.kafka.kestrel.adapters.grpc`) implements `ClusterBackend` and `ClusterSession` and their ports. Its public surface is `GrpcClusterBackend` and `GrpcBackendOptions` (call and start timeouts; clients introduce themselves for diagnostics); it exposes only application and JDK types and `io.grpc.Channel`. Everything else is in `.internal`, and the generated classes are in `.wire`. All domain-to-wire mapping lives in one class, `WireMapper`, in both directions, so a Java host of the protocol (the test server) and the adapter agree by construction and a round-trip test proves it. `close()` is idempotent: only the first call reaches the backend, and the session is marked closed before the call, so an unreachable backend cannot leave it half open (the failure is still reported). `observations()` rejects a session without observation when subscribing, not later on the stream, as its contract requires.
+`kestrel-adapters/grpc` (`studio.goodlabs.kafka.kestrel.adapters.grpc`) implements `ClusterBackend` and `ClusterSession` and their ports. Its public surface is `GrpcClusterBackend` and `GrpcBackendOptions` (call and start timeouts; clients introduce themselves for diagnostics); it exposes only application and JDK types and `io.grpc.Channel`. Everything else is in `.internal`, and the generated classes are in `.wire`. All domain-to-wire mapping lives in one class, `WireMapper`, in both directions, so a Java host of the protocol (the test server) and the adapter agree by construction and a round-trip test proves it. `close()` is idempotent: once the backend has confirmed a close, later calls do nothing; a close that failed is reported and can be retried (see Session ownership). `observations()` rejects a session without observation when subscribing, not later on the stream, as its contract requires.
 
 ### Build
 
@@ -91,6 +102,7 @@ The schema lives in `kestrel-protocol` as the single source of truth for Java an
 ## Open questions
 
 - Health checking and readiness of a launched sidecar (#30, #31, #36).
+- Releasing sessions whose control connection is gone, and bounding the abandoned-id set of a long-lived sidecar (#36).
 - Security of a non-loopback control plane.
 - Whether `Subscribed.next_sequence` should be required for live subscriptions once the Go recorder is wired (it can always say it).
 - Maximum message sizes for large partition lists in `RequestObserved`.
