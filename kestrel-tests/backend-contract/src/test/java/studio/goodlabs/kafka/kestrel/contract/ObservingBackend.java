@@ -1,0 +1,523 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
+import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.Flow;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * A test double that implements the observation contract (ADR-0006) in memory: a count-bounded
+ * recorder with a gap-free sequence, strict replay and per-subscription failure. It exists to show
+ * that the contract can be passed and, with a {@link Flaw}, that each rule it states is really
+ * checked. It is a double for the contract suite, not a simulator.
+ */
+final class ObservingBackend implements ClusterBackend {
+
+    /** One deliberate departure from the contract. */
+    enum Flaw {
+        NONE,
+        /** arm acknowledges but never returns the cursor. */
+        NO_CURSOR,
+        /** arm returns a cursor that is not its RuleArmed event. */
+        WRONG_CURSOR,
+        /** The sequence skips a number now and then. */
+        GAPS,
+        /** An evicted start position silently starts from the oldest retained event. */
+        STARTS_AT_OLDEST,
+        /** A subscriber whose next event was evicted is handed a later one. */
+        SKIPS_AHEAD,
+        /** A subscription lost to eviction fails every other subscription too. */
+        LOSS_POISONS_ALL,
+        /** A live subscription replays what was retained before it. */
+        LIVE_REPLAYS_RETAINED,
+        /** Closing completes subscriptions without delivering what they still need. */
+        CLOSE_DROPS_RETAINED,
+        /** Closing completes normally even when a needed event was evicted. */
+        CLOSE_COMPLETES_OVER_GAP,
+        /** ResponseWritten is advertised but never recorded. */
+        OMITS_RESPONSE_WRITTEN,
+        /** RuleMatched is recorded with no relation to its request. */
+        MATCHED_WITHOUT_CAUSE_ORDER,
+        /** ConnectionClosed is recorded before the request that caused it. */
+        CLOSE_BEFORE_REQUEST,
+        /** A close caused by a fault does not name the fault. */
+        FAULT_CLOSE_WITHOUT_CAUSE,
+        /** Subscribing fails once a session already has subscribers: the contract must fail, not hang. */
+        SUBSCRIBE_FAILS_UNDER_LOAD
+    }
+
+    static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
+            CoreCapabilities.FAULT_ARMING,
+            CoreCapabilities.OBSERVATION,
+            ObservationCapabilities.RULE_ARMED,
+            ObservationCapabilities.REQUEST_OBSERVED,
+            ObservationCapabilities.RULE_MATCHED,
+            ObservationCapabilities.FAULT_APPLIED,
+            ObservationCapabilities.RESPONSE_WRITTEN,
+            ObservationCapabilities.CONNECTION_CLOSED);
+
+    private final Set<CapabilityId> advertised;
+    private final int retention;
+    private final Flaw flaw;
+    private final boolean asynchronousDelivery;
+    private final AtomicLong sessions = new AtomicLong();
+    private final List<Session> started = new ArrayList<>();
+
+    ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw) {
+        this(advertised, retention, flaw, false);
+    }
+
+    /**
+     * @param asynchronousDelivery deliver to subscribers from another thread after a short delay, as a
+     *     backend behind a control protocol would, so the contracts cannot rely on synchronous delivery
+     */
+    ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery) {
+        this.advertised = Set.copyOf(advertised);
+        this.retention = retention;
+        this.flaw = flaw;
+        this.asynchronousDelivery = asynchronousDelivery;
+    }
+
+    @Override
+    public BackendCapabilities capabilities() {
+        return new BackendCapabilities(advertised);
+    }
+
+    @Override
+    public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) {
+        Set<CapabilityId> missing = capabilities().missing(required);
+        return missing.isEmpty()
+                ? new PreflightResult.Supported()
+                : new PreflightResult.Unsupported(missing, "observing double does not provide " + missing);
+    }
+
+    @Override
+    public ClusterSession start(ClusterSpecification spec) {
+        Session session = new Session("observing-" + sessions.incrementAndGet());
+        synchronized (started) {
+            started.add(session);
+        }
+        return session;
+    }
+
+    /** What a backend's test class supplies: one request handled, with the events a real backend would record. */
+    ObservationTraffic traffic() {
+        return new ObservationTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public void sendRequest(ClusterSession session) {
+                ((Session) session).handleRequest();
+            }
+
+            @Override
+            public void closeConnection(ClusterSession session) {
+                ((Session) session).closeClientConnection();
+            }
+        };
+    }
+
+    private final class Session implements ClusterSession {
+
+        private final ClusterSessionId id;
+        private final Object lock = new Object();
+        private final List<ScenarioEvent> retained = new ArrayList<>();
+        private final List<Subscription> subscriptions = new ArrayList<>();
+        private long nextSequence = 1;
+        private long requests;
+        private long lastSequence;
+        private boolean closed;
+        private final List<FaultRule> armedRules = new ArrayList<>();
+
+        Session(String id) {
+            this.id = new ClusterSessionId(id);
+        }
+
+        @Override
+        public ClusterSessionId id() {
+            return id;
+        }
+
+        @Override
+        public BootstrapEndpoints bootstrapEndpoints() {
+            return new BootstrapEndpoints(List.of(id.value() + ":9092"));
+        }
+
+        @Override
+        public BackendCapabilities runtimeCapabilities() {
+            return capabilities();
+        }
+
+        @Override
+        public FaultInjectionPort faults() {
+            return new FaultInjectionPort() {
+                @Override
+                public ArmedRule arm(FaultRule rule) {
+                    if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
+                        throw missing(CoreCapabilities.FAULT_ARMING);
+                    }
+                    synchronized (lock) {
+                        armedRules.add(rule);
+                    }
+                    if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
+                        return ArmedRule.acknowledged(rule.id());
+                    }
+                    long sequence = record(seq -> new ScenarioEvent.RuleArmed(
+                            eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                    if (flaw == Flaw.NO_CURSOR) {
+                        return ArmedRule.acknowledged(rule.id());
+                    }
+                    return new ArmedRule(rule.id(), OptionalLong.of(flaw == Flaw.WRONG_CURSOR ? sequence + 1 : sequence));
+                }
+
+                @Override
+                public void disarm(RuleId ruleId) {
+                    if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
+                        throw missing(CoreCapabilities.FAULT_ARMING);
+                    }
+                    synchronized (lock) {
+                        armedRules.removeIf(r -> r.id().equals(ruleId));
+                    }
+                }
+            };
+        }
+
+        @Override
+        public ClusterMutationPort mutations() {
+            return mutation -> {
+                throw missing(CoreCapabilities.CLUSTER_MUTATION);
+            };
+        }
+
+        @Override
+        public ClusterObservationPort observations() {
+            if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
+                return position -> {
+                    throw missing(CoreCapabilities.OBSERVATION);
+                };
+            }
+            return this::publisher;
+        }
+
+        @Override
+        public StateInspectionPort state() {
+            return query -> {
+                throw missing(CoreCapabilities.STATE_INSPECTION);
+            };
+        }
+
+        @Override
+        public void close() {
+            synchronized (lock) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                for (Subscription subscription : List.copyOf(subscriptions)) {
+                    subscription.drain();
+                }
+                if (delivery != null) {
+                    delivery.shutdown();
+                }
+            }
+        }
+
+        // --- the recorder ---
+
+        private EventId eventId(long sequence) {
+            return new EventId("e" + sequence);
+        }
+
+        /** Records one event: assigns the sequence and appends atomically, evicts past the retention, wakes subscribers. */
+        long record(java.util.function.LongFunction<ScenarioEvent> event) {
+            synchronized (lock) {
+                long sequence = nextSequence++;
+                if (flaw == Flaw.GAPS && sequence % 3 == 0) {
+                    sequence = nextSequence++;
+                }
+                retained.add(event.apply(sequence));
+                lastSequence = sequence;
+                while (retained.size() > retention) {
+                    retained.remove(0);
+                }
+                if (delivery != null) {
+                    delivery.execute(this::deliverLater);
+                } else {
+                    for (Subscription subscription : List.copyOf(subscriptions)) {
+                        subscription.drain();
+                    }
+                }
+                return sequence;
+            }
+        }
+
+        private final java.util.concurrent.ExecutorService delivery = asynchronousDelivery
+                ? java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "observing-double-delivery");
+                    thread.setDaemon(true);
+                    return thread;
+                })
+                : null;
+
+        private void deliverLater() {
+            try {
+                Thread.sleep(2);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            synchronized (lock) {
+                for (Subscription subscription : List.copyOf(subscriptions)) {
+                    subscription.drain();
+                }
+            }
+        }
+
+        long lastRecorded() {
+            synchronized (lock) {
+                return lastSequence;
+            }
+        }
+
+        private long oldest() {
+            return retained.isEmpty() ? nextSequence : retained.get(0).sequence();
+        }
+
+        private Optional<ScenarioEvent> find(long sequence) {
+            return retained.stream().filter(e -> e.sequence() == sequence).findFirst();
+        }
+
+        private Flow.Publisher<ScenarioEvent> publisher(ReplayPosition position) {
+            return subscriber -> {
+                synchronized (lock) {
+                    if (flaw == Flaw.SUBSCRIBE_FAILS_UNDER_LOAD && subscriptions.size() >= 2) {
+                        throw new BackendError.TransportFailure("subscription refused", null);
+                    }
+                    long start;
+                    if (position instanceof ReplayPosition.From from) {
+                        start = from.sequence();
+                    } else {
+                        start = flaw == Flaw.LIVE_REPLAYS_RETAINED ? oldest() : nextSequence;
+                    }
+                    if (flaw == Flaw.STARTS_AT_OLDEST && start < oldest()) {
+                        start = oldest();
+                    }
+                    Subscription subscription = new Subscription(subscriber, start);
+                    subscriptions.add(subscription);
+                    subscriber.onSubscribe(subscription);
+                    subscription.drain();
+                }
+            };
+        }
+
+        private final class Subscription implements Flow.Subscription {
+            private final Flow.Subscriber<? super ScenarioEvent> subscriber;
+            private long needed;
+            private long demand;
+            private boolean ended;
+
+            Subscription(Flow.Subscriber<? super ScenarioEvent> subscriber, long needed) {
+                this.subscriber = subscriber;
+                this.needed = needed;
+            }
+
+            @Override
+            public void request(long n) {
+                synchronized (lock) {
+                    demand = demand + n < 0 ? Long.MAX_VALUE : demand + n;
+                    drain();
+                }
+            }
+
+            @Override
+            public void cancel() {
+                synchronized (lock) {
+                    ended = true;
+                    subscriptions.remove(this);
+                }
+            }
+
+            /** Delivers what is needed and available; fails at an evicted event; completes after close once drained. */
+            void drain() {
+                if (ended) {
+                    return;
+                }
+                if (closed && flaw == Flaw.CLOSE_DROPS_RETAINED) {
+                    finish(null);
+                    return;
+                }
+                // A subscriber fails where it needs an evicted event: when it asks for one, or when the session closes under it.
+                while (!ended && (demand > 0 || closed) && needed < nextSequence && find(needed).isEmpty()
+                        && needed < oldest()) {
+                    if (flaw == Flaw.SKIPS_AHEAD) {
+                        needed = oldest();
+                        continue;
+                    }
+                    if (closed && flaw == Flaw.CLOSE_COMPLETES_OVER_GAP) {
+                        finish(null);
+                        return;
+                    }
+                    lose(new BackendError.ObservationLost(needed, oldest()));
+                    return;
+                }
+                while (!ended && demand > 0) {
+                    Optional<ScenarioEvent> next = find(needed);
+                    if (next.isEmpty()) {
+                        break;
+                    }
+                    subscriber.onNext(next.get());
+                    needed = next.get().sequence() + 1;
+                    if (demand != Long.MAX_VALUE) {
+                        demand--;
+                    }
+                }
+                if (!ended && closed && find(needed).isEmpty() && needed >= oldest() && !hasLater()) {
+                    finish(null);
+                }
+            }
+
+            private boolean hasLater() {
+                return retained.stream().anyMatch(e -> e.sequence() >= needed);
+            }
+
+            private void lose(BackendError.ObservationLost lost) {
+                if (flaw == Flaw.LOSS_POISONS_ALL) {
+                    for (Subscription other : List.copyOf(subscriptions)) {
+                        other.finish(lost);
+                    }
+                    return;
+                }
+                finish(lost);
+            }
+
+            private void finish(Throwable error) {
+                if (ended) {
+                    return;
+                }
+                ended = true;
+                subscriptions.remove(this);
+                if (error == null) {
+                    subscriber.onComplete();
+                } else {
+                    subscriber.onError(error);
+                }
+            }
+        }
+
+        // --- traffic ---
+
+        private boolean has(CapabilityId type) {
+            return advertised.contains(type);
+        }
+
+        private boolean executes(FaultRule rule) {
+            return rule.action() instanceof RuleAction.ReturnError || rule.action() instanceof RuleAction.DisconnectConnection;
+        }
+
+        /**
+         * One ordinary request, with every armed rule that selects it: the events a backend would
+         * record, each only if the backend advertises that type (an event type is never recorded, or
+         * advertised, without its cause). Rules are matched in arming order, and the first that
+         * executes is applied, so a later rule's match can follow the first rule's fault.
+         */
+        void handleRequest() {
+            long requestNumber;
+            List<FaultRule> rules;
+            synchronized (lock) {
+                requestNumber = ++requests;
+                rules = List.copyOf(armedRules);
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            boolean disconnects = rules.stream().anyMatch(r -> r.action() instanceof RuleAction.DisconnectConnection);
+            if (flaw == Flaw.CLOSE_BEFORE_REQUEST && disconnects && has(ObservationCapabilities.CONNECTION_CLOSED)) {
+                record(seq -> new ScenarioEvent.ConnectionClosed(
+                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request), Optional.empty()));
+            }
+            EventId observed = null;
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty())));
+            }
+            EventId last = observed;
+            FaultRule applied = null;
+            if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
+                for (FaultRule rule : rules) {
+                    EventId requestEvent = observed;
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
+                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent))));
+                    if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
+                        applied = rule;
+                        last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
+                                rule.action().getClass().getSimpleName(), Optional.of(matched))));
+                    }
+                }
+            }
+            if (last == null) {
+                return;
+            }
+            EventId cause = last;
+            if (applied != null && applied.action() instanceof RuleAction.DisconnectConnection) {
+                if (has(ObservationCapabilities.CONNECTION_CLOSED) && flaw != Flaw.CLOSE_BEFORE_REQUEST) {
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                            flaw == Flaw.FAULT_CLOSE_WITHOUT_CAUSE ? Optional.empty() : Optional.of(cause)));
+                }
+            } else if (has(ObservationCapabilities.RESPONSE_WRITTEN) && flaw != Flaw.OMITS_RESPONSE_WRITTEN) {
+                Optional<KafkaErrorCode> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
+                        ? Optional.of(e.error())
+                        : Optional.empty();
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, error, Optional.of(cause)));
+            }
+        }
+
+        /** The client closes a connection with no fault involved. */
+        void closeClientConnection() {
+            if (has(ObservationCapabilities.CONNECTION_CLOSED)) {
+                record(seq -> new ScenarioEvent.ConnectionClosed(
+                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()));
+            }
+        }
+
+        private BackendError.CapabilityMissing missing(CapabilityId capability) {
+            return new BackendError.CapabilityMissing(Set.of(capability), "observing double does not support " + capability);
+        }
+    }
+}

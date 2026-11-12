@@ -2,6 +2,7 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -26,6 +27,14 @@ public final class HonestyCheck {
                 violations.add("advertises '" + capability + "' but "
                         + backendTestClass.getSimpleName() + " does not implement "
                         + contract.get().getSimpleName());
+            }
+        }
+        // An event type is read through the recorder, so advertising one without observation.events means nothing.
+        boolean observation = backend.capabilities().supports(CoreCapabilities.OBSERVATION);
+        for (CapabilityId capability : backend.capabilities().supported()) {
+            if (capability.value().startsWith("observation.event.") && !observation) {
+                violations.add("advertises '" + capability + "' without '" + CoreCapabilities.OBSERVATION
+                        + "': an event type is observable only through a recorder with replay");
             }
         }
         return violations;

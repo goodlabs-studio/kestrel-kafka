@@ -1,0 +1,146 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import java.util.Optional;
+import java.util.Set;
+
+/** A backend that advertises all of observation passes every contract, and the honesty check. */
+class ObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+}
+
+/**
+ * A backend with no response or connection instrumentation advertises only what it can show, and
+ * so is not asked for the contracts of the event types it leaves out. Arming without observation is
+ * covered by {@link InMemoryStubContractTest} and {@link ArmingOnlyContractTest}.
+ */
+class PartialObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            Set.<CapabilityId>of(
+                    CoreCapabilities.FAULT_ARMING,
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.RULE_ARMED,
+                    ObservationCapabilities.REQUEST_OBSERVED,
+                    ObservationCapabilities.RULE_MATCHED),
+            RETENTION,
+            ObservingBackend.Flaw.NONE);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+}
+
+/** Arming without observation is legal (ADR-0006): arm acknowledges and returns no cursor, and subscribing is rejected. */
+class ArmingOnlyContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract {
+
+    private final ObservingBackend backend = new ObservingBackend(
+            Set.<CapabilityId>of(CoreCapabilities.FAULT_ARMING), 8, ObservingBackend.Flaw.NONE);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+}
+
+/**
+ * Observation is independent of fault injection (ADR-0006): a backend that records ordinary requests,
+ * responses and closed connections but supports no fault arming advertises exactly that, and is
+ * held to the observation contracts without being asked to arm anything.
+ */
+class ObservationWithoutArmingContractTest implements CoreBackendContract, HonestyContract, ObservationContract,
+        RequestObservedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            Set.<CapabilityId>of(
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.REQUEST_OBSERVED,
+                    ObservationCapabilities.RESPONSE_WRITTEN,
+                    ObservationCapabilities.CONNECTION_CLOSED),
+            RETENTION,
+            ObservingBackend.Flaw.NONE);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+}
+
+/**
+ * The same backend, delivering to subscribers from another thread after a delay, as one behind a
+ * control protocol would. The contracts must pass without assuming delivery is synchronous.
+ */
+class AsynchronousObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE, true);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+}

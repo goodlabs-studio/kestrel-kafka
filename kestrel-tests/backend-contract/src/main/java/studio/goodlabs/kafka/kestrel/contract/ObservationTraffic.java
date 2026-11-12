@@ -1,0 +1,50 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+
+/**
+ * How a backend's test class makes the backend handle real requests and connections, which the
+ * observation contracts need and the contract suite cannot do itself (it knows no Kafka client).
+ * Observation is independent of fault injection (ADR-0006), so ordinary traffic is what the general
+ * contracts use; a backend that supports faults also supports the rule-specific methods.
+ *
+ * <p>A backend that advertises an event type that arises from traffic must supply a driver
+ * able to cause it, otherwise its contract fails: nothing else can show that it records the event.
+ */
+public interface ObservationTraffic {
+
+    /**
+     * The sequence of the last event the backend has recorded for {@code session} (0 if none).
+     * It is read after a stimulus has returned, so every event that stimulus caused is recorded
+     * and its sequence is at most this: the contracts use it as the completion boundary of a
+     * stimulus, and wait for subscribers to reach it, instead of guessing from silence. How a
+     * backend's test class learns it is the backend's business (a control-plane query, a
+     * backend-local accessor).
+     */
+    long lastRecordedSequence(ClusterSession session);
+
+    /**
+     * Sends one ordinary Produce request to {@code contract-topic}, partition 0, and returns once
+     * the backend has finished handling it (the response was written, or the connection closed).
+     * Rules armed in the session that select it apply to it.
+     */
+    void sendRequest(ClusterSession session);
+
+    /**
+     * Sends the request that the already armed {@code rule} selects. By default that is the same
+     * Produce as {@link #sendRequest}, which every rule of the contract suite selects.
+     */
+    default void sendMatchingRequest(ClusterSession session, FaultRule rule) {
+        sendRequest(session);
+    }
+
+    /**
+     * Opens a connection and closes it from the client side, without a fault, and returns once
+     * the backend has noticed. Needed only by a backend that advertises
+     * {@code observation.event.connection-closed}.
+     */
+    default void closeConnection(ClusterSession session) {
+        throw new UnsupportedOperationException("this traffic driver cannot close a client connection");
+    }
+}

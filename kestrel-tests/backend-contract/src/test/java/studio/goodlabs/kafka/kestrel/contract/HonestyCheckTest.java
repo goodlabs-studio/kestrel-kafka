@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -51,11 +52,11 @@ class HonestyCheckTest {
 
     @Test
     void advertisingACapabilityWithNoRegisteredContractIsAViolation() {
-        // Observation has no contract yet, so it cannot be advertised even by a class that runs every contract.
-        assertThat(HonestyCheck.violations(claiming(CoreCapabilities.OBSERVATION), RunsFaultArmingContract.class))
+        // Cluster mutation has no contract yet, so it cannot be advertised even by a class that runs every contract.
+        assertThat(HonestyCheck.violations(claiming(CoreCapabilities.CLUSTER_MUTATION), RunsFaultArmingContract.class))
                 .singleElement()
                 .asString()
-                .contains("observation.events", "no contract is registered");
+                .contains("cluster.mutation", "no contract is registered");
     }
 
     @Test
@@ -67,6 +68,35 @@ class HonestyCheckTest {
     @Test
     void aBackendAdvertisingNothingHasNothingToProve() {
         assertThat(HonestyCheck.violations(new InMemoryBackend(), RunsNoCapabilityContract.class))
+                .isEmpty();
+    }
+
+    private abstract static class RunsObservationContracts implements ObservationContract, RuleArmedEventContract {}
+
+    @Test
+    void anEventTypeAdvertisedWithoutObservationIsAViolation() {
+        assertThat(HonestyCheck.violations(
+                        claiming(ObservationCapabilities.RULE_ARMED), RunsObservationContracts.class))
+                .singleElement()
+                .asString()
+                .contains("observation.event.rule-armed", "without 'observation.events'");
+    }
+
+    @Test
+    void advertisingAnEventTypeWithoutRunningItsContractIsAViolation() {
+        assertThat(HonestyCheck.violations(
+                        claiming(CoreCapabilities.OBSERVATION, ObservationCapabilities.RESPONSE_WRITTEN),
+                        RunsObservationContracts.class))
+                .singleElement()
+                .asString()
+                .contains("observation.event.response-written", "does not implement ResponseWrittenEventContract");
+    }
+
+    @Test
+    void observationAndItsEventContractsCanNowBeAdvertisedWhenTheyAreRun() {
+        assertThat(HonestyCheck.violations(
+                        claiming(CoreCapabilities.OBSERVATION, ObservationCapabilities.RULE_ARMED),
+                        RunsObservationContracts.class))
                 .isEmpty();
     }
 }
