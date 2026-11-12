@@ -54,11 +54,22 @@ func New(eng *requestmatch.Engine, rec *recorder.Recorder) *Observer {
 // If the rule is refused, nothing is recorded: no RuleArmed event exists for a rule that was
 // not installed.
 func (o *Observer) Arm(r requestmatch.Rule) (cursor uint64, err error) {
-	action := r.OnMatch
+	var action func(requestmatch.Match, uint64)
+	if r.OnMatch != nil {
+		action = func(m requestmatch.Match, _ uint64) { r.OnMatch(m) }
+	}
+	return o.ArmWithAction(r, action)
+}
+
+// ArmWithAction is Arm for a rule whose action needs the sequence of the RuleMatched event just
+// recorded, so that what it does next (FaultApplied) can name that event as its cause. matched is
+// 0 if the match could not be recorded (the recorder is closing or has failed). r.OnMatch is
+// ignored; the action is the one passed.
+func (o *Observer) ArmWithAction(r requestmatch.Rule, action func(m requestmatch.Match, matched uint64)) (cursor uint64, err error) {
 	r.OnMatch = func(m requestmatch.Match) {
-		o.onMatch(m)
+		matched := o.onMatch(m)
 		if action != nil {
-			action(m)
+			action(m, matched)
 		}
 	}
 	userArmed := r.OnArmed
@@ -115,7 +126,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 	o.mu.Unlock()
 }
 
-func (o *Observer) onMatch(m requestmatch.Match) {
+func (o *Observer) onMatch(m requestmatch.Match) uint64 {
 	o.mu.Lock()
 	cause, known := o.observed[m.Request.ID]
 	o.mu.Unlock()
@@ -123,14 +134,33 @@ func (o *Observer) onMatch(m requestmatch.Match) {
 		// ADR-0006: a RuleMatched always references the RequestObserved that caused it.
 		// Recording one without would break the contract silently, so the recorder fails.
 		o.rec.Fail(fmt.Errorf("rule %q matched request %s, which has no recorded RequestObserved", m.RuleID, m.Request.ID))
-		return
+		return 0
 	}
-	o.record(recorder.Event{
+	ev, _ := o.record(recorder.Event{
 		Kind:      recorder.KindRuleMatched,
 		RuleID:    m.RuleID,
 		RequestID: m.Request.ID,
 		ScopeKey:  m.ScopeKey,
 		CausedBy:  cause,
+	})
+	return ev.Seq
+}
+
+// RecordFaultApplied records that rule's action was executed for requestID at phase, caused by
+// the RuleMatched event with sequence matched. The fault layer calls it as the action takes
+// effect, which is why the observer cannot do it alone (see the package comment). A zero matched
+// means the match was not recorded, and then nothing is recorded as its consequence either.
+func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind string, matched uint64) {
+	if matched == 0 {
+		return
+	}
+	o.record(recorder.Event{
+		Kind:       recorder.KindFaultApplied,
+		RuleID:     ruleID,
+		RequestID:  requestID,
+		Phase:      phase,
+		ActionKind: actionKind,
+		CausedBy:   matched,
 	})
 }
 

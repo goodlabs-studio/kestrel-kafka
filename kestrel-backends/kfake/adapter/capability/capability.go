@@ -1,0 +1,104 @@
+// Package capability is the one place the kfake backend decides what it advertises, and what a
+// fault rule needs. It mirrors the Java side's capability vocabulary (ADR-0004, ADR-0006): ids
+// are exact strings, qualified by phase, Kafka API, action and error, built from numeric Kafka
+// ids, and a backend advertises an id only when a contract test proves it.
+//
+// It imports neither kfake nor the generated protocol, so the vocabulary can be tested alone.
+package capability
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+const (
+	FaultArming     = "fault.arming"
+	ClusterMutation = "cluster.mutation"
+	MoveLeader      = "cluster.mutation.move-leader"
+	Observation     = "observation.events"
+
+	RuleArmed       = "observation.event.rule-armed"
+	RequestObserved = "observation.event.request-observed"
+	RuleMatched     = "observation.event.rule-matched"
+	FaultApplied    = "observation.event.fault-applied"
+	// ResponseWritten and ConnectionClosed are deliberately absent: they need a view of the
+	// transport, which the backend does not have yet (tracked with the transport layer, #7).
+)
+
+// Phase names, as the Java side spells them (kebab-case RequestPhase).
+const (
+	PhaseBeforeApply = "before-apply"
+)
+
+// ProduceAPI is the only API whose faults are advertised so far.
+const ProduceAPI int16 = 0
+
+// ErrorCodes are the Kafka error codes a Produce can be answered with before it is applied. The set is
+// a finite, deliberately chosen list: every id advertised must be proven, and an unbounded family
+// cannot be. Extend it together with its contract.
+var ErrorCodes = []int16{
+	-1, // UNKNOWN_SERVER_ERROR
+	3,  // UNKNOWN_TOPIC_OR_PARTITION
+	6,  // NOT_LEADER_OR_FOLLOWER
+	7,  // REQUEST_TIMED_OUT
+	10, // MESSAGE_TOO_LARGE (non-retriable, so a client sees it)
+}
+
+// Advertised returns every capability the backend honors, sorted.
+func Advertised() []string {
+	ids := []string{
+		FaultArming, ClusterMutation, MoveLeader, Observation,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied,
+		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
+		fmt.Sprintf("fault.%s.disconnect.api-%d", PhaseBeforeApply, ProduceAPI),
+	}
+	for _, code := range ErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// ErrorID is the capability to answer a request of api with code at phase.
+func ErrorID(phase string, api int16, code int16) string {
+	return fmt.Sprintf("fault.%s.error.api-%d.%s", phase, api, codeToken(code))
+}
+
+// DisconnectID is the capability to disconnect at phase on api.
+func DisconnectID(phase string, api int16) string {
+	return fmt.Sprintf("fault.%s.disconnect.api-%d", phase, api)
+}
+
+// ObserveID is the capability to count and record a match for api, applying nothing.
+func ObserveID(api int16) string { return fmt.Sprintf("fault.observe.api-%d", api) }
+
+func codeToken(code int16) string {
+	if code < 0 {
+		return fmt.Sprintf("code-neg%d", -int(code))
+	}
+	return fmt.Sprintf("code-%d", code)
+}
+
+// Missing returns, sorted, the members of required that are not advertised.
+func Missing(required []string) []string {
+	have := make(map[string]bool)
+	for _, id := range Advertised() {
+		have[id] = true
+	}
+	var missing []string
+	seen := make(map[string]bool)
+	for _, id := range required {
+		if !have[id] && !seen[id] {
+			seen[id] = true
+			missing = append(missing, id)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// Kebab turns a protocol enum name such as REQUEST_PHASE_BEFORE_APPLY into the phase token.
+func Kebab(name, prefix string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(name, prefix), "_", "-"))
+}

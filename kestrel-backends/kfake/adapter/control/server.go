@@ -1,0 +1,605 @@
+// Package control serves the KESTREL control protocol (ADR-0010) on top of the kfake backend.
+// It is the only package that knows the generated wire types: everything below it speaks the
+// backend's own vocabulary (session, cluster, capability), and all translation is here.
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"sync"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/session"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
+)
+
+const (
+	// ProtocolVersion is the only control-protocol version this backend speaks.
+	ProtocolVersion = 1
+	// ErrorKey is the trailing-metadata key carrying the typed error. It is part of the protocol.
+	ErrorKey = "kestrel-error-bin"
+
+	backendName = "kestrel-kfake"
+)
+
+// Options configure a Server.
+type Options struct {
+	// Version is reported to clients for diagnostics.
+	Version string
+	// Retention is how many events a session recorder keeps (0 for the default).
+	Retention int
+	// MaxRemembered bounds the closed session ids remembered (0 for the default).
+	MaxRemembered int
+}
+
+// Server implements wire.KestrelControlServer.
+type Server struct {
+	wire.UnimplementedKestrelControlServer
+	opts Options
+	reg  *session.Registry
+}
+
+// NewServer returns a server that starts one kfake cluster per session.
+func NewServer(opts Options) *Server {
+	return &Server{opts: opts, reg: session.NewRegistry(opts.MaxRemembered)}
+}
+
+// Registry exposes the session registry, for shutdown and test support.
+func (s *Server) Registry() *session.Registry { return s.reg }
+
+// GRPCServer builds a gRPC server with s registered and sessions tied to their control connection:
+// when a connection ends, the sessions it started are released.
+func (s *Server) GRPCServer(extra ...grpc.ServerOption) *grpc.Server {
+	g := grpc.NewServer(append([]grpc.ServerOption{grpc.StatsHandler(&connTracker{reg: s.reg})}, extra...)...)
+	wire.RegisterKestrelControlServer(g, s)
+	return g
+}
+
+// --- connection ownership ---
+
+type connKey struct{ _ byte } // a distinct pointer per connection
+
+type ctxKey struct{}
+
+type connTracker struct{ reg *session.Registry }
+
+func (t *connTracker) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context { return ctx }
+func (t *connTracker) HandleRPC(context.Context, stats.RPCStats)                       {}
+func (t *connTracker) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return context.WithValue(ctx, ctxKey{}, &connKey{})
+}
+func (t *connTracker) HandleConn(ctx context.Context, cs stats.ConnStats) {
+	if _, ended := cs.(*stats.ConnEnd); ended {
+		if owner, ok := ctx.Value(ctxKey{}).(*connKey); ok {
+			// Off the stats goroutine: releasing a cluster must not hold up the transport.
+			go t.reg.ConnectionClosed(owner)
+		}
+	}
+}
+
+func ownerOf(ctx context.Context) any {
+	if owner, ok := ctx.Value(ctxKey{}).(*connKey); ok {
+		return owner
+	}
+	return nil
+}
+
+// --- errors ---
+
+// fail sends a status with the typed error in the trailing metadata. It works for unary calls and
+// for streams (the stream context carries the transport stream).
+func fail(ctx context.Context, code codes.Code, detail *wire.ControlError) error {
+	if raw, err := proto.Marshal(detail); err == nil {
+		_ = grpc.SetTrailer(ctx, metadata.Pairs(ErrorKey, string(raw)))
+	}
+	return status.Error(code, detail.GetMessage())
+}
+
+func internal(ctx context.Context, code codes.Code, format string, args ...any) error {
+	return fail(ctx, code, &wire.ControlError{Kind: wire.ControlError_KIND_INTERNAL, Message: fmt.Sprintf(format, args...)})
+}
+
+func missing(ctx context.Context, e *session.MissingError) error {
+	return fail(ctx, codes.FailedPrecondition, &wire.ControlError{
+		Kind: wire.ControlError_KIND_CAPABILITY_MISSING, Message: e.Reason, MissingCapabilityIds: e.IDs})
+}
+
+// translate maps a session or registry failure to the status a client reads.
+func translate(ctx context.Context, err error) error {
+	var m *session.MissingError
+	switch {
+	case errors.As(err, &m):
+		return missing(ctx, m)
+	case errors.Is(err, session.ErrAborted):
+		return internal(ctx, codes.Aborted, "%v", err)
+	case errors.Is(err, session.ErrAlreadyExists):
+		return internal(ctx, codes.AlreadyExists, "%v", err)
+	case errors.Is(err, session.ErrExhausted):
+		return internal(ctx, codes.ResourceExhausted, "%v", err)
+	case errors.Is(err, cluster.ErrUnsupportedRelease):
+		return internal(ctx, codes.FailedPrecondition, "%v", err)
+	case errors.Is(err, context.Canceled):
+		return fail(ctx, codes.Canceled, &wire.ControlError{Kind: wire.ControlError_KIND_CANCELLED, Message: err.Error()})
+	case errors.Is(err, context.DeadlineExceeded):
+		return fail(ctx, codes.DeadlineExceeded, &wire.ControlError{Kind: wire.ControlError_KIND_TIMEOUT, Message: err.Error()})
+	}
+	return internal(ctx, codes.Internal, "%v", err)
+}
+
+// --- negotiation and capabilities ---
+
+func (s *Server) Negotiate(_ context.Context, req *wire.NegotiateRequest) (*wire.NegotiateResponse, error) {
+	resp := &wire.NegotiateResponse{
+		MinSupportedVersion: ProtocolVersion, MaxSupportedVersion: ProtocolVersion,
+		BackendName: backendName, BackendVersion: s.opts.Version,
+	}
+	if req.MinProtocolVersion > ProtocolVersion || req.MaxProtocolVersion < ProtocolVersion {
+		resp.Reason = "no control protocol version is spoken by both sides"
+		return resp, nil
+	}
+	resp.Compatible, resp.ProtocolVersion = true, ProtocolVersion
+	return resp, nil
+}
+
+func (s *Server) GetCapabilities(context.Context, *wire.GetCapabilitiesRequest) (*wire.GetCapabilitiesResponse, error) {
+	return &wire.GetCapabilitiesResponse{CapabilityIds: capability.Advertised()}, nil
+}
+
+func (s *Server) Preflight(ctx context.Context, req *wire.PreflightRequest) (*wire.PreflightResponse, error) {
+	spec, err := clusterSpec(req.GetSpec())
+	if err != nil {
+		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+	}
+	if _, err := cluster.Promise(ctx, cluster.Spec{Brokers: 1, Major: spec.Major, Minor: spec.Minor}); err != nil {
+		return &wire.PreflightResponse{Supported: false, Reason: err.Error()}, nil
+	}
+	if gone := capability.Missing(req.GetRequiredCapabilityIds()); len(gone) > 0 {
+		return &wire.PreflightResponse{Supported: false, MissingCapabilityIds: gone,
+			Reason: "the kfake backend does not advertise these capabilities"}, nil
+	}
+	return &wire.PreflightResponse{Supported: true}, nil
+}
+
+func (s *Server) ResolveCompatibility(ctx context.Context, req *wire.ResolveCompatibilityRequest) (*wire.ResolveCompatibilityResponse, error) {
+	spec, err := clusterSpec(req.GetSpec())
+	if err != nil {
+		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+	}
+	promised, err := cluster.Promise(ctx, spec)
+	if err != nil {
+		if errors.Is(err, cluster.ErrUnsupportedRelease) {
+			return &wire.ResolveCompatibilityResponse{Answer: &wire.ResolveCompatibilityResponse_Unsupported_{
+				Unsupported: &wire.ResolveCompatibilityResponse_Unsupported{Reason: err.Error()}}}, nil
+		}
+		return nil, translate(ctx, err)
+	}
+	// The backend states what it presents; whether that satisfies the requirements is decided by the
+	// core's pure evaluator, which is the one place that decides it (ADR-0007).
+	return &wire.ResolveCompatibilityResponse{Answer: &wire.ResolveCompatibilityResponse_Presents_{
+		Presents: &wire.ResolveCompatibilityResponse_Presents{Promised: compatibilityOf(spec, promised)}}}, nil
+}
+
+// --- sessions ---
+
+func (s *Server) StartSession(ctx context.Context, req *wire.StartSessionRequest) (*wire.StartSessionResponse, error) {
+	id := req.GetSessionId()
+	if id == "" {
+		return nil, internal(ctx, codes.InvalidArgument, "a session needs an id chosen by the client")
+	}
+	spec, err := clusterSpec(req.GetSpec())
+	if err != nil {
+		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+	}
+	sess, err := s.reg.Start(ctx, id, fingerprint(req.GetSpec()), ownerOf(ctx), func() (*session.Session, error) {
+		return session.New(ctx, id, spec, s.opts.Retention)
+	})
+	if err != nil {
+		return nil, translate(ctx, err)
+	}
+	return &wire.StartSessionResponse{
+		SessionId:              id,
+		BootstrapAddresses:     sess.Addrs(),
+		RuntimeCapabilityIds:   capability.Advertised(),
+		EffectiveCompatibility: compatibilityOf(spec, sess.Effective()),
+	}, nil
+}
+
+func (s *Server) CloseSession(_ context.Context, req *wire.CloseSessionRequest) (*wire.CloseSessionResponse, error) {
+	s.reg.Close(req.GetSessionId())
+	return &wire.CloseSessionResponse{}, nil
+}
+
+func (s *Server) open(ctx context.Context, id string) (*session.Session, error) {
+	sess, ok := s.reg.Lookup(id)
+	if !ok {
+		return nil, internal(ctx, codes.NotFound, "no session %q", id)
+	}
+	return sess, nil
+}
+
+func (s *Server) ArmRule(ctx context.Context, req *wire.ArmRuleRequest) (*wire.ArmRuleResponse, error) {
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	rule, err := ruleOf(req.GetRule())
+	if err != nil {
+		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+	}
+	cursor, err := sess.Arm(rule)
+	if err != nil {
+		var m *session.MissingError
+		if errors.As(err, &m) {
+			return nil, missing(ctx, m)
+		}
+		// A rule the engine refuses (duplicate id, a selector that can never match) is the caller's.
+		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+	}
+	c := int64(cursor)
+	return &wire.ArmRuleResponse{ReplayCursor: &c}, nil
+}
+
+func (s *Server) DisarmRule(ctx context.Context, req *wire.DisarmRuleRequest) (*wire.DisarmRuleResponse, error) {
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	sess.Disarm(req.GetRuleId())
+	return &wire.DisarmRuleResponse{}, nil
+}
+
+func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationRequest) (*wire.ExecuteMutationResponse, error) {
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	move := req.GetMutation().GetMoveLeader()
+	if move == nil || move.GetPartition() == nil {
+		return nil, internal(ctx, codes.InvalidArgument, "the mutation names no known kind")
+	}
+	if err := sess.MoveLeader(move.GetPartition().GetTopic(), int32(move.GetPartition().GetPartition()), int32(move.GetNewLeader())); err != nil {
+		var m *session.MissingError
+		if errors.As(err, &m) {
+			return nil, missing(ctx, m)
+		}
+		return nil, internal(ctx, codes.FailedPrecondition, "%v", err)
+	}
+	return &wire.ExecuteMutationResponse{}, nil
+}
+
+// --- observation ---
+
+// Observe serves one observation. The client opens the stream with a start and then grants credit;
+// an event is taken from the recorder only against credit, so a subscriber that is slow, or has not
+// asked for more, makes its own subscription lag and, once retention runs out, fail. Transport windows
+// are measured in bytes and cannot do that for small events.
+func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessage, wire.ObserveResponse]) error {
+	ctx := stream.Context()
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	start := first.GetStart()
+	if start == nil {
+		return internal(ctx, codes.InvalidArgument, "the first message of an observation must be its start")
+	}
+	sess, err := s.open(ctx, start.GetSessionId())
+	if err != nil {
+		return err
+	}
+	var pos recorder.Position
+	switch p := start.GetPosition().(type) {
+	case *wire.ObserveRequest_From_:
+		if p.From.GetSequence() < 1 {
+			return internal(ctx, codes.InvalidArgument, "sequences start at 1")
+		}
+		pos = recorder.From(uint64(p.From.GetSequence()))
+	case *wire.ObserveRequest_Live_:
+		pos = recorder.Live()
+	default:
+		return internal(ctx, codes.InvalidArgument, "an observation needs a position")
+	}
+	sub, err := sess.Recorder().Subscribe(pos)
+	if err != nil {
+		return observationError(ctx, err)
+	}
+	defer sub.Close()
+
+	// Subscribed is sent first and alone, with the position fixed when the subscription was registered.
+	next := int64(sub.Position())
+	if err := stream.Send(&wire.ObserveResponse{Message: &wire.ObserveResponse_Subscribed_{
+		Subscribed: &wire.ObserveResponse_Subscribed{NextSequence: &next}}}); err != nil {
+		return err
+	}
+
+	credit := newCredit()
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				credit.stop(err) // the client cancelled or went away
+				return
+			}
+			c := msg.GetCredit()
+			if c == nil || c.GetEvents() == 0 {
+				credit.stop(internal(ctx, codes.InvalidArgument, "after its start an observation sends only credit, and never zero"))
+				return
+			}
+			credit.grant(uint64(c.GetEvents()))
+		}
+	}()
+
+	done := sess.Done()
+	for {
+		if err := credit.take(ctx, done); errors.Is(err, errSessionDone) {
+			// The session closed while the subscriber was not asking for more. If everything it
+			// recorded has been delivered the stream is complete and needs no credit to say so;
+			// otherwise what is left still goes only against credit.
+			if sub.Position() > sess.Recorder().Latest() {
+				return nil
+			}
+			done = nil
+			continue
+		} else if err != nil {
+			return err
+		}
+		ev, err := sub.Next(ctx)
+		switch {
+		case err == nil:
+			if err := stream.Send(&wire.ObserveResponse{Message: &wire.ObserveResponse_Event{Event: eventOf(ev)}}); err != nil {
+				return err
+			}
+		case errors.Is(err, io.EOF):
+			return nil // the session closed and everything it recorded was delivered
+		case ctx.Err() != nil:
+			return status.FromContextError(ctx.Err()).Err()
+		default:
+			return observationError(ctx, err)
+		}
+	}
+}
+
+// credit is the number of events a client has allowed the backend to send. It saturates instead of
+// overflowing, and take waits for it without holding anything the recorder needs.
+type credit struct {
+	mu   sync.Mutex
+	n    uint64
+	wake chan struct{}
+	err  error
+}
+
+func newCredit() *credit { return &credit{wake: make(chan struct{})} }
+
+func (c *credit) grant(n uint64) {
+	c.mu.Lock()
+	if c.n > math.MaxUint64-n {
+		c.n = math.MaxUint64
+	} else {
+		c.n += n
+	}
+	c.signalLocked()
+	c.mu.Unlock()
+}
+
+func (c *credit) stop(err error) {
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = err
+	}
+	c.signalLocked()
+	c.mu.Unlock()
+}
+
+func (c *credit) signalLocked() {
+	close(c.wake)
+	c.wake = make(chan struct{})
+}
+
+var errSessionDone = errors.New("the session closed")
+
+// take waits until one event may be sent and spends it, or returns why the stream is over. A nil
+// done never fires; a closed one makes take return errSessionDone instead of waiting for credit.
+func (c *credit) take(ctx context.Context, done <-chan struct{}) error {
+	for {
+		c.mu.Lock()
+		if c.err != nil {
+			err := c.err
+			c.mu.Unlock()
+			return err
+		}
+		if c.n > 0 {
+			if c.n != math.MaxUint64 {
+				c.n--
+			}
+			c.mu.Unlock()
+			return nil
+		}
+		wake := c.wake
+		c.mu.Unlock()
+		select {
+		case <-wake:
+		case <-done:
+			return errSessionDone
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// observationError maps a recorder failure; a loss carries both sequences.
+func observationError(ctx context.Context, err error) error {
+	var lost *recorder.LostError
+	if errors.As(err, &lost) {
+		return fail(ctx, codes.OutOfRange, &wire.ControlError{
+			Kind: wire.ControlError_KIND_OBSERVATION_LOST, Message: err.Error(),
+			RequestedSequence: int64(lost.Requested), OldestRetainedSequence: int64(lost.Oldest)})
+	}
+	return internal(ctx, codes.Internal, "%v", err)
+}
+
+func eventOf(e recorder.Event) *wire.ScenarioEvent {
+	out := &wire.ScenarioEvent{
+		EventId:   e.ID(),
+		Sequence:  int64(e.Seq),
+		Timestamp: timestamppb.New(e.Time),
+	}
+	if e.CausedBy > 0 {
+		cause := "evt-" + strconv.FormatUint(e.CausedBy, 10)
+		out.CausedBy = &cause
+	}
+	switch e.Kind {
+	case recorder.KindRuleArmed:
+		out.Body = &wire.ScenarioEvent_RuleArmed_{RuleArmed: &wire.ScenarioEvent_RuleArmed{RuleId: e.RuleID}}
+	case recorder.KindRequestObserved:
+		ro := &wire.ScenarioEvent_RequestObserved{
+			RequestId: e.RequestID, ApiKey: int32(e.API), ApiVersion: int32(e.Version), Broker: e.Broker,
+			PartitionsTruncated: e.PartitionsTruncated,
+		}
+		for _, p := range e.Partitions {
+			ref := &wire.PartitionReference{Partition: uint32(p.Partition)}
+			if p.Topic.Name != "" {
+				ref.Topic = &wire.PartitionReference_TopicName{TopicName: p.Topic.Name}
+			} else {
+				ref.Topic = &wire.PartitionReference_TopicId{TopicId: p.Topic.UnresolvedID}
+			}
+			ro.Partitions = append(ro.Partitions, ref)
+		}
+		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
+	case recorder.KindRuleMatched:
+		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{
+			RuleId: e.RuleID, RequestId: e.RequestID, ScopeKey: e.ScopeKey}}
+	case recorder.KindFaultApplied:
+		out.Body = &wire.ScenarioEvent_FaultApplied_{FaultApplied: &wire.ScenarioEvent_FaultApplied{
+			RuleId: e.RuleID, RequestId: e.RequestID, Phase: phaseEnum(e.Phase), ActionKind: e.ActionKind}}
+	}
+	return out
+}
+
+// --- translation of requests ---
+
+func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
+	if s == nil {
+		return cluster.Spec{}, errors.New("no cluster specification")
+	}
+	if s.GetKafkaRelease() == nil {
+		return cluster.Spec{}, errors.New("the cluster specification names no Kafka release")
+	}
+	out := cluster.Spec{
+		Brokers: int(s.GetBrokers()), Major: int(s.GetKafkaRelease().GetMajor()), Minor: int(s.GetKafkaRelease().GetMinor()),
+		Settings: s.GetBrokerSettings(),
+	}
+	if out.Brokers < 1 {
+		return out, errors.New("a cluster needs at least one broker")
+	}
+	for _, t := range s.GetTopics() {
+		if t.GetName() == "" || t.GetPartitions() < 1 {
+			return out, fmt.Errorf("topic %q needs a name and at least one partition", t.GetName())
+		}
+		out.Topics = append(out.Topics, cluster.Topic{Name: t.GetName(), Partitions: int32(t.GetPartitions())})
+	}
+	return out, nil
+}
+
+// fingerprint identifies a specification so a repeated start can be told from a conflicting one.
+func fingerprint(s *wire.ClusterSpec) string {
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(s)
+	if err != nil {
+		return "unmarshalable"
+	}
+	return string(raw)
+}
+
+func ruleOf(r *wire.FaultRule) (session.Rule, error) {
+	if r == nil || r.GetSelector() == nil || r.GetAction() == nil {
+		return session.Rule{}, errors.New("a rule needs a selector and an action")
+	}
+	sel := r.GetSelector()
+	if sel.GetApiKey() < 0 || sel.GetApiKey() > 32767 {
+		return session.Rule{}, fmt.Errorf("API key %d is not a Kafka API key", sel.GetApiKey())
+	}
+	if sel.GetOccurrenceNth() < 1 {
+		return session.Rule{}, errors.New("occurrence is 1-based")
+	}
+	rule := session.Rule{ID: r.GetRuleId(), API: int16(sel.GetApiKey()), Nth: int(sel.GetOccurrenceNth()), Topic: sel.GetTopic()}
+	if sel.Partition != nil {
+		p := int32(sel.GetPartition())
+		rule.Partition = &p
+	}
+	switch sel.GetOccurrenceScope() {
+	case wire.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER:
+		rule.Scope = requestmatch.ScopeCluster
+	case wire.OccurrenceScope_OCCURRENCE_SCOPE_BROKER:
+		rule.Scope = requestmatch.ScopeBroker
+	case wire.OccurrenceScope_OCCURRENCE_SCOPE_TOPIC_PARTITION:
+		rule.Scope = requestmatch.ScopeTopicPartition
+	default:
+		return session.Rule{}, errors.New("the occurrence scope is unspecified")
+	}
+	switch r.GetPhase() {
+	case wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE,
+		wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND:
+		rule.Phase = capability.Kebab(r.GetPhase().String(), "REQUEST_PHASE_")
+	default:
+		return session.Rule{}, errors.New("the request phase is unspecified")
+	}
+	switch a := r.GetAction().GetAction().(type) {
+	case *wire.RuleAction_ReturnError_:
+		code := a.ReturnError.GetErrorCode()
+		if code < -32768 || code > 32767 {
+			return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
+		}
+		rule.Action, rule.ErrorCode = session.ActionReturnError, int16(code)
+	case *wire.RuleAction_Disconnect_:
+		rule.Action = session.ActionDisconnect
+	case *wire.RuleAction_Observe_:
+		rule.Action = session.ActionObserve
+	case *wire.RuleAction_ApplyMutation_:
+		rule.Action = session.ActionApplyMutation
+	default:
+		return session.Rule{}, errors.New("the rule names no action")
+	}
+	return rule, nil
+}
+
+func phaseEnum(token string) wire.RequestPhase {
+	switch token {
+	case "before-apply":
+		return wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY
+	case "after-apply-before-response":
+		return wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE
+	case "before-send":
+		return wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND
+	}
+	return wire.RequestPhase_REQUEST_PHASE_UNSPECIFIED
+}
+
+// compatibilityOf reports the API ranges each broker presents for the release asked for.
+func compatibilityOf(spec cluster.Spec, brokers map[int32][]cluster.APIRange) *wire.ClusterCompatibility {
+	out := &wire.ClusterCompatibility{}
+	for id := int32(0); id < int32(len(brokers)); id++ {
+		profile := &wire.CompatibilityProfile{
+			Release: &wire.KafkaRelease{Major: uint32(spec.Major), Minor: uint32(spec.Minor)},
+		}
+		for _, r := range brokers[id] {
+			profile.Apis = append(profile.Apis, &wire.CompatibilityProfile_Api{
+				ApiKey: int32(r.Key), Versions: &wire.ApiVersionRange{Min: int32(r.Min), Max: int32(r.Max)}})
+		}
+		out.Brokers = append(out.Brokers, &wire.ClusterCompatibility_Broker{BrokerId: id, Profile: profile})
+	}
+	return out
+}
