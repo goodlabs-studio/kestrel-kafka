@@ -12,44 +12,58 @@ Executing that check needs a production backend, a control protocol and a scenar
 
 ### Conformance compares semantic outcomes, not traces
 
-A conformance run executes one semantic scenario (one variant, ADR-0007) against a **reference** (real Kafka) and a **subject** (a simulator backend), on the same Kafka target and with the same client configuration, through the same scenario definition. Two runs are **equivalent** when, for every shared assertion of the scenario:
+A conformance run executes one semantic scenario (one variant, ADR-0007) against a **reference** (real Kafka) and a **subject** (a simulator backend), on the same Kafka target and client configuration, through the same scenario definition. The scenario is shared; the *mechanism* that induces its faults may differ (below).
 
-- the assertion's verdict is the same (both pass, or both fail the same assertion), and
-- the externally observable client-visible result the scenario's contract names agrees (for example, the set of records durably acknowledged and then readable, or the number of retries the client was forced into, within the tolerance the scenario states).
+**The reference must pass first.** Conformance tests a simulator, not a scenario definition, so a valid reference run is a prerequisite: real Kafka passes the shared assertions, produces valid client-visible evidence, and the intended fault is established on it (see fault equivalence). Then the subject **conforms** when it also passes the shared assertions and its externally observable results satisfy the comparison contract. A subject `Failed` against a valid reference `Passed` is a **deviation**, never an "equivalent failure". Two failures are never a match: they say the scenario or the environment is wrong, and no verdict about the simulator follows.
 
-Equivalence deliberately does **not** require identical request sequences, identical event traces, identical event counts, identical sequence numbers or identical timings. Two correct implementations may order independent requests differently, batch differently or take different time (ADR-0006: `sequence` is observation order only). A comparison that required it would make conformance fail on legitimate difference and pass only on accidental sameness.
+The comparison contract, for a valid reference and a passing subject:
 
-Where the property is "an event happened" (a rule matched, a fault applied), conformance asks whether it is observable in both, not at which sequence number.
+- the client-visible result the scenario's contract names agrees (for example the set of records durably acknowledged and then readable, or the number of retries the client was forced into);
+- **tolerances belong to the individual assertion that states them**, never to a backend or globally. Durable record content and exactly-once style invariants (no loss, no duplication) require exact agreement. Timing, internal retry counts and scheduling-dependent quantities are not universal equality requirements; an assertion that compares one states its tolerance explicitly.
 
-### Only comparable outcomes are compared
+Equivalence deliberately does **not** require identical request sequences, event traces, event counts, sequence numbers or timings. Two correct implementations may order independent requests differently or take different time (ADR-0006: `sequence` is observation order only).
 
-Conformance compares two `Passed`/`Failed` verdicts. Everything else is recorded and stays visible, and none of it is a pass:
+### Fault equivalence: same semantics, not the same mechanism
 
-| Subject or reference outcome | Recorded as |
+A scenario names a fault by its semantics (for example "the Produce is applied, then its acknowledgment is lost", ADR-0003), not by KESTREL's mechanism. A simulator induces it with a deterministic rule; real Kafka ordinarily needs separate fault-injection infrastructure, and `RuleMatched` and `FaultApplied` are KESTREL instrumentation events a real broker does not emit. The contract therefore requires:
+
+- **Equivalent fault semantics** on subject and reference, not identical implementation steps.
+- **Evidence that the intended fault occurred at the required lifecycle stage on both sides**, from whatever each side can offer (KESTREL's own events on the simulator; on the reference, evidence from its injection mechanism, the broker's log, or client-visible consequences that distinguish the stage). Evidence that cannot distinguish the stage (for example both clients simply completing) does not establish it.
+- A reference that **cannot induce or verify** the fault makes the comparison **inconclusive**: it is recorded `Unsupported` for the reference, never conformance.
+- **No conformance verdict from matching client outcomes alone** when the reference's fault was not established. A simulator that loses an acknowledgment while real Kafka delivers it normally can leave both clients successful; that proves nothing about conformance under acknowledgment loss.
+
+The real-Kafka fault-injection mechanism itself is deferred to #26.
+
+### Only comparable runs are compared
+
+Conformance compares a valid reference `Passed` with a subject `Passed` or `Failed`. Everything else is recorded and stays visible, and none of it is a pass:
+
+| Run | Recorded as |
 | --- | --- |
-| `Unsupported` on the subject | an unsupported combination (a simulator gap), not a deviation |
+| Reference `Failed` (whatever the subject did) | no verdict: the scenario or its assumptions are wrong for real Kafka; classified as a scenario assumption to fix |
+| Reference `Unsupported` | the reference environment could not establish a valid comparison (for example no way to induce the fault); **not** a simulator gap |
+| Subject `Unsupported` | an unsupported combination, a simulator gap, not a deviation |
 | `Inapplicable` | not comparable: the target cannot run the scenario |
-| `Invalid` | a defect in the scenario or its workload, fixed before any comparison |
-| `InfrastructureError` or an incomplete trace (ADR-0006) on either side | the run is void; neither a pass nor a deviation |
-
-A reference run that does not pass voids the comparison: a scenario that real Kafka does not satisfy is not evidence about the simulator.
+| `Invalid` | a defect in the scenario or workload, fixed before any comparison |
+| `InfrastructureError` or an incomplete trace (ADR-0006) on either side | the run is void |
+| `Cancelled` on either side | incomplete, therefore void: never comparable and never a pass |
 
 ### Deviations are recorded, never hidden
 
-A **deviation** is a comparable pair of runs that are not equivalent. Each is recorded with the scenario, variant, target and client, which assertion or observable differed, a classification (simulator defect, scenario assumption that real Kafka does not honor, or an accepted known difference) and a link to the tracking issue. A **known deviation** may be accepted and kept in the record, but it stays visible in every report and never turns a deviation into a match.
+A **deviation** is a comparable pair (valid reference `Passed`) in which the subject does not conform. Each is recorded with the scenario, variant, target and client, which assertion or observable differed, a classification (simulator defect, scenario assumption that real Kafka does not honor, or an accepted known difference) and a link to the tracking issue. A **known deviation** may be accepted and kept in the record, but it stays visible in every report and never turns a deviation into a match.
 
 ### The initial matrix is small, explicit and unverified until run
 
-The matrix is a table of cells: Kafka target, client library, backend, scenario variant. **A cell is not supported until a run has verified it**, and every cell starts as `not run`. The initial scope, to be confirmed against what the production backend can present once it exists:
+The matrix is a set of cells over four axes: Kafka target, client library, backend and scenario variant. **Cells are generated as the product of the axes' values that apply to a scenario, and every generated cell starts as `not run`. A cell is not supported until a run has verified it.** The axes' initial candidates, to be confirmed against what the production backend can present once it exists:
 
 | Axis | Initial values |
 | --- | --- |
-| Kafka target | the 3.9 and 4.0 releases (the latter is where the KIP-848 consumer group protocol is enabled by default, ADR-0007) |
+| Kafka target | the 3.9 and 4.0 releases |
 | Client library | the Java `kafka-clients` the repository builds against (3.9.x) and a 4.0.x client |
 | Backend | the production kfake backend, and real Kafka as the reference |
-| Scenario variant | one scenario with a classic and a KIP-848 variant, once the vertical slice (#38) provides a scenario |
+| Scenario and variant | whichever scenario first becomes executable (the vertical slice, #38, is an unmodified producer under a deterministic fault); its variants, if any, are the scenario's own |
 
-Adding a release is one row: its release label, the effective profile it presents, and the cells it creates. No release database is hand-maintained beyond the cells that have been run.
+Consumer-group comparisons (the classic and KIP-848 variants of ADR-0007) are a later expansion of the matrix, once a consumer-group workload exists; they are not part of the initial matrix, and 4.0 is not initially claimed to exercise them. Adding a release or a scenario adds the cells it generates, each `not run`; no release database is maintained beyond the cells that have been run.
 
 ### The result record
 
@@ -65,6 +79,7 @@ Every run, and each comparison, records enough to be reproduced and audited:
 | Outcome | the `ScenarioOutcome` status, never collapsed to pass or fail |
 | Observation integrity | whether the trace was complete (ADR-0006); a lossy trace voids the run |
 | Deviations | each recorded as above, with its classification and tracking issue |
+| Fault evidence | for subject and reference, the evidence that the intended fault occurred at the required stage, or that it could not be established |
 
 ### Real-Kafka runs are opt-in
 
@@ -88,6 +103,8 @@ Conformance is a test and reporting concern: it consumes `ScenarioResult`, drive
 
 ## Open questions
 
-- Which tolerance a scenario may state for client-visible counts (retries, duplicates), and where it is declared.
+Tolerances are settled above (a property of the assertion that states them). Reproduction metadata beyond the table (a scenario definition version or hash, workload identity, fault parameters, a run identifier and a reference/subject pairing identifier) is added when the record format is implemented; no schema is fixed here.
+
+
 - How the reference run obtains an **effective** profile from a real broker (its `ApiVersions` and finalized features) for the record.
 - Whether the real-Kafka reference runs under Docker or a downloaded distribution; this depends on #30 and on the CI available.
