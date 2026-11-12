@@ -6,11 +6,14 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
@@ -21,6 +24,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,6 +39,12 @@ final class RecordingBackend implements ClusterBackend {
     /** What the service asked preflight about, so tests can see what was derived. */
     Set<CapabilityRequirement> lastRequired = Set.of();
 
+    /** What the backend answers about compatibility; null keeps the interface default (it reports none). */
+    CompatibilityResolution compatibilityResolution;
+    /** What the started session reports as its effective compatibility. */
+    Optional<ClusterCompatibility> effectiveCompatibility = Optional.empty();
+
+    final AtomicInteger resolveCalls = new AtomicInteger();
     final AtomicInteger preflightCalls = new AtomicInteger();
     final AtomicInteger startCalls = new AtomicInteger();
     final AtomicInteger armCalls = new AtomicInteger();
@@ -43,6 +53,15 @@ final class RecordingBackend implements ClusterBackend {
     @Override
     public BackendCapabilities capabilities() {
         return sessionCapabilities;
+    }
+
+    @Override
+    public CompatibilityResolution resolveCompatibility(
+            ClusterSpecification spec, Set<CompatibilityRequirement> brokerRequirements) {
+        resolveCalls.incrementAndGet();
+        return compatibilityResolution != null
+                ? compatibilityResolution
+                : ClusterBackend.super.resolveCompatibility(spec, brokerRequirements);
     }
 
     @Override
@@ -79,6 +98,11 @@ final class RecordingBackend implements ClusterBackend {
         @Override
         public BackendCapabilities runtimeCapabilities() {
             return sessionCapabilities;
+        }
+
+        @Override
+        public Optional<ClusterCompatibility> effectiveCompatibility() {
+            return effectiveCompatibility;
         }
 
         @Override

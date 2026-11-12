@@ -5,6 +5,7 @@ include(
     ":kestrel-application",
     ":kestrel-bootstrap",
     ":kestrel-scenarios",
+    ":kestrel-adapters:compatibility-registry",
     ":kestrel-adapters:grpc",
     ":kestrel-adapters:junit5",
     ":kestrel-adapters:cli",

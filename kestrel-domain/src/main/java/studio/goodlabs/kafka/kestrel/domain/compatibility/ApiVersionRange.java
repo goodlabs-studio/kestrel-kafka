@@ -1,0 +1,31 @@
+package studio.goodlabs.kafka.kestrel.domain.compatibility;
+
+/** An inclusive range of versions of one Kafka API: what a broker supports, or what a scenario accepts. */
+public record ApiVersionRange(short min, short max) {
+
+    public ApiVersionRange {
+        if (min < 0 || max < min) {
+            throw new IllegalArgumentException("invalid API version range: " + min + ".." + max);
+        }
+    }
+
+    public static ApiVersionRange of(int min, int max) {
+        if (min < 0 || max > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("API version out of range: " + min + ".." + max);
+        }
+        return new ApiVersionRange((short) min, (short) max);
+    }
+
+    public boolean intersects(ApiVersionRange other) {
+        return min <= other.max && other.min <= max;
+    }
+
+    public boolean contains(ApiVersionRange other) {
+        return min <= other.min && other.max <= max;
+    }
+
+    @Override
+    public String toString() {
+        return min + ".." + max;
+    }
+}

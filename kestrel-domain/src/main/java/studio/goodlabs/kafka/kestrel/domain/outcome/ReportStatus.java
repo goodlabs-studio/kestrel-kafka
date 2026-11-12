@@ -5,6 +5,8 @@ public enum ReportStatus {
     PASSED,
     FAILED,
     UNSUPPORTED,
+    INAPPLICABLE,
+    INVALID,
     CANCELLED,
     ERROR
 }

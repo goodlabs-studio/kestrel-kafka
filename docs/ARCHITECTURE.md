@@ -122,6 +122,8 @@ Events have separate identities: `eventId` (the observation), `ruleId` (the inst
 
 Backends declare fine-grained capabilities; scenarios declare requirements. Capabilities are checked at **preflight** (static capabilities plus requested configuration, before provisioning) and again at **runtime** (what the started session supports). A scenario ends as exactly one of `Passed`, `Failed`, `Unsupported`, `Cancelled` or `InfrastructureError`, and only `Passed` is a pass. A scenario's required capabilities are derived from its steps and assertions (qualified by phase, Kafka API, action and error, using numeric Kafka ids), not trusted from what its author declared. A missing capability is `Unsupported` only while it is negotiated; any `CapabilityMissing` raised after negotiation succeeded (a backend that broke its promise, or an operation the scenario did not require) ends as `InfrastructureError`, so a suite that skips unsupported scenarios cannot hide the defect. A suite policy decides whether `Unsupported` fails the build; it never changes the status. Details in [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md).
 
+Kafka compatibility (ADR-0007) is a separate axis, settled first and entirely before provisioning. A scenario's compatibility requirements (a feature in a state, an API version range, a client protocol mode) are evaluated by a pure domain function against the *declared* profile from a small verified registry and the workload's declared client profile. A target that cannot meet them is `Inapplicable`; what the registry cannot settle is put to the backend, which promises a profile or answers `Unsupported`; whatever stays unresolved is `Unsupported`, since a cluster is never provisioned to find out. After start the session's *effective* profile must match the promise, and a deviation is an `InfrastructureError`, never a skippable `Unsupported`. `Inapplicable` and `Invalid` are never passes, and `Invalid` always fails the build.
+
 ## kfake integration strategy
 
 The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's public API against KESTREL's contracts. In summary:
@@ -140,6 +142,8 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 ## What exists, and what is next
 
 **Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and the kfake feasibility spike (Go tests, a transport-level fault wrapper, and an opt-in Java client test). The kfake backend itself is not built.
+
+Kafka compatibility profiles and their evaluation exist in the core with a first registry adapter (`kestrel-adapters/compatibility-registry`, #24); variants, premises and the conformance matrix are #25 and #26.
 
 **First vertical slice (next):**
 
@@ -164,4 +168,4 @@ Real Kafka remains the reference for protocol-visible behavior. For selected sce
 - Which upstream kfake changes (a documented after-apply disconnect action, connection identity, a request-lifecycle callback) should we propose, and when?
 - What is the minimum useful inspection API for groups, transactions, records and offsets?
 - How should the runner represent acceptable concurrent outcomes and partial-order traces?
-- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) (proposed) defines the compatibility model; the initial targets are chosen when it is implemented (#24) and the matrix is built (#26).
+- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) (proposed) defines the compatibility model; the model is implemented (#24) with one verified fact, and the initial targets are chosen when the matrix is built (#26).

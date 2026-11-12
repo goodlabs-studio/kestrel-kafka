@@ -8,7 +8,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaVersion;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ReportStatus;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -54,7 +54,7 @@ class BackendRegistryTest {
 
         Scenario needsFaults = new Scenario(
                 "needs-faults",
-                new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), new KafkaVersion(3, 7)),
+                new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)),
                 Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of("fault.arming")),
                 List.of(),
                 List.of(),

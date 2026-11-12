@@ -1,5 +1,6 @@
 package studio.goodlabs.kafka.kestrel.bootstrap;
 
+import studio.goodlabs.kafka.kestrel.adapters.compatibility.VerifiedCompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioExecutionService;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioRunner;
@@ -12,6 +13,7 @@ public final class KestrelBootstrap {
 
     public static ExecuteScenario executeScenarioOn(
             BackendRegistry registry, String backendName, Map<String, String> config, ScenarioRunner runner) {
-        return new ScenarioExecutionService(registry.create(backendName, config), runner);
+        return new ScenarioExecutionService(
+                registry.create(backendName, config), runner, new VerifiedCompatibilityRegistry());
     }
 }

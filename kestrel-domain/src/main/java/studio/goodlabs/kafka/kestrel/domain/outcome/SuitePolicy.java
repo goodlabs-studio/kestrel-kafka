@@ -11,13 +11,26 @@ public enum SuitePolicy {
     /** Unsupported scenarios fail the build, for suites where every scenario must be runnable. */
     UNSUPPORTED_IS_FAILURE;
 
+    /** Inapplicable results are skipped (see {@link #failsBuild(ScenarioOutcome, InapplicablePolicy)}). */
     public boolean failsBuild(ScenarioOutcome outcome) {
+        return failsBuild(outcome, InapplicablePolicy.INAPPLICABLE_IS_SKIP);
+    }
+
+    /**
+     * Passed never fails the build. Unsupported follows this policy and inapplicable follows
+     * {@code inapplicable}. Everything else fails, notably {@code Invalid}: it means a definition
+     * needs fixing, so it is never skippable.
+     */
+    public boolean failsBuild(ScenarioOutcome outcome, InapplicablePolicy inapplicable) {
         ReportStatus status = outcome.status();
         if (status == ReportStatus.PASSED) {
             return false;
         }
         if (status == ReportStatus.UNSUPPORTED) {
             return this == UNSUPPORTED_IS_FAILURE;
+        }
+        if (status == ReportStatus.INAPPLICABLE) {
+            return inapplicable == InapplicablePolicy.INAPPLICABLE_IS_FAILURE;
         }
         return true;
     }
