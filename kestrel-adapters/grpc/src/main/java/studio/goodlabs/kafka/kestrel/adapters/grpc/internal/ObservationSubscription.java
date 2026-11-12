@@ -23,17 +23,18 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
  *   <li><b>No gaps, no duplicates.</b> Every event is checked against the sequence the backend
  *       promised next. A backend that skips or repeats one breaks the protocol, and the
  *       subscription fails with a {@link BackendError.TransportFailure}; it is never delivered.
- *   <li><b>Demand is flow control.</b> Reactive-streams demand is counted here and passed to gRPC
- *       at most a window ahead of what has arrived (gRPC sums what it is asked for in an int, so
- *       it is never forwarded blindly), so a slow subscriber slows the backend side of its own
- *       subscription and nothing is buffered here without bound.
+ *   <li><b>Demand is flow control.</b> Reactive-streams demand is counted here and granted to the
+ *       backend as credit, at most a window ahead of what has arrived (gRPC sums what it is asked
+ *       for in an int, so it is never forwarded blindly). The backend takes events from its recorder
+ *       only against credit, so a slow subscriber makes its own backend subscription lag, and nothing
+ *       is buffered without bound on the way.
  *   <li><b>A loss is typed and terminal.</b> The backend reports a lost observation with its
  *       sequences, and that fails this subscription only.
  *   <li><b>Completion is the backend's.</b> A stream that ends normally is a drain that finished.
  *       A connection that breaks is a failure, never a completion.
  * </ul>
  */
-final class ObservationSubscription implements ClientResponseObserver<ControlProto.ObserveRequest, ControlProto.ObserveResponse>, Flow.Subscription {
+final class ObservationSubscription implements ClientResponseObserver<ControlProto.ObserveClientMessage, ControlProto.ObserveResponse>, Flow.Subscription {
 
     private static final Flow.Subscription NOTHING = new Flow.Subscription() {
         @Override
@@ -51,7 +52,7 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
     private final AtomicBoolean terminated = new AtomicBoolean();
 
     private volatile Flow.Subscriber<? super ScenarioEvent> subscriber;
-    private volatile ClientCallStreamObserver<ControlProto.ObserveRequest> call;
+    private volatile ClientCallStreamObserver<ControlProto.ObserveClientMessage> call;
 
     // Demand is accounted here, never forwarded blindly: gRPC sums what it is asked for in an int.
     private static final int WINDOW = 1024;
@@ -77,11 +78,14 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
         } else {
             request.setLive(ControlProto.ObserveRequest.Live.getDefaultInstance());
         }
-        rpc.async().observe(request.build(), this);
+        // The start goes first and alone; credit follows as the subscriber asks for events. The
+        // stream is never half-closed: it ends by cancellation.
+        rpc.async().observe(this);
+        call.onNext(ControlProto.ObserveClientMessage.newBuilder().setStart(request).build());
     }
 
     @Override
-    public void beforeStart(ClientCallStreamObserver<ControlProto.ObserveRequest> stream) {
+    public void beforeStart(ClientCallStreamObserver<ControlProto.ObserveClientMessage> stream) {
         call = stream;
         // Demand is explicit from here on. One message is wanted at once: the Subscribed that
         // establishes the subscription. Events are asked for as the subscriber requests them.
@@ -168,7 +172,13 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
         pump();
     }
 
-    /** Asks gRPC for what the subscriber is owed, never more than a window ahead of what has arrived. */
+    /**
+     * Grants the backend credit for what the subscriber is owed, never more than a window ahead of
+     * what has arrived. Credit is what makes flow control per event and end to end: the backend takes
+     * an event from its recorder only against it, so a subscriber that has not asked for more makes
+     * its own subscription lag. The same amount is asked of gRPC so the transport reads exactly what
+     * was granted.
+     */
     private void pump() {
         synchronized (demand) {
             while (owed > 0 && inFlight < WINDOW && !terminated.get()) {
@@ -177,7 +187,15 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
                 if (owed != Long.MAX_VALUE) {
                     owed -= take;
                 }
-                call.request(take);
+                try {
+                    call.request(take);
+                    call.onNext(ControlProto.ObserveClientMessage.newBuilder()
+                            .setCredit(ControlProto.ObserveCredit.newBuilder().setEvents(take))
+                            .build());
+                } catch (IllegalStateException cancelled) {
+                    // A cancel raced this grant: the call is over, and so is the subscription.
+                    return;
+                }
             }
         }
     }
@@ -202,7 +220,7 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
         if (!terminated.compareAndSet(false, true)) {
             return;
         }
-        ClientCallStreamObserver<ControlProto.ObserveRequest> stream = call;
+        ClientCallStreamObserver<ControlProto.ObserveClientMessage> stream = call;
         if (stream != null) {
             stream.cancel(error.getMessage(), null);
         }

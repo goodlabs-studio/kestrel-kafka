@@ -701,7 +701,7 @@ class ProtocolBehaviourTest {
             throws Exception {
         HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {
             @Override
-            public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
+            void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out, HostedBackend.Credits credits) {
                 script.accept(out);
             }
         };
@@ -839,7 +839,7 @@ class ProtocolBehaviourTest {
     void aSubscriberIsGivenItsSubscriptionBeforeAFailureThatComesFirst() throws Exception {
         HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {
             @Override
-            public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
+            void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out, HostedBackend.Credits credits) {
                 out.onError(ControlErrors.toStatus(new BackendError.ObservationLost(1, 5)));
             }
         };
@@ -856,7 +856,7 @@ class ProtocolBehaviourTest {
     void aConnectionLostMidStreamIsATransportFailureNeverACompletion() throws Exception {
         HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {
             @Override
-            public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
+            void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out, HostedBackend.Credits credits) {
                 out.onNext(subscribed(1L));
                 out.onNext(event(1));
             }
@@ -925,7 +925,7 @@ class ProtocolBehaviourTest {
     void aFailureWhoseDetailCannotBeReadStillReachesTheSubscriber() throws Exception {
         HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {
             @Override
-            public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
+            void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out, HostedBackend.Credits credits) {
                 io.grpc.Metadata trailers = new io.grpc.Metadata();
                 trailers.put(ControlErrors.ERROR_KEY, ControlProto.ControlError.newBuilder()
                         .setKind(ControlProto.ControlError.Kind.KIND_CAPABILITY_MISSING)
@@ -947,8 +947,8 @@ class ProtocolBehaviourTest {
         CountDownLatch cancelled = new CountDownLatch(1);
         HostedBackend host = new HostedBackend(new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 8, ObservingBackend.Flaw.NONE)) {
             @Override
-            public void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out) {
-                ((io.grpc.stub.ServerCallStreamObserver<ControlProto.ObserveResponse>) out).setOnCancelHandler(cancelled::countDown);
+            void observe(ControlProto.ObserveRequest request, StreamObserver<ControlProto.ObserveResponse> out, HostedBackend.Credits credits) {
+                credits.whenCancelled(cancelled::countDown);
                 out.onNext(subscribed(1L));
             }
         };
