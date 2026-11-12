@@ -1,6 +1,5 @@
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
-import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import java.util.ArrayList;
@@ -26,7 +25,7 @@ public final class PremiseEvaluator {
         for (ScenarioEvent event : trace) {
             if (event instanceof ScenarioEvent.RequestObserved request
                     && request.api().equals(premise.api())
-                    && premise.versions().contains(ApiVersionRange.of(request.version(), request.version()))) {
+                    && premise.versions().containsVersion(request.version())) {
                 return true;
             }
         }

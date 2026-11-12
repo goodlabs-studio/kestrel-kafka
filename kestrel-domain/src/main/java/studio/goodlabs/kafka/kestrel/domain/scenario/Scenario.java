@@ -3,8 +3,11 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import java.time.Duration;
 import java.util.HashSet;
@@ -33,7 +36,24 @@ public record Scenario(
         List<Assertion> assertions,
         Duration deadline,
         ScenarioCompatibility compatibility,
-        List<ScenarioVariant> variants) {
+        List<ScenarioVariant> variants,
+        List<RuntimePremise> premises) {
+
+    /**
+     * A scenario that may have variants and no premises of its own. Premises belong to the one
+     * way a scenario runs, so they appear on a scenario only once a variant has been resolved.
+     */
+    public Scenario(
+            String name,
+            ClusterSpecification cluster,
+            Set<CapabilityRequirement> requirements,
+            List<Step> steps,
+            List<Assertion> assertions,
+            Duration deadline,
+            ScenarioCompatibility compatibility,
+            List<ScenarioVariant> variants) {
+        this(name, cluster, requirements, steps, assertions, deadline, compatibility, variants, List.of());
+    }
 
     /** A scenario with a single way to run: no variants. */
     public Scenario(
@@ -70,6 +90,10 @@ public record Scenario(
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(compatibility, "compatibility");
         variants = List.copyOf(variants);
+        premises = List.copyOf(premises);
+        if (!variants.isEmpty() && !premises.isEmpty()) {
+            throw new IllegalArgumentException("premises belong to a resolved variant, not to a scenario that still has variants");
+        }
         if (!variants.isEmpty()) {
             if (!steps.isEmpty()) {
                 throw new IllegalArgumentException(
@@ -100,7 +124,9 @@ public record Scenario(
 
     /**
      * The scenario as it runs once {@code variant} is selected: the variant's steps, the shared
-     * assertions, and the shared and variant requirements together. Nothing of an unselected
+     * assertions, the shared and variant requirements together, and the variant's runtime
+     * premises. Everything that decides whether a run is valid travels with the result: nothing
+     * the variant needed can be lost by resolving it. Nothing of an unselected
      * variant remains, so what is derived from the result is exactly what will be used.
      */
     public Scenario resolve(ScenarioVariant variant) {
@@ -115,7 +141,8 @@ public record Scenario(
                 assertions,
                 deadline,
                 new ScenarioCompatibility(requirementsOf(variant), compatibility.client()),
-                List.of());
+                List.of(),
+                variant.premises());
     }
 
     /**
@@ -134,6 +161,11 @@ public record Scenario(
         }
         for (Assertion assertion : assertions) {
             derived.addAll(assertion.requires());
+        }
+        // Checking a premise reads the observed requests, so it needs observation like any step that does.
+        if (!premises.isEmpty()) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.OBSERVATION));
+            derived.add(new CapabilityRequirement(ObservationCapabilities.REQUEST_OBSERVED));
         }
         return Set.copyOf(derived);
     }

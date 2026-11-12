@@ -14,15 +14,12 @@ import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
-import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
-import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PremiseEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.VariantSelection;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
@@ -102,17 +99,15 @@ public final class ScenarioExecutionService implements ExecuteScenario {
             }
             // From here on the scenario is the one that runs: resolved to its selected variant, if it had any.
             Scenario resolved = negotiation.scenario().orElseThrow();
-            List<RuntimePremise> premises = negotiation.variant().map(ScenarioVariant::premises).orElse(List.of());
+            List<RuntimePremise> premises = resolved.premises();
             Set<CapabilityRequirement> required = new LinkedHashSet<>(resolved.requiredCapabilities());
             if (!premises.isEmpty()) {
                 if (trace == null) {
                     return new ScenarioOutcome.Unsupported(
                             Set.of(),
                             UnsupportedStage.PREFLIGHT,
-                            "the selected variant has runtime premises that cannot be verified: no observed trace is available");
+                            "the scenario has runtime premises that cannot be verified: no observed trace is available");
                 }
-                required.add(new CapabilityRequirement(CoreCapabilities.OBSERVATION));
-                required.add(new CapabilityRequirement(ObservationCapabilities.REQUEST_OBSERVED));
             }
 
             PreflightResult preflight = backend.preflight(resolved.cluster(), required);

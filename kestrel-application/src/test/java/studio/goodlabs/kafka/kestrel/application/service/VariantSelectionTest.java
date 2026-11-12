@@ -398,4 +398,51 @@ class VariantSelectionTest {
                 assertThat(unsupported.detail()).contains("premises"));
         assertThat(backend.startCalls).hasValue(0);
     }
+
+    @Test
+    void resolvingAVariantCannotDropItsPremisesNorTheObservationItNeeds() {
+        Scenario resolved = scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC).resolve(CONSUMER_WITH_PREMISE);
+
+        assertThat(resolved.premises()).isEqualTo(CONSUMER_WITH_PREMISE.premises());
+        assertThat(resolved.requiredCapabilities())
+                .extracting(CapabilityRequirement::id)
+                .contains(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED);
+    }
+
+    @Test
+    void anAlreadyResolvedScenarioWithPremisesIsUnsupportedWithoutATraceExactlyLikeTheOriginal() {
+        backendPresenting(FeatureStatus.enabled("promised"));
+        Scenario resolved = scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC).resolve(CONSUMER_WITH_PREMISE);
+        CompatibilityRegistry registry = target -> new CompatibilityProfile(
+                target.release(),
+                Map.of(),
+                Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, FeatureStatus.enabled("registry")));
+
+        ScenarioOutcome outcome = new ScenarioExecutionService(backend, runner, registry).execute(resolved);
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Unsupported.class);
+        assertThat(backend.startCalls).hasValue(0);
+    }
+
+    @Test
+    void anAlreadyResolvedScenarioCannotPassWithAViolatedPremise() {
+        backendPresenting(FeatureStatus.enabled("promised"));
+        trace = List.of();
+        Scenario resolved = scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC).resolve(CONSUMER_WITH_PREMISE);
+
+        ScenarioOutcome outcome = service(FeatureStatus.enabled("registry")).execute(resolved);
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+    }
+
+    @Test
+    void aMalformedObservedVersionViolatesThePremiseInsteadOfThrowing() {
+        backendPresenting(FeatureStatus.enabled("promised"));
+        trace = List.of(observed(HEARTBEAT, -1));
+
+        ScenarioOutcome outcome = service(FeatureStatus.enabled("registry"))
+                .execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+    }
 }

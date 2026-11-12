@@ -206,5 +206,7 @@ class ScenarioVariantTest {
         assertThat(PremiseEvaluator.violations(premises, List.of(observed(HEARTBEAT, 2)))).hasSize(1);
         assertThat(PremiseEvaluator.violations(premises, List.of(observed(JOIN_GROUP, 0)))).hasSize(1);
         assertThat(PremiseEvaluator.violations(premises, List.of())).hasSize(1);
+        // Any short can be observed, including a malformed negative version: outside the range, never an exception.
+        assertThat(PremiseEvaluator.violations(premises, List.of(observed(HEARTBEAT, -1)))).hasSize(1);
     }
 }
