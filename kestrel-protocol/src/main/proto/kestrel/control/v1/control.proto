@@ -1,0 +1,441 @@
+// KESTREL control protocol, version 1 (ADR-0010).
+//
+// This is an infrastructure contract between the Java core's gRPC adapter and a backend running in
+// another process (the Go kfake sidecar). It is NOT the domain model: ids stay opaque strings and
+// numbers, so the vocabulary can grow (new Kafka API keys, error codes, capabilities) without a
+// schema change, and unknown values stay representable. Kafka traffic never passes through here.
+//
+// Rules of the schema:
+//  * Every RPC but Negotiate and GetCapabilities is scoped to a session (ADR-0003).
+//  * Failures are gRPC statuses with a typed ControlError in the trailing metadata (see ControlError);
+//    a successful response never encodes a failure, except where a negative answer is the answer
+//    (Negotiate, Preflight, ResolveCompatibility).
+//  * Unknown enum values and unset oneofs are protocol violations, never defaults. Zero values of
+//    enums are UNSPECIFIED so a missing field cannot be mistaken for a real one.
+
+syntax = "proto3";
+
+package kestrel.control.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = false;
+option java_package = "studio.goodlabs.kafka.kestrel.adapters.grpc.wire";
+option java_outer_classname = "ControlProto";
+option go_package = "github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control/controlv1;controlv1";
+
+service KestrelControl {
+  // The first call on a connection. Both sides state the control-protocol versions they speak and
+  // the backend picks the highest common one, or says there is none. A client must not call anything
+  // else on a connection whose negotiation did not succeed.
+  rpc Negotiate(NegotiateRequest) returns (NegotiateResponse);
+
+  // What the backend can ever do, whatever the configuration (ADR-0004). Independent of the
+  // protocol version and of Kafka compatibility.
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+
+  // Whether the backend can run this cluster with these capabilities. Provisions nothing.
+  rpc Preflight(PreflightRequest) returns (PreflightResponse);
+
+  // Whether the backend can present this Kafka target, and with what profile (ADR-0007).
+  // Provisions nothing.
+  rpc ResolveCompatibility(ResolveCompatibilityRequest) returns (ResolveCompatibilityResponse);
+
+  // Provisions an isolated cluster. The response carries what the session actually supports and
+  // the Kafka compatibility it actually presents, to be checked against what was promised.
+  rpc StartSession(StartSessionRequest) returns (StartSessionResponse);
+
+  // Releases a session. Idempotent: closing an unknown or closed session succeeds. Observation
+  // streams of the session drain what they still need and then complete (ADR-0006).
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+
+  // Installs a fault rule. Responds only after the rule is active, so a request that arrives
+  // after the response is guaranteed to be considered against it (ADR-0003, ADR-0005).
+  rpc ArmRule(ArmRuleRequest) returns (ArmRuleResponse);
+
+  rpc DisarmRule(DisarmRuleRequest) returns (DisarmRuleResponse);
+
+  // Applies a cluster mutation and responds once it has been applied.
+  rpc ExecuteMutation(ExecuteMutationRequest) returns (ExecuteMutationResponse);
+
+  // Observation (ADR-0006). The first message is always Subscribed, sent once the subscription is
+  // registered with the backend recorder and its position is fixed; then events in strictly
+  // increasing, gap-free sequence order. A subscription that cannot continue ends with a status
+  // carrying ControlError.KIND_OBSERVATION_LOST; it never skips an event. Flow control is per
+  // message: a slow client makes its own subscription lag and, if the backend retention runs out,
+  // fail.
+  rpc Observe(ObserveRequest) returns (stream ObserveResponse);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Negotiation and capabilities
+
+message NegotiateRequest {
+  // The inclusive range of control-protocol versions the client speaks.
+  uint32 min_protocol_version = 1;
+  uint32 max_protocol_version = 2;
+  // For diagnostics only; no decision depends on them in version 1.
+  string client_name = 3;
+  string client_version = 4;
+}
+
+message NegotiateResponse {
+  bool compatible = 1;
+  // The version both sides will use. Meaningful only when compatible.
+  uint32 protocol_version = 2;
+  // The inclusive range the backend speaks, always filled so a mismatch can be explained.
+  uint32 min_supported_version = 3;
+  uint32 max_supported_version = 4;
+  string backend_name = 5;
+  string backend_version = 6;
+  // Why the versions are incompatible. Empty when compatible.
+  string reason = 7;
+}
+
+message GetCapabilitiesRequest {}
+
+message GetCapabilitiesResponse {
+  repeated string capability_ids = 1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cluster specification and Kafka compatibility
+
+message KafkaRelease {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+message TopicSpec {
+  string name = 1;
+  uint32 partitions = 2;
+}
+
+message ClusterSpec {
+  uint32 brokers = 1;
+  repeated TopicSpec topics = 2;
+  KafkaRelease kafka_release = 3;
+  // Raw broker settings, passed through unparsed.
+  map<string, string> broker_settings = 4;
+}
+
+enum FeatureState {
+  FEATURE_STATE_UNSPECIFIED = 0;
+  FEATURE_STATE_ABSENT = 1;
+  FEATURE_STATE_DISABLED = 2;
+  FEATURE_STATE_ENABLED = 3;
+  FEATURE_STATE_UNKNOWN = 4;
+}
+
+message ApiVersionRange {
+  int32 min = 1;
+  int32 max = 2;
+}
+
+// A broker-side compatibility requirement. Client-side requirements are settled in the core and
+// never reach the backend.
+message BrokerRequirement {
+  message ApiVersions {
+    int32 api_key = 1;
+    ApiVersionRange accepted = 2;
+  }
+  message Feature {
+    string feature_id = 1;
+    FeatureState required = 2;
+    optional int32 min_level = 3;
+  }
+  oneof requirement {
+    ApiVersions api_versions = 1;
+    Feature feature = 2;
+  }
+}
+
+message CompatibilityProfile {
+  message Api {
+    int32 api_key = 1;
+    ApiVersionRange versions = 2;
+  }
+  message Feature {
+    string feature_id = 1;
+    FeatureState state = 2;
+    optional int32 level = 3;
+    // Where the claim comes from; evidence, not a decision input.
+    string basis = 4;
+  }
+  KafkaRelease release = 1;
+  repeated Api apis = 2;
+  repeated Feature features = 3;
+}
+
+message ClusterCompatibility {
+  message Broker {
+    int32 broker_id = 1;
+    CompatibilityProfile profile = 2;
+  }
+  repeated Broker brokers = 1;
+}
+
+message PreflightRequest {
+  ClusterSpec spec = 1;
+  repeated string required_capability_ids = 2;
+}
+
+message PreflightResponse {
+  bool supported = 1;
+  // When not supported: exactly the capabilities that are missing, and why.
+  repeated string missing_capability_ids = 2;
+  string reason = 3;
+}
+
+message ResolveCompatibilityRequest {
+  ClusterSpec spec = 1;
+  repeated BrokerRequirement broker_requirements = 2;
+}
+
+message ResolveCompatibilityResponse {
+  message Presents {
+    ClusterCompatibility promised = 1;
+  }
+  message Unsupported {
+    string reason = 1;
+  }
+  oneof answer {
+    Presents presents = 1;
+    Unsupported unsupported = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions
+
+message StartSessionRequest {
+  ClusterSpec spec = 1;
+}
+
+message StartSessionResponse {
+  string session_id = 1;
+  // Where the system under test connects, over the ordinary Kafka protocol.
+  repeated string bootstrap_addresses = 2;
+  // What this session actually supports: a subset of GetCapabilities.
+  repeated string runtime_capability_ids = 3;
+  // The effective Kafka compatibility per broker. Unset means the session reports none.
+  ClusterCompatibility effective_compatibility = 4;
+}
+
+message CloseSessionRequest {
+  string session_id = 1;
+}
+
+message CloseSessionResponse {}
+
+// ---------------------------------------------------------------------------------------------
+// Fault rules and mutations
+
+enum RequestPhase {
+  REQUEST_PHASE_UNSPECIFIED = 0;
+  REQUEST_PHASE_BEFORE_APPLY = 1;
+  REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE = 2;
+  REQUEST_PHASE_BEFORE_SEND = 3;
+}
+
+enum OccurrenceScope {
+  OCCURRENCE_SCOPE_UNSPECIFIED = 0;
+  OCCURRENCE_SCOPE_CLUSTER = 1;
+  OCCURRENCE_SCOPE_BROKER = 2;
+  OCCURRENCE_SCOPE_TOPIC_PARTITION = 3;
+}
+
+message TopicPartition {
+  string topic = 1;
+  uint32 partition = 2;
+}
+
+message ClusterMutation {
+  message MoveLeader {
+    TopicPartition partition = 1;
+    uint32 new_leader = 2;
+  }
+  oneof mutation {
+    MoveLeader move_leader = 1;
+  }
+}
+
+message RequestSelector {
+  // Numeric Kafka API key; unknown keys are representable.
+  int32 api_key = 1;
+  optional string topic = 2;
+  optional uint32 partition = 3;
+  // 1-based occurrence of a matching request, counted per request (never per entity inside one),
+  // in the scope named (ADR-0005).
+  uint32 occurrence_nth = 4;
+  OccurrenceScope occurrence_scope = 5;
+}
+
+message RuleAction {
+  message ReturnError {
+    int32 error_code = 1;
+  }
+  message Disconnect {}
+  message Observe {}
+  message ApplyMutation {
+    ClusterMutation mutation = 1;
+  }
+  oneof action {
+    ReturnError return_error = 1;
+    Disconnect disconnect = 2;
+    Observe observe = 3;
+    ApplyMutation apply_mutation = 4;
+  }
+}
+
+// A self-describing rule, executed atomically inside the backend at one phase of one request.
+message FaultRule {
+  string rule_id = 1;
+  RequestSelector selector = 2;
+  RequestPhase phase = 3;
+  RuleAction action = 4;
+}
+
+message ArmRuleRequest {
+  string session_id = 1;
+  FaultRule rule = 2;
+}
+
+message ArmRuleResponse {
+  // The sequence of the RuleArmed event of the rule, present exactly when replayable observation
+  // is negotiated for the session. Arming and observation are independent (ADR-0006).
+  optional int64 replay_cursor = 1;
+}
+
+message DisarmRuleRequest {
+  string session_id = 1;
+  string rule_id = 2;
+}
+
+message DisarmRuleResponse {}
+
+message ExecuteMutationRequest {
+  string session_id = 1;
+  ClusterMutation mutation = 2;
+}
+
+message ExecuteMutationResponse {}
+
+// ---------------------------------------------------------------------------------------------
+// Observation
+
+message ObserveRequest {
+  message From {
+    // Strict: if this event was evicted the stream fails at once with KIND_OBSERVATION_LOST.
+    int64 sequence = 1;
+  }
+  message Live {}
+  string session_id = 1;
+  oneof position {
+    From from = 2;
+    Live live = 3;
+  }
+}
+
+enum ConnectionCloseReason {
+  CONNECTION_CLOSE_REASON_UNSPECIFIED = 0;
+  CONNECTION_CLOSE_REASON_FAULT = 1;
+  CONNECTION_CLOSE_REASON_PEER = 2;
+  CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
+}
+
+message PartitionReference {
+  // A topic is either resolved to its name or known only by id (Produce identifies topics by id).
+  oneof topic {
+    string topic_name = 1;
+    string topic_id = 2;
+  }
+  uint32 partition = 3;
+}
+
+// One recorded observation. event_id, rule_id and request_id are distinct; sequence records
+// observation order only, never processing order or causality (ADR-0003, ADR-0006).
+message ScenarioEvent {
+  message RuleArmed {
+    string rule_id = 1;
+  }
+  message RequestObserved {
+    string request_id = 1;
+    int32 api_key = 2;
+    int32 api_version = 3;
+    int32 broker = 4;
+    repeated PartitionReference partitions = 5;
+    bool partitions_truncated = 6;
+  }
+  message RuleMatched {
+    string rule_id = 1;
+    string request_id = 2;
+    string scope_key = 3;
+  }
+  message FaultApplied {
+    string rule_id = 1;
+    string request_id = 2;
+    RequestPhase phase = 3;
+    string action_kind = 4;
+  }
+  message ResponseWritten {
+    string request_id = 1;
+    optional int32 error_code = 2;
+  }
+  message ConnectionClosed {
+    ConnectionCloseReason reason = 1;
+    optional string request_id = 2;
+  }
+  string event_id = 1;
+  int64 sequence = 2;
+  google.protobuf.Timestamp timestamp = 3;
+  optional string caused_by = 4;
+  oneof body {
+    RuleArmed rule_armed = 10;
+    RequestObserved request_observed = 11;
+    RuleMatched rule_matched = 12;
+    FaultApplied fault_applied = 13;
+    ResponseWritten response_written = 14;
+    ConnectionClosed connection_closed = 15;
+  }
+}
+
+message ObserveResponse {
+  message Subscribed {
+    // The sequence of the first event this subscription will deliver, fixed when the subscription
+    // was registered. A client checks the first event it receives, and every one after it, against
+    // this: delivery is contiguous or the subscription fails. Required for a From position (it
+    // must equal the position). For a Live position a backend that records its sequence sets it;
+    // when unset, the client takes the first event it receives as the baseline.
+    optional int64 next_sequence = 1;
+  }
+  oneof message {
+    Subscribed subscribed = 1;
+    ScenarioEvent event = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+
+// The typed detail of a failed call, sent in the trailing metadata under the binary key
+// "kestrel-error-bin" next to the gRPC status. The status code alone is too coarse: the core maps
+// each kind to a different outcome and must not collapse them (BackendError).
+message ControlError {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_CAPABILITY_MISSING = 1;
+    KIND_TIMEOUT = 2;
+    KIND_CANCELLED = 3;
+    KIND_OBSERVATION_LOST = 4;
+    // Anything else the backend could not do: reported as a transport failure by the core.
+    KIND_INTERNAL = 5;
+  }
+  Kind kind = 1;
+  string message = 2;
+  // KIND_CAPABILITY_MISSING: exactly the capabilities that are missing.
+  repeated string missing_capability_ids = 3;
+  // KIND_OBSERVATION_LOST: the sequence that was needed and the oldest still retained.
+  int64 requested_sequence = 4;
+  int64 oldest_retained_sequence = 5;
+}

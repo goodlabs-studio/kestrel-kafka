@@ -1,0 +1,43 @@
+package studio.goodlabs.kafka.kestrel.adapters.grpc.internal;
+
+import io.grpc.Channel;
+import io.grpc.StatusRuntimeException;
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcBackendOptions;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.wire.KestrelControlGrpc;
+
+/** The channel and timeouts shared by a backend handle and its sessions, and the one place a failed call becomes a {@code BackendError}. */
+public final class Rpc {
+
+    private final Channel channel;
+    private final GrpcBackendOptions options;
+
+    public GrpcBackendOptions options() {
+        return options;
+    }
+
+    public Rpc(Channel channel, GrpcBackendOptions options) {
+        this.channel = Objects.requireNonNull(channel, "channel");
+        this.options = Objects.requireNonNull(options, "options");
+    }
+
+    /** One unary call with a fresh deadline. */
+    public <T> T unary(String operation, Duration timeout, Function<KestrelControlGrpc.KestrelControlBlockingStub, T> call) {
+        try {
+            return call.apply(KestrelControlGrpc.newBlockingStub(channel).withDeadlineAfter(timeout.toMillis(), TimeUnit.MILLISECONDS));
+        } catch (StatusRuntimeException e) {
+            throw ControlErrors.toBackendError(e, operation);
+        }
+    }
+
+    public <T> T unary(String operation, Function<KestrelControlGrpc.KestrelControlBlockingStub, T> call) {
+        return unary(operation, options.callTimeout(), call);
+    }
+
+    public KestrelControlGrpc.KestrelControlStub async() {
+        return KestrelControlGrpc.newStub(channel);
+    }
+}
