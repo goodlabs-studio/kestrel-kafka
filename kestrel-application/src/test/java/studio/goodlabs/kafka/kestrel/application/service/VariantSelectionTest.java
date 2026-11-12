@@ -410,29 +410,51 @@ class VariantSelectionTest {
     }
 
     @Test
-    void anAlreadyResolvedScenarioWithPremisesIsUnsupportedWithoutATraceExactlyLikeTheOriginal() {
-        backendPresenting(FeatureStatus.enabled("promised"));
-        Scenario resolved = scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC).resolve(CONSUMER_WITH_PREMISE);
-        CompatibilityRegistry registry = target -> new CompatibilityProfile(
-                target.release(),
-                Map.of(),
-                Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, FeatureStatus.enabled("registry")));
-
-        ScenarioOutcome outcome = new ScenarioExecutionService(backend, runner, registry).execute(resolved);
-
-        assertThat(outcome).isInstanceOf(ScenarioOutcome.Unsupported.class);
-        assertThat(backend.startCalls).hasValue(0);
-    }
-
-    @Test
-    void anAlreadyResolvedScenarioCannotPassWithAViolatedPremise() {
+    void aPreResolvedScenarioIsRejectedAsInvalidSoItCannotBypassPremisesOrExactSelection() {
         backendPresenting(FeatureStatus.enabled("promised"));
         trace = List.of();
         Scenario resolved = scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC).resolve(CONSUMER_WITH_PREMISE);
 
         ScenarioOutcome outcome = service(FeatureStatus.enabled("registry")).execute(resolved);
 
-        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(resolved.isResolved()).isTrue();
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid ->
+                assertThat(invalid.detail()).contains("already resolved").contains("consumer-protocol"));
+        assertThat(backend.resolveCalls).hasValue(0);
+        assertThat(backend.startCalls).hasValue(0);
+        assertThat(runnerCalls).hasValue(0);
+    }
+
+    @Test
+    void resolvingOneOfTwoAmbiguousVariantsCannotTurnInvalidIntoPassed() {
+        backendPresenting(FeatureStatus.enabled("promised"));
+        ScenarioVariant twin = new ScenarioVariant(
+                "consumer-protocol-twin", CONSUMER.applicability(), List.of(injectOn(HEARTBEAT)));
+        Scenario ambiguous = scenario(Set.of(CONSUMER_MODE), CONSUMER, twin);
+        ScenarioExecutionService service = service(FeatureStatus.enabled("registry"));
+
+        assertThat(service.execute(ambiguous)).isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(service.execute(ambiguous.resolve(CONSUMER))).isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(service.execute(ambiguous.resolve(twin))).isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(backend.startCalls).hasValue(0);
+    }
+
+    @Test
+    void theRunnerStillReceivesTheResolvedPlanOfTheSelectedVariant() {
+        backendPresenting(FeatureStatus.enabled("promised"));
+        List<Scenario> seen = new java.util.ArrayList<>();
+        ScenarioExecutionService service = new ScenarioExecutionService(
+                backend,
+                (scenario, session) -> {
+                    seen.add(scenario);
+                    return new ScenarioOutcome.Passed(List.of());
+                },
+                target -> new CompatibilityProfile(target.release(), Map.of(), Map.of()),
+                null);
+
+        service.run(scenario(Set.of(CLASSIC_MODE), CONSUMER, CLASSIC));
+
+        assertThat(seen).singleElement().satisfies(plan -> assertThat(plan.isResolved()).isTrue());
     }
 
     @Test

@@ -84,6 +84,14 @@ public final class ScenarioExecutionService implements ExecuteScenario {
 
     @Override
     public ScenarioResult run(Scenario scenario) {
+        if (scenario.isResolved()) {
+            // Selection needs every variant to know none other applies; a resolved plan has lost them.
+            return new ScenarioResult(
+                    new ScenarioOutcome.Invalid("scenario " + scenario.name() + " is already resolved to a variant ("
+                            + scenario.resolvedFrom().orElseThrow() + "); submit the scenario with all its variants, "
+                            + "so that exactly one is selected"),
+                    Optional.empty());
+        }
         AtomicReference<VariantSelection> selected = new AtomicReference<>();
         ScenarioOutcome outcome = execute(scenario, selected);
         return new ScenarioResult(outcome, Optional.ofNullable(selected.get()));

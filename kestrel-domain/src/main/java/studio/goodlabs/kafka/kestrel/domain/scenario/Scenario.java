@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -37,7 +38,8 @@ public record Scenario(
         Duration deadline,
         ScenarioCompatibility compatibility,
         List<ScenarioVariant> variants,
-        List<RuntimePremise> premises) {
+        List<RuntimePremise> premises,
+        Optional<String> resolvedFrom) {
 
     /**
      * A scenario that may have variants and no premises of its own. Premises belong to the one
@@ -52,7 +54,7 @@ public record Scenario(
             Duration deadline,
             ScenarioCompatibility compatibility,
             List<ScenarioVariant> variants) {
-        this(name, cluster, requirements, steps, assertions, deadline, compatibility, variants, List.of());
+        this(name, cluster, requirements, steps, assertions, deadline, compatibility, variants, List.of(), Optional.empty());
     }
 
     /** A scenario with a single way to run: no variants. */
@@ -91,6 +93,10 @@ public record Scenario(
         Objects.requireNonNull(compatibility, "compatibility");
         variants = List.copyOf(variants);
         premises = List.copyOf(premises);
+        Objects.requireNonNull(resolvedFrom, "resolvedFrom");
+        if (resolvedFrom.isPresent() && !variants.isEmpty()) {
+            throw new IllegalArgumentException("a scenario resolved from a variant has no variants left");
+        }
         if (!variants.isEmpty() && !premises.isEmpty()) {
             throw new IllegalArgumentException("premises belong to a resolved variant, not to a scenario that still has variants");
         }
@@ -111,6 +117,15 @@ public record Scenario(
         if (deadline.isZero() || deadline.isNegative()) {
             throw new IllegalArgumentException("deadline must be positive: " + deadline);
         }
+    }
+
+    /**
+     * Whether this is the product of {@link #resolve}: the plan of one selected variant, which no
+     * longer carries the other variants. It can be run only as part of the scenario it came from,
+     * because exact selection (and its ambiguity check) needs every variant.
+     */
+    public boolean isResolved() {
+        return resolvedFrom.isPresent();
     }
 
     public boolean hasVariants() {
@@ -142,7 +157,8 @@ public record Scenario(
                 deadline,
                 new ScenarioCompatibility(requirementsOf(variant), compatibility.client()),
                 List.of(),
-                variant.premises());
+                variant.premises(),
+                Optional.of(variant.name()));
     }
 
     /**
