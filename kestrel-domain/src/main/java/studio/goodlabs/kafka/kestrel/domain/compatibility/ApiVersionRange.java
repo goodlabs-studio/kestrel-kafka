@@ -20,6 +20,11 @@ public record ApiVersionRange(short min, short max) {
         return min <= other.max && other.min <= max;
     }
 
+    /** Whether one observed version lies in the range. Any short is a valid observation, so a negative one is simply outside. */
+    public boolean containsVersion(int version) {
+        return min <= version && version <= max;
+    }
+
     public boolean contains(ApiVersionRange other) {
         return min <= other.min && other.max <= max;
     }
