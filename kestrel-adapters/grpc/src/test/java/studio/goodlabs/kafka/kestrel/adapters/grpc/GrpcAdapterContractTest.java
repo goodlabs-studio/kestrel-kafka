@@ -1,0 +1,143 @@
+package studio.goodlabs.kafka.kestrel.adapters.grpc;
+
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
+import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
+import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
+import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
+import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.ObservingBackend;
+import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+
+/**
+ * The backend contract suite, run against the gRPC adapter talking to a hosted double: every
+ * guarantee of the ports (arming, observation with strict replay, typed failures, honesty about
+ * what is advertised) must survive the trip over the control protocol.
+ */
+class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend double_ =
+            new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE);
+    private final HostedFixture fixture = new HostedFixture(double_);
+
+    @AfterEach
+    void tearDown() {
+        fixture.close();
+    }
+
+    @Override
+    public ClusterBackend createBackend() {
+        return fixture.connect();
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(new HostedTraffic(fixture.host, double_.traffic()));
+    }
+}
+
+/** The same, with the hosted double delivering from another thread after a delay. */
+class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend double_ =
+            new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE, true);
+    private final HostedFixture fixture = new HostedFixture(double_);
+
+    @AfterEach
+    void tearDown() {
+        fixture.close();
+    }
+
+    @Override
+    public ClusterBackend createBackend() {
+        return fixture.connect();
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(new HostedTraffic(fixture.host, double_.traffic()));
+    }
+}
+
+/** A backend that advertises nothing runs only the mandatory contracts, through the adapter too. */
+class GrpcAdapterOverTheStubContractTest implements CoreBackendContract, HonestyContract {
+
+    private final HostedFixture fixture = new HostedFixture(new InMemoryBackend());
+
+    @AfterEach
+    void tearDown() {
+        fixture.close();
+    }
+
+    @Override
+    public ClusterBackend createBackend() {
+        return fixture.connect();
+    }
+}
+
+/**
+ * Traffic is generated on the hosted double directly, as it would be on the real backend: the
+ * system under test talks to the simulated Kafka brokers, never through the control protocol.
+ */
+final class HostedTraffic implements ObservationTraffic {
+
+    private final HostedBackend host;
+    private final ObservationTraffic direct;
+
+    HostedTraffic(HostedBackend host, ObservationTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    private ClusterSession hosted(ClusterSession adapterSession) {
+        return host.session(adapterSession.id());
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(hosted(session));
+    }
+
+    @Override
+    public void sendRequest(ClusterSession session) {
+        direct.sendRequest(hosted(session));
+    }
+
+    @Override
+    public void sendMatchingRequest(ClusterSession session, FaultRule rule) {
+        direct.sendMatchingRequest(hosted(session), rule);
+    }
+
+    @Override
+    public void closeConnection(ClusterSession session) {
+        direct.closeConnection(hosted(session));
+    }
+}
