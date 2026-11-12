@@ -415,6 +415,68 @@ class ProtocolBehaviourTest {
         }
     }
 
+    @Test
+    void aSessionThatFailedToReleaseIsKeptByTheServerSoACloseRetryReallyReleasesIt() {
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger released = new AtomicInteger();
+        ClusterBackend flaky = new ClusterBackend() {
+            private final ClusterBackend inner = new InMemoryBackend();
+
+            @Override
+            public studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities capabilities() {
+                return inner.capabilities();
+            }
+
+            @Override
+            public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) {
+                return inner.preflight(spec, required);
+            }
+
+            @Override
+            public ClusterSession start(ClusterSpecification spec) {
+                ClusterSession healthy = inner.start(spec);
+                return (ClusterSession) java.lang.reflect.Proxy.newProxyInstance(
+                        ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                            if (method.getName().equals("close")) {
+                                if (attempts.incrementAndGet() == 1) {
+                                    throw new BackendError.TransportFailure("release failed", null);
+                                }
+                                released.incrementAndGet();
+                            }
+                            try {
+                                return method.invoke(healthy, args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
+            }
+        };
+        HostedBackend host = new HostedBackend(flaky);
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            KestrelControlGrpc.KestrelControlBlockingStub stub = KestrelControlGrpc.newBlockingStub(fixture.channel);
+            ControlProto.StartSessionRequest start = ControlProto.StartSessionRequest.newBuilder()
+                    .setSessionId("s")
+                    .setSpec(WireMapper.toWire(SPEC))
+                    .build();
+            ControlProto.CloseSessionRequest close =
+                    ControlProto.CloseSessionRequest.newBuilder().setSessionId("s").build();
+            stub.startSession(start);
+
+            assertThatThrownBy(() -> stub.closeSession(close)).isInstanceOf(io.grpc.StatusRuntimeException.class);
+            assertThat(host.openSessions()).as("a session that was not released is still held").isEqualTo(1);
+            assertThatThrownBy(() -> stub.startSession(start))
+                    .as("and its id stays abandoned")
+                    .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class,
+                            e -> assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.ABORTED));
+
+            stub.closeSession(close);
+
+            assertThat(attempts).as("the retry reached the cleanup").hasValue(2);
+            assertThat(released).hasValue(1);
+            assertThat(host.openSessions()).isZero();
+        }
+    }
+
     // --- who owns a session while its start is uncertain ---
 
     private static final StreamObserver<ControlProto.StartSessionResponse> DISCARD = new StreamObserver<>() {

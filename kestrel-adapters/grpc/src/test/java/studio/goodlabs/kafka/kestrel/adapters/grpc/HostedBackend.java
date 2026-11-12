@@ -200,12 +200,16 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
     public void closeSession(ControlProto.CloseSessionRequest request, StreamObserver<ControlProto.CloseSessionResponse> out) {
         respond(out, () -> {
             synchronized (lifecycle) {
-                abandoned.add(request.getSessionId());
-                started.remove(request.getSessionId());
-                ClusterSession session = sessions.remove(request.getSessionId());
+                String id = request.getSessionId();
+                abandoned.add(id);
+                // The session is forgotten only once it has really been released: if close fails,
+                // a later CloseSession must find it and retry. The abandoned mark already stops a start.
+                ClusterSession session = sessions.get(id);
                 if (session != null) {
                     session.close();
+                    sessions.remove(id);
                 }
+                started.remove(id);
             }
             return ControlProto.CloseSessionResponse.getDefaultInstance();
         });
