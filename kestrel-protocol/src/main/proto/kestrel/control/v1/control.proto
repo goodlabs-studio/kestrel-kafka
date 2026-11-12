@@ -226,7 +226,9 @@ message ResolveCompatibilityResponse {
 //    is released; a start in progress is awaited or cancelled and then released; an id the backend
 //    has never seen is remembered as abandoned. After a close, a StartSession for that id is rejected
 //    (ABORTED) and provisions nothing, so a late or duplicated start cannot recreate a session the
-//    client has given up. The backend keeps abandoned ids at least as long as its own process.
+//    client has given up. The backend keeps abandoned ids as long as its own process, or up to a
+//    limit past which it refuses every id it is not already running (RESOURCE_EXHAUSTED); either way
+//    a closed id is never started.
 //
 // A client that gets no usable answer to StartSession (timeout, broken connection, malformed
 // response) therefore sends CloseSession for the id it chose before reporting the failure.

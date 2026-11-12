@@ -286,8 +286,42 @@ func TestASessionStillClosesAndIsRememberedWhenTheRegistryIsSaturated(t *testing
 	if !live.Closed() {
 		t.Fatal("a live session is released whatever the registry remembers")
 	}
-	if _, err := r.Start(context.Background(), "live", "spec", nil, tr.provision("live")); !errors.Is(err, ErrAborted) {
+	if _, err := r.Start(context.Background(), "live", "spec", nil, tr.provision("live")); !errors.Is(err, ErrAborted) && !errors.Is(err, ErrExhausted) {
 		t.Fatalf("a closed session is never restarted, got %v", err)
+	}
+}
+
+func TestManyAdmittedSessionsThatCloseCannotExceedTheRememberedLimitAndNoneRestarts(t *testing.T) {
+	const limit, sessions = 2, 20
+	r, tr := NewRegistry(limit), &tracker{}
+	ids := make([]string, sessions)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("s%d", i)
+		// All are admitted while nothing is remembered yet.
+		if _, err := r.Start(context.Background(), ids[i], "spec", nil, tr.provision(ids[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range ids {
+		r.Close(id)
+	}
+
+	r.mu.Lock()
+	remembered := len(r.closedID)
+	r.mu.Unlock()
+	if remembered > limit {
+		t.Fatalf("the remembered set must stay within %d after %d sessions closed, it holds %d", limit, sessions, remembered)
+	}
+	tr.allClosed(t)
+	provisioned := tr.count.Load()
+	for _, id := range ids {
+		_, err := r.Start(context.Background(), id, "spec", nil, tr.provision(id))
+		if !errors.Is(err, ErrAborted) && !errors.Is(err, ErrExhausted) {
+			t.Fatalf("a late start of the closed session %s must be refused, got %v", id, err)
+		}
+	}
+	if tr.count.Load() != provisioned {
+		t.Fatal("no late start may provision anything")
 	}
 }
 

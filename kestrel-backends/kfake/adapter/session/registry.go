@@ -35,8 +35,10 @@ const DefaultMaxRemembered = 1_000_000
 //     are closed, so a client that disappeared cannot leave a cluster running.
 //
 // Closed ids are remembered for the life of the process, because a start can arrive arbitrarily
-// late. That memory is bounded by failing closed: past maxRemembered, new ids are refused
-// (ErrExhausted), so the bound can never be paid for with a recreated session.
+// late. That memory is bounded by failing closed: at most maxRemembered ids are remembered, and
+// once that many are, every id the registry is not already running is refused, so the bound can
+// never be paid for with a recreated session. A closed id is therefore refused with ErrAborted while
+// it is remembered and with ErrExhausted after the limit; both mean it is never started.
 type Registry struct {
 	maxRemembered int
 
@@ -143,11 +145,11 @@ func (r *Registry) await(ctx context.Context, e *entry, spec string) (*Session, 
 func (r *Registry) Close(id string) {
 	r.mu.Lock()
 	e, ok := r.entries[id]
-	if ok || len(r.closedID) < r.maxRemembered {
-		// An id with a session is always remembered (the set is then bounded by the sessions that
-		// exist). An id the registry has never seen is remembered only below the limit: past it, new
-		// ids are refused at Start anyway, so not remembering one cannot make it startable, and the
-		// set cannot be grown without bound by closing ids that never existed.
+	if len(r.closedID) < r.maxRemembered {
+		// The limit is unconditional. Once it is reached Start refuses every id it is not already
+		// running, remembered or not, so an id that is not remembered cannot be started late; and the
+		// set can be grown past the limit neither by closing ids that never existed nor by closing
+		// sessions that were admitted while it was empty. The session below is released either way.
 		r.closedID[id] = struct{}{}
 	}
 	if !ok {
