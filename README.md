@@ -113,7 +113,7 @@ The goal is deterministic **fault and state-transition behavior**, not a claim t
 6. **Three contract scenarios:** An error on the Nth Produce, a leader change during traffic, and a post-append acknowledgment loss (unsupported where the backend cannot do it).
 7. **Scenario runner:** Step execution, deterministic barriers, structured traces, explicit unsupported outcomes.
 8. **Second request-processing backend:** Prove portability by running the same scenario unchanged against two backends.
-9. **Conformance:** Compare selected outcomes against real Kafka and document deviations.
+9. **Conformance:** Compare selected outcomes against real Kafka and document deviations. The comparison contract, result record and initial (unrun) matrix are defined in [ADR-0009](docs/adr/0009-conformance-contract.md); execution waits for the vertical slice (#38) and is tracked by #26.
 
 ## Design principles
 
@@ -162,6 +162,7 @@ The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the 
 - [ADR-0005: Request identity and occurrence counting](docs/adr/0005-request-identity-and-occurrence-counting.md)
 - [ADR-0006: Observation contract](docs/adr/0006-observation-contract.md)
 - [ADR-0007: Kafka release, protocol and feature compatibility](docs/adr/0007-kafka-compatibility.md) (proposed)
+- [ADR-0009: Conformance matrix, comparison contract and result record](docs/adr/0009-conformance-contract.md) (proposed; ADR-0008 is reserved by #30)
 
 ## Contributing
 

@@ -139,6 +139,8 @@ The three request-lifecycle cases are not interchangeable and map to different m
 
 Real Kafka remains the reference for protocol-visible behavior. For selected scenarios, run a controlled workload against real Kafka, run the same scenario against the simulator, and compare semantic invariants rather than broker-internal timing or an exact ordering of independent events. Document deviations and scope compatibility claims to the tested Kafka versions. Real-cluster tests are still needed for broker plugins, storage and replication behavior, true resource saturation and performance.
 
+What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md) (proposed): semantic outcomes and correctness invariants, never identical traces or timings; only `Passed`/`Failed` pairs are compared, and unsupported, inapplicable, invalid or void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. Executable conformance waits for the production backend, control protocol and scenario runner (#35, #36, #37, #38); no harness is built around the spike broker.
+
 ## What exists, and what is next
 
 **Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and the kfake feasibility spike (Go tests, a transport-level fault wrapper, and an opt-in Java client test). The kfake backend itself is not built.
