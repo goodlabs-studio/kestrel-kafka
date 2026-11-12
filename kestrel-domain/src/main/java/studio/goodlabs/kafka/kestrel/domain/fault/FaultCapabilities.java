@@ -37,6 +37,10 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  * standalone one issued through the cluster mutation port, so a rule needs only its own
  * {@code fault.<phase>.mutation...} id, not {@code cluster.mutation} or
  * {@code cluster.mutation.<kind>}. A backend may support either without the other.
+ *
+ * <p>An action with no mapping here is an error, not a rule that needs only {@code fault.arming}:
+ * {@link #required} throws, and {@code FaultCapabilitiesTest} fails the build for a new action that has
+ * no sample or maps to nothing beyond arming.
  */
 public final class FaultCapabilities {
 
@@ -58,6 +62,12 @@ public final class FaultCapabilities {
             required.add(id("fault.observe." + api));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
             required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
+        } else {
+            // Java 17 has no exhaustive switch over a sealed type. Falling through would return only
+            // fault.arming, so a rule would silently require far less than it needs and a backend could be
+            // asked to honor an action it never claimed to support. Fail instead.
+            throw new IllegalStateException("no capability mapping for rule action " + action.getClass().getName()
+                    + ": add a branch to FaultCapabilities.required and its id to the class documentation");
         }
         return Set.copyOf(required);
     }
