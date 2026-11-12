@@ -17,6 +17,14 @@ import java.util.concurrent.Flow;
  */
 public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
+    /**
+     * A live subscription is established when the backend calls {@code onSubscribe}: from then on
+     * nothing recorded is missed, and nothing recorded before is promised. A backend behind a
+     * control protocol establishes it asynchronously, so a test that stimulates right after
+     * subscribing must wait for this point first. Replay positions need no wait.
+     */
+    private static final Duration ESTABLISH_TIMEOUT = Duration.ofSeconds(10);
+
     private final List<ScenarioEvent> events = new CopyOnWriteArrayList<>();
     private final long initialDemand;
     private final java.util.concurrent.CountDownLatch subscribed = new java.util.concurrent.CountDownLatch(1);
@@ -37,6 +45,10 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     public static ObservationProbe subscribe(ClusterSession session, ReplayPosition position, long demand) {
         ObservationProbe probe = new ObservationProbe(demand);
         session.observations().events(position).subscribe(probe);
+        if (position instanceof ReplayPosition.Live && !probe.awaitSubscribed(ESTABLISH_TIMEOUT)) {
+            throw new AssertionError("a live subscription was not established within " + ESTABLISH_TIMEOUT
+                    + " (the backend never called onSubscribe)");
+        }
         return probe;
     }
 
