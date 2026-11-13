@@ -195,3 +195,30 @@ func TestAddPartitionsToTxnReadsOneIdentityOrNone(t *testing.T) {
 		t.Fatalf("no transaction means no identity, got %+v", got)
 	}
 }
+
+// A request with thousands of batches retains a bounded prefix and counts the rest, but the whole
+// request is still scanned: a producer that changes after the cap is still a disagreement.
+func TestOnlyABoundedPrefixOfBatchesIsRetainedButEveryBatchIsChecked(t *testing.T) {
+	const total = MaxBatchesKept + 500
+	var records []byte
+	for i := 0; i < total; i++ {
+		records = append(records, batch(9, 2, int32(i), 0)...)
+	}
+
+	got := identityOf(nil, produceOf(map[int32][]byte{0: records}))
+
+	if got == nil || got.ProducerID != 9 {
+		t.Fatalf("identity = %+v", got)
+	}
+	if len(got.Batches) != MaxBatchesKept || got.BatchesOmitted != 500 {
+		t.Fatalf("kept %d and omitted %d, want %d and 500", len(got.Batches), got.BatchesOmitted, MaxBatchesKept)
+	}
+	if got.Batches[0].BaseSequence != 0 || got.Batches[MaxBatchesKept-1].BaseSequence != MaxBatchesKept-1 {
+		t.Fatal("what is retained must be the prefix, unaltered")
+	}
+
+	beyond := append(append([]byte(nil), records...), batch(10, 2, 0, 0)...)
+	if got := identityOf(nil, produceOf(map[int32][]byte{0: beyond})); got != nil {
+		t.Fatalf("a different producer past the cap must still be a disagreement, got %+v", got)
+	}
+}

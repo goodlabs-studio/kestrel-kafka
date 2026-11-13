@@ -122,6 +122,12 @@ class WireMapperTest {
                         Optional.of(new GroupMember("g", Optional.of(""), Optional.empty(), java.util.OptionalInt.of(-1))),
                         Optional.empty()),
                 new ScenarioEvent.RequestObserved(
+                        new EventId("e2e"), 3, WHEN, request, KafkaApiKey.of(68), (short) 0, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(),
+                        Optional.of(new GroupMember("g", Optional.of("m"), Optional.of("static-1"),
+                                java.util.OptionalInt.empty(), java.util.OptionalInt.of(-2))),
+                        Optional.empty()),
+                new ScenarioEvent.RequestObserved(
                         new EventId("e2d"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         Optional.of(new ProducerIdentity(-1, (short) -1, Optional.empty(), List.of(), false)),
                         Optional.empty(), Optional.empty(), Optional.empty()),

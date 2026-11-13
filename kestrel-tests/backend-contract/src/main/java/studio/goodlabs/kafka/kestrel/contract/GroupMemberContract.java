@@ -27,6 +27,8 @@ public interface GroupMemberContract extends ObservationFixture {
     KafkaApiKey JOIN_GROUP = KafkaApiKey.of(11);
     KafkaApiKey SYNC_GROUP = KafkaApiKey.of(14);
 
+    KafkaApiKey CONSUMER_GROUP_HEARTBEAT = KafkaApiKey.of(68);
+
     String GROUP = "contract-group";
     String INSTANCE = "contract-instance-1";
 
@@ -88,6 +90,57 @@ public interface GroupMemberContract extends ObservationFixture {
                         .as("the first generation of a group is 1")
                         .isGreaterThanOrEqualTo(1);
             }
+        }
+    }
+
+    /**
+     * The consumer protocol of KIP-848 has no generation: its member carries an epoch, 0 in the
+     * heartbeat that joins and positive once it is assigned. The two are never interchangeable, so a
+     * request of this protocol reports an epoch and no generation.
+     */
+    @Test
+    default void aMemberOfTheConsumerProtocolCarriesItsMemberEpochAndNoGeneration() {
+        assumeAdvertised(ObservationCapabilities.GROUP_MEMBER);
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            traffic.runConsumerProtocolMember(session, GROUP);
+
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+            List<GroupMember> heartbeats = probe.events().stream()
+                    .filter(ScenarioEvent.RequestObserved.class::isInstance)
+                    .map(ScenarioEvent.RequestObserved.class::cast)
+                    .filter(r -> r.api().equals(CONSUMER_GROUP_HEARTBEAT))
+                    .map(r -> r.groupMember().orElseThrow(() ->
+                            new AssertionError("a ConsumerGroupHeartbeat without its member: " + r)))
+                    .toList();
+            assertThat(heartbeats).as("the member heartbeated").hasSizeGreaterThanOrEqualTo(2);
+            for (GroupMember heartbeat : heartbeats) {
+                assertThat(heartbeat.groupId()).isEqualTo(GROUP);
+                assertThat(heartbeat.generation()).as("the consumer protocol has no classic generation").isEmpty();
+                assertThat(heartbeat.memberEpoch()).as("it carries an epoch").isPresent();
+                assertThat(heartbeat.memberId()).as("a heartbeat always carries a member id, possibly empty").isPresent();
+            }
+            // The heartbeat that joins may not have an id yet; every one after it names the same member.
+            List<String> ids = heartbeats.subList(1, heartbeats.size()).stream()
+                    .map(h -> h.memberId().orElseThrow())
+                    .toList();
+            assertThat(ids).as("once joined, every heartbeat names the same non-empty member id")
+                    .allSatisfy(id -> assertThat(id).isNotEmpty())
+                    .containsOnly(ids.get(0));
+            assertThat(heartbeats.get(0).memberEpoch()).as("the heartbeat that joins has epoch 0").hasValue(0);
+            List<Integer> epochs = heartbeats.stream().map(h -> h.memberEpoch().getAsInt()).toList();
+            assertThat(epochs).as("once assigned the member holds a positive epoch").anyMatch(e -> e > 0);
+            // -1 (and -2 for a static member) is the epoch of the heartbeat that leaves; it can only be the
+            // last one, which is what a consumer sends when it is closed.
+            assertThat(epochs.subList(0, epochs.size() - 1))
+                    .as("only the last heartbeat may leave")
+                    .allSatisfy(e -> assertThat(e).isGreaterThanOrEqualTo(0));
+            assertThat(epochs.get(epochs.size() - 1)).as("the last heartbeat holds an epoch or leaves").isGreaterThanOrEqualTo(-2);
         }
     }
 

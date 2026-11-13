@@ -114,3 +114,34 @@ func TestGroupFieldsAreOnlyThoseTheVersionCarries(t *testing.T) {
 		t.Fatal("only group requests have a group identity")
 	}
 }
+
+// The consumer protocol of KIP-848 has an epoch and no classic generation, and the two are never
+// interchangeable: the heartbeat that joins is epoch 0, one that leaves is -1.
+func TestAConsumerGroupHeartbeatCarriesAMemberEpochAndNoGeneration(t *testing.T) {
+	inst := "static-1"
+	hb := kmsg.NewPtrConsumerGroupHeartbeatRequest()
+	hb.Group, hb.MemberID, hb.MemberEpoch, hb.InstanceID = "g", "m", 0, &inst
+
+	g := groupMemberOf(hb)
+
+	if g == nil || g.Group != "g" || str(g.MemberID) != "m" || str(g.InstanceID) != "static-1" {
+		t.Fatalf("group member = %+v", g)
+	}
+	if g.Generation != nil {
+		t.Fatalf("the consumer protocol has no classic generation, got %d", *g.Generation)
+	}
+	if g.MemberEpoch == nil || *g.MemberEpoch != 0 {
+		t.Fatalf("a joining heartbeat carries epoch 0, got %v", g.MemberEpoch)
+	}
+
+	hb.MemberEpoch = -1
+	if g := groupMemberOf(hb); g == nil || g.MemberEpoch == nil || *g.MemberEpoch != -1 {
+		t.Fatalf("a leaving heartbeat carries epoch -1: %+v", g)
+	}
+
+	classic := kmsg.NewPtrHeartbeatRequest()
+	classic.Group, classic.MemberID, classic.Generation = "g", "m", 4
+	if g := groupMemberOf(classic); g == nil || g.MemberEpoch != nil {
+		t.Fatalf("a classic request never carries a member epoch: %+v", g)
+	}
+}

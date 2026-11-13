@@ -14,6 +14,12 @@ type Batch struct {
 	BaseSequence int32
 }
 
+// MaxBatchesKept bounds how many batches a ProducerIdentity retains. A Produce can carry thousands,
+// and the recorder cuts what it records anyway, so only a prefix is kept here: the whole request is
+// still scanned, because the producer id and epoch must agree across every batch, but what is
+// retained is the first MaxBatchesKept batches and a count of the rest.
+const MaxBatchesKept = 1024
+
 // ProducerIdentity is the producer identity a request carried on the wire. It is read, never
 // inferred: a request kind that carries none has a nil identity, and a producer that is not
 // idempotent has the identity -1/-1, which is reported as it is.
@@ -25,6 +31,8 @@ type ProducerIdentity struct {
 	ProducerEpoch   int16
 	TransactionalID *string
 	Batches         []Batch
+	// BatchesOmitted is how many batches beyond MaxBatchesKept were scanned and not retained.
+	BatchesOmitted int
 }
 
 func (p *ProducerIdentity) clone() *ProducerIdentity {
@@ -124,10 +132,14 @@ func produceIdentity(c *kfake.Cluster, req *kmsg.ProduceRequest) *ProducerIdenti
 				} else if id != out.ProducerID || epoch != out.ProducerEpoch {
 					return nil
 				}
-				out.Batches = append(out.Batches, Batch{
-					Entity:       entityOf(name, unresolved, p.Partition),
-					BaseSequence: int32(binary.BigEndian.Uint32(rest[53:57])),
-				})
+				if len(out.Batches) < MaxBatchesKept {
+					out.Batches = append(out.Batches, Batch{
+						Entity:       entityOf(name, unresolved, p.Partition),
+						BaseSequence: int32(binary.BigEndian.Uint32(rest[53:57])),
+					})
+				} else {
+					out.BatchesOmitted++
+				}
 				rest = rest[total:]
 			}
 		}

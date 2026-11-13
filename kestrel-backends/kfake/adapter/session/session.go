@@ -225,7 +225,7 @@ func responseErrorsRef(errs *cluster.ResponseErrors) *recorder.ResponseErrorsRef
 	if errs == nil {
 		return nil
 	}
-	out := &recorder.ResponseErrorsRef{TopLevel: errs.TopLevel}
+	out := &recorder.ResponseErrorsRef{TopLevel: errs.TopLevel, EntitiesOmitted: errs.EntitiesOmitted}
 	for _, e := range errs.Entities {
 		ref := recorder.EntityErrorRef{
 			Topic:     recorder.TopicRef{Name: e.Topic, UnresolvedID: e.UnresolvedTopicID},

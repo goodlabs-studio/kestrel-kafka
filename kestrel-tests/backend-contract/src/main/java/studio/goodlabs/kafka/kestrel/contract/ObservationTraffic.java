@@ -95,6 +95,17 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Runs one member of {@code group} on the KIP-848 consumer protocol ({@code group.protocol=consumer}:
+     * a consumer that subscribes to {@code contract-topic}, heartbeats until it is assigned the
+     * partition, and stops) and returns once the backend has handled it. Needed only by a backend that
+     * advertises {@code observation.field.request-observed.group-member}; a backend that cannot
+     * process the consumer protocol must not advertise the member epoch, and so must not implement it.
+     */
+    default void runConsumerProtocolMember(ClusterSession session, String group) {
+        throw new UnsupportedOperationException("this traffic driver cannot run a member of the consumer protocol");
+    }
+
+    /**
      * Makes one consumer ask for {@code contract-topic}, partition 0, at an offset far beyond the end
      * of its log, so that the backend answers the Fetch with {@code OFFSET_OUT_OF_RANGE} for that
      * partition (and {@code NONE} at the top level), and returns once the backend has answered. Needed

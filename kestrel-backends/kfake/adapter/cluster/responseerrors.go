@@ -32,6 +32,11 @@ type EntityError struct {
 	Code              int16
 }
 
+// MaxEntitiesKept bounds how many per-entity errors are retained from one response. The whole
+// response is decoded (kmsg has no partial decode), but only the first MaxEntitiesKept are copied out
+// and the rest are counted, since the recorder cuts what it records anyway.
+const MaxEntitiesKept = 1024
+
 // ResponseErrors is what a response reports: its top-level error code where the API and version
 // have one, and the per-entity codes of a batched response. Most data-plane outcomes are reported
 // per partition, so a Produce or Fetch whose top-level code is 0 can still report
@@ -40,6 +45,16 @@ type EntityError struct {
 type ResponseErrors struct {
 	TopLevel *int16
 	Entities []EntityError
+	// EntitiesOmitted is how many entities beyond MaxEntitiesKept were decoded and not retained.
+	EntitiesOmitted int
+}
+
+func (r *ResponseErrors) add(e EntityError) {
+	if len(r.Entities) < MaxEntitiesKept {
+		r.Entities = append(r.Entities, e)
+		return
+	}
+	r.EntitiesOmitted++
 }
 
 // TopicResolver names a topic by id, if the backend knows it. It must not call into kfake.
@@ -115,7 +130,7 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 		for _, t := range r.Topics {
 			name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(name, unresolved, p.Partition, p.ErrorCode))
+				out.add(partitionError(name, unresolved, p.Partition, p.ErrorCode))
 			}
 		}
 	case *kmsg.FetchResponse:
@@ -125,13 +140,13 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 		for _, t := range r.Topics {
 			name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(name, unresolved, p.Partition, p.ErrorCode))
+				out.add(partitionError(name, unresolved, p.Partition, p.ErrorCode))
 			}
 		}
 	case *kmsg.ListOffsetsResponse:
 		for _, t := range r.Topics {
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 			}
 		}
 	case *kmsg.MetadataResponse:
@@ -141,9 +156,9 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 				name = *t.Topic
 			}
 			topic, unresolved := topicOf(resolve, name, t.TopicID)
-			out.Entities = append(out.Entities, EntityError{Kind: EntityTopic, Topic: topic, UnresolvedTopicID: unresolved, Code: t.ErrorCode})
+			out.add(EntityError{Kind: EntityTopic, Topic: topic, UnresolvedTopicID: unresolved, Code: t.ErrorCode})
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(topic, unresolved, p.Partition, p.ErrorCode))
+				out.add(partitionError(topic, unresolved, p.Partition, p.ErrorCode))
 			}
 		}
 	case *kmsg.FindCoordinatorResponse:
@@ -151,12 +166,12 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 			out.TopLevel = top(r.ErrorCode)
 		}
 		for _, c := range r.Coordinators {
-			out.Entities = append(out.Entities, EntityError{Kind: EntityKey, Key: c.Key, Code: c.ErrorCode})
+			out.add(EntityError{Kind: EntityKey, Key: c.Key, Code: c.ErrorCode})
 		}
 	case *kmsg.OffsetCommitResponse:
 		for _, t := range r.Topics {
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 			}
 		}
 	case *kmsg.OffsetFetchResponse:
@@ -165,11 +180,11 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 		}
 		for _, t := range r.Topics {
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 			}
 		}
 		for _, g := range r.Groups {
-			out.Entities = append(out.Entities, EntityError{Kind: EntityGroup, Key: g.Group, Code: g.ErrorCode})
+			out.add(EntityError{Kind: EntityGroup, Key: g.Group, Code: g.ErrorCode})
 		}
 	case *kmsg.JoinGroupResponse:
 		out.TopLevel = top(r.ErrorCode)
@@ -191,21 +206,21 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 			for _, tx := range r.Transactions {
 				for _, t := range tx.Topics {
 					for _, p := range t.Partitions {
-						out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+						out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 					}
 				}
 			}
 		} else {
 			for _, t := range r.Topics {
 				for _, p := range t.Partitions {
-					out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+					out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 				}
 			}
 		}
 	case *kmsg.TxnOffsetCommitResponse:
 		for _, t := range r.Topics {
 			for _, p := range t.Partitions {
-				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 			}
 		}
 	case *kmsg.ApiVersionsResponse:

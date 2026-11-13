@@ -97,6 +97,8 @@ type GroupRef struct {
 	MemberID   *string
 	InstanceID *string
 	Generation *int32
+	// MemberEpoch is the epoch of a KIP-848 member; nil for a classic request.
+	MemberEpoch *int32
 }
 
 func (g *GroupRef) clone() *GroupRef {
@@ -115,6 +117,10 @@ func (g *GroupRef) clone() *GroupRef {
 	if g.Generation != nil {
 		v := *g.Generation
 		c.Generation = &v
+	}
+	if g.MemberEpoch != nil {
+		v := *g.MemberEpoch
+		c.MemberEpoch = &v
 	}
 	return &c
 }

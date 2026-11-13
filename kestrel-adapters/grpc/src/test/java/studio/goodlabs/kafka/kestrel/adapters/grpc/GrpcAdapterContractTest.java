@@ -164,6 +164,11 @@ final class HostedTraffic implements ObservationTraffic {
     }
 
     @Override
+    public void runConsumerProtocolMember(ClusterSession session, String group) {
+        direct.runConsumerProtocolMember(hosted(session), group);
+    }
+
+    @Override
     public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
         direct.runStaticGroupMember(hosted(session), group, instanceId);
     }

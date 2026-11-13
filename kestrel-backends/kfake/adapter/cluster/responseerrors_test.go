@@ -160,3 +160,29 @@ func TestReadingAResponseForItsErrorsNeverAltersTheBytesThatAreWritten(t *testin
 		t.Fatal("decoding altered the response bytes")
 	}
 }
+
+func TestOnlyABoundedPrefixOfEntitiesIsRetainedAndTheRestIsCounted(t *testing.T) {
+	const total = MaxEntitiesKept + 300
+	resp := kmsg.NewPtrProduceResponse()
+	resp.Version = 9
+	top := kmsg.NewProduceResponseTopic()
+	top.Topic = "orders"
+	for i := 0; i < total; i++ {
+		p := kmsg.NewProduceResponseTopicPartition()
+		p.Partition = int32(i)
+		top.Partitions = append(top.Partitions, p)
+	}
+	resp.Topics = append(resp.Topics, top)
+
+	got, err := decodeResponse(0, 9, frameOf(resp, true), nil)
+
+	if err != nil || got == nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(got.Entities) != MaxEntitiesKept || got.EntitiesOmitted != 300 {
+		t.Fatalf("kept %d and omitted %d, want %d and 300", len(got.Entities), got.EntitiesOmitted, MaxEntitiesKept)
+	}
+	if got.Entities[MaxEntitiesKept-1].Partition != MaxEntitiesKept-1 {
+		t.Fatal("what is retained must be the prefix")
+	}
+}

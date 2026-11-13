@@ -129,11 +129,11 @@ class LostAcknowledgmentRecoveryTest {
             // instead of the client library's word for it.
             long boundary = traffic.lastRecordedSequence(session);
             assertThat(probe.awaitSequence(boundary, java.time.Duration.ofSeconds(10))).isTrue();
-            EventTrace trace = EventTrace.of(probe.events());
+            EventTrace trace = EventTrace.snapshot(probe.events());
 
             RequestView lost = trace.request(applied.requestId()).orElseThrow();
             RequestView retry = trace.request(acknowledged.requestId()).orElseThrow();
-            assertThat(lost.answered()).as("the acknowledgment of the lost request was never written").isFalse();
+            assertThat(lost.neverAnswered()).as("its connection was closed by the fault, so no acknowledgment can follow").contains(true);
             assertThat(lost.faults()).extracting(ScenarioEvent.FaultApplied::eventId).containsExactly(applied.eventId());
             assertThat(lost.closes()).extracting(ScenarioEvent.ConnectionClosed::causedBy)
                     .containsExactly(java.util.Optional.of(applied.eventId()));

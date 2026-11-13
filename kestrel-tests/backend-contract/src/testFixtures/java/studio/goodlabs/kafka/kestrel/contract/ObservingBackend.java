@@ -103,6 +103,10 @@ public final class ObservingBackend implements ClusterBackend {
         GROUP_GENERATION_ZERO_ON_JOIN,
         /** Every request, a Produce too, is reported with a group identity. */
         GROUP_ON_EVERY_REQUEST,
+        /** The member epoch of a consumer-protocol heartbeat is not reported. */
+        GROUP_MEMBER_EPOCH_MISSING,
+        /** The member epoch is reported as the classic generation. */
+        GROUP_EPOCH_AS_GENERATION,
         /** A Produce response is reported with a top-level code it does not have. */
         ERRORS_PRODUCE_TOP_LEVEL_ZERO,
         /** The partitions of a successful response are left out instead of reported as NONE. */
@@ -192,6 +196,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendFetches(ClusterSession session, int count) {
                 ((Session) session).handleFetches(count);
+            }
+
+            @Override
+            public void runConsumerProtocolMember(ClusterSession session, String group) {
+                ((Session) session).handleConsumerProtocolMember(group);
             }
 
             @Override
@@ -688,6 +697,20 @@ public final class ObservingBackend implements ClusterBackend {
                     Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
             observe(KafkaApiKey.of(12), (short) 4, Optional.empty(),
                     Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
+        }
+
+        /** Heartbeats of a consumer-protocol member: epoch 0 to join, then 1 once it is assigned. */
+        void handleConsumerProtocolMember(String group) {
+            for (int epoch = 0; epoch <= 2; epoch++) {
+                int held = Math.min(epoch, 1);
+                java.util.OptionalInt memberEpoch = flaw == Flaw.GROUP_MEMBER_EPOCH_MISSING || flaw == Flaw.GROUP_EPOCH_AS_GENERATION
+                        ? java.util.OptionalInt.empty()
+                        : java.util.OptionalInt.of(held);
+                java.util.OptionalInt generation =
+                        flaw == Flaw.GROUP_EPOCH_AS_GENERATION ? java.util.OptionalInt.of(held) : java.util.OptionalInt.empty();
+                observe(KafkaApiKey.of(68), (short) 0, Optional.empty(),
+                        Optional.of(new GroupMember(group, Optional.of("client-chosen-id"), Optional.empty(), generation, memberEpoch)));
+            }
         }
 
         private void observe(

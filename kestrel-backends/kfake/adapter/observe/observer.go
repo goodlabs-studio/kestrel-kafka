@@ -218,7 +218,10 @@ func producerRef(p *requestmatch.ProducerIdentity) *recorder.ProducerRef {
 	if p == nil {
 		return nil
 	}
-	out := &recorder.ProducerRef{ProducerID: p.ProducerID, ProducerEpoch: p.ProducerEpoch, TransactionalID: p.TransactionalID}
+	out := &recorder.ProducerRef{
+		ProducerID: p.ProducerID, ProducerEpoch: p.ProducerEpoch, TransactionalID: p.TransactionalID,
+		BatchesOmitted: p.BatchesOmitted,
+	}
 	for _, b := range p.Batches {
 		out.Batches = append(out.Batches, recorder.BatchRef{
 			Partition:    recorder.PartitionRef{Topic: recorder.TopicRef{Name: b.Entity.Topic, UnresolvedID: b.Entity.UnresolvedTopicID}, Partition: b.Entity.Partition},
@@ -240,5 +243,5 @@ func groupRef(g *requestmatch.GroupMember) *recorder.GroupRef {
 		return nil
 	}
 	c := *g
-	return &recorder.GroupRef{Group: c.Group, MemberID: c.MemberID, InstanceID: c.InstanceID, Generation: c.Generation}
+	return &recorder.GroupRef{Group: c.Group, MemberID: c.MemberID, InstanceID: c.InstanceID, Generation: c.Generation, MemberEpoch: c.MemberEpoch}
 }

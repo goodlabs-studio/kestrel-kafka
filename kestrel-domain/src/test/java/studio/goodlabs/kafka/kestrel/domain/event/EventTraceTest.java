@@ -62,7 +62,7 @@ class EventTraceTest {
                 id(3), 3, NOW, new RuleId("r"), new RequestId("req-1"), RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "x", Optional.of(id(2)));
         ScenarioEvent.ConnectionClosed closed = new ScenarioEvent.ConnectionClosed(
                 id(4), 4, NOW, ConnectionCloseReason.FAULT, Optional.of(new RequestId("req-1")), Optional.of(id(3)));
-        EventTrace trace = EventTrace.of(List.of(
+        EventTrace trace = EventTrace.snapshot(List.of(
                 produce(1, "req-1", 7), matched, applied, closed,
                 produce(5, "req-2", 7), response(6, "req-2", 5, Optional.empty())));
 
@@ -83,10 +83,10 @@ class EventTraceTest {
 
     @Test
     void aTraceThatIsNotCompleteFromSequenceOneIsRefused() {
-        assertThatThrownBy(() -> EventTrace.of(List.of(produce(2, "req-1", 7))))
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(2, "req-1", 7))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("expected sequence 1");
-        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), produce(3, "req-2", 7))))
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(1, "req-1", 7), produce(3, "req-2", 7))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("expected sequence 2");
     }
@@ -94,21 +94,21 @@ class EventTraceTest {
     @Test
     void aCauseThatIsNotAnEarlierEventAndAnEventOfAnUnobservedRequestAreRefused() {
         ScenarioEvent.ResponseWritten orphan = response(2, "req-9", 1, Optional.empty());
-        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), orphan)))
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(1, "req-1", 7), orphan)))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("never observed");
+                .hasMessageContaining("ADR-0006 requires");
 
         ScenarioEvent.ResponseWritten cause = response(2, "req-1", 50, Optional.empty());
-        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), cause)))
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(1, "req-1", 7), cause)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("not an earlier event");
     }
 
     @Test
     void aRequestObservedTwiceOrAnsweredTwiceIsRefused() {
-        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), produce(2, "req-1", 7))))
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(1, "req-1", 7), produce(2, "req-1", 7))))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> EventTrace.of(List.of(
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(
                         produce(1, "req-1", 7), response(2, "req-1", 1, Optional.empty()), response(3, "req-1", 1, Optional.empty()))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("two responses");
@@ -118,7 +118,7 @@ class EventTraceTest {
     void aFilterOnAFieldARequestDoesNotReportIsUndecidableNeverAMismatch() {
         ScenarioEvent.RequestObserved metadata = request(
                 2, "req-2", KafkaApiKey.of(3), List.of(), false, Optional.empty(), Optional.empty());
-        EventTrace trace = EventTrace.of(List.of(produce(1, "req-1", 7), metadata));
+        EventTrace trace = EventTrace.snapshot(List.of(produce(1, "req-1", 7), metadata));
 
         RequestFilter byProducer = RequestFilter.any().producerId(7);
 
@@ -136,7 +136,7 @@ class EventTraceTest {
     @Test
     void aPartitionFilterIsUndecidableOnATruncatedPartitionList() {
         ScenarioEvent.RequestObserved cut = request(1, "req-1", FETCH, List.of(P0), true, Optional.empty(), Optional.empty());
-        EventTrace trace = EventTrace.of(List.of(cut));
+        EventTrace trace = EventTrace.snapshot(List.of(cut));
 
         assertThat(trace.requests(RequestFilter.any().partition(P0))).hasSize(1);
         assertThat(trace.requests(RequestFilter.any().partition(P1))).isEmpty();
@@ -152,7 +152,7 @@ class EventTraceTest {
         ScenarioEvent.RequestObserved join = request(
                 2, "req-2", KafkaApiKey.of(11), List.of(), false, Optional.empty(),
                 Optional.of(new GroupMember("g", Optional.empty(), Optional.empty(), OptionalInt.empty())));
-        EventTrace trace = EventTrace.of(List.of(sync, join));
+        EventTrace trace = EventTrace.snapshot(List.of(sync, join));
 
         assertThat(trace.requests(RequestFilter.any().groupId("g"))).hasSize(2);
         assertThat(trace.requests(RequestFilter.any().memberId("m-1"))).hasSize(1);
@@ -170,7 +170,7 @@ class EventTraceTest {
         ScenarioEvent.ResponseWritten written = response(2, "req-1", 1, Optional.of(partitionErrors((short) 0, false, P0, 0, P1, 6)));
         ScenarioEvent.RequestObserved bare = request(3, "req-2", FETCH, List.of(), false, Optional.empty(), Optional.empty());
         ScenarioEvent.ResponseWritten unreported = response(4, "req-2", 3, Optional.empty());
-        EventTrace trace = EventTrace.of(List.of(fetch, written, bare, unreported));
+        EventTrace trace = EventTrace.snapshot(List.of(fetch, written, bare, unreported));
 
         ResponseFilter notLeader = ResponseFilter.any().partitionError(P1, KafkaErrorCode.of(6));
 
@@ -184,7 +184,7 @@ class EventTraceTest {
     void aCutEntityListLeavesAMissingPartitionUndecidable() {
         ScenarioEvent.RequestObserved fetch = request(1, "req-1", FETCH, List.of(P0), false, Optional.empty(), Optional.empty());
         ScenarioEvent.ResponseWritten cut = response(2, "req-1", 1, Optional.of(partitionErrors((short) 0, true, P0, 0)));
-        EventTrace trace = EventTrace.of(List.of(fetch, cut));
+        EventTrace trace = EventTrace.snapshot(List.of(fetch, cut));
 
         ResponseFilter forP1 = ResponseFilter.any().partitionError(P1, KafkaErrorCode.of(6));
 
@@ -198,5 +198,110 @@ class EventTraceTest {
         assertThat(Decision.MATCHES.and(Decision.NOT_REPORTED)).isEqualTo(Decision.NOT_REPORTED);
         assertThat(Decision.NOT_REPORTED.and(Decision.DOES_NOT_MATCH)).isEqualTo(Decision.DOES_NOT_MATCH);
         assertThat(Decision.MATCHES.and(Decision.MATCHES)).isEqualTo(Decision.MATCHES);
+    }
+
+    // --- causal consistency: an earlier event is not enough, it must be the right one ---
+
+    private static ScenarioEvent.RuleMatched matched(long seq, String rule, String request, long cause) {
+        return new ScenarioEvent.RuleMatched(
+                id(seq), seq, NOW, new RuleId(rule), new RequestId(request), "scope", Optional.of(id(cause)));
+    }
+
+    private static ScenarioEvent.FaultApplied applied(long seq, String rule, String request, long cause) {
+        return new ScenarioEvent.FaultApplied(
+                id(seq), seq, NOW, new RuleId(rule), new RequestId(request),
+                RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "x", Optional.of(id(cause)));
+    }
+
+    @Test
+    void aFaultCausedByTheMatchOfAnotherRequestIsRefused() {
+        // req-1 and req-2 are both observed; the fault of req-2 names the match on req-1.
+        List<ScenarioEvent> events = List.of(
+                produce(1, "req-1", 7), produce(2, "req-2", 7), matched(3, "r", "req-1", 1), applied(4, "r", "req-2", 3));
+
+        assertThatThrownBy(() -> EventTrace.snapshot(events))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("RuleMatched of rule r on request req-2");
+    }
+
+    @Test
+    void aFaultCausedByTheMatchOfAnotherRuleIsRefused() {
+        List<ScenarioEvent> events = List.of(produce(1, "req-1", 7), matched(2, "other", "req-1", 1), applied(3, "r", "req-1", 2));
+
+        assertThatThrownBy(() -> EventTrace.snapshot(events))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("RuleMatched of rule r");
+    }
+
+    @Test
+    void eventsWhoseCauseIsOfTheWrongKindAreRefused() {
+        // A fault caused directly by the request, skipping the match.
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(1, "req-1", 7), applied(2, "r", "req-1", 1))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("RuleMatched");
+        // A match caused by another match.
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(
+                        produce(1, "req-1", 7), matched(2, "r", "req-1", 1), matched(3, "r", "req-1", 2))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("RequestObserved");
+        // A match on a request that was caused by the observation of a different request.
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(
+                        produce(1, "req-1", 7), produce(2, "req-2", 7), matched(3, "r", "req-2", 1))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("request req-2");
+    }
+
+    @Test
+    void aResponseCausedByTheFaultOfAnotherRequestIsRefused() {
+        List<ScenarioEvent> events = List.of(
+                produce(1, "req-1", 7), produce(2, "req-2", 7), matched(3, "r", "req-1", 1), applied(4, "r", "req-1", 3),
+                response(5, "req-2", 4, Optional.empty()));
+
+        assertThatThrownBy(() -> EventTrace.snapshot(events))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("request req-2");
+    }
+
+    @Test
+    void aCloseTiedToARequestMustBeCausedByThatRequestsFault() {
+        ScenarioEvent.ConnectionClosed wrong = new ScenarioEvent.ConnectionClosed(
+                id(4), 4, NOW, ConnectionCloseReason.FAULT, Optional.of(new RequestId("req-2")), Optional.of(id(3)));
+        List<ScenarioEvent> events = List.of(produce(1, "req-1", 7), matched(2, "r", "req-1", 1), applied(3, "r", "req-1", 2), wrong);
+
+        assertThatThrownBy(() -> EventTrace.snapshot(events))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // --- an intact prefix is not a finished trace ---
+
+    @Test
+    void aSnapshotCannotSayARequestWithoutAResponseWasNeverAnswered() {
+        EventTrace live = EventTrace.snapshot(List.of(produce(1, "req-1", 7)));
+
+        assertThat(live.complete()).isFalse();
+        assertThat(live.request(new RequestId("req-1")).orElseThrow().neverAnswered())
+                .as("a response may still be on its way")
+                .isEmpty();
+    }
+
+    @Test
+    void aCompletedTraceSupportsNever() {
+        EventTrace finished = EventTrace.completed(List.of(produce(1, "req-1", 7), produce(2, "req-2", 7), response(3, "req-2", 2, Optional.empty())));
+
+        assertThat(finished.complete()).isTrue();
+        assertThat(finished.request(new RequestId("req-1")).orElseThrow().neverAnswered()).contains(true);
+        assertThat(finished.request(new RequestId("req-2")).orElseThrow().neverAnswered()).contains(false);
+    }
+
+    @Test
+    void aFaultClosedConnectionSupportsNeverEvenInALiveSnapshot() {
+        ScenarioEvent.ConnectionClosed closed = new ScenarioEvent.ConnectionClosed(
+                id(4), 4, NOW, ConnectionCloseReason.FAULT, Optional.of(new RequestId("req-1")), Optional.of(id(3)));
+        EventTrace live = EventTrace.snapshot(List.of(produce(1, "req-1", 7), matched(2, "r", "req-1", 1), applied(3, "r", "req-1", 2), closed));
+
+        assertThat(live.complete()).isFalse();
+        assertThat(live.request(new RequestId("req-1")).orElseThrow().neverAnswered())
+                .as("its connection was closed by the fault, so no response can follow")
+                .contains(true);
     }
 }

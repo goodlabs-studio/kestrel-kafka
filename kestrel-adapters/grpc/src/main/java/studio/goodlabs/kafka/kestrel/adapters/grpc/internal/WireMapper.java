@@ -575,6 +575,7 @@ public final class WireMapper {
         group.memberId().ifPresent(wire::setMemberId);
         group.instanceId().ifPresent(wire::setInstanceId);
         group.generation().ifPresent(wire::setGeneration);
+        group.memberEpoch().ifPresent(wire::setMemberEpoch);
         return wire.build();
     }
 
@@ -583,7 +584,8 @@ public final class WireMapper {
                 group.getGroupId(),
                 group.hasMemberId() ? Optional.of(group.getMemberId()) : Optional.empty(),
                 group.hasInstanceId() ? Optional.of(group.getInstanceId()) : Optional.empty(),
-                group.hasGeneration() ? java.util.OptionalInt.of(group.getGeneration()) : java.util.OptionalInt.empty());
+                group.hasGeneration() ? java.util.OptionalInt.of(group.getGeneration()) : java.util.OptionalInt.empty(),
+                group.hasMemberEpoch() ? java.util.OptionalInt.of(group.getMemberEpoch()) : java.util.OptionalInt.empty());
     }
 
     private static FetchSession fetchSessionFromWire(ControlProto.FetchSession session) {

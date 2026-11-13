@@ -141,6 +141,27 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
         waitForRecordedEvents(session);
     }
 
+    /** A member of the KIP-848 consumer protocol: it heartbeats until it is assigned the partition, then stops. */
+    @Override
+    public void runConsumerProtocolMember(ClusterSession session, String group) {
+        Properties config = consumerConfig(session);
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put("group.protocol", "consumer");
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.subscribe(List.of("contract-topic"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (consumer.assignment().isEmpty() && System.nanoTime() < deadline) {
+                consumer.poll(java.time.Duration.ofMillis(200));
+            }
+            if (consumer.assignment().isEmpty()) {
+                throw new AssertionError("the consumer-protocol member was never assigned the partition");
+            }
+            consumer.poll(java.time.Duration.ofMillis(200));
+        }
+        waitForRecordedEvents(session);
+    }
+
     /** A static member: it joins, is assigned the partition, commits, and stops without leaving. */
     @Override
     public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {

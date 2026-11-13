@@ -453,6 +453,9 @@ message GroupMember {
   optional string member_id = 2;
   optional string instance_id = 3;
   optional int32 generation = 4;
+  // The epoch of a member of the KIP-848 consumer protocol (ConsumerGroupHeartbeat). Not the classic
+  // generation: a request of one protocol never carries the other's field.
+  optional int32 member_epoch = 5;
 }
 
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records

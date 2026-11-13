@@ -493,7 +493,7 @@ func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
 	if g == nil {
 		return nil
 	}
-	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation}
+	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation, MemberEpoch: g.MemberEpoch}
 }
 
 // responseErrorsOf is the wire form of what a response reported: unset when nothing was reported.

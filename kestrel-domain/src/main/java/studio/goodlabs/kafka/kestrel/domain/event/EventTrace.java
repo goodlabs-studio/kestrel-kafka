@@ -9,12 +9,19 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * A complete observation trace, for asking what happened to requests (ADR-0006). It is built only
- * from a trace that is whole: sequences run from 1 without a gap or repeat, every event has a unique
- * id, every cause is an earlier event of the trace, and every request-level event names a request
- * that was observed. Anything else is a corrupt or incomplete trace and is refused, because a
- * question put to it would be answered from what happens to be there; whoever holds a lost or
- * gapped trace has an infrastructure failure, not an empty answer.
+ * An observation trace, for asking what happened to requests (ADR-0006). It is built only from a
+ * trace that is intact: sequences run from 1 without a gap or repeat, every event has a unique id,
+ * every cause is an earlier event of the trace and is the kind of event, of the same request and the
+ * same rule, that ADR-0006 gives it as cause, and every request-level event names a request that was
+ * observed. Anything else is a corrupt trace and is refused, because a question put to it would be
+ * answered from what happens to be there; whoever holds a lost or gapped trace has an infrastructure
+ * failure, not an empty answer.
+ *
+ * <p><b>Intact is not finished.</b> A gap-free prefix proves nothing about what comes after it, so a
+ * trace says whether it is {@link #complete()}. A {@link #snapshot} is a prefix of a stream that may
+ * still grow: what it shows has happened, and what it does not show may still happen. Only a
+ * {@link #completed} trace, which the caller builds after the backend ended the stream (the runner
+ * closes the session and waits for the subscription to complete), supports "never" and "no".
  *
  * <p>Events are related by {@code requestId} and {@code causedBy} only. {@code sequence} is
  * observation order and the trace offers no ordering question across requests: two independent
@@ -26,8 +33,11 @@ public final class EventTrace {
     private final Map<EventId, ScenarioEvent> byId = new HashMap<>();
     private final Map<RequestId, RequestView> views = new LinkedHashMap<>();
 
-    private EventTrace(List<ScenarioEvent> events) {
+    private final boolean complete;
+
+    private EventTrace(List<ScenarioEvent> events, boolean complete) {
         this.events = events;
+        this.complete = complete;
         long expected = 1;
         for (ScenarioEvent event : events) {
             if (event.sequence() != expected) {
@@ -42,13 +52,67 @@ public final class EventTrace {
                 throw new IllegalArgumentException("event " + event.eventId() + " is caused by "
                         + event.causedBy().get() + ", which is not an earlier event of the trace");
             }
+            event.causedBy().ifPresent(cause -> checkCause(event, byId.get(cause)));
         }
         index();
     }
 
-    /** The trace made of {@code events}, which must be complete from sequence 1. */
-    public static EventTrace of(List<ScenarioEvent> events) {
-        return new EventTrace(List.copyOf(Objects.requireNonNull(events, "events")));
+    /**
+     * The causes ADR-0006 gives each event: a match is caused by the observation of the request it
+     * matched, a fault by the match of its own rule on its own request, a response by the observation
+     * of its request or by the fault that produced it for that request, and a close tied to a request
+     * by the fault applied to that request. A cause that is an earlier event but the wrong one would
+     * let a fault of one request be filed under another.
+     */
+    private static void checkCause(ScenarioEvent event, ScenarioEvent cause) {
+        if (event instanceof ScenarioEvent.RuleMatched e) {
+            if (!(cause instanceof ScenarioEvent.RequestObserved r) || !r.requestId().equals(e.requestId())) {
+                throw wrongCause(event, cause, "the RequestObserved of request " + e.requestId());
+            }
+        } else if (event instanceof ScenarioEvent.FaultApplied e) {
+            if (!(cause instanceof ScenarioEvent.RuleMatched m)
+                    || !m.requestId().equals(e.requestId())
+                    || !m.ruleId().equals(e.ruleId())) {
+                throw wrongCause(event, cause, "the RuleMatched of rule " + e.ruleId() + " on request " + e.requestId());
+            }
+        } else if (event instanceof ScenarioEvent.ResponseWritten e) {
+            boolean ofItsRequest = cause instanceof ScenarioEvent.RequestObserved r && r.requestId().equals(e.requestId());
+            boolean ofItsFault = cause instanceof ScenarioEvent.FaultApplied f && f.requestId().equals(e.requestId());
+            if (!ofItsRequest && !ofItsFault) {
+                throw wrongCause(event, cause, "the RequestObserved or FaultApplied of request " + e.requestId());
+            }
+        } else if (event instanceof ScenarioEvent.ConnectionClosed e && e.requestId().isPresent()) {
+            if (!(cause instanceof ScenarioEvent.FaultApplied f) || !f.requestId().equals(e.requestId().get())) {
+                throw wrongCause(event, cause, "the FaultApplied of request " + e.requestId().get());
+            }
+        }
+    }
+
+    private static IllegalArgumentException wrongCause(ScenarioEvent event, ScenarioEvent cause, String expected) {
+        return new IllegalArgumentException("event " + event.eventId() + " is caused by " + cause.eventId()
+                + " (" + cause.getClass().getSimpleName() + "), where ADR-0006 requires " + expected);
+    }
+
+    /**
+     * A prefix of a stream that may still grow, intact from sequence 1. Use it to read what has
+     * happened; it cannot support a conclusion that something did not or will not happen.
+     */
+    public static EventTrace snapshot(List<ScenarioEvent> events) {
+        return new EventTrace(List.copyOf(Objects.requireNonNull(events, "events")), false);
+    }
+
+    /**
+     * The whole trace of a stream the backend has ended, intact from sequence 1. The caller
+     * establishes that the backend completed it (the subscription ended normally after the session was
+     * closed); this class cannot, and a trace that was not finished must not be built this way.
+     */
+    public static EventTrace completed(List<ScenarioEvent> events) {
+        return new EventTrace(List.copyOf(Objects.requireNonNull(events, "events")), true);
+    }
+
+    /** Whether the stream this trace was read from had ended. See {@link #snapshot} and {@link #completed}. */
+    public boolean complete() {
+        return complete;
     }
 
     private void index() {
@@ -86,7 +150,8 @@ public final class EventTrace {
                     matches.getOrDefault(id, List.of()),
                     faults.getOrDefault(id, List.of()),
                     Optional.ofNullable(responses.get(id)),
-                    closes.getOrDefault(id, List.of())));
+                    closes.getOrDefault(id, List.of()),
+                    complete));
         }
     }
 

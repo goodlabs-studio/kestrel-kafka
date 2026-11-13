@@ -20,6 +20,9 @@ type GroupMember struct {
 	MemberID   *string
 	InstanceID *string
 	Generation *int32
+	// MemberEpoch is the epoch of a member of the KIP-848 consumer protocol. It is not the classic
+	// generation: a request of one protocol never carries the other's field.
+	MemberEpoch *int32
 }
 
 func (g *GroupMember) clone() *GroupMember {
@@ -32,6 +35,10 @@ func (g *GroupMember) clone() *GroupMember {
 	if g.Generation != nil {
 		gen := *g.Generation
 		c.Generation = &gen
+	}
+	if g.MemberEpoch != nil {
+		epoch := *g.MemberEpoch
+		c.MemberEpoch = &epoch
 	}
 	return &c
 }
@@ -98,6 +105,10 @@ func groupMemberOf(r kmsg.Request) *GroupMember {
 			return nil
 		}
 		return &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation), InstanceID: cloneString(req.InstanceID)}
+	case *kmsg.ConsumerGroupHeartbeatRequest:
+		// The consumer protocol of KIP-848: a member id the client chose, the epoch it holds (0 when it
+		// joins) and, for a static member, its instance id. There is no classic generation.
+		return &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), InstanceID: cloneString(req.InstanceID), MemberEpoch: i32p(req.MemberEpoch)}
 	case *kmsg.LeaveGroupRequest:
 		if req.Version >= 3 {
 			return nil
