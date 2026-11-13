@@ -1,0 +1,570 @@
+package studio.goodlabs.kafka.kestrel.application.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProtocolMode;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
+import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+
+/**
+ * The step engine against a cluster that records, matches and delivers late and from another
+ * thread. Each test that shows a rule of the runner is also a mutation target: the comment on it
+ * says what breaks it.
+ */
+class StepScenarioRunnerTest {
+
+    private static final KafkaErrorCode MESSAGE_TOO_LARGE = new KafkaErrorCode((short) 10);
+    private static final ClusterSpecification SPEC =
+            new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7));
+
+    /** What the application saw for each request it made: the error it was answered with, if any. */
+    private record Answers(List<Optional<KafkaErrorCode>> perRequest) implements WorkloadObservations {}
+
+    private final ScriptedCluster cluster = new ScriptedCluster();
+
+    // --- building blocks ---
+
+    private static RequestSelector produce(int nth) {
+        return RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(nth, OccurrenceScope.TOPIC_PARTITION));
+    }
+
+    private static FaultRule tooLargeOn(String id, int nth) {
+        return new FaultRule(new RuleId(id), produce(nth), RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(MESSAGE_TOO_LARGE));
+    }
+
+    private static Scenario scenario(List<Step> steps, List<Assertion> assertions, Duration deadline) {
+        return new Scenario("runner-under-test", SPEC, Set.of(), steps, assertions, deadline);
+    }
+
+    private static Scenario scenario(List<Step> steps, List<Assertion> assertions) {
+        return scenario(steps, assertions, Duration.ofSeconds(20));
+    }
+
+    private static Assertion protocol(String name, Function<List<ScenarioEvent>, AssertionResult> check) {
+        return new ProtocolAssertion() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public Set<CapabilityRequirement> requires() {
+                return Set.of(
+                        new CapabilityRequirement(CoreCapabilities.OBSERVATION),
+                        new CapabilityRequirement(ObservationCapabilities.FAULT_APPLIED));
+            }
+
+            @Override
+            public AssertionResult evaluate(List<ScenarioEvent> trace) {
+                return check.apply(trace);
+            }
+        };
+    }
+
+    private static Assertion application(String name, Function<Answers, AssertionResult> check) {
+        return new ApplicationAssertion() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public AssertionResult evaluate(List<ScenarioEvent> trace, WorkloadObservations workload) {
+                return check.apply((Answers) workload);
+            }
+        };
+    }
+
+    private static long count(List<ScenarioEvent> trace, Class<? extends ScenarioEvent> type) {
+        return trace.stream().filter(type::isInstance).count();
+    }
+
+    private static Assertion faultAppliedOnce() {
+        return protocol("the fault was applied exactly once", trace -> count(trace, ScenarioEvent.FaultApplied.class) == 1
+                ? AssertionResult.pass("the fault was applied exactly once")
+                : AssertionResult.fail("the fault was applied exactly once", "saw " + count(trace, ScenarioEvent.FaultApplied.class)));
+    }
+
+    /** A workload that sends {@code requests} produce requests and reports what each was answered with. */
+    private WorkloadDriver produces(int requests) {
+        return endpoints -> {
+            List<Optional<KafkaErrorCode>> answers = new ArrayList<>();
+            for (int i = 0; i < requests; i++) {
+                answers.add(cluster.only().request(KnownKafkaIds.PRODUCE, "t", 0));
+            }
+            return new Answers(answers);
+        };
+    }
+
+    private ScenarioOutcome run(Scenario scenario, StepScenarioRunner runner) {
+        return new ScenarioExecutionService(cluster, runner).execute(scenario);
+    }
+
+    private static List<AssertionResult> resultsOf(ScenarioOutcome outcome) {
+        if (outcome instanceof ScenarioOutcome.Passed passed) {
+            return passed.assertions();
+        }
+        return ((ScenarioOutcome.Failed) outcome).assertions();
+    }
+
+    // --- the happy path, end to end ---
+
+    @Test
+    void aFaultAnObservationWaitAndAnAssertionRunEndToEnd() {
+        Scenario scenario = scenario(
+                List.of(new Step.Inject(tooLargeOn("too-large", 2)), new Step.WaitFor(produce(3))),
+                List.of(
+                        faultAppliedOnce(),
+                        application("the client saw the error on the second request only", answers -> answers.perRequest()
+                                        .equals(List.of(Optional.empty(), Optional.of(MESSAGE_TOO_LARGE), Optional.empty()))
+                                ? AssertionResult.pass("the client saw the error on the second request only")
+                                : AssertionResult.fail("the client saw the error on the second request only", answers.toString()))));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(3)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(resultsOf(outcome)).hasSize(2).allMatch(AssertionResult::passed);
+    }
+
+    @Test
+    void anInjectIsAcknowledgedBeforeAnyTrafficAndTheWaitIsArmedBeforeTheWorkloadStarts() {
+        Scenario scenario = scenario(
+                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Mutate(new ClusterMutation.MoveLeader(
+                        new TopicPartition("t", 0), new BrokerId(0))), new Step.WaitFor(produce(2))),
+                List.of(faultAppliedOnce()));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(cluster.only().operations())
+                .as("steps in order, each applied while the cluster was idle, then the wait, then traffic")
+                .containsExactly(
+                        "arm:first", "mutate:move-leader", "arm:kestrel-wait-1", "request", "request", "disarm:kestrel-wait-1");
+    }
+
+    @Test
+    void theTraceAssertionsReadIsEverythingTheBackendRecordedEvenWhenItsDeliveryLagsTheWorkload() {
+        // The workload finishes long before the lagging backend has delivered its events. Evaluating on
+        // what had arrived would count too few requests; the runner must wait for the backend to say the
+        // trace is complete. (Break it by not closing the session and evaluating on what has arrived.)
+        cluster.deliveryLagMillis = 3;
+        Assertion allRequestsSeen = protocol("all 40 requests were observed", trace -> count(trace, ScenarioEvent.RequestObserved.class) == 40
+                ? AssertionResult.pass("all 40 requests were observed")
+                : AssertionResult.fail("all 40 requests were observed", "saw " + count(trace, ScenarioEvent.RequestObserved.class)));
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(allRequestsSeen)), StepScenarioRunner.withWorkload(produces(40)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(cluster.only().isClosed()).as("completeness is learned by closing the session").isTrue();
+    }
+
+    // --- deadline and cancellation ---
+
+    @Test
+    void aWaitThatNeverHappensIsADeadlineFailureAndNeverAPass() {
+        Scenario scenario = scenario(
+                List.of(new Step.WaitFor(produce(99))), List.of(faultAppliedOnce()), Duration.ofMillis(300));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
+            assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
+            assertThat(failed.detail()).contains("step 1").contains("WaitFor");
+            assertThat(failed.assertions()).as("no assertion was evaluated on a trace that is not complete").isEmpty();
+        });
+    }
+
+    @Test
+    void aWorkloadThatOutlivesTheDeadlineIsADeadlineFailureAndIsInterrupted() throws Exception {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        WorkloadDriver stuck = endpoints -> {
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw e;
+            }
+            return new Answers(List.of());
+        };
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(faultAppliedOnce()), Duration.ofMillis(300)),
+                StepScenarioRunner.withWorkload(stuck));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+        assertThat(interrupted.await(5, java.util.concurrent.TimeUnit.SECONDS)).as("the workload was stopped").isTrue();
+    }
+
+    @Test
+    void interruptingTheRunIsCancellationAndLeavesTheInterruptSet() throws Exception {
+        Scenario scenario = scenario(List.of(new Step.WaitFor(produce(99))), List.of(faultAppliedOnce()));
+        ScenarioOutcome[] outcome = new ScenarioOutcome[1];
+        AtomicBoolean interruptStillSet = new AtomicBoolean();
+        Thread runner = new Thread(() -> {
+            outcome[0] = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
+            interruptStillSet.set(Thread.currentThread().isInterrupted());
+        });
+        runner.start();
+        awaitOperation("arm:kestrel-wait-1");
+
+        runner.interrupt();
+        runner.join(10_000);
+
+        assertThat(outcome[0]).isInstanceOf(ScenarioOutcome.Cancelled.class);
+        assertThat(interruptStillSet).as("a caller that interrupts must still see it").isTrue();
+    }
+
+    private void awaitOperation(String operation) throws InterruptedException {
+        long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < end) {
+            if (!cluster.sessions.isEmpty() && cluster.only().operations().contains(operation)) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError("the cluster was never asked to " + operation);
+    }
+
+    @Test
+    void aStepThatConsumedTheWholeDeadlineCannotBeFollowedByAPass() {
+        // A slow synchronous step used to leave the deadline unchecked, so the run passed 5x late.
+        // (Break it by removing the checks at the operation boundaries.)
+        cluster.mutationMillis = 250;
+        Assertion alwaysPasses = protocol("always passes", trace -> AssertionResult.pass("always passes"));
+        Scenario scenario = scenario(
+                List.of(new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0)))),
+                List.of(alwaysPasses),
+                Duration.ofMillis(50));
+
+        // No workload: nothing else waits, so only the check after the step can notice.
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withoutWorkload());
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+    }
+
+    @Test
+    void assertionsThatTakeLongerThanTheDeadlineAreNotAPass() {
+        Assertion slow = protocol("slow", trace -> {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return AssertionResult.pass("slow");
+        });
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(slow), Duration.ofMillis(100)),
+                StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
+            assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
+            assertThat(failed.assertions()).as("what was evaluated is kept").hasSize(1);
+        });
+    }
+
+    @Test
+    void aWorkloadIsNeverStartedOnceAnEarlierStepHasUsedTheDeadline() {
+        cluster.mutationMillis = 250;
+        AtomicBoolean started = new AtomicBoolean();
+        WorkloadDriver driver = endpoints -> {
+            started.set(true);
+            return new Answers(List.of());
+        };
+        Scenario scenario = scenario(
+                List.of(
+                        new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0))),
+                        new Step.WaitFor(produce(1))),
+                List.of(faultAppliedOnce()),
+                Duration.ofMillis(50));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(driver));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+        assertThat(started).as("aborted at the earliest safe boundary").isFalse();
+        assertThat(cluster.only().operations()).doesNotContain("arm:kestrel-wait-1");
+    }
+
+    @Test
+    void anAssertionThatSwallowsTheInterruptAndPassesIsStillCancelled() throws Exception {
+        CountDownLatch assertionStarted = new CountDownLatch(1);
+        Assertion swallowsInterrupt = protocol("swallows the interrupt", trace -> {
+            assertionStarted.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt(); // keeps the flag, like well-behaved code
+            }
+            return AssertionResult.pass("swallows the interrupt");
+        });
+        ScenarioOutcome[] outcome = new ScenarioOutcome[1];
+        AtomicBoolean interruptStillSet = new AtomicBoolean();
+        Thread runner = new Thread(() -> {
+            outcome[0] = run(scenario(List.of(), List.of(swallowsInterrupt)), StepScenarioRunner.withWorkload(produces(1)));
+            interruptStillSet.set(Thread.currentThread().isInterrupted());
+        });
+        runner.start();
+        assertThat(assertionStarted.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        runner.interrupt();
+        runner.join(10_000);
+
+        assertThat(outcome[0]).isInstanceOf(ScenarioOutcome.Cancelled.class);
+        assertThat(interruptStillSet).as("the caller still sees its interrupt").isTrue();
+    }
+
+    @Test
+    void aWorkloadThatReturnsNoObservationsIsAnInfrastructureErrorNotAPass() {
+        WorkloadDriver silent = endpoints -> null;
+        Assertion ignoresEvidence = application("ignores its evidence", answers -> AssertionResult.pass("ignores its evidence"));
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(ignoresEvidence)), StepScenarioRunner.withWorkload(silent));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("no observations"));
+    }
+
+    @Test
+    void aScenarioRuleCannotTakeTheIdOfTheRunnersOwnWaitRule() {
+        // An injected rule named like the runner's wait rule used to satisfy the wait with its own match.
+        Scenario scenario = scenario(
+                List.of(new Step.Inject(tooLargeOn("kestrel-wait-1", 1)), new Step.WaitFor(produce(99))),
+                List.of(faultAppliedOnce()));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
+                invalid -> assertThat(invalid.detail()).contains("kestrel-wait-1").contains("reserves"));
+        assertThat(cluster.only().operations()).as("detected before anything was armed").isEmpty();
+    }
+
+    // --- assertions ---
+
+    @Test
+    void aFailedAssertionIsAFailureThatCarriesEveryResult() {
+        Scenario scenario = scenario(
+                List.of(),
+                List.of(
+                        faultAppliedOnce(), // no fault was injected: zero applications
+                        protocol("a request was observed", trace -> count(trace, ScenarioEvent.RequestObserved.class) > 0
+                                ? AssertionResult.pass("a request was observed")
+                                : AssertionResult.fail("a request was observed", "none"))));
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
+            assertThat(failed.reason()).isEqualTo(FailureReason.ASSERTION_FAILED);
+            assertThat(failed.assertions()).extracting(AssertionResult::passed).containsExactly(false, true);
+            assertThat(failed.detail()).contains("the fault was applied exactly once");
+        });
+    }
+
+    @Test
+    void aScenarioThatAssertsNothingCannotPass() {
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of()), StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+    }
+
+    @Test
+    void anAssertionThatThrowsIsInvalidNeverAPass() {
+        Assertion broken = protocol("broken", trace -> {
+            throw new IllegalStateException("bug in the assertion");
+        });
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(broken)), StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
+                invalid -> assertThat(invalid.detail()).contains("broken").contains("bug in the assertion"));
+    }
+
+    // --- an unreliable trace is an infrastructure error, never an absent event ---
+
+    @Test
+    void anObservationThatWasLostIsAnInfrastructureErrorEvenIfTheAssertionWouldHavePassed() {
+        cluster.loseAfter = 3;
+        Assertion vacuous = protocol("nothing bad was seen", trace -> AssertionResult.pass("nothing bad was seen"));
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(vacuous)), StepScenarioRunner.withWorkload(produces(5)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("observation lost"));
+    }
+
+    @Test
+    void aGapInTheSequenceIsAnInfrastructureError() {
+        cluster.gapAt = 2;
+        Assertion vacuous = protocol("nothing bad was seen", trace -> AssertionResult.pass("nothing bad was seen"));
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(vacuous)), StepScenarioRunner.withWorkload(produces(5)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("gap-free"));
+    }
+
+    @Test
+    void aTraceThatIsNeverToldToBeCompleteIsNotEvaluated() {
+        cluster.neverComplete = true;
+        AtomicBoolean evaluated = new AtomicBoolean();
+        Assertion vacuous = protocol("nothing bad was seen", trace -> {
+            evaluated.set(true);
+            return AssertionResult.pass("nothing bad was seen");
+        });
+        StepScenarioRunner impatient = new StepScenarioRunner(produces(2), Duration.ofMillis(300));
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(vacuous)), impatient);
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("did not complete"));
+        assertThat(evaluated).isFalse();
+    }
+
+    @Test
+    void aWaitWhoseRuleCameBackWithoutACursorIsABackendContractViolation() {
+        cluster.noCursor = true;
+
+        ScenarioOutcome outcome = run(
+                scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce())),
+                StepScenarioRunner.withWorkload(produces(1)));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("replay cursor"));
+    }
+
+    // --- the workload ---
+
+    @Test
+    void aWorkloadThatFailsIsAnInfrastructureErrorNotAnAssertionFailure() {
+        WorkloadDriver crashing = endpoints -> {
+            throw new IllegalStateException("client crashed");
+        };
+
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(crashing));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("workload failed").contains("client crashed"));
+    }
+
+    @Test
+    void aWorkloadThatFailsWhileTheRunWaitsEndsTheWaitAtOnce() {
+        WorkloadDriver crashing = endpoints -> {
+            throw new IllegalStateException("client crashed");
+        };
+
+        long start = System.nanoTime();
+        ScenarioOutcome outcome = run(
+                scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce()), Duration.ofSeconds(30)),
+                StepScenarioRunner.withWorkload(crashing));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).as("not the deadline").isLessThan(Duration.ofSeconds(10));
+    }
+
+    @Test
+    void anApplicationAssertionWithNoWorkloadCannotBeEvaluated() {
+        ScenarioOutcome outcome = run(
+                scenario(List.of(), List.of(application("needs a workload", answers -> AssertionResult.pass("needs a workload")))),
+                StepScenarioRunner.withoutWorkload());
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+    }
+
+    @Test
+    void aWaitNothingCanSatisfyIsInvalidRatherThanAWaitForTheDeadline() {
+        ScenarioOutcome outcome = run(
+                scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce())), StepScenarioRunner.withoutWorkload());
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(cluster.sessions).as("detected before any cluster work").isNotEmpty();
+        assertThat(cluster.only().operations()).isEmpty();
+    }
+
+    @Test
+    void aWorkloadWhoseClientIsNotTheOneTheCompatibilityWasSettledAgainstIsInvalid() {
+        ClientProfile settledAgainst = ClientProfile.declared("kafka-clients", Set.of(new ClientProtocolMode("classic-consumer-group")));
+        Scenario scenario = new Scenario(
+                "profiled", SPEC, Set.of(), List.of(), List.of(faultAppliedOnce()), Duration.ofSeconds(20),
+                new ScenarioCompatibility(CompatibilityRequirements.none(), settledAgainst));
+        WorkloadDriver other = new WorkloadDriver() {
+            @Override
+            public ClientProfile clientProfile() {
+                return ClientProfile.declared("librdkafka", Set.of());
+            }
+
+            @Override
+            public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) {
+                return new Answers(List.of());
+            }
+        };
+
+        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(other));
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+    }
+
+    // --- nothing but an assertion verdict on a complete trace is a pass ---
+
+    @Test
+    void noOutcomeOtherThanAPassOfACompleteTraceReportsAsPassed() {
+        List<ScenarioOutcome> notPasses = new ArrayList<>();
+        notPasses.add(run(scenario(List.of(), List.of()), StepScenarioRunner.withWorkload(produces(1))));
+        cluster.loseAfter = 1;
+        notPasses.add(run(scenario(List.of(), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(produces(3))));
+
+        assertThat(notPasses).noneMatch(o -> o instanceof ScenarioOutcome.Passed);
+    }
+
+    @Test
+    void theRunnerNeverReturnsAnOutcomeThatNegotiationAlreadySettled() {
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("f", 1))), List.of(faultAppliedOnce()));
+
+        ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(1)).run(scenario, startedSession());
+
+        assertThat(outcome).isNotInstanceOfAny(ScenarioOutcome.Unsupported.class, ScenarioOutcome.Inapplicable.class);
+    }
+
+    private ClusterSession startedSession() {
+        return cluster.start(SPEC);
+    }
+}
