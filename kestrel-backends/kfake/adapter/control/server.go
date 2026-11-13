@@ -553,6 +553,10 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		ro.Producer = producerOf(e.Producer)
 		ro.FetchSession = fetchSessionOf(e.FetchSession)
 		ro.GroupMember = groupMemberOf(e.Group)
+		if e.Bytes != nil {
+			n := uint32(*e.Bytes)
+			ro.RequestBytes = &n
+		}
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:
 		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{
@@ -567,6 +571,10 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			rw.ErrorCode = &code
 		}
 		rw.Errors = responseErrorsOf(e.Errors)
+		if e.Bytes != nil {
+			n := uint32(*e.Bytes)
+			rw.ResponseBytes = &n
+		}
 		out.Body = &wire.ScenarioEvent_ResponseWritten_{ResponseWritten: rw}
 	case recorder.KindConnectionClosed:
 		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}

@@ -216,8 +216,8 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 // transportObserver records what the transport reports.
 type transportObserver struct{ obs *observe.Observer }
 
-func (t transportObserver) ResponseWritten(requestID string, errorCode *int16, errs *cluster.ResponseErrors, cause uint64) {
-	t.obs.RecordResponseWritten(requestID, errorCode, responseErrorsRef(errs), cause)
+func (t transportObserver) ResponseWritten(requestID string, errorCode *int16, errs *cluster.ResponseErrors, bytes int, cause uint64) {
+	t.obs.RecordResponseWritten(requestID, errorCode, responseErrorsRef(errs), bytes, cause)
 }
 
 // responseErrorsRef is the recorder's form of what a response reported.

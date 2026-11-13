@@ -20,8 +20,8 @@ type defects struct {
 	list []error
 }
 
-func (d *defects) ResponseWritten(string, *int16, *ResponseErrors, uint64) {}
-func (d *defects) ConnectionClosed(string, CloseReason, uint64)            {}
+func (d *defects) ResponseWritten(string, *int16, *ResponseErrors, int, uint64) {}
+func (d *defects) ConnectionClosed(string, CloseReason, uint64)                 {}
 func (d *defects) Defect(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

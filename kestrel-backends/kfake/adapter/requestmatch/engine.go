@@ -24,7 +24,17 @@ type Engine struct {
 	rules []*armed
 	subs  []func(Request)
 
+	sizer func() (int, bool) // the size of the frame being handled, set once before traffic
+
 	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
+}
+
+// SetRequestSizer sets how the size of the request frame being handled is learned. The transport
+// owns frames, so the engine only asks, from inside the request loop. Call it before traffic.
+func (e *Engine) SetRequestSizer(f func() (int, bool)) {
+	e.mu.Lock()
+	e.sizer = f
+	e.mu.Unlock()
 }
 
 // TopicName names a topic by an id a request carried, if one did and the cluster resolved it. It
@@ -163,6 +173,15 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	fetchSession := fetchSessionOf(r)
 	group := groupMemberOf(r)
 	node := e.c.CurrentNode()
+	var bytes *int
+	e.mu.Lock()
+	sizer := e.sizer
+	e.mu.Unlock()
+	if sizer != nil {
+		if n, ok := sizer(); ok {
+			bytes = &n
+		}
+	}
 
 	e.mu.Lock()
 	e.seq++
@@ -175,6 +194,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Producer:     producer,
 		FetchSession: fetchSession,
 		Group:        group,
+		Bytes:        bytes,
 	}
 	subs := append([]func(Request){}, e.subs...)
 	var matches []fire

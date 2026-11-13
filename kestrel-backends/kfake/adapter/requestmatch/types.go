@@ -77,6 +77,9 @@ type Request struct {
 	// carried, nil for a request kind or version that carries none. Read from the wire.
 	FetchSession *FetchSession
 	Group        *GroupMember
+	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
+	// transport could not attribute a frame to the request. It is read from the wire, not computed.
+	Bytes *int
 }
 
 // clone returns a copy that shares no memory with r.

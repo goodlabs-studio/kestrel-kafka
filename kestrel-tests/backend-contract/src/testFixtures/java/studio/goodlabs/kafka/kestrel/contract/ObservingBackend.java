@@ -114,7 +114,11 @@ public final class ObservingBackend implements ClusterBackend {
         /** Only the top level of a response is reported: the partition errors are dropped. */
         ERRORS_TOP_LEVEL_ONLY,
         /** A failed partition is reported as NONE. */
-        ERRORS_PARTITION_CODE_NONE
+        ERRORS_PARTITION_CODE_NONE,
+        /** The request size is the same whatever the request carried. */
+        BYTES_REQUEST_CONSTANT,
+        /** A response is reported with a size of 0. */
+        BYTES_RESPONSE_ZERO
     }
 
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -129,7 +133,9 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.PRODUCER_IDENTITY,
             ObservationCapabilities.FETCH_SESSION,
             ObservationCapabilities.GROUP_MEMBER,
-            ObservationCapabilities.RESPONSE_ERRORS);
+            ObservationCapabilities.RESPONSE_ERRORS,
+            ObservationCapabilities.REQUEST_BYTES,
+            ObservationCapabilities.RESPONSE_BYTES);
 
     private final Set<CapabilityId> advertised;
     private final int retention;
@@ -196,6 +202,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendFetches(ClusterSession session, int count) {
                 ((Session) session).handleFetches(count);
+            }
+
+            @Override
+            public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+                ((Session) session).handleRequest(false, payloadBytes);
             }
 
             @Override
@@ -545,6 +556,11 @@ public final class ObservingBackend implements ClusterBackend {
          * executes is applied, so a later rule's match can follow the first rule's fault.
          */
         void handleRequest(boolean idempotent) {
+            handleRequest(idempotent, 5);
+        }
+
+        /** A Produce of one record with a value of {@code payload} bytes: a 100-byte frame plus the payload. */
+        void handleRequest(boolean idempotent, int payload) {
             long requestNumber;
             List<FaultRule> rules;
             ProducerIdentity identity;
@@ -570,6 +586,9 @@ public final class ObservingBackend implements ClusterBackend {
                         has(ObservationCapabilities.GROUP_MEMBER) && flaw == Flaw.GROUP_ON_EVERY_REQUEST
                                 ? Optional.of(new GroupMember("g", Optional.of("m"), Optional.empty(), java.util.OptionalInt.of(1)))
                                 : Optional.empty(),
+                        has(ObservationCapabilities.REQUEST_BYTES)
+                                ? java.util.OptionalInt.of(flaw == Flaw.BYTES_REQUEST_CONSTANT ? 200 : 100 + payload)
+                                : java.util.OptionalInt.empty(),
                         Optional.empty())));
             }
             EventId last = observed;
@@ -606,6 +625,9 @@ public final class ObservingBackend implements ClusterBackend {
                 record(seq -> new ScenarioEvent.ResponseWritten(
                         eventId(seq), seq, Instant.now(), request, error,
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_BYTES)
+                                ? java.util.OptionalInt.of(flaw == Flaw.BYTES_RESPONSE_ZERO ? 0 : 60)
+                                : java.util.OptionalInt.empty(),
                         Optional.of(cause)));
             }
         }

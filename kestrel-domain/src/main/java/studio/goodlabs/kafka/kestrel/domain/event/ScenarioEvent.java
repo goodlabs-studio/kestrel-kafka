@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * Something a backend observed (ADR-0006). Identity is split across three ids because they
@@ -77,6 +78,9 @@ public sealed interface ScenarioEvent {
      * never an identity of zeros. {@code fetchSession} and {@code groupMember} follow the same rule
      * for a Fetch and for a group request, under their own capabilities
      * ({@code observation.field.request-observed.fetch-session} and {@code ...group-member}).
+     * {@code requestBytes} is the size of the request frame without its 4-byte length prefix, from a
+     * backend that advertises {@code observation.field.request-observed.bytes}; it is read from the
+     * wire, and absent means "not reported", never 0.
      */
     record RequestObserved(
             EventId eventId,
@@ -91,6 +95,7 @@ public sealed interface ScenarioEvent {
             Optional<ProducerIdentity> producer,
             Optional<FetchSession> fetchSession,
             Optional<GroupMember> groupMember,
+            OptionalInt requestBytes,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
@@ -101,7 +106,30 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(producer, "producer");
             Objects.requireNonNull(fetchSession, "fetchSession");
             Objects.requireNonNull(groupMember, "groupMember");
+            Objects.requireNonNull(requestBytes, "requestBytes");
+            if (requestBytes.isPresent() && requestBytes.getAsInt() < 0) {
+                throw new IllegalArgumentException("requestBytes must not be negative: " + requestBytes.getAsInt());
+            }
             partitions = List.copyOf(partitions);
+        }
+
+        /** A request observed with typed identity fields but no byte count. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, OptionalInt.empty(), causedBy);
         }
 
         /** A request observed without any typed identity field, which is what most backends report. */
@@ -117,7 +145,7 @@ public sealed interface ScenarioEvent {
                 boolean partitionsTruncated,
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
-                    Optional.empty(), Optional.empty(), Optional.empty(), causedBy);
+                    Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), causedBy);
         }
 
         /**
@@ -191,6 +219,11 @@ public sealed interface ScenarioEvent {
      * <p>{@code errors} is what the response frame itself reported, top level and per entity (see
      * {@link ResponseErrors}), from a backend that advertises
      * {@code observation.field.response-written.errors}; absent means "not reported".
+     *
+     * <p>{@code bytes} is the size of the response frame written, without its 4-byte length prefix,
+     * from a backend that advertises {@code observation.field.response-written.bytes}. It is the size
+     * of what was handed to the transport, which is not proof the client received it: whether it did
+     * is what the transport events say. Absent means "not reported", never 0.
      */
     record ResponseWritten(
             EventId eventId,
@@ -199,6 +232,7 @@ public sealed interface ScenarioEvent {
             RequestId requestId,
             Optional<KafkaErrorCode> error,
             Optional<ResponseErrors> errors,
+            OptionalInt bytes,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public ResponseWritten {
@@ -207,6 +241,22 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(error, "error");
             Objects.requireNonNull(errors, "errors");
+            Objects.requireNonNull(bytes, "bytes");
+            if (bytes.isPresent() && bytes.getAsInt() < 0) {
+                throw new IllegalArgumentException("bytes must not be negative: " + bytes.getAsInt());
+            }
+        }
+
+        /** A response written with error detail but no byte count. */
+        public ResponseWritten(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                Optional<KafkaErrorCode> error,
+                Optional<ResponseErrors> errors,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, error, errors, OptionalInt.empty(), causedBy);
         }
 
         /** A response written without any typed error detail, which is what most backends report. */
@@ -217,7 +267,7 @@ public sealed interface ScenarioEvent {
                 RequestId requestId,
                 Optional<KafkaErrorCode> error,
                 Optional<EventId> causedBy) {
-            this(eventId, sequence, timestamp, requestId, error, Optional.empty(), causedBy);
+            this(eventId, sequence, timestamp, requestId, error, Optional.empty(), OptionalInt.empty(), causedBy);
         }
     }
 

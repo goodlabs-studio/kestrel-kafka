@@ -513,6 +513,7 @@ public final class WireMapper {
                     .setSessionEpoch(session.sessionEpoch())
                     .setForgottenPartitions(session.forgottenPartitions())));
             e.groupMember().ifPresent(group -> observed.setGroupMember(toWire(group)));
+            e.requestBytes().ifPresent(observed::setRequestBytes);
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -530,6 +531,7 @@ public final class WireMapper {
                     ControlProto.ScenarioEvent.ResponseWritten.newBuilder().setRequestId(e.requestId().value());
             e.error().ifPresent(error -> written.setErrorCode(error.value()));
             e.errors().ifPresent(errors -> written.setErrors(toWire(errors)));
+            e.bytes().ifPresent(written::setResponseBytes);
             builder.setResponseWritten(written);
         } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
             ControlProto.ScenarioEvent.ConnectionClosed.Builder closed =
@@ -586,6 +588,13 @@ public final class WireMapper {
                 group.hasInstanceId() ? Optional.of(group.getInstanceId()) : Optional.empty(),
                 group.hasGeneration() ? java.util.OptionalInt.of(group.getGeneration()) : java.util.OptionalInt.empty(),
                 group.hasMemberEpoch() ? java.util.OptionalInt.of(group.getMemberEpoch()) : java.util.OptionalInt.empty());
+    }
+
+    private static int bytesFromWire(int unsigned) {
+        if (unsigned < 0) {
+            throw new IllegalArgumentException("frame size out of range: " + Integer.toUnsignedString(unsigned));
+        }
+        return unsigned;
     }
 
     private static FetchSession fetchSessionFromWire(ControlProto.FetchSession session) {
@@ -730,6 +739,7 @@ public final class WireMapper {
                             e.hasProducer() ? Optional.of(producerFromWire(e.getProducer())) : Optional.empty(),
                             e.hasFetchSession() ? Optional.of(fetchSessionFromWire(e.getFetchSession())) : Optional.empty(),
                             e.hasGroupMember() ? Optional.of(groupFromWire(e.getGroupMember())) : Optional.empty(),
+                            e.hasRequestBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getRequestBytes())) : java.util.OptionalInt.empty(),
                             causedBy);
                 }
                 case RULE_MATCHED: {
@@ -764,6 +774,7 @@ public final class WireMapper {
                             new RequestId(e.getRequestId()),
                             e.hasErrorCode() ? Optional.of(KafkaErrorCode.of(e.getErrorCode())) : Optional.empty(),
                             e.hasErrors() ? Optional.of(responseErrorsFromWire(e.getErrors())) : Optional.empty(),
+                            e.hasResponseBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getResponseBytes())) : java.util.OptionalInt.empty(),
                             causedBy);
                 }
                 case CONNECTION_CLOSED: {

@@ -14,7 +14,8 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         ProducerIdentityContract,
         FetchSessionContract,
         GroupMemberContract,
-        ResponseErrorsContract {
+        ResponseErrorsContract,
+        FrameBytesContract {
 
     private static final int RETENTION = 8;
 
@@ -130,7 +131,8 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
         ProducerIdentityContract,
         FetchSessionContract,
         GroupMemberContract,
-        ResponseErrorsContract {
+        ResponseErrorsContract,
+        FrameBytesContract {
 
     private static final int RETENTION = 8;
 

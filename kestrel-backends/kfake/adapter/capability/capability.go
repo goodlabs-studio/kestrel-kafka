@@ -31,6 +31,8 @@ const (
 	FetchSession     = "observation.field.request-observed.fetch-session"
 	GroupMember      = "observation.field.request-observed.group-member"
 	ResponseErrors   = "observation.field.response-written.errors"
+	RequestBytes     = "observation.field.request-observed.bytes"
+	ResponseBytes    = "observation.field.response-written.bytes"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
@@ -58,7 +60,7 @@ func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
-		ProducerIdentity, FetchSession, GroupMember, ResponseErrors,
+		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.

@@ -56,7 +56,8 @@ type TransportObserver interface {
 	// connection. errorCode is set when the response is one the backend built with a known error.
 	// cause is the sequence of the FaultApplied that produced the response, or 0.
 	// errs is what the decoded response reports, nil for an API whose errors are not extracted.
-	ResponseWritten(requestID string, errorCode *int16, errs *ResponseErrors, cause uint64)
+	// bytes is the size of the frame written without its 4-byte length prefix.
+	ResponseWritten(requestID string, errorCode *int16, errs *ResponseErrors, bytes int, cause uint64)
 	// ConnectionClosed reports a closed connection. requestID is set when the close is tied to a
 	// request (a fault); cause is the FaultApplied that closed it, or 0.
 	ConnectionClosed(requestID string, reason CloseReason, cause uint64)
@@ -89,6 +90,7 @@ type frame struct {
 	version    int16
 	digest     [32]byte
 	noResponse bool
+	size       int // the frame without its 4-byte length prefix, which is its own size field
 
 	claimed       bool
 	requestID     string
@@ -196,7 +198,7 @@ func (c *tconn) parse(raw []byte) *frame {
 	if err := req.ReadFrom(r.Src); err != nil {
 		return nil
 	}
-	f := &frame{conn: c, corr: corr, api: key, version: version, digest: digestOf(req)}
+	f := &frame{conn: c, corr: corr, api: key, version: version, digest: digestOf(req), size: len(raw)}
 	if p, ok := req.(*kmsg.ProduceRequest); ok && p.Acks == 0 {
 		f.noResponse = true
 	}
@@ -243,7 +245,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 				// reported nothing, so the session fails instead.
 				obs.Defect(derr)
 			}
-			obs.ResponseWritten(f.requestID, f.responseError, errs, f.responseCause)
+			obs.ResponseWritten(f.requestID, f.responseError, errs, len(p)-4, f.responseCause)
 		}
 	}
 	return n, err
@@ -419,6 +421,19 @@ func (t *Transport) AnsweredBy(requestID string, seq uint64, errorCode int16) {
 		f.responseCause = seq
 		f.responseError = &errorCode
 	}
+}
+
+// CurrentRequestBytes is the size, without its 4-byte length prefix, of the request frame the
+// request loop is handling now. It is valid only inside the request loop, after the transport's own
+// staging control has run and before the request is bound, which is where the engine asks. ok is
+// false when no frame was claimed for the request, and the size is then not reported.
+func (t *Transport) CurrentRequestBytes() (int, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current == nil {
+		return 0, false
+	}
+	return t.current.size, true
 }
 
 // SetTopicResolver sets how topic ids in responses are named. Call it before traffic.

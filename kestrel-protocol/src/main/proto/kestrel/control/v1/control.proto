@@ -483,6 +483,9 @@ message ScenarioEvent {
     // observation.field.request-observed.group-member). Each field inside is set only when the
     // request kind and version carries it.
     optional GroupMember group_member = 9;
+    // The size of the request frame in bytes, without its 4-byte length prefix (capability
+    // observation.field.request-observed.bytes). Read from the wire; unset when not reported.
+    optional uint32 request_bytes = 10;
   }
   message RuleMatched {
     string rule_id = 1;
@@ -502,6 +505,9 @@ message ScenarioEvent {
     // for each entity of a batched response (capability observation.field.response-written.errors).
     // Unset when the backend reported none, which is not a response whose codes are all 0.
     optional ResponseErrors errors = 3;
+    // The size of the response frame written, in bytes, without its 4-byte length prefix (capability
+    // observation.field.response-written.bytes). Unset when not reported.
+    optional uint32 response_bytes = 4;
   }
   message ConnectionClosed {
     ConnectionCloseReason reason = 1;

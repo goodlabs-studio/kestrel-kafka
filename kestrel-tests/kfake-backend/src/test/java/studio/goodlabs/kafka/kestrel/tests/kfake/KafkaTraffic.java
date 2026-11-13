@@ -141,6 +141,20 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
         waitForRecordedEvents(session);
     }
 
+    /** One Produce whose value is the given number of bytes, from the session's producer. */
+    @Override
+    public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value(), id -> producer(session));
+        try {
+            producer.send(new ProducerRecord<>("contract-topic", 0, null, new byte[payloadBytes])).get(15, TimeUnit.SECONDS);
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produce did not succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** A member of the KIP-848 consumer protocol: it heartbeats until it is assigned the partition, then stops. */
     @Override
     public void runConsumerProtocolMember(ClusterSession session, String group) {

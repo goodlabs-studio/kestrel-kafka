@@ -29,6 +29,8 @@ public final class ObservationCapabilities {
     public static final CapabilityId FETCH_SESSION = field("request-observed.fetch-session");
     public static final CapabilityId GROUP_MEMBER = field("request-observed.group-member");
     public static final CapabilityId RESPONSE_ERRORS = field("response-written.errors");
+    public static final CapabilityId REQUEST_BYTES = field("request-observed.bytes");
+    public static final CapabilityId RESPONSE_BYTES = field("response-written.bytes");
 
     private ObservationCapabilities() {}
 

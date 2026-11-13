@@ -204,6 +204,9 @@ type Event struct {
 	Group        *GroupRef
 	// Errors is what a ResponseWritten response reported, nil when none was reported.
 	Errors *ResponseErrorsRef
+	// Bytes is the size of the frame without its 4-byte length prefix: the request frame of a
+	// RequestObserved, the response frame of a ResponseWritten. Nil when not reported.
+	Bytes *int
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string

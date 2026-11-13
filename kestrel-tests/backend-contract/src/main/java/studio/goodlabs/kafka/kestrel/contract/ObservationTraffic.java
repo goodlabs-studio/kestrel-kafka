@@ -95,6 +95,16 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Sends one ordinary Produce like {@link #sendRequest} whose value is {@code payloadBytes} bytes
+     * long, so two calls differ only in the size of what they carry, and returns once the backend has
+     * handled it. Needed only by a backend that advertises
+     * {@code observation.field.request-observed.bytes} or {@code observation.field.response-written.bytes}.
+     */
+    default void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+        throw new UnsupportedOperationException("this traffic driver cannot send a payload of a given size");
+    }
+
+    /**
      * Runs one member of {@code group} on the KIP-848 consumer protocol ({@code group.protocol=consumer}:
      * a consumer that subscribes to {@code contract-topic}, heartbeats until it is assigned the
      * partition, and stops) and returns once the backend has handled it. Needed only by a backend that
