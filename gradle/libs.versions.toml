@@ -8,6 +8,7 @@ grpc = "1.68.1"
 protobuf = "3.25.5"
 protobuf-plugin = "0.9.4"
 annotations-api = "6.0.53"
+snakeyaml = "2.3"
 
 [libraries]
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
@@ -27,6 +28,7 @@ protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "p
 protobuf-protoc = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
 grpc-protoc-gen-java = { module = "io.grpc:protoc-gen-grpc-java", version.ref = "grpc" }
 annotations-api = { module = "org.apache.tomcat:annotations-api", version.ref = "annotations-api" }
+snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
 
 [plugins]
 protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }

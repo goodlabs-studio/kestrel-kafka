@@ -133,6 +133,7 @@ kestrel-bootstrap/     composition root; backend discovery and wiring
 kestrel-scenarios/     scenario catalog (empty so far)
 kestrel-adapters/      compatibility-registry (the first verified Kafka facts); grpc (the control-protocol client); junit5, cli, scenario-yaml (placeholders)
 kestrel-backends/      inmemory-stub (Java test double), kfake (the Go sidecar backend, plus the spike)
+kestrel-dist/          the published artifacts (ADR-0008): kestrel-core, kestrel-backend-kfake, the platform sidecars; the distribution checks and release gates. Nothing is published yet
 kestrel-protocol/      control-plane schema (.proto, version 1); compiled by kestrel-adapters/grpc
 kestrel-spikes/        exploratory spikes, opt-in (Java client against kfake)
 kestrel-tests/         architecture rules, backend contract suite, kfake-backend (the contract suite against the real sidecar), conformance and e2e placeholders
@@ -155,6 +156,7 @@ The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the 
 ## Documentation
 
 - [Architecture overview](docs/ARCHITECTURE.md)
+- [Releasing](docs/RELEASING.md): the release procedure, gates and recovery (no release has been made)
 - [kfake feasibility spike](docs/spikes/kfake-feasibility.md)
 - [ADR-0001: Clean Architecture and the dependency rule](docs/adr/0001-clean-architecture-dependency-rule.md)
 - [ADR-0002: Java core, Go kfake sidecar](docs/adr/0002-java-core-go-sidecar.md)

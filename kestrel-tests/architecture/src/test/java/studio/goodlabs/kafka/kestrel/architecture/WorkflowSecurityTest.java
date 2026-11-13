@@ -1,0 +1,154 @@
+package studio.goodlabs.kafka.kestrel.architecture;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.yaml.snakeyaml.Yaml;
+
+/**
+ * Credential isolation (#31) is checked from the workflow files, not left to convention:
+ *
+ * <ul>
+ *   <li>a workflow that runs for a pull request or a push references no secret except the read-only
+ *       {@code GITHUB_TOKEN} and has no write permission, so a pull request can never publish;
+ *   <li>the release workflow is only ever started by hand, gives every job explicit permissions, keeps
+ *       secrets and write permissions in a job that runs in a protected environment and only for a real
+ *       (not dry-run) release, and pins every action to a commit.
+ * </ul>
+ */
+class WorkflowSecurityTest {
+
+    private static final Pattern SECRET = Pattern.compile("secrets\\.([A-Za-z0-9_]+)");
+    private static final Pattern PINNED = Pattern.compile("[^@]+@[0-9a-f]{40}( .*)?");
+
+    private static Path workflows() {
+        // Gradle runs the tests of a module with the module directory as the working directory.
+        Path dir = Path.of("").toAbsolutePath();
+        while (dir != null && !Files.isDirectory(dir.resolve(".github/workflows"))) {
+            dir = dir.getParent();
+        }
+        assertThat(dir).as("the repository root, found from the working directory").isNotNull();
+        return dir.resolve(".github/workflows");
+    }
+
+    private static Map<String, Object> load(Path file) throws IOException {
+        try (var in = Files.newInputStream(file)) {
+            Object doc = new Yaml().load(in);
+            assertThat(doc).as(file + " is a YAML mapping").isInstanceOf(Map.class);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> map = (Map<String, Object>) doc;
+            return map;
+        }
+    }
+
+    /** YAML 1.1 reads the key {@code on} as the boolean true. */
+    private static Map<String, Object> triggers(Map<String, Object> workflow) {
+        Object on = workflow.containsKey("on") ? workflow.get("on") : workflow.get(Boolean.TRUE);
+        if (on instanceof Map<?, ?> m) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> triggers = (Map<String, Object>) m;
+            return triggers;
+        }
+        if (on instanceof String s) {
+            return Map.of(s, Map.of());
+        }
+        if (on instanceof List<?> l) {
+            Map<String, Object> triggers = new java.util.HashMap<>();
+            l.forEach(t -> triggers.put(String.valueOf(t), Map.of()));
+            return triggers;
+        }
+        throw new AssertionError("a workflow without triggers: " + workflow.keySet());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Map<String, Object>> jobs(Map<String, Object> workflow) {
+        return (Map<String, Map<String, Object>>) workflow.get("jobs");
+    }
+
+    private static List<String> secretsIn(Object node) {
+        List<String> found = new ArrayList<>();
+        var matcher = SECRET.matcher(new Yaml().dump(node));
+        while (matcher.find()) {
+            found.add(matcher.group(1));
+        }
+        return found;
+    }
+
+    private static List<Path> workflowFiles() throws IOException {
+        try (Stream<Path> files = Files.list(workflows())) {
+            return files.filter(f -> f.toString().endsWith(".yml") || f.toString().endsWith(".yaml")).sorted().toList();
+        }
+    }
+
+    @Test
+    void aWorkflowThatRunsForAPullRequestOrAPushHasNoSecretAndNoWritePermission() throws IOException {
+        for (Path file : workflowFiles()) {
+            Map<String, Object> workflow = load(file);
+            Map<String, Object> triggers = triggers(workflow);
+            boolean automatic = triggers.containsKey("pull_request") || triggers.containsKey("pull_request_target")
+                    || triggers.containsKey("push") || triggers.containsKey("schedule");
+            if (!automatic) {
+                continue;
+            }
+            String name = file.getFileName().toString();
+            assertThat(triggers).as(name + " must not use pull_request_target, which runs with a write token").doesNotContainKey("pull_request_target");
+            assertThat(secretsIn(workflow)).as(name + " runs automatically, so it may not reference a secret")
+                    .allMatch(s -> s.equals("GITHUB_TOKEN"));
+            assertThat(workflow.get("permissions")).as(name + " declares its permissions at the top").isInstanceOf(Map.class);
+            assertThat(new Yaml().dump(workflow)).as(name + " must not grant a write permission")
+                    .doesNotContain(": write");
+            jobs(workflow).forEach((job, definition) ->
+                    assertThat(definition.get("environment")).as(name + "/" + job + " runs automatically, so it may not use a protected environment").isNull());
+        }
+    }
+
+    @Test
+    void theReleaseWorkflowIsOnlyStartedByHand() throws IOException {
+        Map<String, Object> release = load(workflows().resolve("release.yml"));
+
+        assertThat(triggers(release).keySet()).containsExactly("workflow_dispatch");
+    }
+
+    @Test
+    void secretsAndWritePermissionsExistOnlyInTheProtectedPublishJob() throws IOException {
+        Map<String, Object> release = load(workflows().resolve("release.yml"));
+
+        assertThat(release.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
+        jobs(release).forEach((name, job) -> {
+            Object permissions = job.get("permissions");
+            assertThat(permissions).as("release job " + name + " declares its permissions").isInstanceOf(Map.class);
+            boolean writes = new Yaml().dump(permissions).contains(": write");
+            List<String> secrets = secretsIn(job).stream().filter(s -> !s.equals("GITHUB_TOKEN")).toList();
+            if (name.equals("publish")) {
+                assertThat(job.get("environment")).as("the publishing job runs in the protected environment").isEqualTo("release");
+                assertThat(String.valueOf(job.get("if"))).as("and only for a real release").contains("dry_run");
+                assertThat(job.get("needs")).as("and only after verification").isEqualTo("verify");
+            } else {
+                assertThat(secrets).as("job " + name + " has no secret").isEmpty();
+                assertThat(writes).as("job " + name + " cannot write").isFalse();
+                assertThat(job.get("environment")).as("job " + name + " is not in the protected environment").isNull();
+            }
+        });
+        assertThat(jobs(release)).containsKey("publish");
+    }
+
+    @Test
+    void everyActionOfTheReleaseWorkflowIsPinnedToACommit() throws IOException {
+        Map<String, Object> release = load(workflows().resolve("release.yml"));
+
+        jobs(release).forEach((name, job) -> {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> steps = (List<Map<String, Object>>) job.get("steps");
+            steps.stream().map(step -> step.get("uses")).filter(java.util.Objects::nonNull).forEach(uses ->
+                    assertThat(String.valueOf(uses)).as(name + " step uses a pinned action").matches(PINNED));
+        });
+    }
+}

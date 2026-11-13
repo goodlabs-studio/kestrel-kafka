@@ -6,7 +6,7 @@ val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
 
 allprojects {
     group = "studio.goodlabs.kafka.kestrel"
-    version = "0.1.0-SNAPSHOT"
+    version = providers.gradleProperty("kestrel.version").get()
 
     repositories {
         mavenCentral()
@@ -17,6 +17,8 @@ subprojects {
     if (childProjects.isNotEmpty()) return@subprojects
     // The kfake backend is a Go module; its build file only drives Go and protoc.
     if (path == ":kestrel-backends:kfake") return@subprojects
+    // The sidecar distribution packages native executables; it has no Java sources.
+    if (path == ":kestrel-dist:kestrel-backend-kfake-sidecar") return@subprojects
 
     apply(plugin = "java-library")
 

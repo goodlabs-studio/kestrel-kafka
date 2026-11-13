@@ -93,7 +93,12 @@ val buildSidecar by tasks.registering(Exec::class) {
     workingDir = goDir.asFile
     inputs.files(fileTree(goDir) { include("**/*.go", "go.mod", "go.sum"); exclude("build/**") })
     outputs.file(layout.buildDirectory.file("kestrel-kfake$exe"))
-    commandLine("go", "build", "-o", layout.buildDirectory.file("kestrel-kfake$exe").get().asFile.absolutePath, "./cmd/kestrel-kfake")
+    // The version is stamped from the single release version, so the executable reports what the Java
+    // artifacts it is tested with are.
+    commandLine(
+        "go", "build", "-ldflags", "-X main.version=${project.version}",
+        "-o", layout.buildDirectory.file("kestrel-kfake$exe").get().asFile.absolutePath, "./cmd/kestrel-kfake",
+    )
 }
 
 val goVet by tasks.registering(Exec::class) {
