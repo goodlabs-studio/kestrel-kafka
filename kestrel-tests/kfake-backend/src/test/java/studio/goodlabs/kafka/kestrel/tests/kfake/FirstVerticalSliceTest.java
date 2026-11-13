@@ -183,7 +183,17 @@ class FirstVerticalSliceTest {
             public AssertionResult evaluate(List<ScenarioEvent> trace, WorkloadObservations workload) {
                 List<Optional<String>> failures = ((Acknowledgments) workload).failures();
                 boolean held = failures.size() == RECORDS && failures.stream().allMatch(Optional::isEmpty);
-                return held ? AssertionResult.pass(name) : AssertionResult.fail(name, "outcomes: " + failures);
+                if (held) {
+                    return AssertionResult.pass(name);
+                }
+                List<String> unsuccessful = new ArrayList<>();
+                for (int i = 0; i < failures.size(); i++) {
+                    int record = i;
+                    failures.get(i).ifPresent(error -> unsuccessful.add("record " + record + " failed with " + error));
+                }
+                return AssertionResult.fail(name, unsuccessful.isEmpty()
+                        ? "expected " + RECORDS + " outcomes, saw " + failures.size()
+                        : String.join("; ", unsuccessful));
             }
         };
     }
@@ -203,13 +213,19 @@ class FirstVerticalSliceTest {
 
     @Test
     void theSameScenarioFailsForAClientThatDoesNotRetry() {
-        // The assertion is not vacuous: an application that gives up is reported as a failure.
+        // The recovery invariant itself must fail, independently of the protocol assertion (which also
+        // fails here, as there is no retry to count), so each is checked by name.
         ScenarioOutcome outcome = execute(
                 GrpcClusterBackend.connect(sidecar.channel()), retryingProducer(0), scenario());
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
             assertThat(failed.reason()).isEqualTo(FailureReason.ASSERTION_FAILED);
-            assertThat(failed.assertions()).anyMatch(r -> !r.passed());
+            AssertionResult application = failed.assertions().stream()
+                    .filter(r -> r.assertion().startsWith("the application's records"))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(application.passed()).isFalse();
+            assertThat(application.detail()).contains("record 0 failed with").doesNotContain("record 1");
         });
     }
 
