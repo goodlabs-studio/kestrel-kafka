@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PremiseEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 
@@ -75,8 +76,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * {@code InfrastructureError}: missing evidence is never left for an assertion to accept. A runner never
  * returns {@code Unsupported} or {@code Inapplicable}: both are settled before it is called.
  *
- * <p>The premise trace of #34 is deliberately not provided here: its integrity contract is not
- * settled, and until it is a scenario with runtime premises stays {@code Unsupported}.
+ * <p>Runtime premises (#34) are checked here, on the same complete trace and before any assertion: a
+ * violated premise is {@code Invalid}, and a lost, gapped or never-completed trace is an
+ * {@code InfrastructureError} first. Events carry no client identity, so a premise is attributed to the
+ * workload only by session ownership: a request in this run's private session satisfied it, not
+ * necessarily one the workload sent.
  */
 public final class StepScenarioRunner implements ScenarioRunner {
 
@@ -105,6 +109,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
         if (drainTimeout.isZero() || drainTimeout.isNegative()) {
             throw new IllegalArgumentException("drainTimeout must be positive: " + drainTimeout);
         }
+    }
+
+    @Override
+    public boolean verifiesPremises() {
+        return true;
     }
 
     @Override
@@ -206,6 +215,14 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 WorkloadObservations observations = awaitWorkload();
                 List<ScenarioEvent> complete = completeTrace();
                 requireRunning("the trace to complete");
+                List<String> violated = PremiseEvaluator.violations(scenario.premises(), complete);
+                requireRunning("runtime premise evaluation");
+                if (!violated.isEmpty()) {
+                    // Before any assertion: a premise failure is never reported as a failed assertion.
+                    return new ScenarioOutcome.Invalid("a runtime premise of the selected variant was violated, so "
+                            + "the run says nothing about the property under test (the workload did not do what the "
+                            + "variant assumed): " + violated);
+                }
                 ScenarioOutcome verdict = assertions(complete, observations);
                 if (Thread.currentThread().isInterrupted()) {
                     // An assertion may swallow the interrupt and still return a result.

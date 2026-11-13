@@ -22,4 +22,16 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 public interface ScenarioRunner {
 
     ScenarioOutcome run(Scenario scenario, ClusterSession session);
+
+    /**
+     * Whether this runner checks the scenario's runtime premises itself, on a trace it knows to be
+     * complete, and reports a violated one as {@code Invalid} before it evaluates assertions
+     * (ADR-0007, ADR-0012). The service does not check premises on a runner's behalf: a premise
+     * needs the run's own trace, and only the runner knows when that trace is complete and whole.
+     * A scenario with premises given to a runner that does not is {@code Unsupported(PREFLIGHT)},
+     * never passed.
+     */
+    default boolean verifiesPremises() {
+        return false;
+    }
 }

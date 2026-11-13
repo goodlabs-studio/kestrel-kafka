@@ -87,17 +87,25 @@ class VariantSelectionTest {
     private final RecordingBackend backend = new RecordingBackend();
     private final AtomicInteger runnerCalls = new AtomicInteger();
     private ScenarioOutcome runnerOutcome = new ScenarioOutcome.Passed(List.of());
-    private List<ScenarioEvent> trace = List.of();
+    private boolean runnerVerifiesPremises = true;
 
-    private final ScenarioRunner runner = (scenario, session) -> {
-        runnerCalls.incrementAndGet();
-        return runnerOutcome;
+    private final ScenarioRunner runner = new ScenarioRunner() {
+        @Override
+        public ScenarioOutcome run(Scenario scenario, studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+            runnerCalls.incrementAndGet();
+            return runnerOutcome;
+        }
+
+        @Override
+        public boolean verifiesPremises() {
+            return runnerVerifiesPremises;
+        }
     };
 
     private ScenarioExecutionService service(FeatureStatus registryStates) {
         CompatibilityRegistry registry = target -> new CompatibilityProfile(
                 target.release(), Map.of(), Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, registryStates));
-        return new ScenarioExecutionService(backend, runner, registry, session -> trace);
+        return new ScenarioExecutionService(backend, runner, registry);
     }
 
     private static Scenario scenario(Set<ClientProtocolMode> clientSelects, ScenarioVariant... variants) {
@@ -183,8 +191,7 @@ class VariantSelectionTest {
                     seen.add(scenario);
                     return new ScenarioOutcome.Passed(List.of());
                 },
-                target -> new CompatibilityProfile(target.release(), Map.of(), Map.of()),
-                null);
+                target -> new CompatibilityProfile(target.release(), Map.of(), Map.of()));
 
         service.run(scenario(Set.of(CLASSIC_MODE), CONSUMER, CLASSIC));
 
@@ -333,9 +340,8 @@ class VariantSelectionTest {
     }
 
     @Test
-    void aPremiseThatHeldLeavesThePassedOutcomeAlone() {
+    void aRunnerThatVerifiesPremisesIsAskedForObservationAndItsOutcomeIsLeftAlone() {
         backendPresenting(FeatureStatus.enabled("promised"));
-        trace = List.of(observed(HEARTBEAT, 1));
 
         ScenarioOutcome outcome = service(FeatureStatus.enabled("registry"))
                 .execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
@@ -346,50 +352,13 @@ class VariantSelectionTest {
     }
 
     @Test
-    void aViolatedPremiseTurnsAPassIntoInvalidBecauseTheClientNeverUsedTheProtocol() {
-        backendPresenting(FeatureStatus.enabled("promised"));
-        trace = List.of(observed(JOIN_GROUP, 9));
-
-        ScenarioOutcome outcome = service(FeatureStatus.enabled("registry"))
-                .execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
-
-        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid ->
-                assertThat(invalid.detail()).contains("premise"));
-        assertThat(outcome.status()).isNotEqualTo(ReportStatus.PASSED);
-    }
-
-    @Test
-    void aViolatedPremiseAlsoOverridesAFailureThatSaysNothingAboutTheProperty() {
-        backendPresenting(FeatureStatus.enabled("promised"));
-        trace = List.of();
-        runnerOutcome = new ScenarioOutcome.Failed(
-                studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason.ASSERTION_FAILED, List.of(), "x");
-
-        ScenarioOutcome outcome = service(FeatureStatus.enabled("registry"))
-                .execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
-
-        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
-    }
-
-    @Test
-    void anOutcomeThatMeansTheRunDidNotCompleteIsNotReplacedByAPremiseCheck() {
-        backendPresenting(FeatureStatus.enabled("promised"));
-        trace = List.of();
-        runnerOutcome = new ScenarioOutcome.Cancelled("stop");
-
-        ScenarioOutcome outcome = service(FeatureStatus.enabled("registry"))
-                .execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
-
-        assertThat(outcome).isInstanceOf(ScenarioOutcome.Cancelled.class);
-    }
-
-    @Test
-    void premisesThatCannotBeVerifiedAreUnsupportedBeforeProvisioningNeverPassed() {
+    void premisesThatTheRunnerDoesNotVerifyAreUnsupportedBeforeProvisioningNeverPassed() {
         backendPresenting(FeatureStatus.enabled("promised"));
         CompatibilityRegistry registry = target -> new CompatibilityProfile(
                 target.release(),
                 Map.of(),
                 Map.of(KnownCompatibilityIds.CONSUMER_GROUP_PROTOCOL, FeatureStatus.enabled("registry")));
+        runnerVerifiesPremises = false;
         ScenarioExecutionService noTrace = new ScenarioExecutionService(backend, runner, registry);
 
         ScenarioOutcome outcome = noTrace.execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
@@ -412,7 +381,6 @@ class VariantSelectionTest {
     @Test
     void aPreResolvedScenarioIsRejectedAsInvalidSoItCannotBypassPremisesOrExactSelection() {
         backendPresenting(FeatureStatus.enabled("promised"));
-        trace = List.of();
         Scenario resolved = scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC).resolve(CONSUMER_WITH_PREMISE);
 
         ScenarioOutcome outcome = service(FeatureStatus.enabled("registry")).execute(resolved);
@@ -449,22 +417,10 @@ class VariantSelectionTest {
                     seen.add(scenario);
                     return new ScenarioOutcome.Passed(List.of());
                 },
-                target -> new CompatibilityProfile(target.release(), Map.of(), Map.of()),
-                null);
+                target -> new CompatibilityProfile(target.release(), Map.of(), Map.of()));
 
         service.run(scenario(Set.of(CLASSIC_MODE), CONSUMER, CLASSIC));
 
         assertThat(seen).singleElement().satisfies(plan -> assertThat(plan.isResolved()).isTrue());
-    }
-
-    @Test
-    void aMalformedObservedVersionViolatesThePremiseInsteadOfThrowing() {
-        backendPresenting(FeatureStatus.enabled("promised"));
-        trace = List.of(observed(HEARTBEAT, -1));
-
-        ScenarioOutcome outcome = service(FeatureStatus.enabled("registry"))
-                .execute(scenario(Set.of(CONSUMER_MODE), CONSUMER_WITH_PREMISE, CLASSIC));
-
-        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
     }
 }
