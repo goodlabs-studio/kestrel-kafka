@@ -15,7 +15,6 @@ import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PremiseEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
@@ -64,7 +63,6 @@ public final class ScenarioExecutionService implements ExecuteScenario {
     private final ClusterBackend backend;
     private final ScenarioRunner runner;
     private final CompatibilityGate compatibility;
-    private final PremiseTrace trace;
 
     /** A service whose registry knows nothing: compatibility requirements it cannot settle stay unknown. */
     public ScenarioExecutionService(ClusterBackend backend, ScenarioRunner runner) {
@@ -72,16 +70,9 @@ public final class ScenarioExecutionService implements ExecuteScenario {
     }
 
     public ScenarioExecutionService(ClusterBackend backend, ScenarioRunner runner, CompatibilityRegistry registry) {
-        this(backend, runner, registry, null);
-    }
-
-    /** {@code trace} may be null: a scenario whose variant has runtime premises is then {@code Unsupported}. */
-    public ScenarioExecutionService(
-            ClusterBackend backend, ScenarioRunner runner, CompatibilityRegistry registry, PremiseTrace trace) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.runner = Objects.requireNonNull(runner, "runner");
         this.compatibility = new CompatibilityGate(Objects.requireNonNull(registry, "registry"));
-        this.trace = trace;
     }
 
     @Override
@@ -112,11 +103,12 @@ public final class ScenarioExecutionService implements ExecuteScenario {
             List<RuntimePremise> premises = resolved.premises();
             Set<CapabilityRequirement> required = new LinkedHashSet<>(resolved.requiredCapabilities());
             if (!premises.isEmpty()) {
-                if (trace == null) {
+                if (!runner.verifiesPremises()) {
                     return new ScenarioOutcome.Unsupported(
                             Set.of(),
                             UnsupportedStage.PREFLIGHT,
-                            "the scenario has runtime premises that cannot be verified: no observed trace is available");
+                            "the scenario has runtime premises that cannot be verified: the scenario runner does not "
+                                    + "check them on a complete trace of its own run");
                 }
             }
 
@@ -149,7 +141,7 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                 if (rejected.isPresent()) {
                     return rejected.get();
                 }
-                return premises.isEmpty() ? outcome : checkPremises(premises, outcome, session);
+                return outcome;
             }
         } catch (BackendError.CapabilityMissing e) {
             return capabilityMissing(e, stage);
@@ -176,25 +168,6 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                     + "are settled before the runner is called, so this is a runner or negotiation defect: " + outcome));
         }
         return Optional.empty();
-    }
-
-    /**
-     * Runtime premises can only contradict the selection. A run that passed or failed on a
-     * workload that did not do what the variant assumed says nothing about the property, so it is
-     * {@code Invalid}: a defect in the scenario or its workload configuration, never a pass. Any
-     * other outcome (unsupported, cancelled, infrastructure) already says the run did not complete.
-     */
-    private ScenarioOutcome checkPremises(List<RuntimePremise> premises, ScenarioOutcome outcome, ClusterSession session) {
-        if (!(outcome instanceof ScenarioOutcome.Passed) && !(outcome instanceof ScenarioOutcome.Failed)) {
-            return outcome;
-        }
-        List<String> violated = PremiseEvaluator.violations(premises, trace.observed(session));
-        if (violated.isEmpty()) {
-            return outcome;
-        }
-        return new ScenarioOutcome.Invalid(
-                "a runtime premise of the selected variant was violated, so the run says nothing about the "
-                        + "property under test (the workload did not do what the variant assumed): " + violated);
     }
 
     private static ScenarioOutcome capabilityMissing(BackendError.CapabilityMissing e, Stage stage) {

@@ -24,10 +24,12 @@ import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProtocolMode;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -44,6 +46,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 
 /**
@@ -562,6 +565,109 @@ class StepScenarioRunnerTest {
         ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(1)).run(scenario, startedSession());
 
         assertThat(outcome).isNotInstanceOfAny(ScenarioOutcome.Unsupported.class, ScenarioOutcome.Inapplicable.class);
+    }
+
+    // --- runtime premises are checked on the run's own complete trace (#34) ---
+
+    /** The scenario as the service hands it to a runner: resolved to a variant that carries premises. */
+    private static Scenario withPremise(RuntimePremise premise, Assertion... assertions) {
+        ScenarioVariant variant = new ScenarioVariant(
+                "variant", CompatibilityRequirements.none(), List.of(), List.of(premise));
+        return new Scenario(
+                        "runner-under-test", SPEC, Set.of(), List.of(), List.of(assertions), Duration.ofSeconds(20),
+                        ScenarioCompatibility.none(), List.of(variant))
+                .resolve(variant);
+    }
+
+    private static final RuntimePremise PRODUCE_AT_9 =
+            new RuntimePremise.ApiVersionObserved(KnownKafkaIds.PRODUCE, ApiVersionRange.of(9, 9));
+    private static final RuntimePremise FETCH_AT_9 =
+            new RuntimePremise.ApiVersionObserved(KnownKafkaIds.FETCH, ApiVersionRange.of(9, 9));
+
+    @Test
+    void theRunnerSaysItVerifiesPremisesSoTheServiceMayOfferThemScenarios() {
+        assertThat(StepScenarioRunner.withWorkload(produces(1)).verifiesPremises()).isTrue();
+        assertThat(StepScenarioRunner.withoutWorkload().verifiesPremises()).isTrue();
+    }
+
+    @Test
+    void aPremiseThatTheCompleteTraceBearsOutLeavesThePassAlone() {
+        Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
+
+        ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(2))
+                .run(withPremise(PRODUCE_AT_9, passes), startedSession());
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+    }
+
+    @Test
+    void aViolatedPremiseIsInvalidBeforeAnyAssertionIsEvaluatedNeverAFailedAssertion() {
+        AtomicBoolean evaluated = new AtomicBoolean();
+        Assertion wouldFail = protocol("would fail", trace -> {
+            evaluated.set(true);
+            return AssertionResult.fail("would fail", "x");
+        });
+
+        ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(2))
+                .run(withPremise(FETCH_AT_9, wouldFail), startedSession());
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
+                invalid -> assertThat(invalid.detail()).contains("premise"));
+        assertThat(evaluated).as("premises are decided first").isFalse();
+    }
+
+    @Test
+    void aLostObservationIsNotTakenForARequestThatWasNeverMade() {
+        // The premise would be violated on the delivered prefix, which must not be reported as Invalid.
+        cluster.loseAfter = 1;
+        Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
+
+        ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(5))
+                .run(withPremise(FETCH_AT_9, passes), startedSession());
+
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("observation lost"));
+    }
+
+    @Test
+    void aGapIsNotTakenForARequestThatWasNeverMade() {
+        cluster.gapAt = 2;
+        Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
+
+        ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(5))
+                .run(withPremise(FETCH_AT_9, passes), startedSession());
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+    }
+
+    @Test
+    void aTraceThatWasNeverCompletedDoesNotDecideAPremise() {
+        cluster.neverComplete = true;
+        Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
+
+        ScenarioOutcome outcome = new StepScenarioRunner(produces(1), Duration.ofMillis(300))
+                .run(withPremise(FETCH_AT_9, passes), startedSession());
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+    }
+
+    @Test
+    void aPremiseIsDecidedOnlyOnTheEventsOfTheRunsOwnSession() {
+        // Another session (another run) of the same backend has produced the API the premise names.
+        ClusterSession other = cluster.start(SPEC);
+        cluster.only(); // the most recent session is the one below
+        ClusterSession own = cluster.start(SPEC);
+        Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
+        WorkloadDriver driver = endpoints -> {
+            cluster.only().request(KnownKafkaIds.PRODUCE, "t", 0);
+            return new Answers(List.of());
+        };
+        assertThat(other).isNotSameAs(own);
+
+        ScenarioOutcome outcome = StepScenarioRunner.withWorkload(driver)
+                .run(withPremise(FETCH_AT_9, passes), own);
+
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
     }
 
     private ClusterSession startedSession() {

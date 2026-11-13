@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PremiseEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 
@@ -105,6 +106,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
         if (drainTimeout.isZero() || drainTimeout.isNegative()) {
             throw new IllegalArgumentException("drainTimeout must be positive: " + drainTimeout);
         }
+    }
+
+    @Override
+    public boolean verifiesPremises() {
+        return true;
     }
 
     @Override
@@ -206,6 +212,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 WorkloadObservations observations = awaitWorkload();
                 List<ScenarioEvent> complete = completeTrace();
                 requireRunning("the trace to complete");
+                List<String> violated = PremiseEvaluator.violations(scenario.premises(), complete);
+                if (!violated.isEmpty()) {
+                    // Before any assertion: a premise failure is never reported as a failed assertion.
+                    return new ScenarioOutcome.Invalid("a runtime premise of the selected variant was violated, so "
+                            + "the run says nothing about the property under test (the workload did not do what the "
+                            + "variant assumed): " + violated);
+                }
                 ScenarioOutcome verdict = assertions(complete, observations);
                 if (Thread.currentThread().isInterrupted()) {
                     // An assertion may swallow the interrupt and still return a result.

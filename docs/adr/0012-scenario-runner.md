@@ -47,7 +47,7 @@ Every way a run ends is a distinct outcome, and nothing but an assertion verdict
 | the deadline passed (steps, workload, evaluating the assertions) | `Failed(DEADLINE_EXCEEDED)`; with no results when it passed before the trace was complete, and with the results when it passed during evaluation |
 | the run's thread was interrupted, including while an assertion ran | `Cancelled`, and the interrupt stays set |
 | observation lost, a gap, no completion, a workload that threw or returned no observations, a backend contract violation | `InfrastructureError` |
-| no assertions; an injected rule with the reserved `kestrel-wait-` id prefix; an application assertion with no workload; a `WaitFor` with no workload to satisfy it; a workload whose client is not the settled one; an assertion that throws or returns nothing; a session with assertions but no observation | `Invalid` |
+| no assertions; a violated runtime premise (decided before any assertion); an injected rule with the reserved `kestrel-wait-` id prefix; an application assertion with no workload; a `WaitFor` with no workload to satisfy it; a workload whose client is not the settled one; an assertion that throws or returns nothing; a session with assertions but no observation | `Invalid` |
 
 A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` with no workload could never be satisfied, so it is `Invalid` at once instead of a wait for the deadline. The runner never returns `Unsupported` or `Inapplicable`; both are settled first, and the service reports either from a runner as an `InfrastructureError` (ADR-0004). A `BackendError` thrown by a port keeps its kind through the service.
 
@@ -59,7 +59,7 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 ### What is deliberately not here
 
-- **The premise trace (#34).** `PremiseTrace` still has no production implementation. Its integrity contract (which events, up to what point, by what proof of completeness) is not settled, and the runner closes the session, so a trace taken from the session afterwards would be a different object. Until #34, a scenario with runtime premises stays `Unsupported(PREFLIGHT)`.
+- **A separate premise trace.** Runtime premises (ADR-0007) are checked by the runner itself (#34), on the run's own complete trace, after the completeness proof and before any assertion: a violated premise is `Invalid`, and a lost, gapped or incomplete trace is an `InfrastructureError` before any premise is read. The run's window is the one private session from sequence 1 to its completion; attribution to the workload is by session ownership, since events carry no client identity. `ScenarioRunner.verifiesPremises()` lets the service refuse a scenario with premises for a runner that does not do this.
 - Barriers and composition beyond the three steps, a scenario catalog, YAML or a CLI, and a JUnit extension (#30).
 - Evaluating assertions while the run is in progress. They are decided once, at the end, on the complete trace.
 
@@ -81,6 +81,6 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 - Performance and resource bounds of the trace: `WaitFor` rescans the delivered events when it wakes, and the trace keeps every delivered event regardless of the backend's retention. Fine for the first vertical slice; large workloads need incremental rule-match indexing and a configurable trace-size limit with an explicit failure outcome.
 - A bounded termination check for the workload thread, for lifecycle diagnostics.
-- #34: the integrity contract of the premise trace, and what the runner provides once it is settled.
+- Client or connection identity on `RequestObserved`, so a premise can be attributed to the workload rather than to the session.
 - A later `WaitFor` that must target something already past (needs a different barrier).
 - Whether a run should be able to keep the cluster open for state assertions once state inspection exists.
