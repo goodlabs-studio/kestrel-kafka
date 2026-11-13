@@ -55,7 +55,8 @@ type TransportObserver interface {
 	// ResponseWritten reports that a complete response frame for requestID was written to the
 	// connection. errorCode is set when the response is one the backend built with a known error.
 	// cause is the sequence of the FaultApplied that produced the response, or 0.
-	ResponseWritten(requestID string, errorCode *int16, cause uint64)
+	// errs is what the decoded response reports, nil for an API whose errors are not extracted.
+	ResponseWritten(requestID string, errorCode *int16, errs *ResponseErrors, cause uint64)
 	// ConnectionClosed reports a closed connection. requestID is set when the close is tied to a
 	// request (a fault); cause is the FaultApplied that closed it, or 0.
 	ConnectionClosed(requestID string, reason CloseReason, cause uint64)
@@ -70,6 +71,8 @@ type Transport struct {
 	byRequest map[string]*frame
 	obs       TransportObserver
 	shutdown  bool
+
+	resolve TopicResolver // names topic ids in responses; set once before traffic
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
 }
@@ -234,7 +237,13 @@ func (c *tconn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if err == nil && n == len(p) && c.observed {
 		if obs := c.t.observer(); obs != nil {
-			obs.ResponseWritten(f.requestID, f.responseError, f.responseCause)
+			errs, derr := decodeResponse(f.api, f.version, p[4:], c.t.resolve)
+			if derr != nil {
+				// A response of a known API that cannot be read would otherwise be recorded as if it
+				// reported nothing, so the session fails instead.
+				obs.Defect(derr)
+			}
+			obs.ResponseWritten(f.requestID, f.responseError, errs, f.responseCause)
 		}
 	}
 	return n, err
@@ -410,6 +419,13 @@ func (t *Transport) AnsweredBy(requestID string, seq uint64, errorCode int16) {
 		f.responseCause = seq
 		f.responseError = &errorCode
 	}
+}
+
+// SetTopicResolver sets how topic ids in responses are named. Call it before traffic.
+func (t *Transport) SetTopicResolver(r TopicResolver) {
+	t.mu.Lock()
+	t.resolve = r
+	t.mu.Unlock()
 }
 
 // Observe attaches the observer. Connections accepted from now on are reported; earlier ones are not.

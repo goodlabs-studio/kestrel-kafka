@@ -216,8 +216,34 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 // transportObserver records what the transport reports.
 type transportObserver struct{ obs *observe.Observer }
 
-func (t transportObserver) ResponseWritten(requestID string, errorCode *int16, cause uint64) {
-	t.obs.RecordResponseWritten(requestID, errorCode, cause)
+func (t transportObserver) ResponseWritten(requestID string, errorCode *int16, errs *cluster.ResponseErrors, cause uint64) {
+	t.obs.RecordResponseWritten(requestID, errorCode, responseErrorsRef(errs), cause)
+}
+
+// responseErrorsRef is the recorder's form of what a response reported.
+func responseErrorsRef(errs *cluster.ResponseErrors) *recorder.ResponseErrorsRef {
+	if errs == nil {
+		return nil
+	}
+	out := &recorder.ResponseErrorsRef{TopLevel: errs.TopLevel}
+	for _, e := range errs.Entities {
+		ref := recorder.EntityErrorRef{
+			Topic:     recorder.TopicRef{Name: e.Topic, UnresolvedID: e.UnresolvedTopicID},
+			Partition: e.Partition, Key: e.Key, Code: e.Code,
+		}
+		switch e.Kind {
+		case cluster.EntityPartition:
+			ref.Kind = recorder.EntityPartition
+		case cluster.EntityTopic:
+			ref.Kind = recorder.EntityTopic
+		case cluster.EntityGroup:
+			ref.Kind = recorder.EntityGroup
+		default:
+			ref.Kind = recorder.EntityKey
+		}
+		out.Entities = append(out.Entities, ref)
+	}
+	return out
 }
 
 func (t transportObserver) ConnectionClosed(requestID string, reason cluster.CloseReason, cause uint64) {

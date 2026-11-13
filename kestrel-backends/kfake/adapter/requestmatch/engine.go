@@ -23,6 +23,19 @@ type Engine struct {
 	seq   uint64
 	rules []*armed
 	subs  []func(Request)
+
+	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
+}
+
+// TopicName names a topic by an id a request carried, if one did and the cluster resolved it. It
+// does not call into the cluster, so it is safe from any goroutine, and it answers only what the
+// request loop already learned.
+func (e *Engine) TopicName(id [16]byte) (string, bool) {
+	v, ok := e.names.Load(id)
+	if !ok {
+		return "", false
+	}
+	return v.(string), true
 }
 
 type armed struct {
@@ -145,7 +158,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	e.c.KeepControl()
 
 	// Resolving entities calls into the cluster, so it happens outside the engine's lock.
-	entities, _ := entitiesOf(e.c, r)
+	entities, _ := entitiesOf(e.c, r, func(id [16]byte, name string) { e.names.Store(id, name) })
 	producer := identityOf(e.c, r)
 	fetchSession := fetchSessionOf(r)
 	group := groupMemberOf(r)

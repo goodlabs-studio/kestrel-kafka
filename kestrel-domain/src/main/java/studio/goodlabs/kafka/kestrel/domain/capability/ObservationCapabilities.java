@@ -28,6 +28,7 @@ public final class ObservationCapabilities {
     public static final CapabilityId PRODUCER_IDENTITY = field("request-observed.producer-identity");
     public static final CapabilityId FETCH_SESSION = field("request-observed.fetch-session");
     public static final CapabilityId GROUP_MEMBER = field("request-observed.group-member");
+    public static final CapabilityId RESPONSE_ERRORS = field("response-written.errors");
 
     private ObservationCapabilities() {}
 

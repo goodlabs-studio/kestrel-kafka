@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
@@ -32,7 +33,8 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
         ProducerIdentityContract,
         FetchSessionContract,
-        GroupMemberContract {
+        GroupMemberContract,
+        ResponseErrorsContract {
 
     private static final int RETENTION = 8;
 
@@ -67,7 +69,8 @@ class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, Honest
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
         ProducerIdentityContract,
         FetchSessionContract,
-        GroupMemberContract {
+        GroupMemberContract,
+        ResponseErrorsContract {
 
     private static final int RETENTION = 8;
 
@@ -148,6 +151,11 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void sendIdempotentProduces(ClusterSession session, int count) {
         direct.sendIdempotentProduces(hosted(session), count);
+    }
+
+    @Override
+    public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+        direct.fetchBeyondTheEndOfTheLog(hosted(session));
     }
 
     @Override

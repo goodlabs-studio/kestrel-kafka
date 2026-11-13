@@ -34,6 +34,7 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.PRODUCER_IDENTITY, ProducerIdentityContract.class);
         contracts.put(ObservationCapabilities.FETCH_SESSION, FetchSessionContract.class);
         contracts.put(ObservationCapabilities.GROUP_MEMBER, GroupMemberContract.class);
+        contracts.put(ObservationCapabilities.RESPONSE_ERRORS, ResponseErrorsContract.class);
         return Map.copyOf(contracts);
     }
 

@@ -187,6 +187,10 @@ public sealed interface ScenarioEvent {
      *
      * <p>{@code error} is optional: a response can carry different errors for different
      * partitions, and not every backend can parse responses.
+     *
+     * <p>{@code errors} is what the response frame itself reported, top level and per entity (see
+     * {@link ResponseErrors}), from a backend that advertises
+     * {@code observation.field.response-written.errors}; absent means "not reported".
      */
     record ResponseWritten(
             EventId eventId,
@@ -194,6 +198,7 @@ public sealed interface ScenarioEvent {
             Instant timestamp,
             RequestId requestId,
             Optional<KafkaErrorCode> error,
+            Optional<ResponseErrors> errors,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public ResponseWritten {
@@ -201,6 +206,18 @@ public sealed interface ScenarioEvent {
             EventChecks.requireCause(causedBy, "ResponseWritten", "RequestObserved or FaultApplied");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(error, "error");
+            Objects.requireNonNull(errors, "errors");
+        }
+
+        /** A response written without any typed error detail, which is what most backends report. */
+        public ResponseWritten(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                Optional<KafkaErrorCode> error,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, error, Optional.empty(), causedBy);
         }
     }
 

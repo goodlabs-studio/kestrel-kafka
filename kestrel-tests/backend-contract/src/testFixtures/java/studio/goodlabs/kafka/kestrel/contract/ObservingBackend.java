@@ -25,6 +25,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -49,6 +50,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * checked. It is a double for the contract suite, not a simulator.
  */
 public final class ObservingBackend implements ClusterBackend {
+
+    private static final PartitionReference CONTRACT_PARTITION =
+            new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
 
     /** One deliberate departure from the contract. */
     public enum Flaw {
@@ -98,7 +102,15 @@ public final class ObservingBackend implements ClusterBackend {
         /** A generation that was not on the wire is reported as 0 on a JoinGroup. */
         GROUP_GENERATION_ZERO_ON_JOIN,
         /** Every request, a Produce too, is reported with a group identity. */
-        GROUP_ON_EVERY_REQUEST
+        GROUP_ON_EVERY_REQUEST,
+        /** A Produce response is reported with a top-level code it does not have. */
+        ERRORS_PRODUCE_TOP_LEVEL_ZERO,
+        /** The partitions of a successful response are left out instead of reported as NONE. */
+        ERRORS_ZERO_OMITTED,
+        /** Only the top level of a response is reported: the partition errors are dropped. */
+        ERRORS_TOP_LEVEL_ONLY,
+        /** A failed partition is reported as NONE. */
+        ERRORS_PARTITION_CODE_NONE
     }
 
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -112,7 +124,8 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.CONNECTION_CLOSED,
             ObservationCapabilities.PRODUCER_IDENTITY,
             ObservationCapabilities.FETCH_SESSION,
-            ObservationCapabilities.GROUP_MEMBER);
+            ObservationCapabilities.GROUP_MEMBER,
+            ObservationCapabilities.RESPONSE_ERRORS);
 
     private final Set<CapabilityId> advertised;
     private final int retention;
@@ -169,6 +182,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendRequest(ClusterSession session) {
                 ((Session) session).handleRequest(false);
+            }
+
+            @Override
+            public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+                ((Session) session).handleFetchBeyondTheEndOfTheLog();
             }
 
             @Override
@@ -575,8 +593,52 @@ public final class ObservingBackend implements ClusterBackend {
                 Optional<KafkaErrorCode> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
                         ? Optional.of(e.error())
                         : Optional.empty();
+                ResponseErrors errors = produceErrors(error);
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, error, Optional.of(cause)));
+                        eventId(seq), seq, Instant.now(), request, error,
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        Optional.of(cause)));
+            }
+        }
+
+        private ResponseErrors produceErrors(Optional<KafkaErrorCode> error) {
+            KafkaErrorCode code = error.orElse(KafkaErrorCode.of(0));
+            boolean omitted = flaw == Flaw.ERRORS_ZERO_OMITTED && code.value() == 0;
+            return new ResponseErrors(
+                    flaw == Flaw.ERRORS_PRODUCE_TOP_LEVEL_ZERO ? Optional.of(KafkaErrorCode.of(0)) : Optional.empty(),
+                    omitted
+                            ? List.of()
+                            : List.of(new ResponseErrors.EntityError(
+                                    new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), code)),
+                    false);
+        }
+
+        /** A consumer asking beyond the end of the log: the Fetch is answered NONE at the top and OFFSET_OUT_OF_RANGE for the partition. */
+        void handleFetchBeyondTheEndOfTheLog() {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (!has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                return;
+            }
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, KafkaApiKey.of(1), (short) 12, 0, List.of(), false,
+                    Optional.empty())));
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                KafkaErrorCode partitionCode = KafkaErrorCode.of(flaw == Flaw.ERRORS_PARTITION_CODE_NONE ? 0 : 1);
+                ResponseErrors errors = new ResponseErrors(
+                        Optional.of(KafkaErrorCode.of(0)),
+                        flaw == Flaw.ERRORS_TOP_LEVEL_ONLY
+                                ? List.of()
+                                : List.of(new ResponseErrors.EntityError(
+                                        new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), partitionCode)),
+                        false);
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        Optional.of(observed)));
             }
         }
 

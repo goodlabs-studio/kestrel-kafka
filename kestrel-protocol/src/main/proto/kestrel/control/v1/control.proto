@@ -413,6 +413,30 @@ message ProducerIdentity {
   bool batches_truncated = 5;
 }
 
+// The errors a response reported. A field the API version does not carry is unset; a code of 0 is a
+// carried value.
+message ResponseErrors {
+  message EntityError {
+    oneof entity {
+      PartitionReference partition = 1;  // a topic-partition
+      TopicEntity topic = 2;             // a whole topic
+      string group_id = 3;               // a consumer group
+      string coordinator_key = 4;        // the key a coordinator lookup was for
+    }
+    int32 error_code = 10;
+  }
+  message TopicEntity {
+    oneof topic {
+      string topic_name = 1;
+      string topic_id = 2;  // hex, only when the backend could not resolve the id
+    }
+  }
+  optional int32 top_level_error_code = 1;
+  repeated EntityError entities = 2;
+  // True when entities was cut to keep the event within its size bound: a prefix, not the whole.
+  bool entities_truncated = 3;
+}
+
 // The fetch session a Fetch carried (KIP-227). An initial request has id 0 and epoch 0, a request
 // outside sessions has epoch -1.
 message FetchSession {
@@ -471,6 +495,10 @@ message ScenarioEvent {
   message ResponseWritten {
     string request_id = 1;
     optional int32 error_code = 2;
+    // What the response reported: its top-level code where its API and version have one and a code
+    // for each entity of a batched response (capability observation.field.response-written.errors).
+    // Unset when the backend reported none, which is not a response whose codes are all 0.
+    optional ResponseErrors errors = 3;
   }
   message ConnectionClosed {
     ConnectionCloseReason reason = 1;

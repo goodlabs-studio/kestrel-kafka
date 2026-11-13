@@ -95,6 +95,16 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Makes one consumer ask for {@code contract-topic}, partition 0, at an offset far beyond the end
+     * of its log, so that the backend answers the Fetch with {@code OFFSET_OUT_OF_RANGE} for that
+     * partition (and {@code NONE} at the top level), and returns once the backend has answered. Needed
+     * only by a backend that advertises {@code observation.field.response-written.errors}.
+     */
+    default void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+        throw new UnsupportedOperationException("this traffic driver cannot fetch beyond the end of the log");
+    }
+
+    /**
      * Runs one static member of {@code group} with {@code instanceId} (a consumer that subscribes to
      * {@code contract-topic}, joins, is assigned the partition, commits an offset and stops without
      * leaving) and returns once the backend has handled it. Needed only by a backend that advertises

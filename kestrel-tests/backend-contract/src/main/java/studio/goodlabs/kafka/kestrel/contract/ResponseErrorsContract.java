@@ -1,0 +1,100 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * What a response reported, top level and per entity, is read from the response frame and recorded on
+ * its {@code ResponseWritten} (ADR-0006). Required of a backend that advertises
+ * {@link ObservationCapabilities#RESPONSE_ERRORS}.
+ *
+ * <p>The independent evidence is the protocol, caused by an unmodified client. A consumer that seeks
+ * far beyond the end of the log is answered with {@code OFFSET_OUT_OF_RANGE} for that partition and a
+ * top-level code of {@code NONE}: the very case a trace that kept only the top level would show as
+ * clean. A Produce reports a code per partition and has no top-level code, and a code of 0 is a
+ * carried value, not an absent one.
+ */
+public interface ResponseErrorsContract extends ObservationFixture {
+
+    KafkaApiKey FETCH = KafkaApiKey.of(1);
+    PartitionReference CONTRACT_PARTITION =
+            new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
+    KafkaErrorCode NONE = KafkaErrorCode.of(0);
+    KafkaErrorCode OFFSET_OUT_OF_RANGE = KafkaErrorCode.of(1);
+
+    @Test
+    default void aPartitionErrorUnderASuccessfulTopLevelCodeIsReported() {
+        assumeAdvertised(ObservationCapabilities.RESPONSE_ERRORS);
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            traffic.fetchBeyondTheEndOfTheLog(session);
+
+            List<ResponseErrors> fetches = responsesOf(session, probe, traffic, FETCH);
+            assertThat(fetches)
+                    .as("a Fetch response reports the error of the partition the consumer asked beyond the log")
+                    .anySatisfy(errors -> {
+                        assertThat(errors.errorFor(CONTRACT_PARTITION)).contains(OFFSET_OUT_OF_RANGE);
+                        assertThat(errors.topLevel())
+                                .as("the top-level code is a carried NONE, so the partition error is not at the top")
+                                .contains(NONE);
+                    });
+        }
+    }
+
+    @Test
+    default void aProduceReportsACodePerPartitionAndNoTopLevelCodeAndZeroIsACarriedValue() {
+        assumeAdvertised(ObservationCapabilities.RESPONSE_ERRORS);
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            traffic.sendRequest(session);
+
+            List<ResponseErrors> produces = responsesOf(session, probe, traffic, KnownKafkaIds.PRODUCE);
+            assertThat(produces).as("the Produce was answered").isNotEmpty();
+            for (ResponseErrors errors : produces) {
+                assertThat(errors.topLevel()).as("a Produce response has no top-level code").isEmpty();
+                assertThat(errors.errorFor(CONTRACT_PARTITION))
+                        .as("a successful partition reports NONE; it is not left out")
+                        .contains(NONE);
+                assertThat(errors.completeEntities()).as("a small response is not truncated").isPresent();
+            }
+        }
+    }
+
+    /** The error details of every response to a request of {@code api}, once the stimulus is recorded. */
+    private List<ResponseErrors> responsesOf(
+            ClusterSession session, ObservationProbe probe, ObservationTraffic traffic, KafkaApiKey api) {
+        long boundary = traffic.lastRecordedSequence(session);
+        assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+        List<ScenarioEvent> events = probe.events();
+        return events.stream()
+                .filter(ScenarioEvent.ResponseWritten.class::isInstance)
+                .map(ScenarioEvent.ResponseWritten.class::cast)
+                .filter(w -> events.stream().anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
+                        && r.requestId().equals(w.requestId())
+                        && r.api().equals(api)))
+                .map(w -> w.errors()
+                        .orElseThrow(() -> new AssertionError("a response was written without its errors: " + w)))
+                .toList();
+    }
+}

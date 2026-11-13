@@ -119,6 +119,50 @@ func (g *GroupRef) clone() *GroupRef {
 	return &c
 }
 
+// EntityKind says what an EntityErrorRef applies to.
+type EntityKind int
+
+const (
+	EntityPartition EntityKind = iota + 1
+	EntityTopic
+	EntityGroup
+	EntityKey
+)
+
+// EntityErrorRef is the outcome one entity of a batched response reports.
+type EntityErrorRef struct {
+	Kind      EntityKind
+	Topic     TopicRef // EntityPartition and EntityTopic
+	Partition int32    // EntityPartition
+	Key       string   // EntityGroup and EntityKey
+	Code      int16
+}
+
+// ResponseErrorsRef is what a response reported: its top-level code where its API and version have
+// one, and per-entity codes. A nil *ResponseErrorsRef on an event means none was reported, which is
+// not a response whose codes are all 0.
+type ResponseErrorsRef struct {
+	TopLevel *int16
+	Entities []EntityErrorRef
+	// EntitiesOmitted is how many entries were cut to keep the event within its size bound, and
+	// EntitiesTruncated is true exactly when it is above zero.
+	EntitiesOmitted   int
+	EntitiesTruncated bool
+}
+
+func (r *ResponseErrorsRef) clone() *ResponseErrorsRef {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.Entities = append([]EntityErrorRef(nil), r.Entities...)
+	if r.TopLevel != nil {
+		v := *r.TopLevel
+		c.TopLevel = &v
+	}
+	return &c
+}
+
 // Event is one recorded observation. The recorder assigns Seq; everything else is set by the
 // caller. Which fields are meaningful depends on Kind (see ADR-0006); the rest stay zero.
 //
@@ -152,6 +196,8 @@ type Event struct {
 	// small and fixed in size apart from their identifiers, which are never shortened.
 	FetchSession *FetchSessionRef
 	Group        *GroupRef
+	// Errors is what a ResponseWritten response reported, nil when none was reported.
+	Errors *ResponseErrorsRef
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string
@@ -179,6 +225,7 @@ func (e Event) clone() Event {
 	}
 	e.Producer = e.Producer.clone()
 	e.Group = e.Group.clone()
+	e.Errors = e.Errors.clone()
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
@@ -279,6 +326,25 @@ func bound(e Event, maxBytes int) Event {
 		}
 		p.Batches = p.Batches[:keptBatches]
 		e.Producer = p
+	}
+	if e.Errors != nil {
+		r := e.Errors.clone()
+		kept, size := 0, 0
+		for _, en := range r.Entities {
+			cost := len(en.Topic.Name) + len(en.Topic.UnresolvedID) + len(en.Key) + 6 // partition and code
+			if size+cost > maxBytes {
+				break
+			}
+			size += cost
+			kept++
+		}
+		if omitted := r.EntitiesOmitted + len(r.Entities) - kept; omitted > 0 {
+			r.EntitiesOmitted = omitted
+			r.EntitiesTruncated = true
+			e.Truncated = true
+		}
+		r.Entities = r.Entities[:kept]
+		e.Errors = r
 	}
 	e.Group = e.Group.clone()
 	if e.FetchSession != nil {

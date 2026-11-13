@@ -1,0 +1,217 @@
+package cluster
+
+import (
+	"encoding/hex"
+	"fmt"
+
+	"github.com/twmb/franz-go/pkg/kbin"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// EntityKind says what an EntityError's code applies to.
+type EntityKind int
+
+const (
+	// EntityPartition is a topic-partition (Topic or UnresolvedTopicID, and Partition).
+	EntityPartition EntityKind = iota + 1
+	// EntityTopic is a whole topic (Topic or UnresolvedTopicID).
+	EntityTopic
+	// EntityGroup is a consumer group (Key is the group id).
+	EntityGroup
+	// EntityKey is a coordinator lookup key (Key is the group or transactional id asked about).
+	EntityKey
+)
+
+// EntityError is the outcome one entity of a batched response reports.
+type EntityError struct {
+	Kind              EntityKind
+	Topic             string
+	UnresolvedTopicID string // the topic id in hex, only when Topic is empty
+	Partition         int32
+	Key               string
+	Code              int16
+}
+
+// ResponseErrors is what a response reports: its top-level error code where the API and version
+// have one, and the per-entity codes of a batched response. Most data-plane outcomes are reported
+// per partition, so a Produce or Fetch whose top-level code is 0 can still report
+// NOT_LEADER_OR_FOLLOWER for one partition. A field a version does not carry is nil/absent, never
+// the zero that decoding leaves behind.
+type ResponseErrors struct {
+	TopLevel *int16
+	Entities []EntityError
+}
+
+// TopicResolver names a topic by id, if the backend knows it. It must not call into kfake.
+type TopicResolver func(id [16]byte) (string, bool)
+
+// decodeResponse parses the body of a response frame (everything after the size) for a request of
+// api and version, and extracts its errors. A nil result with a nil error means an API whose
+// errors are not extracted, which is "not reported". A body that cannot be decoded is an error:
+// the caller treats it as a defect rather than recording an empty outcome.
+func decodeResponse(api, version int16, frame []byte, resolve TopicResolver) (*ResponseErrors, error) {
+	errs, err := decodeAt(api, version, frame, resolve)
+	if err != nil && api == int16(kmsg.ApiVersions) {
+		// A broker that does not speak the ApiVersions version asked for answers in version 0, with
+		// UNSUPPORTED_VERSION, so that the client can retry with a lower one.
+		if fallback, ferr := decodeAt(api, 0, frame, resolve); ferr == nil {
+			return fallback, nil
+		}
+	}
+	return errs, err
+}
+
+func decodeAt(api, version int16, frame []byte, resolve TopicResolver) (*ResponseErrors, error) {
+	resp := kmsg.ResponseForKey(api)
+	if resp == nil {
+		return nil, nil
+	}
+	resp.SetVersion(version)
+	r := kbin.Reader{Src: frame}
+	_ = r.Int32() // correlation id
+	// The header of a flexible response carries tagged fields, except ApiVersions, whose response
+	// header is always the plain one so that a client can read it before it knows any version.
+	if resp.IsFlexible() && api != int16(kmsg.ApiVersions) {
+		kmsg.SkipTags(&r)
+	}
+	if err := safeReadFrom(resp, r.Src); err != nil {
+		return nil, fmt.Errorf("transport: the response to api %d version %d did not decode: %w", api, version, err)
+	}
+	return errorsOf(resp, version, resolve), nil
+}
+
+func safeReadFrom(resp kmsg.Response, body []byte) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("decoding panicked: %v", p)
+		}
+	}()
+	return resp.ReadFrom(body)
+}
+
+func topicOf(resolve TopicResolver, name string, id [16]byte) (resolved, unresolved string) {
+	if name != "" {
+		return name, ""
+	}
+	if resolve != nil {
+		if n, ok := resolve(id); ok {
+			return n, ""
+		}
+	}
+	return "", hex.EncodeToString(id[:])
+}
+
+func partitionError(topic, unresolved string, partition int32, code int16) EntityError {
+	return EntityError{Kind: EntityPartition, Topic: topic, UnresolvedTopicID: unresolved, Partition: partition, Code: code}
+}
+
+func top(code int16) *int16 { return &code }
+
+// errorsOf extracts the errors of a decoded response, only those its version carries.
+func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseErrors {
+	out := &ResponseErrors{}
+	switch r := resp.(type) {
+	case *kmsg.ProduceResponse:
+		for _, t := range r.Topics {
+			name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(name, unresolved, p.Partition, p.ErrorCode))
+			}
+		}
+	case *kmsg.FetchResponse:
+		if v >= 7 {
+			out.TopLevel = top(r.ErrorCode)
+		}
+		for _, t := range r.Topics {
+			name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(name, unresolved, p.Partition, p.ErrorCode))
+			}
+		}
+	case *kmsg.ListOffsetsResponse:
+		for _, t := range r.Topics {
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+			}
+		}
+	case *kmsg.MetadataResponse:
+		for _, t := range r.Topics {
+			name := ""
+			if t.Topic != nil {
+				name = *t.Topic
+			}
+			topic, unresolved := topicOf(resolve, name, t.TopicID)
+			out.Entities = append(out.Entities, EntityError{Kind: EntityTopic, Topic: topic, UnresolvedTopicID: unresolved, Code: t.ErrorCode})
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(topic, unresolved, p.Partition, p.ErrorCode))
+			}
+		}
+	case *kmsg.FindCoordinatorResponse:
+		if v < 4 {
+			out.TopLevel = top(r.ErrorCode)
+		}
+		for _, c := range r.Coordinators {
+			out.Entities = append(out.Entities, EntityError{Kind: EntityKey, Key: c.Key, Code: c.ErrorCode})
+		}
+	case *kmsg.OffsetCommitResponse:
+		for _, t := range r.Topics {
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+			}
+		}
+	case *kmsg.OffsetFetchResponse:
+		if v >= 2 && v <= 7 {
+			out.TopLevel = top(r.ErrorCode)
+		}
+		for _, t := range r.Topics {
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+			}
+		}
+		for _, g := range r.Groups {
+			out.Entities = append(out.Entities, EntityError{Kind: EntityGroup, Key: g.Group, Code: g.ErrorCode})
+		}
+	case *kmsg.JoinGroupResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.SyncGroupResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.HeartbeatResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.LeaveGroupResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.InitProducerIDResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.AddOffsetsToTxnResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.EndTxnResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.AddPartitionsToTxnResponse:
+		if v >= 4 {
+			out.TopLevel = top(r.ErrorCode)
+			for _, tx := range r.Transactions {
+				for _, t := range tx.Topics {
+					for _, p := range t.Partitions {
+						out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+					}
+				}
+			}
+		} else {
+			for _, t := range r.Topics {
+				for _, p := range t.Partitions {
+					out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+				}
+			}
+		}
+	case *kmsg.TxnOffsetCommitResponse:
+		for _, t := range r.Topics {
+			for _, p := range t.Partitions {
+				out.Entities = append(out.Entities, partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+			}
+		}
+	case *kmsg.ApiVersionsResponse:
+		out.TopLevel = top(r.ErrorCode)
+	default:
+		return nil
+	}
+	return out
+}

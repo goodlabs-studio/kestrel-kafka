@@ -32,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -528,6 +529,7 @@ public final class WireMapper {
             ControlProto.ScenarioEvent.ResponseWritten.Builder written =
                     ControlProto.ScenarioEvent.ResponseWritten.newBuilder().setRequestId(e.requestId().value());
             e.error().ifPresent(error -> written.setErrorCode(error.value()));
+            e.errors().ifPresent(errors -> written.setErrors(toWire(errors)));
             builder.setResponseWritten(written);
         } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
             ControlProto.ScenarioEvent.ConnectionClosed.Builder closed =
@@ -589,6 +591,75 @@ public final class WireMapper {
             throw new IllegalArgumentException("forgotten partitions out of range: " + session.getForgottenPartitions());
         }
         return new FetchSession(session.getSessionId(), session.getSessionEpoch(), session.getForgottenPartitions());
+    }
+
+    private static ControlProto.ResponseErrors toWire(ResponseErrors errors) {
+        ControlProto.ResponseErrors.Builder wire =
+                ControlProto.ResponseErrors.newBuilder().setEntitiesTruncated(errors.entitiesTruncated());
+        errors.topLevel().ifPresent(code -> wire.setTopLevelErrorCode(code.value()));
+        for (ResponseErrors.EntityError entity : errors.entities()) {
+            ControlProto.ResponseErrors.EntityError.Builder out =
+                    ControlProto.ResponseErrors.EntityError.newBuilder().setErrorCode(entity.error().value());
+            if (entity.entity() instanceof ResponseErrors.Entity.Partition p) {
+                out.setPartition(toWire(p.partition()));
+            } else if (entity.entity() instanceof ResponseErrors.Entity.Topic t) {
+                ControlProto.ResponseErrors.TopicEntity.Builder topic = ControlProto.ResponseErrors.TopicEntity.newBuilder();
+                if (t.topic() instanceof TopicReference.Resolved resolved) {
+                    topic.setTopicName(resolved.name());
+                } else if (t.topic() instanceof TopicReference.Unresolved unresolved) {
+                    topic.setTopicId(unresolved.id());
+                } else {
+                    throw new IllegalStateException("unmapped topic reference " + t.topic());
+                }
+                out.setTopic(topic);
+            } else if (entity.entity() instanceof ResponseErrors.Entity.Group g) {
+                out.setGroupId(g.groupId());
+            } else if (entity.entity() instanceof ResponseErrors.Entity.CoordinatorKey k) {
+                out.setCoordinatorKey(k.key());
+            } else {
+                throw new IllegalStateException("unmapped response entity " + entity.entity());
+            }
+            wire.addEntities(out);
+        }
+        return wire.build();
+    }
+
+    private static ResponseErrors responseErrorsFromWire(ControlProto.ResponseErrors errors) {
+        List<ResponseErrors.EntityError> entities = new ArrayList<>();
+        for (ControlProto.ResponseErrors.EntityError entity : errors.getEntitiesList()) {
+            ResponseErrors.Entity mapped;
+            switch (entity.getEntityCase()) {
+                case PARTITION:
+                    mapped = new ResponseErrors.Entity.Partition(partitionFromWire(entity.getPartition()));
+                    break;
+                case TOPIC: {
+                    ControlProto.ResponseErrors.TopicEntity topic = entity.getTopic();
+                    if (topic.getTopicCase() == ControlProto.ResponseErrors.TopicEntity.TopicCase.TOPIC_NAME) {
+                        mapped = new ResponseErrors.Entity.Topic(new TopicReference.Resolved(topic.getTopicName()));
+                    } else if (topic.getTopicCase() == ControlProto.ResponseErrors.TopicEntity.TopicCase.TOPIC_ID) {
+                        mapped = new ResponseErrors.Entity.Topic(new TopicReference.Unresolved(topic.getTopicId()));
+                    } else {
+                        throw new IllegalArgumentException("a topic entity names no topic");
+                    }
+                    break;
+                }
+                case GROUP_ID:
+                    mapped = new ResponseErrors.Entity.Group(entity.getGroupId());
+                    break;
+                case COORDINATOR_KEY:
+                    mapped = new ResponseErrors.Entity.CoordinatorKey(entity.getCoordinatorKey());
+                    break;
+                default:
+                    throw new IllegalArgumentException("a response error names no entity");
+            }
+            entities.add(new ResponseErrors.EntityError(mapped, KafkaErrorCode.of(entity.getErrorCode())));
+        }
+        return new ResponseErrors(
+                errors.hasTopLevelErrorCode()
+                        ? Optional.of(KafkaErrorCode.of(errors.getTopLevelErrorCode()))
+                        : Optional.empty(),
+                entities,
+                errors.getEntitiesTruncated());
     }
 
     private static PartitionReference partitionFromWire(ControlProto.PartitionReference partition) {
@@ -690,6 +761,7 @@ public final class WireMapper {
                             timestamp,
                             new RequestId(e.getRequestId()),
                             e.hasErrorCode() ? Optional.of(KafkaErrorCode.of(e.getErrorCode())) : Optional.empty(),
+                            e.hasErrors() ? Optional.of(responseErrorsFromWire(e.getErrors())) : Optional.empty(),
                             causedBy);
                 }
                 case CONNECTION_CLOSED: {

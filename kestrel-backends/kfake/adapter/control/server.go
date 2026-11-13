@@ -496,6 +496,39 @@ func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
 	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation}
 }
 
+// responseErrorsOf is the wire form of what a response reported: unset when nothing was reported.
+func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
+	if r == nil {
+		return nil
+	}
+	out := &wire.ResponseErrors{EntitiesTruncated: r.EntitiesTruncated}
+	if r.TopLevel != nil {
+		code := int32(*r.TopLevel)
+		out.TopLevelErrorCode = &code
+	}
+	topic := func(t recorder.TopicRef) *wire.ResponseErrors_TopicEntity {
+		if t.Name != "" {
+			return &wire.ResponseErrors_TopicEntity{Topic: &wire.ResponseErrors_TopicEntity_TopicName{TopicName: t.Name}}
+		}
+		return &wire.ResponseErrors_TopicEntity{Topic: &wire.ResponseErrors_TopicEntity_TopicId{TopicId: t.UnresolvedID}}
+	}
+	for _, e := range r.Entities {
+		ent := &wire.ResponseErrors_EntityError{ErrorCode: int32(e.Code)}
+		switch e.Kind {
+		case recorder.EntityPartition:
+			ent.Entity = &wire.ResponseErrors_EntityError_Partition{Partition: partitionOf(recorder.PartitionRef{Topic: e.Topic, Partition: e.Partition})}
+		case recorder.EntityTopic:
+			ent.Entity = &wire.ResponseErrors_EntityError_Topic{Topic: topic(e.Topic)}
+		case recorder.EntityGroup:
+			ent.Entity = &wire.ResponseErrors_EntityError_GroupId{GroupId: e.Key}
+		default:
+			ent.Entity = &wire.ResponseErrors_EntityError_CoordinatorKey{CoordinatorKey: e.Key}
+		}
+		out.Entities = append(out.Entities, ent)
+	}
+	return out
+}
+
 func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	out := &wire.ScenarioEvent{
 		EventId:   e.ID(),
@@ -533,6 +566,7 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			code := int32(*e.ErrorCode)
 			rw.ErrorCode = &code
 		}
+		rw.Errors = responseErrorsOf(e.Errors)
 		out.Body = &wire.ScenarioEvent_ResponseWritten_{ResponseWritten: rw}
 	case recorder.KindConnectionClosed:
 		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}

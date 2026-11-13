@@ -28,7 +28,7 @@ class ObservationContractBitesTest {
     private abstract static class AllContracts implements CoreBackendContract, FaultArmingContract, ObservationContract,
             RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract, FaultAppliedEventContract,
             ResponseWrittenEventContract, ConnectionClosedEventContract, ProducerIdentityContract, FetchSessionContract,
-            GroupMemberContract {}
+            GroupMemberContract, ResponseErrorsContract {}
 
     private static AllContracts contractsFor(ObservingBackend.Flaw flaw) {
         ObservingBackend backend = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, flaw);

@@ -123,6 +123,24 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
         waitForRecordedEvents(session);
     }
 
+    /** A consumer that asks for an offset far beyond the end of the log, so the Fetch reports the partition out of range. */
+    @Override
+    public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+        Properties config = consumerConfig(session);
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, 1_000_000L);
+            try {
+                consumer.poll(java.time.Duration.ofSeconds(5));
+            } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException expected) {
+                // The broker said so, which is the point.
+            }
+        }
+        waitForRecordedEvents(session);
+    }
+
     /** A static member: it joins, is assigned the partition, commits, and stops without leaving. */
     @Override
     public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
