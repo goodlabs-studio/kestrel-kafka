@@ -76,8 +76,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * {@code InfrastructureError}: missing evidence is never left for an assertion to accept. A runner never
  * returns {@code Unsupported} or {@code Inapplicable}: both are settled before it is called.
  *
- * <p>The premise trace of #34 is deliberately not provided here: its integrity contract is not
- * settled, and until it is a scenario with runtime premises stays {@code Unsupported}.
+ * <p>Runtime premises (#34) are checked here, on the same complete trace and before any assertion: a
+ * violated premise is {@code Invalid}, and a lost, gapped or never-completed trace is an
+ * {@code InfrastructureError} first. Events carry no client identity, so a premise is attributed to the
+ * workload only by session ownership: a request in this run's private session satisfied it, not
+ * necessarily one the workload sent.
  */
 public final class StepScenarioRunner implements ScenarioRunner {
 
@@ -213,6 +216,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 List<ScenarioEvent> complete = completeTrace();
                 requireRunning("the trace to complete");
                 List<String> violated = PremiseEvaluator.violations(scenario.premises(), complete);
+                requireRunning("runtime premise evaluation");
                 if (!violated.isEmpty()) {
                     // Before any assertion: a premise failure is never reported as a failed assertion.
                     return new ScenarioOutcome.Invalid("a runtime premise of the selected variant was violated, so "

@@ -654,9 +654,9 @@ class StepScenarioRunnerTest {
     @Test
     void aPremiseIsDecidedOnlyOnTheEventsOfTheRunsOwnSession() {
         // Another session (another run) of the same backend has produced the API the premise names.
-        ClusterSession other = cluster.start(SPEC);
-        cluster.only(); // the most recent session is the one below
-        ClusterSession own = cluster.start(SPEC);
+        ScriptedCluster.Session other = (ScriptedCluster.Session) cluster.start(SPEC);
+        other.request(KnownKafkaIds.FETCH, "t", 0);
+        ClusterSession own = cluster.start(SPEC); // now the most recent session, the one the workload reaches
         Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
         WorkloadDriver driver = endpoints -> {
             cluster.only().request(KnownKafkaIds.PRODUCE, "t", 0);

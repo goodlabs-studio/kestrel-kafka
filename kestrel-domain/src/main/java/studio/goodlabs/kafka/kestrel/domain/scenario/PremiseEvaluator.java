@@ -14,8 +14,14 @@ public final class PremiseEvaluator {
     public static List<String> violations(List<RuntimePremise> premises, List<ScenarioEvent> trace) {
         List<String> violated = new ArrayList<>();
         for (RuntimePremise premise : premises) {
-            if (premise instanceof RuntimePremise.ApiVersionObserved observed && !holds(observed, trace)) {
-                violated.add("expected " + observed);
+            if (premise instanceof RuntimePremise.ApiVersionObserved observed) {
+                if (!holds(observed, trace)) {
+                    violated.add("expected " + observed);
+                }
+            } else {
+                // Java 17 cannot check a switch over a sealed type, so an unknown premise fails loudly:
+                // an unverified premise must never read as one that held.
+                throw new IllegalStateException("no evaluation for runtime premise " + premise.getClass().getName());
             }
         }
         return List.copyOf(violated);
