@@ -1,6 +1,6 @@
 # ADR-0009: Conformance matrix, comparison contract and result record
 
-**Status:** Proposed. (ADR-0008, the consumer API and distribution strategy, is reserved by #30; this ADR takes the next number so neither renumbers.)
+**Status:** Proposed. (ADR-0008, the consumer API and distribution strategy, was reserved by #30 and now exists; this ADR took the next number so neither renumbered.)
 
 ## Context
 

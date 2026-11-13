@@ -163,8 +163,12 @@ The Java package root and Gradle group are `studio.goodlabs.kafka.kestrel`; the 
 - [ADR-0005: Request identity and occurrence counting](docs/adr/0005-request-identity-and-occurrence-counting.md)
 - [ADR-0006: Observation contract](docs/adr/0006-observation-contract.md)
 - [ADR-0007: Kafka release, protocol and feature compatibility](docs/adr/0007-kafka-compatibility.md) (proposed)
+- [ADR-0008: Consumer API, distribution and release strategy](docs/adr/0008-consumer-api-distribution-release.md) (proposed; documentation only, nothing is published yet)
+- [ADR-0009: Conformance matrix, comparison contract and result record](docs/adr/0009-conformance-contract.md) (proposed)
 - [ADR-0010: The control protocol and the gRPC adapter](docs/adr/0010-control-protocol.md) (proposed)
-- [ADR-0009: Conformance matrix, comparison contract and result record](docs/adr/0009-conformance-contract.md) (proposed; ADR-0008 is reserved by #30)
+- [ADR-0011: The kfake backend](docs/adr/0011-kfake-backend.md) (proposed)
+- [ADR-0012: The scenario runner](docs/adr/0012-scenario-runner.md) (proposed)
+- [ADR-0013: The transport view of the kfake backend](docs/adr/0013-kfake-transport-view.md) (proposed)
 
 ## Contributing
 

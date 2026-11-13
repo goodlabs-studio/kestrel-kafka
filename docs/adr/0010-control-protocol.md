@@ -2,7 +2,7 @@
 
 **Status:** Proposed, for protocol version 1 (#35, refined in #36). The Go sidecar implements the schema (ADR-0011) and the Java adapter is verified against it as well as against a Java host of the protocol.
 
-(ADR-0008, the consumer API and distribution strategy, is reserved by #30 and ADR-0009 is the conformance contract; this ADR takes the next number.)
+([ADR-0008](0008-consumer-api-distribution-release.md) is the consumer API and distribution strategy and ADR-0009 is the conformance contract; this ADR took the next number.)
 
 ## Context
 
@@ -32,7 +32,7 @@ Rules and mutations are self-describing messages (selector with occurrence and s
 
 `Negotiate` is the first call. The client states the inclusive range of control-protocol versions it speaks, the backend picks the highest common one, or answers `compatible = false` with both ranges, its name and version, and a reason. The adapter performs it in `GrpcClusterBackend.connect`, before anything else, so an incompatible backend is rejected before a scenario runs with a message that names both ranges. A server that does not know `Negotiate` (`UNIMPLEMENTED`) is reported as not speaking this control protocol. A backend that chooses a version the adapter does not speak is a protocol violation.
 
-Four versions stay distinct (ADR-0008, proposed): the control-protocol version here, the capabilities (ADR-0004), the Kafka compatibility (ADR-0007), and the KESTREL and client library versions. Negotiation involves only the first. The KESTREL and backend versions travel in the handshake for diagnostics; no decision depends on them in version 1. Version 1 is the only version.
+Four versions stay distinct ([ADR-0008](0008-consumer-api-distribution-release.md), proposed): the control-protocol version here, the capabilities (ADR-0004), the Kafka compatibility (ADR-0007), and the KESTREL and client library versions. Negotiation involves only the first. The KESTREL and backend versions travel in the handshake; the adapter takes no decision on them in version 1. ADR-0008 has the launcher, not the adapter, require the backend reported KESTREL release to equal the framework release (an external executable of another release is refused unless explicitly allowed), so an incompatible backend is still rejected before a scenario runs. Version 1 is the only version.
 
 ### Session ownership
 
@@ -64,7 +64,7 @@ Unknown enum values, unset `oneof`s, absent messages the domain needs (a release
 ### What version 1 does not carry
 
 - **State inspection.** `StateQuery` and `StateSnapshot` are marker types with no content, so there is nothing to serialize. The adapter therefore never advertises `state.inspection`, whatever the backend says, answers a preflight that requires it as unsupported, and rejects the port with `CapabilityMissing`: a capability that cannot be exercised through the adapter is not advertised through it. State queries need their own types in the domain first, and then a protocol version.
-- **Starting or stopping the backend process, port allocation, health checking and binary distribution.** That is #30 and #31 (and the process side of #36). The adapter is given a connected `Channel` and owns neither.
+- **Starting or stopping the backend process, port allocation, health checking and binary distribution.** Decided in [ADR-0008](0008-consumer-api-distribution-release.md) (#30), implemented under #31 (and the process side of #36). The adapter is given a connected `Channel` and owns neither.
 - **Authentication and TLS.** The control plane is for a local sidecar on the loopback interface. A remote backend would need both before use.
 - **Backend-initiated calls.** Everything is client-initiated.
 

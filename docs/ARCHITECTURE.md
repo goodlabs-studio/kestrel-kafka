@@ -156,6 +156,10 @@ Kafka compatibility profiles and their evaluation exist in the core with a first
 4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; observation replay and loss; network reachability and isolation) before the backend advertises anything.
 5. Add a second backend that processes requests, to prove portability for real.
 
+## Consumption and distribution
+
+How a developer consumes KESTREL (JUnit 5, a programmatic API and a future CLI as driving adapters over `ExecuteScenario`), which artifacts are public, how the Go sidecar is packaged and launched without a local Go or Docker, how the four versions (release, control protocol, Kafka compatibility, client library) stay distinct, and the release policy are decided in [ADR-0008](adr/0008-consumer-api-distribution-release.md) (proposed). It changes no module, port or contract: it states what is published and how, and what a JUnit run does with each outcome (only `Passed` passes).
+
 ## Alternatives considered
 
 | Alternative | Why not chosen |

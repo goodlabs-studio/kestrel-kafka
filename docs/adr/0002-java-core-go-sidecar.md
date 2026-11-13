@@ -12,6 +12,7 @@ KESTREL's difficulty is orchestrating scenarios, matching protocol conditions, e
 - **Go** for the initial kfake-based backend, run as a **sidecar process**.
 - **Protocol Buffers / gRPC** for the control plane between them, introduced in the first vertical slice (see ADR-0003); the schema and the Java adapter are [ADR-0010](0010-control-protocol.md).
 - **JUnit 5** is an optional adapter, never a dependency of the core.
+- **Distribution and consumption** are decided in [ADR-0008](0008-consumer-api-distribution-release.md): the sidecar ships as versioned, platform-classified artifacts and is launched by a launcher in the backend artifact, with no Go or Docker needed by the consumer.
 - No application framework in the core.
 
 ## Consequences
