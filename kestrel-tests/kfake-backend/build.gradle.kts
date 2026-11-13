@@ -4,6 +4,7 @@
 dependencies {
     testImplementation(project(":kestrel-adapters:grpc"))
     testImplementation(project(":kestrel-tests:backend-contract"))
+    testImplementation(project(":kestrel-backends:inmemory-stub"))
     testImplementation(libs.grpc.netty.shaded)
     testImplementation(libs.kafka.clients)
     testRuntimeOnly(libs.slf4j.simple)
