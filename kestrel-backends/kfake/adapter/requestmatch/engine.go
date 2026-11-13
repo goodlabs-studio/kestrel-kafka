@@ -147,17 +147,21 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	// Resolving entities calls into the cluster, so it happens outside the engine's lock.
 	entities, _ := entitiesOf(e.c, r)
 	producer := identityOf(e.c, r)
+	fetchSession := fetchSessionOf(r)
+	group := groupMemberOf(r)
 	node := e.c.CurrentNode()
 
 	e.mu.Lock()
 	e.seq++
 	req := Request{
-		ID:       fmt.Sprintf("req-%d", e.seq),
-		API:      r.Key(),
-		Version:  r.GetVersion(),
-		Node:     node,
-		Entities: entities,
-		Producer: producer,
+		ID:           fmt.Sprintf("req-%d", e.seq),
+		API:          r.Key(),
+		Version:      r.GetVersion(),
+		Node:         node,
+		Entities:     entities,
+		Producer:     producer,
+		FetchSession: fetchSession,
+		Group:        group,
 	}
 	subs := append([]func(Request){}, e.subs...)
 	var matches []fire

@@ -480,6 +480,22 @@ func producerOf(p *recorder.ProducerRef) *wire.ProducerIdentity {
 	return out
 }
 
+// fetchSessionOf is the wire form of a request's fetch session: unset when none was reported.
+func fetchSessionOf(s *recorder.FetchSessionRef) *wire.FetchSession {
+	if s == nil {
+		return nil
+	}
+	return &wire.FetchSession{SessionId: s.ID, SessionEpoch: s.Epoch, ForgottenPartitions: uint32(s.Forgotten)}
+}
+
+// groupMemberOf is the wire form of a request's group identity: unset fields were not carried.
+func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
+	if g == nil {
+		return nil
+	}
+	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation}
+}
+
 func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	out := &wire.ScenarioEvent{
 		EventId:   e.ID(),
@@ -502,6 +518,8 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			ro.Partitions = append(ro.Partitions, partitionOf(p))
 		}
 		ro.Producer = producerOf(e.Producer)
+		ro.FetchSession = fetchSessionOf(e.FetchSession)
+		ro.GroupMember = groupMemberOf(e.Group)
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:
 		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{

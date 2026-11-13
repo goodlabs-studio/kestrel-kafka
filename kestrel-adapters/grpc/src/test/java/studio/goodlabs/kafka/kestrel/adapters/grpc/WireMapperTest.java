@@ -25,6 +25,8 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
+import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -116,11 +118,13 @@ class WireMapperTest {
                                         new ProducerIdentity.ProducedBatch(
                                                 new PartitionReference(new TopicReference.Unresolved("uuid-1"), 4), 7)),
                                 true)),
+                        Optional.of(new FetchSession(Integer.MIN_VALUE, -1, 3)),
+                        Optional.of(new GroupMember("g", Optional.of(""), Optional.empty(), java.util.OptionalInt.of(-1))),
                         Optional.empty()),
                 new ScenarioEvent.RequestObserved(
                         new EventId("e2d"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         Optional.of(new ProducerIdentity(-1, (short) -1, Optional.empty(), List.of(), false)),
-                        Optional.empty()),
+                        Optional.empty(), Optional.empty(), Optional.empty()),
                 new ScenarioEvent.RuleMatched(new EventId("e3"), 4, WHEN, new RuleId("r"), request, "scope", Optional.of(cause)),
                 new ScenarioEvent.FaultApplied(
                         new EventId("e4"), 5, WHEN, new RuleId("r"), request, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "ReturnError", Optional.of(cause)),

@@ -113,6 +113,8 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Partitions:        parts,
 		PartitionsOmitted: omitted,
 		Producer:          producerRef(req.Producer),
+		FetchSession:      fetchSessionRef(req.FetchSession),
+		Group:             groupRef(req.Group),
 	})
 	if !ok {
 		return
@@ -224,4 +226,19 @@ func producerRef(p *requestmatch.ProducerIdentity) *recorder.ProducerRef {
 		})
 	}
 	return out
+}
+
+func fetchSessionRef(s *requestmatch.FetchSession) *recorder.FetchSessionRef {
+	if s == nil {
+		return nil
+	}
+	return &recorder.FetchSessionRef{ID: s.ID, Epoch: s.Epoch, Forgotten: s.Forgotten}
+}
+
+func groupRef(g *requestmatch.GroupMember) *recorder.GroupRef {
+	if g == nil {
+		return nil
+	}
+	c := *g
+	return &recorder.GroupRef{Group: c.Group, MemberID: c.MemberID, InstanceID: c.InstanceID, Generation: c.Generation}
 }

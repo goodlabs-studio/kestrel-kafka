@@ -20,6 +20,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
+import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -28,6 +30,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import java.time.Instant;
@@ -83,7 +86,19 @@ public final class ObservingBackend implements ClusterBackend {
         /** Every Produce is reported under a new producer id. */
         IDENTITY_NEW_ID_PER_REQUEST,
         /** The base sequence never advances. */
-        IDENTITY_STUCK_SEQUENCE
+        IDENTITY_STUCK_SEQUENCE,
+        /** The session epoch of a Fetch never advances. */
+        FETCH_EPOCH_STUCK,
+        /** Every request, a Produce too, is reported with a fetch session. */
+        FETCH_SESSION_ON_EVERY_REQUEST,
+        /** The member id assigned by the broker is reported as the empty id. */
+        GROUP_MEMBER_ID_EMPTY,
+        /** The static instance id is not reported. */
+        GROUP_INSTANCE_DROPPED,
+        /** A generation that was not on the wire is reported as 0 on a JoinGroup. */
+        GROUP_GENERATION_ZERO_ON_JOIN,
+        /** Every request, a Produce too, is reported with a group identity. */
+        GROUP_ON_EVERY_REQUEST
     }
 
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -95,7 +110,9 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.FAULT_APPLIED,
             ObservationCapabilities.RESPONSE_WRITTEN,
             ObservationCapabilities.CONNECTION_CLOSED,
-            ObservationCapabilities.PRODUCER_IDENTITY);
+            ObservationCapabilities.PRODUCER_IDENTITY,
+            ObservationCapabilities.FETCH_SESSION,
+            ObservationCapabilities.GROUP_MEMBER);
 
     private final Set<CapabilityId> advertised;
     private final int retention;
@@ -152,6 +169,16 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendRequest(ClusterSession session) {
                 ((Session) session).handleRequest(false);
+            }
+
+            @Override
+            public void sendFetches(ClusterSession session, int count) {
+                ((Session) session).handleFetches(count);
+            }
+
+            @Override
+            public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+                ((Session) session).handleGroupMember(group, instanceId);
             }
 
             @Override
@@ -510,6 +537,12 @@ public final class ObservingBackend implements ClusterBackend {
                 observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
                         eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         has(ObservationCapabilities.PRODUCER_IDENTITY) ? Optional.of(identity) : Optional.empty(),
+                        has(ObservationCapabilities.FETCH_SESSION) && flaw == Flaw.FETCH_SESSION_ON_EVERY_REQUEST
+                                ? Optional.of(new FetchSession(0, 0, 0))
+                                : Optional.empty(),
+                        has(ObservationCapabilities.GROUP_MEMBER) && flaw == Flaw.GROUP_ON_EVERY_REQUEST
+                                ? Optional.of(new GroupMember("g", Optional.of("m"), Optional.empty(), java.util.OptionalInt.of(1)))
+                                : Optional.empty(),
                         Optional.empty())));
             }
             EventId last = observed;
@@ -564,6 +597,51 @@ public final class ObservingBackend implements ClusterBackend {
             long id = flaw == Flaw.IDENTITY_NEW_ID_PER_REQUEST ? 100 + requestNumber : 7;
             return new ProducerIdentity(
                     id, (short) 0, Optional.empty(), List.of(new ProducerIdentity.ProducedBatch(partition, sequence)), false);
+        }
+
+        /**
+         * Observed requests of other kinds than a Produce, with the typed fields the double's one
+         * consumer would send: a session that is granted after the first Fetch (id 55, epochs 1, 2, ...).
+         */
+        void handleFetches(int count) {
+            for (int i = 0; i < count; i++) {
+                FetchSession fetchSession = i == 0
+                        ? new FetchSession(0, 0, 0)
+                        : new FetchSession(55, flaw == Flaw.FETCH_EPOCH_STUCK ? 1 : i, 0);
+                observe(KafkaApiKey.of(1), (short) 12, Optional.of(fetchSession), Optional.empty());
+            }
+        }
+
+        /** A static member's JoinGroup without an id, the JoinGroup that carries the assigned id, then Sync and Heartbeat. */
+        void handleGroupMember(String group, String instance) {
+            Optional<String> instanceId = flaw == Flaw.GROUP_INSTANCE_DROPPED ? Optional.empty() : Optional.of(instance);
+            Optional<String> assigned = Optional.of(flaw == Flaw.GROUP_MEMBER_ID_EMPTY ? "" : "member-1");
+            java.util.OptionalInt joinGeneration =
+                    flaw == Flaw.GROUP_GENERATION_ZERO_ON_JOIN ? java.util.OptionalInt.of(0) : java.util.OptionalInt.empty();
+            observe(KafkaApiKey.of(11), (short) 9, Optional.empty(),
+                    Optional.of(new GroupMember(group, Optional.of(""), instanceId, joinGeneration)));
+            observe(KafkaApiKey.of(11), (short) 9, Optional.empty(),
+                    Optional.of(new GroupMember(group, assigned, instanceId, joinGeneration)));
+            observe(KafkaApiKey.of(14), (short) 5, Optional.empty(),
+                    Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
+            observe(KafkaApiKey.of(12), (short) 4, Optional.empty(),
+                    Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
+        }
+
+        private void observe(
+                KafkaApiKey api, short version, Optional<FetchSession> fetchSession, Optional<GroupMember> groupMember) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                        has(ObservationCapabilities.FETCH_SESSION) ? fetchSession : Optional.empty(),
+                        has(ObservationCapabilities.GROUP_MEMBER) ? groupMember : Optional.empty(),
+                        Optional.empty()));
+            }
         }
 
         /** The client closes a connection with no fault involved. */

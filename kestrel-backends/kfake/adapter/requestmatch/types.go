@@ -73,12 +73,21 @@ type Request struct {
 	// Producer is the producer identity the request carried, nil for a kind that carries none or
 	// whose identity cannot be read. Read from the wire, never inferred.
 	Producer *ProducerIdentity
+	// FetchSession and Group are the fetch session and consumer group identity the request
+	// carried, nil for a request kind or version that carries none. Read from the wire.
+	FetchSession *FetchSession
+	Group        *GroupMember
 }
 
 // clone returns a copy that shares no memory with r.
 func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
 	r.Producer = r.Producer.clone()
+	r.Group = r.Group.clone()
+	if r.FetchSession != nil {
+		s := *r.FetchSession
+		r.FetchSession = &s
+	}
 	return r
 }
 

@@ -101,6 +101,59 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
         }
     }
 
+    private static Properties consumerConfig(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 100);
+        return config;
+    }
+
+    /** One consumer polling a partition it was assigned directly: every poll is at least one Fetch. */
+    @Override
+    public void sendFetches(ClusterSession session, int count) {
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(consumerConfig(session))) {
+            consumer.assign(List.of(partition));
+            for (int i = 0; i < count + 2; i++) {
+                consumer.poll(java.time.Duration.ofMillis(300));
+            }
+        }
+        waitForRecordedEvents(session);
+    }
+
+    /** A static member: it joins, is assigned the partition, commits, and stops without leaving. */
+    @Override
+    public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+        Properties config = consumerConfig(session);
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, instanceId);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.subscribe(List.of("contract-topic"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (consumer.assignment().isEmpty() && System.nanoTime() < deadline) {
+                consumer.poll(java.time.Duration.ofMillis(200));
+            }
+            if (consumer.assignment().isEmpty()) {
+                throw new AssertionError("the static member was never assigned the partition");
+            }
+            consumer.poll(java.time.Duration.ofMillis(200));
+            consumer.commitSync(java.util.Map.of(
+                    new org.apache.kafka.common.TopicPartition("contract-topic", 0),
+                    new org.apache.kafka.clients.consumer.OffsetAndMetadata(0)));
+        }
+        waitForRecordedEvents(session);
+    }
+
+    private void waitForRecordedEvents(ClusterSession session) {
+        if (sidecar.lastRecordedSequence(session.id().value()) < 1) {
+            throw new AssertionError("nothing was recorded for the stimulus");
+        }
+    }
+
     @Override
     public long recordsInLog(ClusterSession session) {
         Properties config = new Properties();

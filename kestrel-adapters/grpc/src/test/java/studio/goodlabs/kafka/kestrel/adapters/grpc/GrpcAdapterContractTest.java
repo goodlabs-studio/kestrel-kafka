@@ -6,6 +6,8 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
@@ -28,7 +30,9 @@ import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
-        ProducerIdentityContract {
+        ProducerIdentityContract,
+        FetchSessionContract,
+        GroupMemberContract {
 
     private static final int RETENTION = 8;
 
@@ -61,7 +65,9 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
 class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
-        ProducerIdentityContract {
+        ProducerIdentityContract,
+        FetchSessionContract,
+        GroupMemberContract {
 
     private static final int RETENTION = 8;
 
@@ -142,6 +148,16 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void sendIdempotentProduces(ClusterSession session, int count) {
         direct.sendIdempotentProduces(hosted(session), count);
+    }
+
+    @Override
+    public void sendFetches(ClusterSession session, int count) {
+        direct.sendFetches(hosted(session), count);
+    }
+
+    @Override
+    public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+        direct.runStaticGroupMember(hosted(session), group, instanceId);
     }
 
     @Override

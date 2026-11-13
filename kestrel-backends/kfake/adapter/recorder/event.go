@@ -83,6 +83,42 @@ func (p *ProducerRef) clone() *ProducerRef {
 	return &c
 }
 
+// FetchSessionRef is the fetch session a Fetch request carried (KIP-227).
+type FetchSessionRef struct {
+	ID        int32
+	Epoch     int32
+	Forgotten int
+}
+
+// GroupRef is the consumer group identity a request carried. A nil field was not on the wire for
+// that request kind and version; it is not an empty or zero value.
+type GroupRef struct {
+	Group      string
+	MemberID   *string
+	InstanceID *string
+	Generation *int32
+}
+
+func (g *GroupRef) clone() *GroupRef {
+	if g == nil {
+		return nil
+	}
+	c := *g
+	if g.MemberID != nil {
+		v := *g.MemberID
+		c.MemberID = &v
+	}
+	if g.InstanceID != nil {
+		v := *g.InstanceID
+		c.InstanceID = &v
+	}
+	if g.Generation != nil {
+		v := *g.Generation
+		c.Generation = &v
+	}
+	return &c
+}
+
 // Event is one recorded observation. The recorder assigns Seq; everything else is set by the
 // caller. Which fields are meaningful depends on Kind (see ADR-0006); the rest stay zero.
 //
@@ -112,6 +148,10 @@ type Event struct {
 	// Producer is the identity the request carried, nil when none was reported. Its batches are
 	// bounded like Partitions, and by their own budget.
 	Producer *ProducerRef
+	// FetchSession and Group are what the request carried, nil when none was reported. They are
+	// small and fixed in size apart from their identifiers, which are never shortened.
+	FetchSession *FetchSessionRef
+	Group        *GroupRef
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string
@@ -138,6 +178,11 @@ func (e Event) clone() Event {
 		e.ErrorCode = &code
 	}
 	e.Producer = e.Producer.clone()
+	e.Group = e.Group.clone()
+	if e.FetchSession != nil {
+		s := *e.FetchSession
+		e.FetchSession = &s
+	}
 	return e
 }
 
@@ -165,6 +210,17 @@ func checkStructural(e *Event) error {
 	} {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))
+		}
+	}
+	// Group, member and instance ids are identities too.
+	if g := e.Group; g != nil {
+		for _, f := range []struct {
+			name  string
+			value *string
+		}{{"Group", &g.Group}, {"MemberID", g.MemberID}, {"InstanceID", g.InstanceID}} {
+			if f.value != nil && len(*f.value) > MaxStructuralBytes {
+				return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(*f.value))
+			}
 		}
 	}
 	// A transactional id is an identity, so like the others it is never shortened.
@@ -223,6 +279,11 @@ func bound(e Event, maxBytes int) Event {
 		}
 		p.Batches = p.Batches[:keptBatches]
 		e.Producer = p
+	}
+	e.Group = e.Group.clone()
+	if e.FetchSession != nil {
+		s := *e.FetchSession
+		e.FetchSession = &s
 	}
 	return e
 }

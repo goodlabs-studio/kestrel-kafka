@@ -32,6 +32,8 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class);
         contracts.put(ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
         contracts.put(ObservationCapabilities.PRODUCER_IDENTITY, ProducerIdentityContract.class);
+        contracts.put(ObservationCapabilities.FETCH_SESSION, FetchSessionContract.class);
+        contracts.put(ObservationCapabilities.GROUP_MEMBER, GroupMemberContract.class);
         return Map.copyOf(contracts);
     }
 

@@ -413,6 +413,24 @@ message ProducerIdentity {
   bool batches_truncated = 5;
 }
 
+// The fetch session a Fetch carried (KIP-227). An initial request has id 0 and epoch 0, a request
+// outside sessions has epoch -1.
+message FetchSession {
+  int32 session_id = 1;
+  int32 session_epoch = 2;
+  // How many partitions the request asked to forget.
+  uint32 forgotten_partitions = 3;
+}
+
+// The group identity a request carried. member_id "" is a carried value (the first JoinGroup of a
+// member), as is generation -1; an unset field was not on the wire for that request version.
+message GroupMember {
+  string group_id = 1;
+  optional string member_id = 2;
+  optional string instance_id = 3;
+  optional int32 generation = 4;
+}
+
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records
 // observation order only, never processing order or causality (ADR-0003, ADR-0006).
 message ScenarioEvent {
@@ -431,6 +449,13 @@ message ScenarioEvent {
     // never an identity of zeros. Additive to version 1: a client that does not know the field
     // ignores it, and a backend that does not advertise it never sets it.
     optional ProducerIdentity producer = 7;
+    // The fetch session of a Fetch (capability observation.field.request-observed.fetch-session).
+    // Unset for any other request and for a Fetch version without sessions.
+    optional FetchSession fetch_session = 8;
+    // The consumer group identity of a group request (capability
+    // observation.field.request-observed.group-member). Each field inside is set only when the
+    // request kind and version carries it.
+    optional GroupMember group_member = 9;
   }
   message RuleMatched {
     string rule_id = 1;

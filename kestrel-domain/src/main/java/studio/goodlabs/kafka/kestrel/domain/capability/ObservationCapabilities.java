@@ -26,6 +26,8 @@ public final class ObservationCapabilities {
      * and that it reports nothing where it cannot, instead of a default. Each has its own contract.
      */
     public static final CapabilityId PRODUCER_IDENTITY = field("request-observed.producer-identity");
+    public static final CapabilityId FETCH_SESSION = field("request-observed.fetch-session");
+    public static final CapabilityId GROUP_MEMBER = field("request-observed.group-member");
 
     private ObservationCapabilities() {}
 

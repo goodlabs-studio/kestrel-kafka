@@ -28,6 +28,8 @@ const (
 	// ProducerIdentity is a typed field of RequestObserved, advertised with its contract
 	// (ADR-0006).
 	ProducerIdentity = "observation.field.request-observed.producer-identity"
+	FetchSession     = "observation.field.request-observed.fetch-session"
+	GroupMember      = "observation.field.request-observed.group-member"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
@@ -55,7 +57,7 @@ func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
-		ProducerIdentity,
+		ProducerIdentity, FetchSession, GroupMember,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.

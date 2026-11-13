@@ -27,6 +27,8 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
+import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -505,6 +507,11 @@ public final class WireMapper {
                 observed.addPartitions(toWire(partition));
             }
             e.producer().ifPresent(producer -> observed.setProducer(toWire(producer)));
+            e.fetchSession().ifPresent(session -> observed.setFetchSession(ControlProto.FetchSession.newBuilder()
+                    .setSessionId(session.sessionId())
+                    .setSessionEpoch(session.sessionEpoch())
+                    .setForgottenPartitions(session.forgottenPartitions())));
+            e.groupMember().ifPresent(group -> observed.setGroupMember(toWire(group)));
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -559,6 +566,29 @@ public final class WireMapper {
                     .setBaseSequence(batch.baseSequence()));
         }
         return wire.build();
+    }
+
+    private static ControlProto.GroupMember toWire(GroupMember group) {
+        ControlProto.GroupMember.Builder wire = ControlProto.GroupMember.newBuilder().setGroupId(group.groupId());
+        group.memberId().ifPresent(wire::setMemberId);
+        group.instanceId().ifPresent(wire::setInstanceId);
+        group.generation().ifPresent(wire::setGeneration);
+        return wire.build();
+    }
+
+    private static GroupMember groupFromWire(ControlProto.GroupMember group) {
+        return new GroupMember(
+                group.getGroupId(),
+                group.hasMemberId() ? Optional.of(group.getMemberId()) : Optional.empty(),
+                group.hasInstanceId() ? Optional.of(group.getInstanceId()) : Optional.empty(),
+                group.hasGeneration() ? java.util.OptionalInt.of(group.getGeneration()) : java.util.OptionalInt.empty());
+    }
+
+    private static FetchSession fetchSessionFromWire(ControlProto.FetchSession session) {
+        if (session.getForgottenPartitions() < 0) {
+            throw new IllegalArgumentException("forgotten partitions out of range: " + session.getForgottenPartitions());
+        }
+        return new FetchSession(session.getSessionId(), session.getSessionEpoch(), session.getForgottenPartitions());
     }
 
     private static PartitionReference partitionFromWire(ControlProto.PartitionReference partition) {
@@ -625,6 +655,8 @@ public final class WireMapper {
                             partitions,
                             e.getPartitionsTruncated(),
                             e.hasProducer() ? Optional.of(producerFromWire(e.getProducer())) : Optional.empty(),
+                            e.hasFetchSession() ? Optional.of(fetchSessionFromWire(e.getFetchSession())) : Optional.empty(),
+                            e.hasGroupMember() ? Optional.of(groupFromWire(e.getGroupMember())) : Optional.empty(),
                             causedBy);
                 }
                 case RULE_MATCHED: {

@@ -74,7 +74,9 @@ public sealed interface ScenarioEvent {
      * <p>{@code producer} is the identity the request carried (see {@link ProducerIdentity}). It
      * is present only for a request that has one and only from a backend that advertises
      * {@code observation.field.request-observed.producer-identity}; absent means "not reported",
-     * never an identity of zeros.
+     * never an identity of zeros. {@code fetchSession} and {@code groupMember} follow the same rule
+     * for a Fetch and for a group request, under their own capabilities
+     * ({@code observation.field.request-observed.fetch-session} and {@code ...group-member}).
      */
     record RequestObserved(
             EventId eventId,
@@ -87,6 +89,8 @@ public sealed interface ScenarioEvent {
             List<PartitionReference> partitions,
             boolean partitionsTruncated,
             Optional<ProducerIdentity> producer,
+            Optional<FetchSession> fetchSession,
+            Optional<GroupMember> groupMember,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
@@ -95,6 +99,8 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(api, "api");
             Objects.requireNonNull(producer, "producer");
+            Objects.requireNonNull(fetchSession, "fetchSession");
+            Objects.requireNonNull(groupMember, "groupMember");
             partitions = List.copyOf(partitions);
         }
 
@@ -111,7 +117,7 @@ public sealed interface ScenarioEvent {
                 boolean partitionsTruncated,
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
-                    Optional.empty(), causedBy);
+                    Optional.empty(), Optional.empty(), Optional.empty(), causedBy);
         }
 
         /**

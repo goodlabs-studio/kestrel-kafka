@@ -11,7 +11,9 @@ import java.util.Set;
 class ObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
-        ProducerIdentityContract {
+        ProducerIdentityContract,
+        FetchSessionContract,
+        GroupMemberContract {
 
     private static final int RETENTION = 8;
 
@@ -124,7 +126,9 @@ class ObservationWithoutArmingContractTest implements CoreBackendContract, Hones
 class AsynchronousObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
-        ProducerIdentityContract {
+        ProducerIdentityContract,
+        FetchSessionContract,
+        GroupMemberContract {
 
     private static final int RETENTION = 8;
 

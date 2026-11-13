@@ -1,0 +1,108 @@
+package requestmatch
+
+import "github.com/twmb/franz-go/pkg/kmsg"
+
+// FetchSession is the KIP-227 session state a Fetch carried: the session id and epoch of the
+// request and how many partitions it asked to forget. Fetch sessions exist from Fetch version 7;
+// an older request has none.
+type FetchSession struct {
+	ID        int32
+	Epoch     int32
+	Forgotten int
+}
+
+// GroupMember is the consumer group identity a request carried. Each field is only what that
+// request kind and version has on the wire: a field the version does not carry is nil, which is
+// not the same as a carried value that is empty (the first JoinGroup of a member has the member id
+// "") or -1 (a commit made outside a group's generation).
+type GroupMember struct {
+	Group      string
+	MemberID   *string
+	InstanceID *string
+	Generation *int32
+}
+
+func (g *GroupMember) clone() *GroupMember {
+	if g == nil {
+		return nil
+	}
+	c := *g
+	c.MemberID = cloneString(g.MemberID)
+	c.InstanceID = cloneString(g.InstanceID)
+	if g.Generation != nil {
+		gen := *g.Generation
+		c.Generation = &gen
+	}
+	return &c
+}
+
+func cloneString(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	return &c
+}
+
+func strp(s string) *string { return &s }
+func i32p(i int32) *int32   { return &i }
+
+// fetchSessionOf reads the fetch session of a Fetch request, nil for any other request and for a
+// Fetch of a version that has no sessions.
+func fetchSessionOf(r kmsg.Request) *FetchSession {
+	req, ok := r.(*kmsg.FetchRequest)
+	if !ok || req.Version < 7 {
+		return nil
+	}
+	forgotten := 0
+	for _, t := range req.ForgottenTopics {
+		forgotten += len(t.Partitions)
+	}
+	return &FetchSession{ID: req.SessionID, Epoch: req.SessionEpoch, Forgotten: forgotten}
+}
+
+// groupMemberOf reads the group identity of a group request, nil for any other request and for a
+// version of a request kind that carries none of it. LeaveGroup from version 3 names a list of
+// members, so it is not one identity and reports none.
+func groupMemberOf(r kmsg.Request) *GroupMember {
+	switch req := r.(type) {
+	case *kmsg.HeartbeatRequest:
+		g := &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation)}
+		if req.Version >= 3 {
+			g.InstanceID = cloneString(req.InstanceID)
+		}
+		return g
+	case *kmsg.JoinGroupRequest:
+		g := &GroupMember{Group: req.Group, MemberID: strp(req.MemberID)}
+		if req.Version >= 5 {
+			g.InstanceID = cloneString(req.InstanceID)
+		}
+		return g
+	case *kmsg.SyncGroupRequest:
+		g := &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation)}
+		if req.Version >= 3 {
+			g.InstanceID = cloneString(req.InstanceID)
+		}
+		return g
+	case *kmsg.OffsetCommitRequest:
+		if req.Version < 1 {
+			return nil
+		}
+		g := &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation)}
+		if req.Version >= 7 {
+			g.InstanceID = cloneString(req.InstanceID)
+		}
+		return g
+	case *kmsg.TxnOffsetCommitRequest:
+		if req.Version < 3 {
+			return nil
+		}
+		return &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation), InstanceID: cloneString(req.InstanceID)}
+	case *kmsg.LeaveGroupRequest:
+		if req.Version >= 3 {
+			return nil
+		}
+		return &GroupMember{Group: req.Group, MemberID: strp(req.MemberID)}
+	}
+	return nil
+}

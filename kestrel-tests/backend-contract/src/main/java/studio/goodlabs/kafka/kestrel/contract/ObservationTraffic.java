@@ -86,6 +86,25 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Makes one consumer fetch from {@code contract-topic}, partition 0, until the backend has
+     * handled at least {@code count} Fetch requests of that consumer, and returns. Needed only by a
+     * backend that advertises {@code observation.field.request-observed.fetch-session}.
+     */
+    default void sendFetches(ClusterSession session, int count) {
+        throw new UnsupportedOperationException("this traffic driver cannot send fetches");
+    }
+
+    /**
+     * Runs one static member of {@code group} with {@code instanceId} (a consumer that subscribes to
+     * {@code contract-topic}, joins, is assigned the partition, commits an offset and stops without
+     * leaving) and returns once the backend has handled it. Needed only by a backend that advertises
+     * {@code observation.field.request-observed.group-member}.
+     */
+    default void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+        throw new UnsupportedOperationException("this traffic driver cannot run a group member");
+    }
+
+    /**
      * Opens a connection and closes it from the client side, without a fault, and returns once
      * the backend has noticed. Needed only by a backend that advertises
      * {@code observation.event.connection-closed}.
