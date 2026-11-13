@@ -1,0 +1,412 @@
+// Distribution checks (ADR-0008, #31). The three published artifacts are built by the modules under
+// this one; this file publishes them to a LOCAL staging repository, never anywhere else, and inspects
+// what was produced. Nothing here deploys: `verifyDistribution` is the dry run the release workflow
+// and CI both run, with or without signing credentials.
+//
+//   ./gradlew :kestrel-dist:verifyDistribution      publish to build/staging-repo and check it
+//   ./gradlew :kestrel-dist:releaseGates            the release gates table, and what is still pending
+//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, SHA256SUMS, notes
+//
+// Properties: -Pkestrel.requireSignatures (every artifact must be signed; needs KESTREL_SIGNING_KEY),
+// -Pkestrel.release.mode=publish (the strict mode the publishing job uses), -Pkestrel.release.tag=v<version>,
+// -Pkestrel.release.acceptPending=<gate ids> (pre-releases only).
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.xpath.XPathFactory
+
+val releaseVersion = project.version.toString()
+val isSnapshot = releaseVersion.endsWith("-SNAPSHOT")
+val isPrerelease = isSnapshot || Regex("-(alpha|beta|rc)(\\.|$)").containsMatchIn(releaseVersion)
+val requireSignatures = providers.gradleProperty("kestrel.requireSignatures").isPresent
+val publishMode = providers.gradleProperty("kestrel.release.mode").orNull == "publish"
+val releaseTag = providers.gradleProperty("kestrel.release.tag").orNull
+val acceptedPending = providers.gradleProperty("kestrel.release.acceptPending").orNull
+    ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+
+val mavenGroup = "studio.goodlabs.kafka.kestrel"
+val stagingRepo = rootProject.layout.buildDirectory.dir("staging-repo")
+val releaseDir = rootProject.layout.buildDirectory.dir("release")
+val core = "kestrel-core"
+val backend = "kestrel-backend-kfake"
+val sidecar = "kestrel-backend-kfake-sidecar"
+val artifactIds = listOf(core, backend, sidecar)
+val platforms = listOf("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64")
+val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc")
+
+val publishTasks = artifactIds.map { ":kestrel-dist:$it:publishAllPublicationsToStagingRepository" }
+
+val cleanStagingRepo by tasks.registering(Delete::class) {
+    delete(stagingRepo)
+}
+
+val publishToStaging by tasks.registering {
+    description = "Publishes the three artifacts to the local staging repository, the only place this build publishes to."
+    dependsOn(cleanStagingRepo, publishTasks)
+}
+// The repository is emptied before ANY publication task writes to it, not only before the aggregate one:
+// a snapshot is published under a timestamp, so a leftover from an earlier run would be mistaken for this one.
+gradle.projectsEvaluated {
+    artifactIds.forEach { id ->
+        project(":kestrel-dist:$id").tasks.withType<PublishToMavenRepository>().matching { it.repository.name == "staging" }
+            .configureEach { dependsOn(cleanStagingRepo) }
+    }
+}
+
+val verifyReproducibleSidecar by tasks.registering {
+    description = "Builds the linux-amd64 sidecar twice and requires identical bytes."
+    dependsOn(":kestrel-dist:$sidecar:buildSidecar-linux-amd64", ":kestrel-dist:$sidecar:rebuildSidecar-linux-amd64")
+    doLast {
+        val dir = rootProject.project(":kestrel-dist:$sidecar").layout.buildDirectory.dir("sidecar").get().asFile
+        val first = File(dir, "linux-amd64/kestrel-kfake")
+        val second = File(dir, "rebuild/kestrel-kfake")
+        if (sha256(first) != sha256(second)) {
+            throw GradleException("the sidecar is not reproducible: two builds of linux-amd64 differ (${sha256(first)} vs ${sha256(second)})")
+        }
+    }
+}
+
+fun sha256(file: File): String = sha256(file.readBytes())
+fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+fun fail(problems: List<String>, what: String) {
+    if (problems.isNotEmpty()) {
+        throw GradleException("$what:\n  - " + problems.joinToString("\n  - "))
+    }
+}
+
+/** A staged file: its name without the artifact prefix, split into classifier, type and suffix. */
+data class Staged(val file: File, val classifier: String, val type: String, val suffix: String)
+
+fun versionDir(artifactId: String): File =
+    File(stagingRepo.get().asFile, mavenGroup.replace('.', '/') + "/$artifactId/$releaseVersion")
+
+fun staged(artifactId: String): List<Staged> {
+    val dir = versionDir(artifactId)
+    if (!dir.isDirectory) return emptyList()
+    val prefix = if (isSnapshot) {
+        Regex("^" + Regex.escape("$artifactId-" + releaseVersion.removeSuffix("-SNAPSHOT")) + "-\\d{8}\\.\\d{6}-\\d+")
+    } else {
+        Regex("^" + Regex.escape("$artifactId-$releaseVersion"))
+    }
+    val shape = Regex("^(?:-([A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*))?\\.(jar|pom)(?:\\.(md5|sha1|sha256|sha512|asc))?$")
+    return (dir.listFiles() ?: emptyArray()).sortedBy { it.name }.mapNotNull { f ->
+        val head = prefix.find(f.name) ?: return@mapNotNull null
+        val m = shape.find(f.name.substring(head.value.length)) ?: return@mapNotNull null
+        Staged(f, m.groupValues[1], m.groupValues[2], m.groupValues[3])
+    }
+}
+
+fun pom(artifactId: String): org.w3c.dom.Document {
+    val f = staged(artifactId).single { it.type == "pom" && it.suffix == "" }.file
+    return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(f)
+}
+
+fun xpath(doc: org.w3c.dom.Document, expr: String): String = XPathFactory.newInstance().newXPath().evaluate(expr, doc).trim()
+
+fun entries(jar: File): List<String> = ZipFile(jar).use { z -> z.entries().asSequence().map { it.name }.toList() }
+
+fun entryBytes(jar: File, name: String): ByteArray = ZipFile(jar).use { z ->
+    val e = z.getEntry(name) ?: throw GradleException("${jar.name} has no $name")
+    z.getInputStream(e).readBytes()
+}
+
+fun manifestVersion(jar: File): String? =
+    String(entryBytes(jar, "META-INF/MANIFEST.MF")).lines().firstOrNull { it.startsWith("Implementation-Version:") }?.substringAfter(":")?.trim()
+
+fun primaryJar(artifactId: String, classifier: String = ""): File =
+    staged(artifactId).single { it.type == "jar" && it.suffix == "" && it.classifier == classifier }.file
+
+val verifyStagedRepository by tasks.registering {
+    description = "Checks the files, POM metadata and signatures of everything in the staging repository."
+    dependsOn(publishToStaging)
+    doLast {
+        val problems = mutableListOf<String>()
+        for (id in artifactIds) {
+            val files = staged(id)
+            if (files.isEmpty()) {
+                problems += "$id: nothing was staged in ${versionDir(id)}"
+                continue
+            }
+            val classifiers = (listOf("", "sources", "javadoc") + if (id == sidecar) platforms else emptyList())
+            for (c in classifiers) {
+                val label = if (c.isEmpty()) "main jar" else "$c jar"
+                val jar = files.firstOrNull { it.type == "jar" && it.suffix == "" && it.classifier == c }
+                if (jar == null) {
+                    problems += "$id: the $label is missing"
+                    continue
+                }
+                for (sum in listOf("md5", "sha1", "sha256", "sha512")) {
+                    if (files.none { it.type == "jar" && it.suffix == sum && it.classifier == c }) problems += "$id: the $label has no .$sum checksum"
+                }
+                if (requireSignatures && files.none { it.type == "jar" && it.suffix == "asc" && it.classifier == c }) problems += "$id: the $label is not signed"
+            }
+            if (files.none { it.type == "pom" && it.suffix == "" }) {
+                problems += "$id: no POM"
+                continue
+            }
+            if (requireSignatures && files.none { it.type == "pom" && it.suffix == "asc" }) problems += "$id: the POM is not signed"
+            val unexpected = files.filter { it.type == "jar" && it.classifier !in classifiers }.map { it.classifier }.distinct()
+            if (unexpected.isNotEmpty()) problems += "$id: unexpected classifiers $unexpected"
+
+            val doc = pom(id)
+            for ((field, expr) in mapOf(
+                "name" to "/project/name", "description" to "/project/description", "url" to "/project/url",
+                "licence name" to "/project/licenses/license/name", "licence url" to "/project/licenses/license/url",
+                "scm url" to "/project/scm/url", "scm connection" to "/project/scm/connection",
+                "developer" to "/project/developers/developer/id",
+            )) {
+                if (xpath(doc, expr).isEmpty()) problems += "$id: the POM has no $field"
+            }
+            if (xpath(doc, "/project/groupId") != mavenGroup) problems += "$id: the POM group is ${xpath(doc, "/project/groupId")}, not $mavenGroup"
+            if (xpath(doc, "/project/artifactId") != id) problems += "$id: the POM artifactId is ${xpath(doc, "/project/artifactId")}"
+            if (xpath(doc, "/project/version") != releaseVersion) problems += "$id: the POM version is ${xpath(doc, "/project/version")}, not $releaseVersion"
+            val dependencies = (1..50).map { i -> xpath(doc, "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+            dependencies.filter { it in internalModules || it == "kestrel-tests" }.forEach { problems += "$id: the POM depends on the internal module $it, which is not published" }
+        }
+        val coreDeps = (1..50).map { i -> xpath(pom(core), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (coreDeps.isNotEmpty()) problems += "$core must depend on nothing (it is transport-free and JDK-only), but depends on $coreDeps"
+        val backendDeps = (1..50).map { i -> xpath(pom(backend), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (core !in backendDeps) problems += "$backend must depend on $core, its dependencies are $backendDeps"
+        fail(problems, "the staged repository is not a valid distribution")
+    }
+}
+
+val verifyArtifactContents by tasks.registering {
+    description = "Checks what is inside the jars: boundaries, licence, checksums and executables, and runs the host sidecar."
+    dependsOn(verifyStagedRepository)
+    doLast {
+        val problems = mutableListOf<String>()
+        val base = "studio/goodlabs/kafka/kestrel/"
+
+        // kestrel-core: the core packages only, and no transport.
+        val coreJar = primaryJar(core)
+        val coreEntries = entries(coreJar)
+        val coreAllowed = listOf("domain", "application", "bootstrap", "adapters/compatibility").map { base + it + "/" }
+        coreEntries.filter { it.endsWith(".class") && coreAllowed.none { p -> it.startsWith(p) } }
+            .forEach { problems += "$core contains a class outside the core packages: $it" }
+        coreEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.contains("/wire/") || it.contains("inmemory") }
+            .forEach { problems += "$core must be transport-free and free of test doubles, but contains $it" }
+        if (coreEntries.none { it.startsWith(base + "domain/") }) problems += "$core has no domain classes"
+        if (coreEntries.none { it.startsWith(base + "bootstrap/") }) problems += "$core has no composition root"
+
+        // kestrel-backend-kfake: the gRPC adapter, none of the core.
+        val backendJar = primaryJar(backend)
+        val backendEntries = entries(backendJar)
+        backendEntries.filter { it.endsWith(".class") && !it.startsWith(base + "adapters/grpc/") }
+            .forEach { problems += "$backend contains a class outside the gRPC adapter: $it" }
+        if (backendEntries.none { it.startsWith(base + "adapters/grpc/") }) problems += "$backend has no adapter classes"
+        if (backendEntries.none { it.contains("/wire/") }) problems += "$backend has no generated control-protocol classes"
+
+        // Every jar says it is this release and carries the licence.
+        for (id in artifactIds) {
+            for (s in staged(id).filter { it.type == "jar" && it.suffix == "" }) {
+                val v = manifestVersion(s.file)
+                if (v != releaseVersion) problems += "${s.file.name}: Implementation-Version is $v, not $releaseVersion"
+                if ("META-INF/LICENSE" !in entries(s.file)) problems += "${s.file.name} does not carry the licence"
+            }
+        }
+
+        // The checksums the backend embeds are those of the executables the sidecar jars contain.
+        val recorded = String(entryBytes(backendJar, "META-INF/kestrel/sidecar-checksums.properties")).lines()
+            .filter { it.isNotBlank() && !it.startsWith("#") }.associate { it.substringBefore("=") to it.substringAfter("=") }
+        if (recorded.keys != platforms.toSet()) problems += "the embedded checksums cover ${recorded.keys}, not $platforms"
+        val magic = mapOf(
+            "linux" to byteArrayOf(0x7f, 0x45, 0x4c, 0x46),
+            "windows" to byteArrayOf(0x4d, 0x5a),
+            "darwin-a" to byteArrayOf(0xcf.toByte(), 0xfa.toByte(), 0xed.toByte(), 0xfe.toByte()),
+        )
+        var hostExecutable: File? = null
+        val hostPlatform = System.getProperty("os.name").lowercase().let { os ->
+            val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
+            (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
+        }
+        for (p in platforms) {
+            val jar = primaryJar(sidecar, p)
+            val name = if (p.startsWith("windows")) "kestrel-kfake.exe" else "kestrel-kfake"
+            val entry = "META-INF/kestrel/sidecar/$p/$name"
+            val inside = entries(jar).filter { it.startsWith("META-INF/kestrel/sidecar/") && !it.endsWith("/") }
+            if (inside != listOf(entry)) problems += "${jar.name} must contain exactly $entry, but contains $inside"
+            val bytes = entryBytes(jar, entry)
+            if (sha256(bytes) != recorded[p]) problems += "$p: the executable in the jar (${sha256(bytes)}) is not the one whose checksum $backend embeds (${recorded[p]})"
+            val head = when {
+                p.startsWith("linux") -> magic.getValue("linux")
+                p.startsWith("windows") -> magic.getValue("windows")
+                else -> magic.getValue("darwin-a")
+            }
+            if (!bytes.take(head.size).toByteArray().contentEquals(head)) problems += "$p: the executable is not a binary of that platform"
+            if (p == hostPlatform) {
+                val tmp = File(temporaryDir, name)
+                tmp.writeBytes(bytes)
+                tmp.setExecutable(true)
+                hostExecutable = tmp
+            }
+        }
+        // The sources of the sidecar never include the feasibility spike (#12).
+        val sourcesJar = staged(sidecar).single { it.type == "jar" && it.suffix == "" && it.classifier == "sources" }.file
+        entries(sourcesJar).filter { it.startsWith("spike/") || it.contains("spike-broker") }.forEach { problems += "the sidecar sources contain the spike: $it" }
+
+        // The executable of this machine is run: it must be this release.
+        val exe = hostExecutable
+        if (exe == null) {
+            problems += "no sidecar was packaged for this machine ($hostPlatform), so its version could not be checked"
+        } else {
+            val proc = ProcessBuilder(exe.absolutePath, "--version").redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText().trim()
+            proc.waitFor()
+            if (out != "kestrel-kfake $releaseVersion") problems += "the $hostPlatform sidecar reports \"$out\", expected \"kestrel-kfake $releaseVersion\""
+        }
+        fail(problems, "the artifacts are not a valid distribution")
+    }
+}
+
+val verifySidecarImportGraph by tasks.registering {
+    description = "The sidecar executable is built from cmd/kestrel-kfake only; the spike must not be in its import graph."
+    dependsOn(":kestrel-backends:kfake:generateGoWire")
+    doLast {
+        val proc = ProcessBuilder("go", "list", "-deps", "./cmd/kestrel-kfake")
+            .directory(project(":kestrel-backends:kfake").projectDir).redirectErrorStream(true).start()
+        val deps = proc.inputStream.bufferedReader().readLines()
+        if (proc.waitFor() != 0) throw GradleException("go list failed:\n" + deps.joinToString("\n"))
+        val spike = deps.filter { it.contains("/spike") }
+        fail(spike, "the packaged sidecar imports the feasibility spike (#12)")
+    }
+}
+
+val verifyVersionCoherence by tasks.registering {
+    description = "One release version everywhere: the property, the tag, the POMs, the jars and the executable."
+    dependsOn(verifyArtifactContents)
+    doLast {
+        val problems = mutableListOf<String>()
+        if (releaseTag != null && releaseTag != "v$releaseVersion") {
+            problems += "the release tag is $releaseTag but kestrel.version is $releaseVersion (the tag must be v$releaseVersion)"
+        }
+        // Everything else was compared with releaseVersion by the tasks this depends on.
+        fail(problems, "the versions are not coherent")
+    }
+}
+
+val verifyDistribution by tasks.registering {
+    description = "The dry run: publish to the local staging repository and verify everything."
+    group = "verification"
+    dependsOn(verifyVersionCoherence, verifySidecarImportGraph, verifyReproducibleSidecar)
+}
+
+// ---- release gates -------------------------------------------------------------------------------------
+
+/**
+ * A gate that cannot be checked yet. [mandatory] gates are the minimum contract of any public release
+ * (ADR-0008, E) and can never be accepted; the others a pre-release may accept explicitly.
+ */
+data class PendingGate(val id: String, val issue: String, val mandatory: Boolean, val why: String)
+
+/** id=issue|mandatory or waivable|what is missing. They are reported, never skipped silently. */
+fun pendingGates(): List<PendingGate> =
+    file("pending-gates.properties").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map {
+        val id = it.substringBefore("=")
+        val (issue, policy, why) = it.substringAfter("=").split("|", limit = 3)
+        require(policy == "mandatory" || policy == "waivable") { "pending gate $id: the policy must be mandatory or waivable, not $policy" }
+        PendingGate(id, issue, policy == "mandatory", why)
+    }
+
+fun changelogSection(): String? {
+    val lines = rootProject.file("CHANGELOG.md").takeIf { it.isFile }?.readLines() ?: return null
+    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") }
+    if (start < 0) return null
+    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## [") } ?: lines.size
+    return lines.subList(start, end).joinToString("\n").trim()
+}
+
+val releaseGates by tasks.registering {
+    description = "Reports the release gates, and in publish mode refuses a release with a gate that is not met."
+    group = "verification"
+    doLast {
+        val problems = mutableListOf<String>()
+        val pending = pendingGates()
+        val table = StringBuilder("| Gate | Status | Detail |\n| --- | --- | --- |\n")
+        for (g in listOf(
+            "jvm-build-and-tests" to "the release workflow runs ./gradlew build (compilation, tests, architecture rules, backend contracts, Go vet and race tests)",
+            "distribution" to "verifyDistribution: POMs, artifact contents, signatures, checksums, version coherence, reproducible sidecar",
+        )) table.append("| ${g.first} | verified by the release workflow | ${g.second} |\n")
+        for (gate in pending) {
+            val accepted = gate.id in acceptedPending
+            val status = when {
+                gate.mandatory -> "PENDING, MANDATORY: blocks every public release"
+                accepted -> "PENDING, accepted for this pre-release"
+                else -> "PENDING, waivable by a pre-release"
+            }
+            table.append("| ${gate.id} | $status | ${gate.issue}: ${gate.why} |\n")
+            if (publishMode && gate.mandatory) {
+                problems += "gate ${gate.id} is mandatory for any public release and is pending (${gate.issue}: ${gate.why})"
+            } else if (publishMode && !accepted) {
+                problems += "gate ${gate.id} is pending (${gate.issue}: ${gate.why}) and was not accepted"
+            } else if (publishMode && accepted && !isPrerelease) {
+                problems += "gate ${gate.id} is pending, and a stable release cannot accept a pending gate"
+            }
+        }
+        for (id in acceptedPending) {
+            val gate = pending.firstOrNull { it.id == id }
+            if (gate == null) problems += "accepted gate $id is not a pending gate (see kestrel-dist/pending-gates.properties)"
+            else if (gate.mandatory) problems += "gate $id is mandatory and cannot be accepted"
+        }
+        val section = changelogSection()
+        if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## [$releaseVersion]\""
+        if (publishMode && isSnapshot) problems += "a snapshot is not released: set kestrel.version to a release version"
+        if (publishMode && releaseTag == null) problems += "publish mode needs -Pkestrel.release.tag=v$releaseVersion"
+        if (publishMode && !requireSignatures) problems += "publish mode requires signatures (-Pkestrel.requireSignatures)"
+        val out = releaseDir.get().asFile
+        out.mkdirs()
+        File(out, "gates.md").writeText(table.toString())
+        println(table)
+        fail(problems, "the release is not eligible")
+    }
+}
+
+val releaseNotes by tasks.registering {
+    description = "Writes the release notes: the changelog section, the gates, and what each platform has had."
+    group = "release"
+    dependsOn(releaseGates)
+    doLast {
+        val out = releaseDir.get().asFile
+        val section = changelogSection() ?: "## [$releaseVersion]\n\n(no changelog section: this is not a release)"
+        val exercised = System.getProperty("os.name").lowercase().let { os ->
+            val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
+            (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
+        }
+        val sidecarDir = rootProject.project(":kestrel-dist:$sidecar").layout.buildDirectory.dir("sidecar").get().asFile
+        val matrix = StringBuilder("| Platform | SHA-256 of the executable | Status |\n| --- | --- | --- |\n")
+        for (p in platforms) {
+            val f = File(sidecarDir, "$p/" + if (p.startsWith("windows")) "kestrel-kfake.exe" else "kestrel-kfake")
+            val sum = if (f.isFile) sha256(f) else "(not built)"
+            val status = if (p == exercised) "built and exercised by the contract suite on the build machine" else "built, not exercised in CI: experimental"
+            matrix.append("| $p | `$sum` | $status |\n")
+        }
+        File(out, "RELEASE_NOTES.md").writeText(
+            section + "\n\n### Release gates\n\n" + File(out, "gates.md").readText() +
+                "\n### Platforms\n\n" + matrix + "\nThe Java artifacts are published to Maven Central as `$mavenGroup`: `$core`, `$backend` and `$sidecar` (one classified jar per platform).\n",
+        )
+    }
+}
+
+val releaseAssets by tasks.registering {
+    description = "The files of the GitHub Release: the executables, SHA256SUMS and the release notes."
+    group = "release"
+    dependsOn(verifyDistribution, releaseNotes)
+    doLast {
+        val assets = File(releaseDir.get().asFile, "assets")
+        assets.deleteRecursively()
+        assets.mkdirs()
+        val sidecarDir = rootProject.project(":kestrel-dist:$sidecar").layout.buildDirectory.dir("sidecar").get().asFile
+        val sums = StringBuilder()
+        for (p in platforms) {
+            val ext = if (p.startsWith("windows")) ".exe" else ""
+            val src = File(sidecarDir, "$p/kestrel-kfake$ext")
+            val dst = File(assets, "kestrel-kfake-$releaseVersion-$p$ext")
+            src.copyTo(dst)
+            sums.append(sha256(dst)).append("  ").append(dst.name).append("\n")
+        }
+        File(assets, "SHA256SUMS").writeText(sums.toString())
+        File(releaseDir.get().asFile, "RELEASE_NOTES.md").copyTo(File(assets, "RELEASE_NOTES.md"), overwrite = true)
+    }
+}

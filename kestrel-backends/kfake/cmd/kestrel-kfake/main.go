@@ -32,6 +32,12 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 1 && args[0] == "--version" {
+		// The release version stamped at build time; the release gates run it to prove the executable
+		// is the version of the Java artifacts it ships with.
+		fmt.Println("kestrel-kfake", version)
+		return nil
+	}
 	fs := flag.NewFlagSet("kestrel-kfake", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:0", "loopback address of the control plane")
 	debug := fs.String("debug-listen", "", "loopback address of the read-only test-support endpoint (off by default)")

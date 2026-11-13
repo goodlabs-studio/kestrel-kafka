@@ -8,6 +8,8 @@ dependencies {
     testImplementation(project(":kestrel-scenarios"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
     testImplementation(libs.archunit.junit5)
+    // Reads .github/workflows to check how credentials are isolated (WorkflowSecurityTest).
+    testImplementation(libs.snakeyaml)
 }
 
 // What the core modules pull in at runtime, resolved on its own: it must never include a transport
@@ -30,4 +32,9 @@ tasks.test {
             listOf("-Dkestrel.coreRuntimeClasspath=" + coreRuntime.files.joinToString(File.pathSeparator) { it.name })
         },
     )
+}
+
+// WorkflowSecurityTest reads the workflow files, so changing one must re-run it.
+tasks.test {
+    inputs.dir(rootProject.layout.projectDirectory.dir(".github/workflows")).withPropertyName("workflows")
 }

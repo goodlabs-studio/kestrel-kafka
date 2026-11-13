@@ -169,6 +169,10 @@ Capabilities (ADR-0004) are a fifth, independent axis: what a backend can do und
 - The existing `kestrel-adapters/junit5`, `cli` and `scenario-yaml` placeholders stay placeholders; no module is added or renamed by this ADR.
 - No production code changes, and nothing is published.
 
+### Implementation (#31)
+
+The publishing infrastructure follows this ADR, and chooses where it left a choice: `kestrel.version` in `gradle.properties` is the single version (the Go sidecar is stamped with it and reports it with `--version`); the three artifacts exist as `kestrel-dist/kestrel-core`, `kestrel-backend-kfake` and `kestrel-backend-kfake-sidecar` (the merged jars, the gRPC adapter with the embedded checksums, and one classified jar per platform), with plain Maven publications and no Gradle Module Metadata, matching the alpha contract of C (the consumer declares the platform artifact). `kestrel-junit5`, `kestrel-scenarios` and the launcher do not exist, so they are not published, and the release gates list them as pending. The procedure, the gates and the recovery from a partial publication are in [RELEASING.md](../RELEASING.md). Release gates that cannot be checked yet are recorded in `kestrel-dist/pending-gates.properties`. The gates that are the minimum contract of any public release (the launcher and API, the packaged smoke test, the external-consumer acceptance) are **mandatory and can never be accepted**, so no public release, a first alpha included, can be published before they exist; the others (real-Kafka conformance) a pre-release may accept explicitly, and a stable release none.
+
 ## Open questions
 
 - **Names and namespace.** Whether the proposed artifact names are final; whether `studio.goodlabs` can be verified on Maven Central; whether a BOM is needed.

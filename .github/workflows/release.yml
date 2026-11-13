@@ -1,0 +1,213 @@
+name: release
+
+# A release is an authorized, manual action: nothing here runs for a pull request, a push or a tag.
+# Run it from the Actions tab (workflow_dispatch). The default is a DRY RUN: it builds, tests and
+# verifies everything, signs with a throwaway key, publishes nowhere and needs no secret.
+#
+# Publishing (dry_run = false) happens only in the `publish` job, which runs in the protected
+# `release` environment (required reviewers; the only place the signing key and the Central
+# credentials exist). See docs/RELEASING.md, including recovery from a partial publication.
+#
+# Every action is pinned to a commit, because this workflow can publish.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version: must equal kestrel.version in gradle.properties on the chosen commit (no leading v)"
+        required: true
+        type: string
+      dry_run:
+        description: "Dry run: verify everything, publish nothing"
+        required: true
+        default: true
+        type: boolean
+      accept_pending_gates:
+        description: "Pre-releases only: comma-separated pending gate ids to accept (see kestrel-dist/pending-gates.properties)"
+        required: false
+        default: ""
+        type: string
+
+# No job gets more than it declares.
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify (${{ inputs.dry_run && 'dry run' || 'release candidate' }})
+    runs-on: ubuntu-latest
+    # No secrets are referenced anywhere in this job, and it can only read the repository.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+
+      - name: The requested version is the version in the repository
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          actual=$(sed -n 's/^kestrel.version=//p' gradle.properties)
+          if [ "$REQUESTED" != "$actual" ]; then
+            echo "::error::requested version '$REQUESTED' is not kestrel.version '$actual' in gradle.properties"
+            exit 1
+          fi
+
+      # Compilation with -Werror, unit tests, the backend contract suite against the real sidecar, the
+      # architecture rules and the Go vet and race tests.
+      - run: ./gradlew build
+
+      # A throwaway key exercises the signing path without any credential. The real key exists only in
+      # the `publish` job.
+      - name: Create a throwaway signing key
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --pinentry-mode loopback --passphrase dry-run --quick-gen-key 'KESTREL dry run <dry-run@invalid>' rsa3072 sign never
+          {
+            echo "KESTREL_SIGNING_PASSWORD=dry-run"
+            echo "GNUPGHOME=$GNUPGHOME"
+            echo "KESTREL_SIGNING_KEY<<KEY_EOF"
+            gpg --batch --pinentry-mode loopback --passphrase dry-run --armor --export-secret-keys
+            echo "KEY_EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify the distribution
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          VERSION: ${{ inputs.version }}
+          ACCEPT: ${{ inputs.accept_pending_gates }}
+        run: |
+          mode=dry-run
+          args=()
+          if [ "$DRY_RUN" != "true" ]; then
+            mode=publish
+            args+=("-Pkestrel.release.tag=v$VERSION" "-Pkestrel.release.acceptPending=$ACCEPT")
+          fi
+          ./gradlew :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets \
+            -Pkestrel.requireSignatures -Pkestrel.release.mode="$mode" "${args[@]}"
+
+      - name: Every signature verifies
+        run: |
+          fail=0
+          while IFS= read -r asc; do
+            gpg --batch --verify "$asc" "${asc%.asc}" || fail=1
+          done < <(find build/staging-repo -name '*.asc')
+          test "$fail" = 0
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-candidate
+          if-no-files-found: error
+          path: |
+            build/release/assets/
+            build/release/gates.md
+
+  publish:
+    name: publish
+    needs: verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    # The protected environment: reviewers must approve this job, and the signing key and the Central
+    # credentials are available only here.
+    environment: release
+    permissions:
+      contents: write # the tag and the GitHub Release
+      id-token: write # build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-candidate
+          path: verified
+
+      - name: The tag does not exist yet
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git ls-remote --exit-code --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::tag v$VERSION already exists: a release tag is immutable, so publish a new version instead"
+            exit 1
+          fi
+
+      - name: Build and sign the artifacts for real
+        env:
+          KESTREL_SIGNING_KEY: ${{ secrets.KESTREL_SIGNING_KEY }}
+          KESTREL_SIGNING_PASSWORD: ${{ secrets.KESTREL_SIGNING_PASSWORD }}
+          VERSION: ${{ inputs.version }}
+          ACCEPT: ${{ inputs.accept_pending_gates }}
+        run: |
+          ./gradlew :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets \
+            -Pkestrel.requireSignatures -Pkestrel.release.mode=publish \
+            -Pkestrel.release.tag="v$VERSION" -Pkestrel.release.acceptPending="$ACCEPT"
+
+      # The native executables are reproducible, so the second build must match the verified one byte for
+      # byte. This compares the executables only: the Maven artifacts are signed here with the real key and
+      # are not compared digest by digest with the verify job (see docs/RELEASING.md).
+      - name: The published executables are the verified ones
+        run: diff verified/assets/SHA256SUMS build/release/assets/SHA256SUMS
+
+      # Uploaded to a Central STAGING repository only. Nothing is released from here.
+      - name: Upload to the Central staging repository
+        env:
+          KESTREL_SIGNING_KEY: ${{ secrets.KESTREL_SIGNING_KEY }}
+          KESTREL_SIGNING_PASSWORD: ${{ secrets.KESTREL_SIGNING_PASSWORD }}
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: ./gradlew publishAllPublicationsToCentralRepository -Pkestrel.requireSignatures
+
+      # The staging repository is only a compatibility layer: until it is handed over to the Central Portal
+      # it is not where a person validates, releases or drops a deployment. This hands it over as a USER
+      # MANAGED deployment (a person releases it) and waits for the Portal to VALIDATE it, in the same job
+      # and so from the same IP as the upload. It fails if the deployment is not validated or is not exactly
+      # this release, and this runs BEFORE the step that creates the immutable tag, so a version Central
+      # would reject is never reserved.
+      - name: Hand the deployment over to the Central Portal and wait for validation
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          # The Central namespace registered and verified for the group studio.goodlabs.kafka.kestrel. It is
+          # account configuration, so it is a variable of the release environment, with no default: if it is
+          # not set the handoff refuses to run instead of guessing.
+          CENTRAL_NAMESPACE: ${{ vars.CENTRAL_NAMESPACE }}
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/central-handoff.sh
+
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: build/release/assets/kestrel-kfake-*
+
+      # Last, because it creates the immutable tag. The tag points at the commit that was verified.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          flags=()
+          case "$VERSION" in *-alpha*|*-beta*|*-rc*) flags+=(--prerelease) ;; esac
+          gh release create "v$VERSION" build/release/assets/* \
+            --target "$GITHUB_SHA" --title "KESTREL $VERSION" \
+            --notes-file build/release/RELEASE_NOTES.md "${flags[@]}"
