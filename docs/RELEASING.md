@@ -64,7 +64,7 @@ So, today, the workflow's dry run works and a real release cannot proceed: that 
 Maintainer setup that the repository cannot do for itself, and that a release depends on:
 
 - a GitHub **environment** named `release` with required reviewers, holding the secrets `KESTREL_SIGNING_KEY` (an armored private key), `KESTREL_SIGNING_PASSWORD`, `CENTRAL_USERNAME` and `CENTRAL_PASSWORD` (a Central Portal user token). They must exist nowhere else;
-- a verified Central namespace for `studio.goodlabs.kafka.kestrel`, and the public signing key published to a key server;
+- a verified Central namespace for `studio.goodlabs.kafka.kestrel`, recorded as the variable `CENTRAL_NAMESPACE` of the `release` environment (for example `studio.goodlabs`; it is account configuration, the workflow has no default and the handoff refuses to run without it, so confirm it against the Central Portal before a real release), and the public signing key published to a key server;
 - a **tag ruleset** protecting `v*` (no update, no deletion) so a release tag is immutable. The workflow also refuses to release a version whose tag already exists.
 
 ## Failure handling and recovery

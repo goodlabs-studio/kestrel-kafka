@@ -189,8 +189,10 @@ jobs:
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
-          # The verified Central namespace of the group studio.goodlabs.kafka.kestrel.
-          CENTRAL_NAMESPACE: studio.goodlabs
+          # The Central namespace registered and verified for the group studio.goodlabs.kafka.kestrel. It is
+          # account configuration, so it is a variable of the release environment, with no default: if it is
+          # not set the handoff refuses to run instead of guessing.
+          CENTRAL_NAMESPACE: ${{ vars.CENTRAL_NAMESPACE }}
           VERSION: ${{ inputs.version }}
         run: bash .github/scripts/central-handoff.sh
 
