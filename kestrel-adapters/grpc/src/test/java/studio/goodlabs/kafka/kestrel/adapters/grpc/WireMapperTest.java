@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
@@ -105,6 +106,21 @@ class WireMapperTest {
                         true, Optional.empty()),
                 new ScenarioEvent.RequestObserved(
                         new EventId("e2b"), 3, WHEN, request, KafkaApiKey.of(1000), (short) -1, 0, List.of(), false, Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2c"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0,
+                        List.of(new PartitionReference(new TopicReference.Resolved("t"), 0)), false,
+                        Optional.of(new ProducerIdentity(
+                                Long.MAX_VALUE, Short.MIN_VALUE, Optional.of("txn"),
+                                List.of(new ProducerIdentity.ProducedBatch(
+                                                new PartitionReference(new TopicReference.Resolved("t"), 0), Integer.MIN_VALUE),
+                                        new ProducerIdentity.ProducedBatch(
+                                                new PartitionReference(new TopicReference.Unresolved("uuid-1"), 4), 7)),
+                                true)),
+                        Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2d"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.of(new ProducerIdentity(-1, (short) -1, Optional.empty(), List.of(), false)),
+                        Optional.empty()),
                 new ScenarioEvent.RuleMatched(new EventId("e3"), 4, WHEN, new RuleId("r"), request, "scope", Optional.of(cause)),
                 new ScenarioEvent.FaultApplied(
                         new EventId("e4"), 5, WHEN, new RuleId("r"), request, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "ReturnError", Optional.of(cause)),
@@ -117,6 +133,41 @@ class WireMapperTest {
         for (ScenarioEvent event : events) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
         }
+    }
+
+    @Test
+    void anAbsentProducerIdentityStaysAbsentAndIsNeverReadAsAZeroIdentity() {
+        ScenarioEvent without = new ScenarioEvent.RequestObserved(
+                new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                Optional.empty());
+
+        ControlProto.ScenarioEvent wire = WireMapper.toWire(without);
+
+        assertThat(wire.getRequestObserved().hasProducer()).isFalse();
+        assertThat(((ScenarioEvent.RequestObserved) WireMapper.fromWire(wire)).producer()).isEmpty();
+    }
+
+    @Test
+    void aProducerIdentityThatIsOutOfRangeOrIncompleteIsAProtocolViolationNotADefault() {
+        ControlProto.ScenarioEvent.Builder base = WireMapper.toWire(new ScenarioEvent.RequestObserved(
+                        new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty()))
+                .toBuilder();
+
+        ControlProto.ScenarioEvent hugeEpoch = withProducer(base, ControlProto.ProducerIdentity.newBuilder().setProducerEpoch(70_000).build());
+        ControlProto.ScenarioEvent batchWithoutPartition = withProducer(base, ControlProto.ProducerIdentity.newBuilder()
+                .addBatches(ControlProto.ProducerIdentity.ProducedBatch.newBuilder().setBaseSequence(1))
+                .build());
+
+        assertThatThrownBy(() -> WireMapper.fromWire(hugeEpoch)).isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(batchWithoutPartition)).isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    private static ControlProto.ScenarioEvent withProducer(
+            ControlProto.ScenarioEvent.Builder base, ControlProto.ProducerIdentity producer) {
+        ControlProto.ScenarioEvent.Builder copy = base.clone();
+        copy.getRequestObservedBuilder().setProducer(producer);
+        return copy.build();
     }
 
     @Test

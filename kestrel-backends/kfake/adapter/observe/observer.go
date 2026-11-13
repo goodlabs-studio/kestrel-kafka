@@ -112,6 +112,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Broker:            req.Node,
 		Partitions:        parts,
 		PartitionsOmitted: omitted,
+		Producer:          producerRef(req.Producer),
 	})
 	if !ok {
 		return
@@ -207,4 +208,20 @@ func (o *Observer) record(ev recorder.Event) (recorder.Event, bool) {
 		o.rec.Fail(err)
 	}
 	return recorder.Event{}, false
+}
+
+// producerRef is the producer identity of a request as the recorder holds it, or nil if the
+// request carried none that could be read.
+func producerRef(p *requestmatch.ProducerIdentity) *recorder.ProducerRef {
+	if p == nil {
+		return nil
+	}
+	out := &recorder.ProducerRef{ProducerID: p.ProducerID, ProducerEpoch: p.ProducerEpoch, TransactionalID: p.TransactionalID}
+	for _, b := range p.Batches {
+		out.Batches = append(out.Batches, recorder.BatchRef{
+			Partition:    recorder.PartitionRef{Topic: recorder.TopicRef{Name: b.Entity.Topic, UnresolvedID: b.Entity.UnresolvedTopicID}, Partition: b.Entity.Partition},
+			BaseSequence: b.BaseSequence,
+		})
+	}
+	return out
 }

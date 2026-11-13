@@ -20,8 +20,11 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
@@ -74,7 +77,13 @@ public final class ObservingBackend implements ClusterBackend {
         /** A close caused by a fault does not name the fault. */
         FAULT_CLOSE_WITHOUT_CAUSE,
         /** Subscribing fails once a session already has subscribers: the contract must fail, not hang. */
-        SUBSCRIBE_FAILS_UNDER_LOAD
+        SUBSCRIBE_FAILS_UNDER_LOAD,
+        /** A producer that is not idempotent is reported with the identity 0/0 instead of -1/-1. */
+        IDENTITY_ZEROED,
+        /** Every Produce is reported under a new producer id. */
+        IDENTITY_NEW_ID_PER_REQUEST,
+        /** The base sequence never advances. */
+        IDENTITY_STUCK_SEQUENCE
     }
 
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -85,7 +94,8 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RULE_MATCHED,
             ObservationCapabilities.FAULT_APPLIED,
             ObservationCapabilities.RESPONSE_WRITTEN,
-            ObservationCapabilities.CONNECTION_CLOSED);
+            ObservationCapabilities.CONNECTION_CLOSED,
+            ObservationCapabilities.PRODUCER_IDENTITY);
 
     private final Set<CapabilityId> advertised;
     private final int retention;
@@ -141,7 +151,14 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public void sendRequest(ClusterSession session) {
-                ((Session) session).handleRequest();
+                ((Session) session).handleRequest(false);
+            }
+
+            @Override
+            public void sendIdempotentProduces(ClusterSession session, int count) {
+                for (int i = 0; i < count; i++) {
+                    ((Session) session).handleRequest(true);
+                }
             }
 
             @Override
@@ -159,6 +176,7 @@ public final class ObservingBackend implements ClusterBackend {
         private final List<Subscription> subscriptions = new ArrayList<>();
         private long nextSequence = 1;
         private long requests;
+        private int nextSequenceOfProducer;
         private long lastSequence;
         private boolean closed;
         private final List<FaultRule> armedRules = new ArrayList<>();
@@ -472,12 +490,14 @@ public final class ObservingBackend implements ClusterBackend {
          * advertised, without its cause). Rules are matched in arming order, and the first that
          * executes is applied, so a later rule's match can follow the first rule's fault.
          */
-        void handleRequest() {
+        void handleRequest(boolean idempotent) {
             long requestNumber;
             List<FaultRule> rules;
+            ProducerIdentity identity;
             synchronized (lock) {
                 requestNumber = ++requests;
                 rules = List.copyOf(armedRules);
+                identity = producerIdentity(idempotent, requestNumber);
             }
             RequestId request = new RequestId("req-" + requestNumber);
             boolean disconnects = rules.stream().anyMatch(r -> r.action() instanceof RuleAction.DisconnectConnection);
@@ -489,6 +509,7 @@ public final class ObservingBackend implements ClusterBackend {
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
                         eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        has(ObservationCapabilities.PRODUCER_IDENTITY) ? Optional.of(identity) : Optional.empty(),
                         Optional.empty())));
             }
             EventId last = observed;
@@ -524,6 +545,25 @@ public final class ObservingBackend implements ClusterBackend {
                 record(seq -> new ScenarioEvent.ResponseWritten(
                         eventId(seq), seq, Instant.now(), request, error, Optional.of(cause)));
             }
+        }
+
+        /**
+         * What the Produce carried: the one idempotent producer of the double (id 7, epoch 0, a base
+         * sequence that advances by one record per Produce) or the identity of a producer that is not
+         * idempotent. Called with the lock held.
+         */
+        private ProducerIdentity producerIdentity(boolean idempotent, long requestNumber) {
+            PartitionReference partition = new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
+            if (!idempotent) {
+                long id = flaw == Flaw.IDENTITY_ZEROED ? 0 : -1;
+                short epoch = (short) (flaw == Flaw.IDENTITY_ZEROED ? 0 : -1);
+                return new ProducerIdentity(
+                        id, epoch, Optional.empty(), List.of(new ProducerIdentity.ProducedBatch(partition, 0)), false);
+            }
+            int sequence = flaw == Flaw.IDENTITY_STUCK_SEQUENCE ? 0 : nextSequenceOfProducer++;
+            long id = flaw == Flaw.IDENTITY_NEW_ID_PER_REQUEST ? 100 + requestNumber : 7;
+            return new ProducerIdentity(
+                    id, (short) 0, Optional.empty(), List.of(new ProducerIdentity.ProducedBatch(partition, sequence)), false);
         }
 
         /** The client closes a connection with no fault involved. */

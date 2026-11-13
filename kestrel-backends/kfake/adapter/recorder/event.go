@@ -50,6 +50,39 @@ type PartitionRef struct {
 	Partition int32
 }
 
+// BatchRef is one record batch of a Produce: its partition and the sequence it started at.
+type BatchRef struct {
+	Partition    PartitionRef
+	BaseSequence int32
+}
+
+// ProducerRef is the producer identity a request carried on the wire. A nil *ProducerRef on an
+// Event means no identity was reported, which is not the same as the identity -1/-1 of a producer
+// that is not idempotent.
+type ProducerRef struct {
+	ProducerID      int64
+	ProducerEpoch   int16
+	TransactionalID *string
+	Batches         []BatchRef
+	// BatchesOmitted is how many batches were cut to keep the event within its size bound, and
+	// BatchesTruncated is true exactly when it is above zero.
+	BatchesOmitted   int
+	BatchesTruncated bool
+}
+
+func (p *ProducerRef) clone() *ProducerRef {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	c.Batches = append([]BatchRef(nil), p.Batches...)
+	if p.TransactionalID != nil {
+		id := *p.TransactionalID
+		c.TransactionalID = &id
+	}
+	return &c
+}
+
 // Event is one recorded observation. The recorder assigns Seq; everything else is set by the
 // caller. Which fields are meaningful depends on Kind (see ADR-0006); the rest stay zero.
 //
@@ -76,6 +109,9 @@ type Event struct {
 	Partitions          []PartitionRef
 	PartitionsOmitted   int  // partitions cut to keep the event within its size bound
 	PartitionsTruncated bool // true exactly when PartitionsOmitted > 0
+	// Producer is the identity the request carried, nil when none was reported. Its batches are
+	// bounded like Partitions, and by their own budget.
+	Producer *ProducerRef
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string
@@ -101,6 +137,7 @@ func (e Event) clone() Event {
 		code := *e.ErrorCode
 		e.ErrorCode = &code
 	}
+	e.Producer = e.Producer.clone()
 	return e
 }
 
@@ -129,6 +166,10 @@ func checkStructural(e *Event) error {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))
 		}
+	}
+	// A transactional id is an identity, so like the others it is never shortened.
+	if p := e.Producer; p != nil && p.TransactionalID != nil && len(*p.TransactionalID) > MaxStructuralBytes {
+		return fmt.Errorf("%w: TransactionalID is %d bytes", ErrFieldTooLong, len(*p.TransactionalID))
 	}
 	return nil
 }
@@ -163,6 +204,25 @@ func bound(e Event, maxBytes int) Event {
 	if e.ErrorCode != nil {
 		code := *e.ErrorCode
 		e.ErrorCode = &code
+	}
+	if e.Producer != nil {
+		p := e.Producer.clone()
+		keptBatches, size := 0, 0
+		for _, b := range p.Batches {
+			cost := partitionCost(b.Partition) + 4 // the base sequence
+			if size+cost > maxBytes {
+				break
+			}
+			size += cost
+			keptBatches++
+		}
+		if omitted := p.BatchesOmitted + len(p.Batches) - keptBatches; omitted > 0 {
+			p.BatchesOmitted = omitted
+			p.BatchesTruncated = true
+			e.Truncated = true
+		}
+		p.Batches = p.Batches[:keptBatches]
+		e.Producer = p
 	}
 	return e
 }

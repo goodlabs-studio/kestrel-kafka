@@ -10,7 +10,8 @@ import java.util.Set;
 /** A backend that advertises all of observation passes every contract, and the honesty check. */
 class ObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
-        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
+        ProducerIdentityContract {
 
     private static final int RETENTION = 8;
 
@@ -122,7 +123,8 @@ class ObservationWithoutArmingContractTest implements CoreBackendContract, Hones
  */
 class AsynchronousObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
-        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
+        ProducerIdentityContract {
 
     private static final int RETENTION = 8;
 

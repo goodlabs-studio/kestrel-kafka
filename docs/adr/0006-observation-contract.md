@@ -105,6 +105,17 @@ For an observation-backed scenario the cursor is mandatory. The scenario subscri
 
 A step or assertion requires the event types it reads, derived as in ADR-0004. A backend advertises only the types it can substantiate. A scenario that needs an unadvertised type is `Unsupported`, never run with a weaker substitute.
 
+### Typed fields (#61)
+
+An event can carry typed Kafka fields beyond what its type needs. They are **optional and capability-gated**, each with its own capability `observation.field.<event>.<field>` and its own contract, because backends differ in what they can read from the wire. Two rules hold for every field:
+
+- **Read, never inferred.** A field is taken from the request as it was on the wire. A backend that cannot read it reports it absent. It never reports a default: an absent field is "not reported", which is not the value zero, the empty string or an empty list.
+- **Absent and declared-as-nothing stay distinct.** A request kind that has no such field has none. A producer that is not idempotent declares no identity by sending `-1`/`-1`, and that is reported as `-1`/`-1`.
+
+The first field is **`observation.field.request-observed.producer-identity`**: on `RequestObserved`, `ProducerIdentity` carries the producer id and epoch, the transactional id when the request has one, and, for a Produce, the base sequence of each record batch with its partition. This is what Kafka deduplicates on, so it is what shows that a retry after a lost acknowledgment was the same batch. A Produce carries the pair in its record batch headers (a pre-0.11 message set, a truncated batch or batches that disagree have no readable identity and report none); `InitProducerId`, `AddPartitionsToTxn`, `AddOffsetsToTxn`, `TxnOffsetCommit` and `EndTxn` carry it as request fields. The batch list is bounded like the partition list, by its own budget, whole trailing entries omitted and counted, and `batchesTruncated` says so (`completeBatches()` is then empty). A transactional id is an identity: one beyond the structural cap fails the recorder instead of being shortened.
+
+The control protocol stays at version 1: the field is an additive `optional` message, a backend that does not advertise the capability never sets it, and a client that does not know it ignores it. The adapter maps it both ways, rejects an out-of-range epoch or a batch with no partition as a protocol violation, and never turns an unset field into a zero identity.
+
 ### Unresolved topics
 
 A request may address a topic ID the backend cannot resolve to a name. The event carries an explicit reference that is either a **resolved name** or an **unresolved ID**, never an ID formatted as if it were a name. Consumers can then distinguish "the topic called `orders`" from "a topic whose ID is unknown".
@@ -157,6 +168,7 @@ What exists:
 What is deliberately not done, and so not advertised:
 
 - **`FaultApplied`, `ResponseWritten`, `ConnectionClosed`.** They needed fault execution and a transport-level view. The kfake backend records `FaultApplied` from its fault layer (#36) and, since #45, the other two from a wrapper over the kfake listener ([ADR-0013](0013-kfake-transport-view.md)): `ResponseWritten` after a complete frame was written (it can trail the receipt by the client, so a consumer waits for it and never infers its absence), and `ConnectionClosed` with the reason (fault, shutdown, peer). An after-apply acknowledgment loss is `RequestObserved`, `RuleMatched`, `FaultApplied`, `ConnectionClosed` and no `ResponseWritten`.
+- **Typed fields other than the producer identity (#61).** Fetch session id and epoch, group member, instance, generation, per-partition response errors, bytes and transport effects, and client or connection identity are not recorded yet and not advertised. Each needs its own field capability, contract and flawed-double case.
 - **A production backend passing the observation contract.** The contract is written (below) and the gRPC adapter passes it against a Java host of the control protocol (#35, [ADR-0010](0010-control-protocol.md)), but no production backend advertises `observation.events` yet: that needs the Go side (#36). Until then the Go tests carry the acceptance table for the kfake adapter.
 - **Transport.** Decided in ADR-0010: a replay position and a loss cross the control protocol as one server stream per subscription, with an explicit `Subscribed` message, a typed terminal error carrying both sequences, and gap detection by the client. In-process, a failure at subscribe time (an evicted start) is a returned error; over a stream it is a terminal error on that stream, delivered after the subscription.
 

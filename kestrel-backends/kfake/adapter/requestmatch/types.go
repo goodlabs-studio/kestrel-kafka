@@ -70,11 +70,15 @@ type Request struct {
 	Version  int16
 	Node     int32    // the broker that received it
 	Entities []Entity // the topic-partitions it addresses; empty for APIs without a known shape
+	// Producer is the producer identity the request carried, nil for a kind that carries none or
+	// whose identity cannot be read. Read from the wire, never inferred.
+	Producer *ProducerIdentity
 }
 
 // clone returns a copy that shares no memory with r.
 func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
+	r.Producer = r.Producer.clone()
 	return r
 }
 

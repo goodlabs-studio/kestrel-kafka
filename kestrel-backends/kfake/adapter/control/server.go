@@ -452,6 +452,34 @@ func observationError(ctx context.Context, err error) error {
 	return internal(ctx, codes.Internal, "%v", err)
 }
 
+// partitionOf is the wire form of a partition an event refers to.
+func partitionOf(p recorder.PartitionRef) *wire.PartitionReference {
+	ref := &wire.PartitionReference{Partition: uint32(p.Partition)}
+	if p.Topic.Name != "" {
+		ref.Topic = &wire.PartitionReference_TopicName{TopicName: p.Topic.Name}
+	} else {
+		ref.Topic = &wire.PartitionReference_TopicId{TopicId: p.Topic.UnresolvedID}
+	}
+	return ref
+}
+
+// producerOf is the wire form of a request's producer identity: unset when none was reported.
+func producerOf(p *recorder.ProducerRef) *wire.ProducerIdentity {
+	if p == nil {
+		return nil
+	}
+	out := &wire.ProducerIdentity{
+		ProducerId:       p.ProducerID,
+		ProducerEpoch:    int32(p.ProducerEpoch),
+		TransactionalId:  p.TransactionalID,
+		BatchesTruncated: p.BatchesTruncated,
+	}
+	for _, b := range p.Batches {
+		out.Batches = append(out.Batches, &wire.ProducerIdentity_ProducedBatch{Partition: partitionOf(b.Partition), BaseSequence: b.BaseSequence})
+	}
+	return out
+}
+
 func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	out := &wire.ScenarioEvent{
 		EventId:   e.ID(),
@@ -471,14 +499,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			PartitionsTruncated: e.PartitionsTruncated,
 		}
 		for _, p := range e.Partitions {
-			ref := &wire.PartitionReference{Partition: uint32(p.Partition)}
-			if p.Topic.Name != "" {
-				ref.Topic = &wire.PartitionReference_TopicName{TopicName: p.Topic.Name}
-			} else {
-				ref.Topic = &wire.PartitionReference_TopicId{TopicId: p.Topic.UnresolvedID}
-			}
-			ro.Partitions = append(ro.Partitions, ref)
+			ro.Partitions = append(ro.Partitions, partitionOf(p))
 		}
+		ro.Producer = producerOf(e.Producer)
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:
 		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{

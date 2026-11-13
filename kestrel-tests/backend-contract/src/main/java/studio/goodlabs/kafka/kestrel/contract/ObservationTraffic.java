@@ -76,6 +76,16 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Sends {@code count} Produce requests of one record each to {@code contract-topic}, partition
+     * 0, from <em>one idempotent producer</em> (one producer id and epoch, base sequences 0 to
+     * count-1), and returns once the backend has handled the last. Needed only by a backend that
+     * advertises {@code observation.field.request-observed.producer-identity}.
+     */
+    default void sendIdempotentProduces(ClusterSession session, int count) {
+        throw new UnsupportedOperationException("this traffic driver cannot send idempotent produces");
+    }
+
+    /**
      * Opens a connection and closes it from the client side, without a fault, and returns once
      * the backend has noticed. Needed only by a backend that advertises
      * {@code observation.event.connection-closed}.

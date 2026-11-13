@@ -24,6 +24,10 @@ const (
 	FaultApplied     = "observation.event.fault-applied"
 	ResponseWritten  = "observation.event.response-written"
 	ConnectionClosed = "observation.event.connection-closed"
+
+	// ProducerIdentity is a typed field of RequestObserved, advertised with its contract
+	// (ADR-0006).
+	ProducerIdentity = "observation.field.request-observed.producer-identity"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
@@ -51,6 +55,7 @@ func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
+		ProducerIdentity,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.

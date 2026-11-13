@@ -21,6 +21,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
@@ -125,6 +127,31 @@ class LostAcknowledgmentRecoveryTest {
                             && r.api().equals(KnownKafkaIds.PRODUCE)))
                     .as("the original Produce and its retry")
                     .hasSizeGreaterThanOrEqualTo(2);
+
+            // 5. The retry is the same batch: what the broker deduplicates on (producer id, epoch and
+            // base sequence) is read from the wire for the lost Produce and for its retry, and is
+            // identical. This is the evidence the deduplication claim in step 1 rests on, instead of
+            // the client library's word for it.
+            List<ScenarioEvent.RequestObserved> produces = probe.events().stream()
+                    .filter(ScenarioEvent.RequestObserved.class::isInstance)
+                    .map(ScenarioEvent.RequestObserved.class::cast)
+                    .filter(r -> r.api().equals(KnownKafkaIds.PRODUCE))
+                    .toList();
+            ProducerIdentity lost = identityOf(produces, applied.requestId());
+            ProducerIdentity retry = identityOf(produces, acknowledged.requestId());
+            assertThat(lost.declared()).as("an idempotent producer declares its identity").isTrue();
+            assertThat(retry.producerId()).as("the retry comes from the same producer").isEqualTo(lost.producerId());
+            assertThat(retry.producerEpoch()).as("in the same epoch").isEqualTo(lost.producerEpoch());
+            assertThat(retry.batches()).as("with the same batch, at the same base sequence").isEqualTo(lost.batches());
         }
+    }
+
+    private static ProducerIdentity identityOf(List<ScenarioEvent.RequestObserved> produces, RequestId request) {
+        return produces.stream()
+                .filter(r -> r.requestId().equals(request))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no Produce was observed for " + request))
+                .producer()
+                .orElseThrow(() -> new AssertionError("the Produce " + request + " has no producer identity"));
     }
 }

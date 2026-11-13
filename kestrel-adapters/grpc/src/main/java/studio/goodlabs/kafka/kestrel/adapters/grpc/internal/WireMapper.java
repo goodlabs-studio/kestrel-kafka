@@ -28,6 +28,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
@@ -501,17 +502,9 @@ public final class WireMapper {
                             .setBroker(e.broker())
                             .setPartitionsTruncated(e.partitionsTruncated());
             for (PartitionReference partition : e.partitions()) {
-                ControlProto.PartitionReference.Builder wire =
-                        ControlProto.PartitionReference.newBuilder().setPartition(partition.partition());
-                if (partition.topic() instanceof TopicReference.Resolved resolved) {
-                    wire.setTopicName(resolved.name());
-                } else if (partition.topic() instanceof TopicReference.Unresolved unresolved) {
-                    wire.setTopicId(unresolved.id());
-                } else {
-                    throw new IllegalStateException("unmapped topic reference " + partition.topic());
-                }
-                observed.addPartitions(wire);
+                observed.addPartitions(toWire(partition));
             }
+            e.producer().ifPresent(producer -> observed.setProducer(toWire(producer)));
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -541,6 +534,64 @@ public final class WireMapper {
         return builder.build();
     }
 
+    private static ControlProto.PartitionReference toWire(PartitionReference partition) {
+        ControlProto.PartitionReference.Builder wire =
+                ControlProto.PartitionReference.newBuilder().setPartition(partition.partition());
+        if (partition.topic() instanceof TopicReference.Resolved resolved) {
+            wire.setTopicName(resolved.name());
+        } else if (partition.topic() instanceof TopicReference.Unresolved unresolved) {
+            wire.setTopicId(unresolved.id());
+        } else {
+            throw new IllegalStateException("unmapped topic reference " + partition.topic());
+        }
+        return wire.build();
+    }
+
+    private static ControlProto.ProducerIdentity toWire(ProducerIdentity producer) {
+        ControlProto.ProducerIdentity.Builder wire = ControlProto.ProducerIdentity.newBuilder()
+                .setProducerId(producer.producerId())
+                .setProducerEpoch(producer.producerEpoch())
+                .setBatchesTruncated(producer.batchesTruncated());
+        producer.transactionalId().ifPresent(wire::setTransactionalId);
+        for (ProducerIdentity.ProducedBatch batch : producer.batches()) {
+            wire.addBatches(ControlProto.ProducerIdentity.ProducedBatch.newBuilder()
+                    .setPartition(toWire(batch.partition()))
+                    .setBaseSequence(batch.baseSequence()));
+        }
+        return wire.build();
+    }
+
+    private static PartitionReference partitionFromWire(ControlProto.PartitionReference partition) {
+        TopicReference topic;
+        if (partition.getTopicCase() == ControlProto.PartitionReference.TopicCase.TOPIC_NAME) {
+            topic = new TopicReference.Resolved(partition.getTopicName());
+        } else if (partition.getTopicCase() == ControlProto.PartitionReference.TopicCase.TOPIC_ID) {
+            topic = new TopicReference.Unresolved(partition.getTopicId());
+        } else {
+            throw new IllegalArgumentException("a partition reference names no topic");
+        }
+        return new PartitionReference(topic, partition.getPartition());
+    }
+
+    private static ProducerIdentity producerFromWire(ControlProto.ProducerIdentity producer) {
+        if (producer.getProducerEpoch() < Short.MIN_VALUE || producer.getProducerEpoch() > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("producer epoch out of range: " + producer.getProducerEpoch());
+        }
+        List<ProducerIdentity.ProducedBatch> batches = new ArrayList<>();
+        for (ControlProto.ProducerIdentity.ProducedBatch batch : producer.getBatchesList()) {
+            if (!batch.hasPartition()) {
+                throw new IllegalArgumentException("a produced batch names no partition");
+            }
+            batches.add(new ProducerIdentity.ProducedBatch(partitionFromWire(batch.getPartition()), batch.getBaseSequence()));
+        }
+        return new ProducerIdentity(
+                producer.getProducerId(),
+                (short) producer.getProducerEpoch(),
+                producer.hasTransactionalId() ? Optional.of(producer.getTransactionalId()) : Optional.empty(),
+                batches,
+                producer.getBatchesTruncated());
+    }
+
     public static ScenarioEvent fromWire(ControlProto.ScenarioEvent event) {
         return checked("event " + event.getSequence(), () -> {
             EventId id = new EventId(event.getEventId());
@@ -558,15 +609,7 @@ public final class WireMapper {
                     ControlProto.ScenarioEvent.RequestObserved e = event.getRequestObserved();
                     List<PartitionReference> partitions = new ArrayList<>();
                     for (ControlProto.PartitionReference partition : e.getPartitionsList()) {
-                        TopicReference topic;
-                        if (partition.getTopicCase() == ControlProto.PartitionReference.TopicCase.TOPIC_NAME) {
-                            topic = new TopicReference.Resolved(partition.getTopicName());
-                        } else if (partition.getTopicCase() == ControlProto.PartitionReference.TopicCase.TOPIC_ID) {
-                            topic = new TopicReference.Unresolved(partition.getTopicId());
-                        } else {
-                            throw new IllegalArgumentException("a partition reference names no topic");
-                        }
-                        partitions.add(new PartitionReference(topic, partition.getPartition()));
+                        partitions.add(partitionFromWire(partition));
                     }
                     if (e.getApiVersion() < Short.MIN_VALUE || e.getApiVersion() > Short.MAX_VALUE) {
                         throw new IllegalArgumentException("API version out of range: " + e.getApiVersion());
@@ -581,6 +624,7 @@ public final class WireMapper {
                             e.getBroker(),
                             partitions,
                             e.getPartitionsTruncated(),
+                            e.hasProducer() ? Optional.of(producerFromWire(e.getProducer())) : Optional.empty(),
                             causedBy);
                 }
                 case RULE_MATCHED: {

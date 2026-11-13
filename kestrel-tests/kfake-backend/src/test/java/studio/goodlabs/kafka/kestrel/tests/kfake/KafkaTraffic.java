@@ -75,6 +75,32 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
         }
     }
 
+    /** An idempotent producer of its own: one producer id and epoch, and sequences that advance from 0. */
+    @Override
+    public void sendIdempotentProduces(ClusterSession session, int count) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        config.put(ProducerConfig.ACKS_CONFIG, "all");
+        config.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 1);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            for (int i = 0; i < count; i++) {
+                producer.send(new ProducerRecord<>("contract-topic", 0, null, ("v" + i).getBytes())).get(15, TimeUnit.SECONDS);
+            }
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the idempotent produces did not all succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        long recorded = sidecar.lastRecordedSequence(session.id().value());
+        if (recorded < 1) {
+            throw new AssertionError("nothing was recorded for the idempotent produces");
+        }
+    }
+
     @Override
     public long recordsInLog(ClusterSession session) {
         Properties config = new Properties();

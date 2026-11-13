@@ -6,6 +6,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
@@ -26,7 +27,8 @@ import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
  */
 class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
-        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
+        ProducerIdentityContract {
 
     private static final int RETENTION = 8;
 
@@ -58,7 +60,8 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
 /** The same, with the hosted double delivering from another thread after a delay. */
 class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
-        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
+        ProducerIdentityContract {
 
     private static final int RETENTION = 8;
 
@@ -134,6 +137,11 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void sendMatchingRequest(ClusterSession session, FaultRule rule) {
         direct.sendMatchingRequest(hosted(session), rule);
+    }
+
+    @Override
+    public void sendIdempotentProduces(ClusterSession session, int count) {
+        direct.sendIdempotentProduces(hosted(session), count);
     }
 
     @Override

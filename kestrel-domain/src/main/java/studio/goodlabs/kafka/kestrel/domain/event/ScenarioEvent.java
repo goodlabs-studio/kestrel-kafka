@@ -70,6 +70,11 @@ public sealed interface ScenarioEvent {
      * <p>{@code partitionsTruncated} is true when the backend cut {@code partitions} to keep the
      * event within its size bound (ADR-0006); the list is then a prefix of what the request
      * addressed.
+     *
+     * <p>{@code producer} is the identity the request carried (see {@link ProducerIdentity}). It
+     * is present only for a request that has one and only from a backend that advertises
+     * {@code observation.field.request-observed.producer-identity}; absent means "not reported",
+     * never an identity of zeros.
      */
     record RequestObserved(
             EventId eventId,
@@ -81,6 +86,7 @@ public sealed interface ScenarioEvent {
             int broker,
             List<PartitionReference> partitions,
             boolean partitionsTruncated,
+            Optional<ProducerIdentity> producer,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
@@ -88,7 +94,24 @@ public sealed interface ScenarioEvent {
             EventChecks.requireNoCause(causedBy, "RequestObserved");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(api, "api");
+            Objects.requireNonNull(producer, "producer");
             partitions = List.copyOf(partitions);
+        }
+
+        /** A request observed without any typed identity field, which is what most backends report. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    Optional.empty(), causedBy);
         }
 
         /**

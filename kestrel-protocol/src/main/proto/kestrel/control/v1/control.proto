@@ -396,6 +396,23 @@ message PartitionReference {
   uint32 partition = 3;
 }
 
+// The producer identity of a request (ADR-0006). For a Produce it comes from the record batch
+// headers: the id and epoch are shared by the request's batches, the base sequence is per
+// partition. -1/-1 is an idempotence-free producer and is reported as it is.
+message ProducerIdentity {
+  message ProducedBatch {
+    PartitionReference partition = 1;
+    int32 base_sequence = 2;
+  }
+  int64 producer_id = 1;
+  // Kafka's epoch is an int16; the range is checked on receipt.
+  int32 producer_epoch = 2;
+  optional string transactional_id = 3;
+  repeated ProducedBatch batches = 4;
+  // True when batches was cut to keep the event within its size bound: a prefix, not the whole.
+  bool batches_truncated = 5;
+}
+
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records
 // observation order only, never processing order or causality (ADR-0003, ADR-0006).
 message ScenarioEvent {
@@ -409,6 +426,11 @@ message ScenarioEvent {
     int32 broker = 4;
     repeated PartitionReference partitions = 5;
     bool partitions_truncated = 6;
+    // The producer identity the request carried. Set only when the backend read one from the wire
+    // (capability observation.field.request-observed.producer-identity); unset is "not reported",
+    // never an identity of zeros. Additive to version 1: a client that does not know the field
+    // ignores it, and a backend that does not advertise it never sets it.
+    optional ProducerIdentity producer = 7;
   }
   message RuleMatched {
     string rule_id = 1;
