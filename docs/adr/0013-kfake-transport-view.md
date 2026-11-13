@@ -22,7 +22,7 @@ It relies on facts about kfake that are not documented contract, which is why ea
 
 An event must name the request id the engine assigned, but kfake hands a control the parsed request and no connection. The wrapper therefore parses the same frames the same way, remembers each connection's frames in arrival order, and, in the request loop and before the engine assigns the id, **claims** the connection whose oldest unanswered frame is the request being handled (same API, version and encoded body). The id is bound right after, before any observer records the request. An acks=0 Produce, which is never answered, is dropped from its connection's queue instead of blocking it.
 
-The limit, stated rather than hidden: two connections whose oldest frames are byte-identical cannot be told apart, and the earlier arrival is taken. That can swap which of two indistinguishable requests a response or a close is attributed to; it cannot invent or lose one. A request that no connection claims, once observation is attached, is a defect and fails the recorder loudly (every subscription fails), never an unattributed event.
+The limit, and what happens at it: two connections whose oldest frames are byte-identical cannot be told apart. The wrapper **fails closed**. It claims neither, so no fault is applied through the transport for that request and none is recorded as applied, and it reports a defect, which fails the recorder (every subscription fails with the recorder failure, and the run is an `InfrastructureError`, never a completed trace). Choosing one could pin the request, its response or an after-apply fault on another client connection, and every conclusion drawn from the events would be unsound. The same holds for a request no connection holds and for a response on an observed connection that cannot be attributed to a request (its `ResponseWritten` would otherwise vanish silently). Connections accepted before observation is attached stay outside the trace and raise nothing. The cost is that two clients sending byte-identical requests at the same moment fail the session; a reliable connection identity (#7) would remove the claim step and the limitation.
 
 ### What is recorded
 
@@ -44,6 +44,8 @@ The limit, stated rather than hidden: two connections whose oldest frames are by
 
 - **Before-send faults and after-apply error answers** (`fault.before-send.*`, `fault.after-apply-before-response.error.*`): not advertised and refused with the missing ids. They need their own contracts.
 - **Rule-triggered mutations and APIs beyond Produce**, as before.
+- **Hardening.** The wrapper buffers request bytes and keeps frame metadata per connection without a stated bound on frame size or outstanding frames; both need a documented, tested limit before it is production-hardened.
+- **A scenario-engine run of the acknowledgment loss.** `LostAcknowledgmentRecoveryTest` drives the ports directly; running it through `ScenarioExecutionService` is the natural next test.
 - **Other clients.** Both a Java and a Go client are used in tests, but the wrapper is not "proven" until the same contracts run with more clients (#7).
 - **An upstream kfake extension** (a documented after-apply disconnect, connection identity, a request-lifecycle callback). With connection identity the attribution above would not need a claim step.
 

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 
@@ -30,11 +31,11 @@ import (
 //
 // Attributing a frame to the engine's request id is the delicate part. kfake gives a control the
 // parsed request and no connection, so the wrapper parses the same frames in the same way, remembers
-// the frames of every connection in arrival order, and, in the request loop and before the engine
+// the frames of every connection, in order, and, in the request loop and before the engine
 // assigns the id, claims the connection whose oldest unanswered frame is this request (same API,
 // version and encoded body). Two connections whose oldest frames are byte-identical cannot be told
-// apart; the earlier arrival is taken. That can only swap which of two indistinguishable requests a
-// response or a close is attributed to, never invent or lose one.
+// apart, and the wrapper does not guess: it claims nothing and reports a defect, which fails the
+// session's observation. A response it cannot attribute is a defect too.
 
 // CloseReason says why the transport saw a connection close.
 type CloseReason int
@@ -67,7 +68,6 @@ type Transport struct {
 	mu        sync.Mutex
 	conns     map[*tconn]struct{}
 	byRequest map[string]*frame
-	arrivals  uint64
 	obs       TransportObserver
 	shutdown  bool
 
@@ -85,7 +85,6 @@ type frame struct {
 	api        int16
 	version    int16
 	digest     [32]byte
-	arrival    uint64
 	noResponse bool
 
 	claimed       bool
@@ -173,10 +172,6 @@ func (c *tconn) collect(b []byte) {
 			return
 		}
 		if f := c.parse(c.buf[4 : 4+size]); f != nil {
-			c.t.mu.Lock()
-			c.t.arrivals++
-			f.arrival = c.t.arrivals
-			c.t.mu.Unlock()
 			c.queue = append(c.queue, f)
 		}
 		c.buf = c.buf[4+size:]
@@ -223,6 +218,11 @@ func (c *tconn) Write(p []byte) (int, error) {
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
 	f := c.answered(corr)
 	if f == nil || f.requestID == "" {
+		// A response nothing can be attributed to. On an observed connection its ResponseWritten
+		// cannot be recorded, so the trace would silently be incomplete: the session fails instead.
+		if obs := c.t.observer(); obs != nil && c.observed {
+			obs.Defect(fmt.Errorf("transport: a response (correlation id %d) was written that cannot be attributed to a request", corr))
+		}
 		return c.Conn.Write(p)
 	}
 	if f.withhold != nil {
@@ -318,18 +318,27 @@ func (t *Transport) stage(r kmsg.Request) {
 	}
 	t.mu.Unlock()
 
-	var best *frame
+	var candidates []*frame
 	for _, c := range conns {
 		c.mu.Lock()
 		c.dropAnswered()
 		if len(c.queue) > 0 {
 			f := c.queue[0]
-			if !f.claimed && f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest &&
-				(best == nil || f.arrival < best.arrival) {
-				best = f
+			if !f.claimed && f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
+				candidates = append(candidates, f)
 			}
 		}
 		c.mu.Unlock()
+	}
+	// Exactly one connection holds this request, or attribution fails closed: with several
+	// byte-identical candidates, choosing one could pin the request, its response, or an after-apply
+	// fault on another client's connection, and every conclusion drawn from the events would be
+	// unsound. Nothing is claimed, so no fault is applied through the transport, and the observer is
+	// told so that the session fails instead of recording a trace that may be wrong.
+	var best *frame
+	ambiguous := len(candidates) > 1
+	if len(candidates) == 1 {
+		best = candidates[0]
 	}
 	if best != nil {
 		best.conn.mu.Lock()
@@ -340,8 +349,13 @@ func (t *Transport) stage(r kmsg.Request) {
 	t.current = best
 	obs := t.obs
 	t.mu.Unlock()
-	if best == nil && obs != nil {
-		obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
+	if obs != nil {
+		switch {
+		case ambiguous:
+			obs.Defect(fmt.Errorf("transport: %d connections hold identical %s requests, so the request being handled cannot be attributed to one of them", len(candidates), kmsg.NameForKey(r.Key())))
+		case best == nil:
+			obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
+		}
 	}
 }
 
