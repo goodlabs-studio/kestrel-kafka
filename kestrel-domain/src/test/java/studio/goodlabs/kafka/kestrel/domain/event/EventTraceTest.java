@@ -1,0 +1,202 @@
+package studio.goodlabs.kafka.kestrel.domain.event;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+import org.junit.jupiter.api.Test;
+
+class EventTraceTest {
+
+    private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+    private static final PartitionReference P0 = new PartitionReference(new TopicReference.Resolved("t"), 0);
+    private static final PartitionReference P1 = new PartitionReference(new TopicReference.Resolved("t"), 1);
+    private static final KafkaApiKey FETCH = KafkaApiKey.of(1);
+
+    private static EventId id(long seq) {
+        return new EventId("evt-" + seq);
+    }
+
+    private static ScenarioEvent.RequestObserved request(
+            long seq, String request, KafkaApiKey api, List<PartitionReference> partitions, boolean truncated,
+            Optional<ProducerIdentity> producer, Optional<GroupMember> group) {
+        return new ScenarioEvent.RequestObserved(
+                id(seq), seq, NOW, new RequestId(request), api, (short) 9, 0, partitions, truncated, producer,
+                Optional.empty(), group, Optional.empty());
+    }
+
+    private static ScenarioEvent.RequestObserved produce(long seq, String request, long producerId) {
+        return request(seq, request, KnownKafkaIds.PRODUCE, List.of(P0), false,
+                Optional.of(new ProducerIdentity(producerId, (short) 0, Optional.empty(),
+                        List.of(new ProducerIdentity.ProducedBatch(P0, 0)), false)), Optional.empty());
+    }
+
+    private static ScenarioEvent.ResponseWritten response(long seq, String request, long cause, Optional<ResponseErrors> errors) {
+        return new ScenarioEvent.ResponseWritten(
+                id(seq), seq, NOW, new RequestId(request), Optional.empty(), errors, Optional.of(id(cause)));
+    }
+
+    private static ResponseErrors partitionErrors(short topLevel, boolean truncated, Object... partitionThenCode) {
+        List<ResponseErrors.EntityError> entities = new java.util.ArrayList<>();
+        for (int i = 0; i < partitionThenCode.length; i += 2) {
+            entities.add(new ResponseErrors.EntityError(
+                    new ResponseErrors.Entity.Partition((PartitionReference) partitionThenCode[i]),
+                    KafkaErrorCode.of((Integer) partitionThenCode[i + 1])));
+        }
+        return new ResponseErrors(Optional.of(KafkaErrorCode.of(topLevel)), entities, truncated);
+    }
+
+    @Test
+    void requestsAreRelatedToTheirOwnMatchesFaultsResponseAndClose() {
+        ScenarioEvent.RuleMatched matched = new ScenarioEvent.RuleMatched(
+                id(2), 2, NOW, new RuleId("r"), new RequestId("req-1"), "scope", Optional.of(id(1)));
+        ScenarioEvent.FaultApplied applied = new ScenarioEvent.FaultApplied(
+                id(3), 3, NOW, new RuleId("r"), new RequestId("req-1"), RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "x", Optional.of(id(2)));
+        ScenarioEvent.ConnectionClosed closed = new ScenarioEvent.ConnectionClosed(
+                id(4), 4, NOW, ConnectionCloseReason.FAULT, Optional.of(new RequestId("req-1")), Optional.of(id(3)));
+        EventTrace trace = EventTrace.of(List.of(
+                produce(1, "req-1", 7), matched, applied, closed,
+                produce(5, "req-2", 7), response(6, "req-2", 5, Optional.empty())));
+
+        RequestView first = trace.request(new RequestId("req-1")).orElseThrow();
+        RequestView second = trace.request(new RequestId("req-2")).orElseThrow();
+
+        assertThat(first.matches()).containsExactly(matched);
+        assertThat(first.faults()).containsExactly(applied);
+        assertThat(first.closes()).containsExactly(closed);
+        assertThat(first.answered()).as("the lost acknowledgment has no response").isFalse();
+        assertThat(second.answered()).isTrue();
+        assertThat(second.faults()).isEmpty();
+        assertThat(trace.requests()).extracting(v -> v.request().requestId().value()).containsExactly("req-1", "req-2");
+        assertThat(trace.causesOf(closed)).containsExactly(applied, matched, first.request());
+        assertThat(trace.effectsOf(applied)).containsExactly(closed);
+        assertThat(trace.causesOf(first.request())).isEmpty();
+    }
+
+    @Test
+    void aTraceThatIsNotCompleteFromSequenceOneIsRefused() {
+        assertThatThrownBy(() -> EventTrace.of(List.of(produce(2, "req-1", 7))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("expected sequence 1");
+        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), produce(3, "req-2", 7))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("expected sequence 2");
+    }
+
+    @Test
+    void aCauseThatIsNotAnEarlierEventAndAnEventOfAnUnobservedRequestAreRefused() {
+        ScenarioEvent.ResponseWritten orphan = response(2, "req-9", 1, Optional.empty());
+        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), orphan)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("never observed");
+
+        ScenarioEvent.ResponseWritten cause = response(2, "req-1", 50, Optional.empty());
+        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), cause)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not an earlier event");
+    }
+
+    @Test
+    void aRequestObservedTwiceOrAnsweredTwiceIsRefused() {
+        assertThatThrownBy(() -> EventTrace.of(List.of(produce(1, "req-1", 7), produce(2, "req-1", 7))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> EventTrace.of(List.of(
+                        produce(1, "req-1", 7), response(2, "req-1", 1, Optional.empty()), response(3, "req-1", 1, Optional.empty()))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("two responses");
+    }
+
+    @Test
+    void aFilterOnAFieldARequestDoesNotReportIsUndecidableNeverAMismatch() {
+        ScenarioEvent.RequestObserved metadata = request(
+                2, "req-2", KafkaApiKey.of(3), List.of(), false, Optional.empty(), Optional.empty());
+        EventTrace trace = EventTrace.of(List.of(produce(1, "req-1", 7), metadata));
+
+        RequestFilter byProducer = RequestFilter.any().producerId(7);
+
+        assertThat(trace.requests(byProducer)).extracting(v -> v.request().requestId().value()).containsExactly("req-1");
+        assertThat(trace.undecidable(byProducer)).extracting(v -> v.request().requestId().value()).containsExactly("req-2");
+        assertThat(trace.requests(RequestFilter.any().producerId(8))).isEmpty();
+        assertThat(trace.undecidable(RequestFilter.any().producerId(8)))
+                .as("a request that does not report an identity cannot be said not to be producer 8")
+                .hasSize(1);
+        assertThat(trace.undecidable(RequestFilter.any().api(KnownKafkaIds.PRODUCE).producerId(8)))
+                .as("but one that already differs on the API is decided")
+                .isEmpty();
+    }
+
+    @Test
+    void aPartitionFilterIsUndecidableOnATruncatedPartitionList() {
+        ScenarioEvent.RequestObserved cut = request(1, "req-1", FETCH, List.of(P0), true, Optional.empty(), Optional.empty());
+        EventTrace trace = EventTrace.of(List.of(cut));
+
+        assertThat(trace.requests(RequestFilter.any().partition(P0))).hasSize(1);
+        assertThat(trace.requests(RequestFilter.any().partition(P1))).isEmpty();
+        assertThat(trace.undecidable(RequestFilter.any().partition(P1))).as("it may be in the part that was cut").hasSize(1);
+        assertThat(trace.request(new RequestId("req-1")).orElseThrow().truncated()).isTrue();
+    }
+
+    @Test
+    void groupAndFetchSessionFiltersReadWhatTheRequestCarried() {
+        ScenarioEvent.RequestObserved sync = request(
+                1, "req-1", KafkaApiKey.of(14), List.of(), false, Optional.empty(),
+                Optional.of(new GroupMember("g", Optional.of("m-1"), Optional.of("static-1"), OptionalInt.of(3))));
+        ScenarioEvent.RequestObserved join = request(
+                2, "req-2", KafkaApiKey.of(11), List.of(), false, Optional.empty(),
+                Optional.of(new GroupMember("g", Optional.empty(), Optional.empty(), OptionalInt.empty())));
+        EventTrace trace = EventTrace.of(List.of(sync, join));
+
+        assertThat(trace.requests(RequestFilter.any().groupId("g"))).hasSize(2);
+        assertThat(trace.requests(RequestFilter.any().memberId("m-1"))).hasSize(1);
+        assertThat(trace.undecidable(RequestFilter.any().memberId("m-1")))
+                .as("a request that carried no member id on the wire is not one of another member")
+                .hasSize(1);
+        assertThat(trace.requests(RequestFilter.any().instanceId("static-1"))).hasSize(1);
+        assertThat(trace.requests(RequestFilter.any().fetchSessionId(5))).isEmpty();
+        assertThat(trace.undecidable(RequestFilter.any().fetchSessionId(5))).hasSize(2);
+    }
+
+    @Test
+    void responseFiltersFindAPartitionErrorUnderASuccessfulTopLevelCode() {
+        ScenarioEvent.RequestObserved fetch = request(1, "req-1", FETCH, List.of(P0, P1), false, Optional.empty(), Optional.empty());
+        ScenarioEvent.ResponseWritten written = response(2, "req-1", 1, Optional.of(partitionErrors((short) 0, false, P0, 0, P1, 6)));
+        ScenarioEvent.RequestObserved bare = request(3, "req-2", FETCH, List.of(), false, Optional.empty(), Optional.empty());
+        ScenarioEvent.ResponseWritten unreported = response(4, "req-2", 3, Optional.empty());
+        EventTrace trace = EventTrace.of(List.of(fetch, written, bare, unreported));
+
+        ResponseFilter notLeader = ResponseFilter.any().partitionError(P1, KafkaErrorCode.of(6));
+
+        assertThat(trace.responses(notLeader)).containsExactly(written);
+        assertThat(trace.responses(ResponseFilter.any().topLevel(KafkaErrorCode.of(0)))).containsExactly(written);
+        assertThat(trace.undecidableResponses(notLeader)).as("the backend reported nothing for it").containsExactly(unreported);
+        assertThat(trace.responses(ResponseFilter.any().partitionError(P0, KafkaErrorCode.of(6)))).isEmpty();
+    }
+
+    @Test
+    void aCutEntityListLeavesAMissingPartitionUndecidable() {
+        ScenarioEvent.RequestObserved fetch = request(1, "req-1", FETCH, List.of(P0), false, Optional.empty(), Optional.empty());
+        ScenarioEvent.ResponseWritten cut = response(2, "req-1", 1, Optional.of(partitionErrors((short) 0, true, P0, 0)));
+        EventTrace trace = EventTrace.of(List.of(fetch, cut));
+
+        ResponseFilter forP1 = ResponseFilter.any().partitionError(P1, KafkaErrorCode.of(6));
+
+        assertThat(trace.responses(forP1)).isEmpty();
+        assertThat(trace.undecidableResponses(forP1)).containsExactly(cut);
+        assertThat(trace.request(new RequestId("req-1")).orElseThrow().truncated()).isTrue();
+    }
+
+    @Test
+    void threeValuedAndLetsAMismatchDecideAndUnreportedBlockAMatch() {
+        assertThat(Decision.MATCHES.and(Decision.NOT_REPORTED)).isEqualTo(Decision.NOT_REPORTED);
+        assertThat(Decision.NOT_REPORTED.and(Decision.DOES_NOT_MATCH)).isEqualTo(Decision.DOES_NOT_MATCH);
+        assertThat(Decision.MATCHES.and(Decision.MATCHES)).isEqualTo(Decision.MATCHES);
+    }
+}

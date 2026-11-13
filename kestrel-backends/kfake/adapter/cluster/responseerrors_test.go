@@ -134,3 +134,29 @@ func TestApiVersionsFallsBackToTheVersionZeroAnswer(t *testing.T) {
 		t.Fatalf("a supported version is read as it is: %+v, %v", got, err)
 	}
 }
+
+// Observation must not perturb traffic: the bytes written to the client are the bytes kfake
+// produced, and reading them for errors leaves them exactly as they were.
+func TestReadingAResponseForItsErrorsNeverAltersTheBytesThatAreWritten(t *testing.T) {
+	resp := kmsg.NewPtrFetchResponse()
+	resp.Version = 12
+	top := kmsg.NewFetchResponseTopic()
+	top.Topic = "orders"
+	p := kmsg.NewFetchResponseTopicPartition()
+	p.Partition = 2
+	p.ErrorCode = 6
+	p.RecordBatches = []byte{1, 2, 3, 4, 5}
+	top.Partitions = append(top.Partitions, p)
+	resp.Topics = append(resp.Topics, top)
+	frame := frameOf(resp, true)
+	before := append([]byte(nil), frame...)
+
+	got, err := decodeResponse(1, 12, frame, nil)
+
+	if err != nil || got == nil || len(got.Entities) != 1 || got.Entities[0].Code != 6 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if string(frame) != string(before) {
+		t.Fatal("decoding altered the response bytes")
+	}
+}

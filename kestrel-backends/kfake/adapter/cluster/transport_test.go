@@ -164,3 +164,54 @@ func TestAResponseOnAConnectionThatWasNeverObservedIsNotADefect(t *testing.T) {
 		t.Fatalf("unobserved traffic is outside the trace: %v", got)
 	}
 }
+
+// Requests arrive as a byte stream: a frame can be split across reads and several frames can share
+// one. The transport reassembles them as kfake does, one frame per request, whatever the chunking.
+func TestFramesAreReassembledWhateverTheChunking(t *testing.T) {
+	stream := append(produceFrame(1, "first"), produceFrame(2, "second")...)
+
+	for name, chunk := range map[string]int{"one byte at a time": 1, "inside the size prefix": 3, "across frames": 41, "whole": len(stream)} {
+		tr := newTransport()
+		tc := observedConn(t, tr)
+		for i := 0; i < len(stream); i += chunk {
+			end := i + chunk
+			if end > len(stream) {
+				end = len(stream)
+			}
+			tc.collect(stream[i:end])
+		}
+		tc.mu.Lock()
+		corrs := []int32{}
+		for _, f := range tc.queue {
+			corrs = append(corrs, f.corr)
+		}
+		leftover := len(tc.buf)
+		tc.mu.Unlock()
+		if len(corrs) != 2 || corrs[0] != 1 || corrs[1] != 2 || leftover != 0 {
+			t.Errorf("%s: frames %v with %d bytes left over, want [1 2] and none", name, corrs, leftover)
+		}
+	}
+}
+
+// A frame that is still incomplete is held, not guessed at.
+func TestAnIncompleteFrameIsHeldUntilItsLastByteArrives(t *testing.T) {
+	tr := newTransport()
+	tc := observedConn(t, tr)
+	frame := produceFrame(9, "x")
+
+	tc.collect(frame[:len(frame)-1])
+	tc.mu.Lock()
+	held := len(tc.queue)
+	tc.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("an incomplete frame was parsed: %d frames", held)
+	}
+
+	tc.collect(frame[len(frame)-1:])
+	tc.mu.Lock()
+	complete := len(tc.queue)
+	tc.mu.Unlock()
+	if complete != 1 {
+		t.Fatalf("the completed frame was not parsed: %d frames", complete)
+	}
+}
