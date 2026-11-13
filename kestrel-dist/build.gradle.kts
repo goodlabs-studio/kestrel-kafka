@@ -45,7 +45,14 @@ val publishToStaging by tasks.registering {
     description = "Publishes the three artifacts to the local staging repository, the only place this build publishes to."
     dependsOn(cleanStagingRepo, publishTasks)
 }
-publishTasks.forEach { path -> gradle.projectsEvaluated { tasks.getByPath(path).mustRunAfter(cleanStagingRepo) } }
+// The repository is emptied before ANY publication task writes to it, not only before the aggregate one:
+// a snapshot is published under a timestamp, so a leftover from an earlier run would be mistaken for this one.
+gradle.projectsEvaluated {
+    artifactIds.forEach { id ->
+        project(":kestrel-dist:$id").tasks.withType<PublishToMavenRepository>().matching { it.repository.name == "staging" }
+            .configureEach { dependsOn(cleanStagingRepo) }
+    }
+}
 
 val verifyReproducibleSidecar by tasks.registering {
     description = "Builds the linux-amd64 sidecar twice and requires identical bytes."
@@ -288,12 +295,19 @@ val verifyDistribution by tasks.registering {
 
 // ---- release gates -------------------------------------------------------------------------------------
 
-/** Gates that cannot be checked yet: id=issue|what is missing. They are reported, never skipped silently. */
-fun pendingGates(): List<Triple<String, String, String>> =
+/**
+ * A gate that cannot be checked yet. [mandatory] gates are the minimum contract of any public release
+ * (ADR-0008, E) and can never be accepted; the others a pre-release may accept explicitly.
+ */
+data class PendingGate(val id: String, val issue: String, val mandatory: Boolean, val why: String)
+
+/** id=issue|mandatory or waivable|what is missing. They are reported, never skipped silently. */
+fun pendingGates(): List<PendingGate> =
     file("pending-gates.properties").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map {
         val id = it.substringBefore("=")
-        val rest = it.substringAfter("=")
-        Triple(id, rest.substringBefore("|"), rest.substringAfter("|"))
+        val (issue, policy, why) = it.substringAfter("=").split("|", limit = 3)
+        require(policy == "mandatory" || policy == "waivable") { "pending gate $id: the policy must be mandatory or waivable, not $policy" }
+        PendingGate(id, issue, policy == "mandatory", why)
     }
 
 fun changelogSection(): String? {
@@ -315,13 +329,27 @@ val releaseGates by tasks.registering {
             "jvm-build-and-tests" to "the release workflow runs ./gradlew build (compilation, tests, architecture rules, backend contracts, Go vet and race tests)",
             "distribution" to "verifyDistribution: POMs, artifact contents, signatures, checksums, version coherence, reproducible sidecar",
         )) table.append("| ${g.first} | verified by the release workflow | ${g.second} |\n")
-        for ((id, issue, why) in pending) {
-            val accepted = id in acceptedPending
-            table.append("| $id | ${if (accepted) "PENDING, accepted for this pre-release" else "PENDING"} | $issue: $why |\n")
-            if (publishMode && !accepted) problems += "gate $id is pending ($issue: $why) and was not accepted"
-            if (publishMode && accepted && !isPrerelease) problems += "gate $id is pending, and a stable release cannot accept a pending gate"
+        for (gate in pending) {
+            val accepted = gate.id in acceptedPending
+            val status = when {
+                gate.mandatory -> "PENDING, MANDATORY: blocks every public release"
+                accepted -> "PENDING, accepted for this pre-release"
+                else -> "PENDING, waivable by a pre-release"
+            }
+            table.append("| ${gate.id} | $status | ${gate.issue}: ${gate.why} |\n")
+            if (publishMode && gate.mandatory) {
+                problems += "gate ${gate.id} is mandatory for any public release and is pending (${gate.issue}: ${gate.why})"
+            } else if (publishMode && !accepted) {
+                problems += "gate ${gate.id} is pending (${gate.issue}: ${gate.why}) and was not accepted"
+            } else if (publishMode && accepted && !isPrerelease) {
+                problems += "gate ${gate.id} is pending, and a stable release cannot accept a pending gate"
+            }
         }
-        for (id in acceptedPending) if (pending.none { it.first == id }) problems += "accepted gate $id is not a pending gate (see kestrel-dist/pending-gates.properties)"
+        for (id in acceptedPending) {
+            val gate = pending.firstOrNull { it.id == id }
+            if (gate == null) problems += "accepted gate $id is not a pending gate (see kestrel-dist/pending-gates.properties)"
+            else if (gate.mandatory) problems += "gate $id is mandatory and cannot be accepted"
+        }
         val section = changelogSection()
         if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## [$releaseVersion]\""
         if (publishMode && isSnapshot) problems += "a snapshot is not released: set kestrel.version to a release version"

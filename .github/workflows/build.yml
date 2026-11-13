@@ -71,3 +71,5 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       - run: ./gradlew :kestrel-dist:verifyDistribution :kestrel-dist:releaseGates
+      # The Central handoff of the release workflow, against a local mock of the Central endpoints.
+      - run: bash .github/scripts/test-central-handoff.sh

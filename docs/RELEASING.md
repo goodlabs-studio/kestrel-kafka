@@ -42,17 +42,24 @@ The release workflow publishes only after these.
 | JVM compilation and tests, ArchUnit rules, backend contract tests, Go build, vet and the race detector | `./gradlew build`, run by the `verify` job |
 | Packaging, POMs, artifact contents, signatures, version coherence between the Java artifacts and the sidecar | `:kestrel-dist:verifyDistribution` |
 | Credentials isolated from pull requests | `WorkflowSecurityTest` (part of `build`) reads the workflow files |
-| **Pending, recorded and never skipped silently:** `packaged-smoke-test` and `external-consumer-acceptance` (#32), `real-kafka-conformance` (#26), `launcher` (the launcher, the JUnit and programmatic API of ADR-0008) | `kestrel-dist/pending-gates.properties`, printed by every dry run and written into the release notes |
+| **Pending, recorded and never skipped silently** | `kestrel-dist/pending-gates.properties`, printed by every dry run and written into the release notes |
 
-A pending gate blocks a release. A **pre-release** (`-alpha`, `-beta`, `-rc`) may accept pending gates explicitly (`accept_pending_gates` in the workflow, or `-Pkestrel.release.acceptPending=<ids>`), and the accepted gates are listed in the release notes. A **stable** release can accept none. No part of this assumes the release eligibility of ADR-0008 has been met: while any gate is pending, publishing is a conscious, recorded exception.
+Pending gates are of two kinds:
+
+- **Mandatory**: `launcher` (the launcher and the programmatic and JUnit API of ADR-0008), `packaged-smoke-test` and `external-consumer-acceptance` (#32). They are the minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts). **They can never be accepted or waived**: while one is pending, no public release, a first alpha included, can be published. Publish mode refuses, and so does the workflow.
+- **Waivable**: `real-kafka-conformance` (#26). A **pre-release** (`-alpha`, `-beta`, `-rc`) may accept it explicitly (`accept_pending_gates` in the workflow, or `-Pkestrel.release.acceptPending=<ids>`), and the acceptance is listed in the release notes. A **stable** release can accept none.
+
+So, today, the workflow's dry run works and a real release cannot proceed: that is the intended state until the launcher and the consumer acceptance exist. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
 
 ## Procedure for a real release
 
 1. Decide the version (`0.1.0-alpha.1`, `0.1.0-beta.1`, `0.1.0`, ...). Edit **only** `kestrel.version` in `gradle.properties`, and add a `## [<version>]` section to `CHANGELOG.md` (the release notes are that section). Merge it by pull request.
 2. Run the workflow as a **dry run** on that commit and read the result: the gates table, the platform table (a platform that was built but not exercised is labelled experimental), the artifacts.
 3. Run it again with *Dry run* unticked and the pending gates you accept, if any. The `verify` job repeats the dry run in strict mode (publish mode: the tag, signatures and gates are enforced). The `publish` job then waits for **approval** in the protected `release` environment.
-4. After approval, `publish` rebuilds with the real signing key, checks that the executables are byte-identical to the verified ones, uploads the artifacts to a **Maven Central staging** repository, attests build provenance for the executables, and last creates the GitHub Release and its tag `v<version>`, on the verified commit.
-5. **Nothing is released to Maven Central automatically.** In the Central Portal, check the staged deployment (names, versions, signatures, validation result), then release it, or drop it.
+4. After approval, `publish` rebuilds with the real signing key, checks that the executables are byte-identical to the verified ones (the executables only: the Maven artifacts are signed there with the real key and are not compared digest by digest with the verify job), and uploads the artifacts to the **OSSRH Staging API** of Maven Central.
+5. It then **hands the staging repository over to the Central Portal** (`POST /manual/upload/defaultRepository/<namespace>?publishing_type=user_managed`, from the same job and so the same IP as the upload, which Sonatype requires) and waits until the Portal reports the deployment `VALIDATED`. It fails closed: it refuses an ambiguous deployment (more than one for the namespace) or one that is not exactly the three artifacts of this version, and it fails if validation fails or does not finish. See `.github/scripts/central-handoff.sh`; its decisions are tested against a local mock in CI (`test-central-handoff.sh`).
+6. Only then does it attest build provenance for the executables and create the GitHub Release and its immutable tag `v<version>` on the verified commit, so **a version that Central would reject is never reserved by a tag**.
+7. **Nothing is released to Maven Central automatically** (the deployment is user managed). In the Central Portal, check the validated deployment (names, versions, signatures), then release it, or drop it.
 
 Maintainer setup that the repository cannot do for itself, and that a release depends on:
 
@@ -67,11 +74,12 @@ Maintainer setup that the repository cannot do for itself, and that a release de
 | The dry run or `verify` fails | Nothing was published. Fix it and run again. A failed or incomplete verification can never produce a release: `publish` needs `verify`. |
 | `publish` is rejected or times out at approval | Nothing was published. |
 | The build or signing in `publish` fails, or the executables differ from the verified ones | Nothing was uploaded yet. Investigate (a difference means the build is not reproducible, which is a bug), fix, run again. |
-| The Central upload fails or the staging repository is rejected | The tag does not exist (the GitHub Release is last). Drop the staging repository in the Central Portal, fix the cause, run again with the same version. |
-| The Central upload succeeded and the GitHub Release step failed | The staging repository exists and the tag does not. Either re-run `gh release create` for the same verified commit by hand, or drop the staging repository and run again. |
+| The Central upload fails, or the handoff or validation fails (the script prints the Portal errors) | The tag does not exist (the GitHub Release is last). Drop the deployment in the Central Portal (and any stale staging repository), fix the cause, run again with the same version. |
+| The handoff reports more than one deployment for the namespace | A stale one exists. Drop it in the Central Portal, then run again. The script never guesses which is ours. |
+| The deployment was validated and the GitHub Release step failed | The validated deployment waits in the Portal and the tag does not exist. Either re-run `gh release create` for the same verified commit by hand, or drop the deployment and run again. |
 | A Central deployment was released and something is wrong | **A released Central version cannot be deleted or changed.** Do not reuse the version. Publish the next version (`-alpha.2`, `0.1.1`) with the fix, say in its changelog what was wrong, and mark the GitHub Release of the bad version as a pre-release or withdraw it in its notes. |
 | The tag exists but the release is wrong | The tag is immutable by policy. Treat it like the previous row: a new version. |
 
 ## What is not covered yet
 
-The Central upload repository definition is the one part no dry run exercises (it needs the credentials), so its first use is its test; this is why the upload goes to a staging repository that a person releases. Snapshots are not published anywhere. Signing keys and key rotation, SBOM generation and a binary-compatibility check for the public API (ADR-0008, E) are not implemented.
+The Central upload repository definition and the handoff to the Portal are the one part no dry run exercises (they need the credentials). The handoff script is tested against a local mock of the endpoints (what it sends and what it refuses), not against Central, so its first real use is its test; this is why the deployment is user managed and a person releases it. The Portal API paths and the shape of the search response follow the published Sonatype documentation and have not been confirmed against a live account. Snapshots are not published anywhere. Signing keys and key rotation, SBOM generation and a binary-compatibility check for the public API (ADR-0008, E) are not implemented.

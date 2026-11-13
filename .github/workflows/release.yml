@@ -164,13 +164,13 @@ jobs:
             -Pkestrel.requireSignatures -Pkestrel.release.mode=publish \
             -Pkestrel.release.tag="v$VERSION" -Pkestrel.release.acceptPending="$ACCEPT"
 
-      # What is published is exactly what was verified: the executables are reproducible, so the second
-      # build must match the first byte for byte.
+      # The native executables are reproducible, so the second build must match the verified one byte for
+      # byte. This compares the executables only: the Maven artifacts are signed here with the real key and
+      # are not compared digest by digest with the verify job (see docs/RELEASING.md).
       - name: The published executables are the verified ones
         run: diff verified/assets/SHA256SUMS build/release/assets/SHA256SUMS
 
-      # Uploaded to a Central STAGING repository only. Nothing is released from here: a person checks it
-      # in the Central Portal and releases it (or drops it).
+      # Uploaded to a Central STAGING repository only. Nothing is released from here.
       - name: Upload to the Central staging repository
         env:
           KESTREL_SIGNING_KEY: ${{ secrets.KESTREL_SIGNING_KEY }}
@@ -178,6 +178,21 @@ jobs:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
         run: ./gradlew publishAllPublicationsToCentralRepository -Pkestrel.requireSignatures
+
+      # The staging repository is only a compatibility layer: until it is handed over to the Central Portal
+      # it is not where a person validates, releases or drops a deployment. This hands it over as a USER
+      # MANAGED deployment (a person releases it) and waits for the Portal to VALIDATE it, in the same job
+      # and so from the same IP as the upload. It fails if the deployment is not validated or is not exactly
+      # this release, and this runs BEFORE the step that creates the immutable tag, so a version Central
+      # would reject is never reserved.
+      - name: Hand the deployment over to the Central Portal and wait for validation
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          # The verified Central namespace of the group studio.goodlabs.kafka.kestrel.
+          CENTRAL_NAMESPACE: studio.goodlabs
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/central-handoff.sh
 
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:

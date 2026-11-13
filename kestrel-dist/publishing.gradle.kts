@@ -19,7 +19,7 @@ tasks.withType<Jar>().configureEach {
         attributes(
             "Implementation-Title" to project.name,
             "Implementation-Version" to project.version.toString(),
-            "Implementation-Vendor" to "Good Labs Studio",
+            "Implementation-Vendor" to "GoodLabs Studio",
         )
     }
     from(rootProject.file("LICENSE")) { into("META-INF") }
@@ -43,7 +43,7 @@ configure<PublishingExtension> {
             developers {
                 developer {
                     id.set("goodlabs-studio")
-                    name.set("Good Labs Studio")
+                    name.set("GoodLabs Studio")
                     url.set("https://github.com/goodlabs-studio")
                 }
             }
