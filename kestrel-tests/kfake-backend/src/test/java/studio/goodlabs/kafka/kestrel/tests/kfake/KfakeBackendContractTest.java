@@ -6,7 +6,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.contract.AfterApplyFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
@@ -24,9 +27,10 @@ import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
  * unmodified Apache Kafka client. It implements exactly the contracts for what the backend advertises,
  * and the honesty contract fails if that ever stops being true.
  *
- * <p>It does not implement {@code ResponseWrittenEventContract} or {@code ConnectionClosedEventContract}:
- * the backend does not advertise those events (they need a view of the transport that does not exist
- * yet), and {@link #theBackendDoesNotAdvertiseWhatItCannotRecord} keeps it that way.
+ * <p>The transport view (#45) is proven here too: {@code ResponseWrittenEventContract},
+ * {@code ConnectionClosedEventContract} and {@code AfterApplyFaultContract}, which reads the log to
+ * show that a request whose acknowledgment was lost was applied. What the backend still cannot do,
+ * {@link #theBackendDoesNotAdvertiseWhatItCannotRecord} keeps it from advertising.
  */
 class KfakeBackendContractTest
         implements CoreBackendContract,
@@ -38,7 +42,10 @@ class KfakeBackendContractTest
                 RuleArmedEventContract,
                 RequestObservedEventContract,
                 RuleMatchedEventContract,
-                FaultAppliedEventContract {
+                FaultAppliedEventContract,
+                ResponseWrittenEventContract,
+                ConnectionClosedEventContract,
+                AfterApplyFaultContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
     private static final int RETENTION = 16;
@@ -96,8 +103,8 @@ class KfakeBackendContractTest
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .doesNotContain(
-                        "observation.event.response-written",
-                        "observation.event.connection-closed",
-                        "state.inspection");
+                        "state.inspection",
+                        "fault.before-send.disconnect.api-0",
+                        "fault.after-apply-before-response.error.api-0.code-7");
     }
 }

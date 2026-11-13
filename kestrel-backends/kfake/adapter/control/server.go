@@ -486,6 +486,19 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindFaultApplied:
 		out.Body = &wire.ScenarioEvent_FaultApplied_{FaultApplied: &wire.ScenarioEvent_FaultApplied{
 			RuleId: e.RuleID, RequestId: e.RequestID, Phase: phaseEnum(e.Phase), ActionKind: e.ActionKind}}
+	case recorder.KindResponseWritten:
+		rw := &wire.ScenarioEvent_ResponseWritten{RequestId: e.RequestID}
+		if e.ErrorCode != nil {
+			code := int32(*e.ErrorCode)
+			rw.ErrorCode = &code
+		}
+		out.Body = &wire.ScenarioEvent_ResponseWritten_{ResponseWritten: rw}
+	case recorder.KindConnectionClosed:
+		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}
+		if e.RequestID != "" {
+			cc.RequestId = &e.RequestID
+		}
+		out.Body = &wire.ScenarioEvent_ConnectionClosed_{ConnectionClosed: cc}
 	}
 	return out
 }
@@ -602,4 +615,16 @@ func compatibilityOf(spec cluster.Spec, brokers map[int32][]cluster.APIRange) *w
 		out.Brokers = append(out.Brokers, &wire.ClusterCompatibility_Broker{BrokerId: id, Profile: profile})
 	}
 	return out
+}
+
+func closeReasonEnum(token string) wire.ConnectionCloseReason {
+	switch token {
+	case "fault":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_FAULT
+	case "peer":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_PEER
+	case "shutdown":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_SHUTDOWN
+	}
+	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

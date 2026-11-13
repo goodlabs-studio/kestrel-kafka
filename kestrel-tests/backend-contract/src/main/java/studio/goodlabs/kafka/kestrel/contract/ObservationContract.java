@@ -193,9 +193,13 @@ public interface ObservationContract extends ObservationFixture {
         slow.request(Long.MAX_VALUE);
 
         assertThat(slow.awaitEnd(observationTimeout())).isTrue();
+        assertThat(witness.awaitEnd(observationTimeout())).isTrue();
         assertThat(slow.error()).isEmpty();
         assertThat(slow.completed()).isTrue();
-        assertThat(slow.events()).isEqualTo(recorded);
+        // Closing may itself record events (a backend that observes connections records them closed by
+        // shutdown), so what is drained is everything recorded up to the end, not what was there before.
+        assertThat(witness.events()).startsWith(recorded.toArray(ScenarioEvent[]::new));
+        assertThat(slow.events()).isEqualTo(witness.events());
     }
 
     @Test

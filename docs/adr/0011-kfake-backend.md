@@ -20,13 +20,15 @@ Until #36 there was no process that started a kfake cluster, served the control 
 | `adapter/session` | a session: cluster, recorder, armed rules; the registry that owns session lifecycle | none of the above externals |
 | `adapter/control` | the gRPC service and all translation to and from the generated wire types | generated wire, gRPC |
 
+`adapter/cluster` also holds the transport view (ADR-0013): a wrapper over the kfake listener, installed at creation, that sees frames, responses and closes.
+
 Import rules are tests, not conventions (`internal/boundaries`): production code never imports the spike packages (#12), only `adapter/cluster` and `adapter/requestmatch` import kfake or franz-go, and only `adapter/control` imports the generated types.
 
 ### Capabilities: advertised only when proven
 
-The backend advertises `fault.arming`, `observation.events` and the event types it records (`rule-armed`, `request-observed`, `rule-matched`, `fault-applied`), `cluster.mutation` and `cluster.mutation.move-leader`, and the qualified fault ids it can honor: **before apply, on Produce**: `fault.before-apply.error.api-0.code-{-1,3,6,7,10}`, `fault.before-apply.disconnect.api-0`, and `fault.observe.api-0`. Every one has a registered contract: the existing arming and observation contracts, a new `ClusterMutationContract` (the move is read from the cluster the way a client reads it), and a new `FaultExecutionContract`, which builds the rule each advertised `fault.*` id names, arms it, makes an unmodified Kafka client produce, and checks what the id promises (the client is told that error code, or its connection is lost, and the fault is recorded at that phase, caused by its match; the rule fires once). The qualified family is covered by one contract that fails for an id it cannot build a rule from, so it is never an open door.
+The backend advertises `fault.arming`, `observation.events` and the event types it records (`rule-armed`, `request-observed`, `rule-matched`, `fault-applied`, and, since the transport view of [ADR-0013](0013-kfake-transport-view.md) (#45), `response-written` and `connection-closed`), `cluster.mutation` and `cluster.mutation.move-leader`, and the qualified fault ids it can honor: **before apply, on Produce**: `fault.before-apply.error.api-0.code-{-1,3,6,7,10}`, `fault.before-apply.disconnect.api-0`, `fault.observe.api-0`, and **after apply**, `fault.after-apply-before-response.disconnect.api-0` (the acknowledgment of an applied Produce is lost; ADR-0013). Every one has a registered contract: the existing arming and observation contracts, a new `ClusterMutationContract` (the move is read from the cluster the way a client reads it), and a new `FaultExecutionContract`, which builds the rule each advertised `fault.*` id names, arms it, makes an unmodified Kafka client produce, and checks what the id promises (the client is told that error code, or its connection is lost, and the fault is recorded at that phase, caused by its match; the rule fires once). The qualified family is covered by one contract that fails for an id it cannot build a rule from, so it is never an open door.
 
-Not advertised, and refused when asked (`CapabilityMissing` with exactly the missing ids, never a no-op): `ResponseWritten` and `ConnectionClosed` events, after-apply and before-send faults, rule-triggered mutations, and state inspection. The first four need a view of the transport that does not exist yet (the `ListenFn` wrapper of #7, deliberately kept out of production until it has its own contract); state inspection is not carried by protocol version 1. Whether an advertised fault was applied *before* the request was applied is not something a contract without a consumer can see; it is covered by the sidecar's own Go tests (a faulted request leaves no record), and a contract for after-apply faults must read the log.
+Not advertised, and refused when asked (`CapabilityMissing` with exactly the missing ids, never a no-op): before-send faults, after-apply error answers, rule-triggered mutations, and state inspection (not carried by protocol version 1). Whether a fault was applied before or after the request was applied is something only a consumer can see: the after-apply contract (`AfterApplyFaultContract`) reads the log, and the sidecar Go tests check that a fault before apply leaves no record.
 
 ### Fault execution
 
@@ -85,7 +87,7 @@ The spike packages stay as backend-local tests and a canary for kfake behavior u
 
 ## Open questions
 
-- A transport layer (ResponseWritten, ConnectionClosed, after-apply and before-send faults) with its own contracts, and the upstream kfake extension of #7.
+- The rest of the transport layer: before-send faults and after-apply error answers, each with its own contract; a second Kafka client for the wrapper; and the upstream kfake extension of #7 (ADR-0013).
 - Rule-triggered mutations (`fault.<phase>.mutation...`) and further APIs beyond Produce.
 - Process lifecycle and launching the sidecar from the Java side (#30, #31).
 - Other Kafka clients against the same contracts (only the Apache Java client is used so far).

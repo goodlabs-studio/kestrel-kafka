@@ -18,17 +18,18 @@ const (
 	MoveLeader      = "cluster.mutation.move-leader"
 	Observation     = "observation.events"
 
-	RuleArmed       = "observation.event.rule-armed"
-	RequestObserved = "observation.event.request-observed"
-	RuleMatched     = "observation.event.rule-matched"
-	FaultApplied    = "observation.event.fault-applied"
-	// ResponseWritten and ConnectionClosed are deliberately absent: they need a view of the
-	// transport, which the backend does not have yet (tracked with the transport layer, #7).
+	RuleArmed        = "observation.event.rule-armed"
+	RequestObserved  = "observation.event.request-observed"
+	RuleMatched      = "observation.event.rule-matched"
+	FaultApplied     = "observation.event.fault-applied"
+	ResponseWritten  = "observation.event.response-written"
+	ConnectionClosed = "observation.event.connection-closed"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
 const (
 	PhaseBeforeApply = "before-apply"
+	PhaseAfterApply  = "after-apply-before-response"
 )
 
 // ProduceAPI is the only API whose faults are advertised so far.
@@ -49,9 +50,11 @@ var ErrorCodes = []int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
-		fmt.Sprintf("fault.%s.disconnect.api-%d", PhaseBeforeApply, ProduceAPI),
+		DisconnectID(PhaseBeforeApply, ProduceAPI),
+		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.
+		DisconnectID(PhaseAfterApply, ProduceAPI),
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))

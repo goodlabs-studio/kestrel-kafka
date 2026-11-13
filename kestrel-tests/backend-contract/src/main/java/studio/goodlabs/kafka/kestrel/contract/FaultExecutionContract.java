@@ -80,7 +80,7 @@ public interface FaultExecutionContract extends ObservationFixture {
     }
 
     /** The rule an advertised id names, or a failure if it cannot be built. */
-    private static FaultRule ruleFor(CapabilityId capability) {
+    static FaultRule ruleFor(CapabilityId capability) {
         String id = capability.value();
         Matcher error = ERROR.matcher(id);
         if (error.matches()) {

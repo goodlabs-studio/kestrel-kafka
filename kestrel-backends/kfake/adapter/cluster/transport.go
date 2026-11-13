@@ -1,0 +1,451 @@
+package cluster
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+
+	"github.com/twmb/franz-go/pkg/kbin"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// The transport view (ADR-0006, ADR-0011): a wrapper over the cluster's listener, installed when the
+// cluster is created because kfake takes ListenFn only as a creation option. It is what lets the
+// backend know that a complete response frame was written, that a connection closed and why, and
+// apply a request and then lose its acknowledgment, none of which kfake exposes.
+//
+// It rests on properties of kfake that are not documented contract, which is why the wrapper is
+// checked by its own tests and by the backend contracts rather than assumed:
+//
+//   - a connection handles one request at a time: the next is submitted only after the previous
+//     response was written (kfake's per-connection mute), so each connection has at most one request
+//     in flight, and an acks=0 Produce (no response) is the only request whose frame is never
+//     answered;
+//   - a response is written with a single conn.Write whose first 8 bytes are the frame size and the
+//     correlation id;
+//   - a request is applied before its response is written.
+//
+// Attributing a frame to the engine's request id is the delicate part. kfake gives a control the
+// parsed request and no connection, so the wrapper parses the same frames in the same way, remembers
+// the frames of every connection, in order, and, in the request loop and before the engine
+// assigns the id, claims the connection whose oldest unanswered frame is this request (same API,
+// version and encoded body). Two connections whose oldest frames are byte-identical cannot be told
+// apart, and the wrapper does not guess: it claims nothing and reports a defect, which fails the
+// session's observation. A response it cannot attribute is a defect too.
+
+// CloseReason says why the transport saw a connection close.
+type CloseReason int
+
+const (
+	// CloseFault is a close a fault rule caused.
+	CloseFault CloseReason = iota + 1
+	// ClosePeer is a close the transport did not cause: the client went away, or kfake closed it.
+	ClosePeer
+	// CloseShutdown is a close because the cluster is being released.
+	CloseShutdown
+)
+
+// TransportObserver is told what the transport sees, from the goroutines that write and close
+// connections. It must be quick and must not call back into the transport.
+type TransportObserver interface {
+	// ResponseWritten reports that a complete response frame for requestID was written to the
+	// connection. errorCode is set when the response is one the backend built with a known error.
+	// cause is the sequence of the FaultApplied that produced the response, or 0.
+	ResponseWritten(requestID string, errorCode *int16, cause uint64)
+	// ConnectionClosed reports a closed connection. requestID is set when the close is tied to a
+	// request (a fault); cause is the FaultApplied that closed it, or 0.
+	ConnectionClosed(requestID string, reason CloseReason, cause uint64)
+	// Defect reports that the transport could not attribute something it must have been able to.
+	Defect(err error)
+}
+
+// Transport is the view of one cluster's connections.
+type Transport struct {
+	mu        sync.Mutex
+	conns     map[*tconn]struct{}
+	byRequest map[string]*frame
+	obs       TransportObserver
+	shutdown  bool
+
+	current *frame // the frame claimed for the request the loop is handling, until it is bound
+}
+
+func newTransport() *Transport {
+	return &Transport{conns: make(map[*tconn]struct{}), byRequest: make(map[string]*frame)}
+}
+
+// frame is one request frame the transport has read from a connection.
+type frame struct {
+	conn       *tconn
+	corr       int32
+	api        int16
+	version    int16
+	digest     [32]byte
+	noResponse bool
+
+	claimed       bool
+	requestID     string
+	responseCause uint64
+	responseError *int16
+	withhold      func() uint64 // after-apply: runs instead of writing the response
+}
+
+func (t *Transport) observer() TransportObserver {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.obs
+}
+
+// listenFn is passed to kfake.ListenFn.
+func (t *Transport) listenFn() func(network, address string) (net.Listener, error) {
+	return func(network, address string) (net.Listener, error) {
+		l, err := net.Listen(network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &listener{Listener: l, t: t}, nil
+	}
+}
+
+type listener struct {
+	net.Listener
+	t *Transport
+}
+
+func (l *listener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.t.mu.Lock()
+	defer l.t.mu.Unlock()
+	// A connection accepted before an observer was attached (the backend's own probes while the
+	// session starts) is never reported: the stream holds what the system under test did.
+	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil}
+	l.t.conns[tc] = struct{}{}
+	return tc, nil
+}
+
+type closeCause struct {
+	requestID string
+	seq       uint64
+}
+
+type tconn struct {
+	net.Conn
+	t        *Transport
+	observed bool
+
+	mu       sync.Mutex
+	buf      []byte
+	queue    []*frame
+	peerGone bool
+	closed   bool
+	cause    *closeCause
+}
+
+func (c *tconn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.collect(p[:n])
+	}
+	if err != nil {
+		c.mu.Lock()
+		c.peerGone = true
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+// collect reassembles request frames from the byte stream, the way kfake does.
+func (c *tconn) collect(b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.buf = append(c.buf, b...)
+	for len(c.buf) >= 4 {
+		size := int(binary.BigEndian.Uint32(c.buf))
+		if len(c.buf) < 4+size {
+			return
+		}
+		if f := c.parse(c.buf[4 : 4+size]); f != nil {
+			c.queue = append(c.queue, f)
+		}
+		c.buf = c.buf[4+size:]
+	}
+}
+
+func (c *tconn) parse(raw []byte) *frame {
+	r := kbin.Reader{Src: raw}
+	key, version, corr := r.Int16(), r.Int16(), r.Int32()
+	_ = r.NullableString() // client id
+	req := kmsg.RequestForKey(key)
+	if req == nil {
+		return nil
+	}
+	req.SetVersion(version)
+	if req.IsFlexible() {
+		kmsg.SkipTags(&r)
+	}
+	if err := req.ReadFrom(r.Src); err != nil {
+		return nil
+	}
+	f := &frame{conn: c, corr: corr, api: key, version: version, digest: digestOf(req)}
+	if p, ok := req.(*kmsg.ProduceRequest); ok && p.Acks == 0 {
+		f.noResponse = true
+	}
+	return f
+}
+
+func digestOf(r kmsg.Request) [32]byte { return sha256.Sum256(r.AppendTo(nil)) }
+
+// dropAnswered removes the frames at the front that will never be answered. Call with c.mu held.
+func (c *tconn) dropAnswered() {
+	for len(c.queue) > 0 && c.queue[0].claimed && c.queue[0].noResponse {
+		c.t.forget(c.queue[0])
+		c.queue = c.queue[1:]
+	}
+}
+
+// Write is called by kfake once per response; the first 8 bytes are size and correlation id.
+func (c *tconn) Write(p []byte) (int, error) {
+	if len(p) < 8 {
+		return c.Conn.Write(p)
+	}
+	corr := int32(binary.BigEndian.Uint32(p[4:8]))
+	f := c.answered(corr)
+	if f == nil || f.requestID == "" {
+		// A response nothing can be attributed to. On an observed connection its ResponseWritten
+		// cannot be recorded, so the trace would silently be incomplete: the session fails instead.
+		if obs := c.t.observer(); obs != nil && c.observed {
+			obs.Defect(fmt.Errorf("transport: a response (correlation id %d) was written that cannot be attributed to a request", corr))
+		}
+		return c.Conn.Write(p)
+	}
+	if f.withhold != nil {
+		// The request is applied; the acknowledgment is not written, and the connection is lost.
+		seq := f.withhold()
+		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq})
+		return 0, net.ErrClosed
+	}
+	n, err := c.Conn.Write(p)
+	if err == nil && n == len(p) && c.observed {
+		if obs := c.t.observer(); obs != nil {
+			obs.ResponseWritten(f.requestID, f.responseError, f.responseCause)
+		}
+	}
+	return n, err
+}
+
+// answered pops the frame the response with corr answers, and the unanswerable frames before it.
+func (c *tconn) answered(corr int32) *frame {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, f := range c.queue {
+		if f.corr != corr || !f.claimed {
+			continue
+		}
+		for _, gone := range c.queue[:i+1] {
+			c.t.forget(gone)
+		}
+		c.queue = c.queue[i+1:]
+		return f
+	}
+	return nil
+}
+
+// Close records the close once, whoever causes it.
+func (c *tconn) Close() error { return c.closeBecause(nil) }
+
+func (c *tconn) closeBecause(cause *closeCause) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	if cause != nil {
+		c.cause = cause
+	}
+	cause = c.cause
+	gone := c.peerGone
+	for _, f := range c.queue {
+		c.t.forget(f)
+	}
+	c.queue = nil
+	c.mu.Unlock()
+
+	err := c.Conn.Close()
+
+	c.t.mu.Lock()
+	delete(c.t.conns, c)
+	shutdown := c.t.shutdown
+	obs := c.t.obs
+	c.t.mu.Unlock()
+
+	if obs != nil && c.observed {
+		switch {
+		case cause != nil:
+			obs.ConnectionClosed(cause.requestID, CloseFault, cause.seq)
+		case shutdown && !gone:
+			obs.ConnectionClosed("", CloseShutdown, 0)
+		default:
+			obs.ConnectionClosed("", ClosePeer, 0)
+		}
+	}
+	return err
+}
+
+func (t *Transport) forget(f *frame) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if f.requestID != "" && t.byRequest[f.requestID] == f {
+		delete(t.byRequest, f.requestID)
+	}
+}
+
+// stage runs in kfake's request loop, before the engine assigns the request an id: it finds the
+// connection whose oldest unanswered frame this request is and holds it until bind names it.
+func (t *Transport) stage(r kmsg.Request) {
+	digest := digestOf(r)
+	t.mu.Lock()
+	conns := make([]*tconn, 0, len(t.conns))
+	for c := range t.conns {
+		conns = append(conns, c)
+	}
+	t.mu.Unlock()
+
+	var candidates []*frame
+	for _, c := range conns {
+		c.mu.Lock()
+		c.dropAnswered()
+		if len(c.queue) > 0 {
+			f := c.queue[0]
+			if !f.claimed && f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
+				candidates = append(candidates, f)
+			}
+		}
+		c.mu.Unlock()
+	}
+	// Exactly one connection holds this request, or attribution fails closed: with several
+	// byte-identical candidates, choosing one could pin the request, its response, or an after-apply
+	// fault on another client's connection, and every conclusion drawn from the events would be
+	// unsound. Nothing is claimed, so no fault is applied through the transport, and the observer is
+	// told so that the session fails instead of recording a trace that may be wrong.
+	var best *frame
+	ambiguous := len(candidates) > 1
+	if len(candidates) == 1 {
+		best = candidates[0]
+	}
+	if best != nil {
+		best.conn.mu.Lock()
+		best.claimed = true
+		best.conn.mu.Unlock()
+	}
+	t.mu.Lock()
+	t.current = best
+	obs := t.obs
+	t.mu.Unlock()
+	if obs != nil {
+		switch {
+		case ambiguous:
+			obs.Defect(fmt.Errorf("transport: %d connections hold identical %s requests, so the request being handled cannot be attributed to one of them", len(candidates), kmsg.NameForKey(r.Key())))
+		case best == nil:
+			obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
+		}
+	}
+}
+
+// bind names the frame staged for the request now being handled.
+func (t *Transport) bind(requestID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.current
+	t.current = nil
+	if f == nil {
+		return
+	}
+	f.requestID = requestID
+	t.byRequest[requestID] = f
+}
+
+// Withhold makes the response to requestID be discarded and its connection closed when kfake
+// writes it, which is after the request was applied. applied runs at that moment and returns the
+// sequence of the FaultApplied it recorded, which the close then names as its cause. If the request
+// has no response (an acks=0 Produce) or its connection is already gone, applied never runs: nothing
+// was lost, so nothing is recorded as a fault.
+func (t *Transport) Withhold(requestID string, applied func() uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if f := t.byRequest[requestID]; f != nil && !f.noResponse {
+		f.withhold = applied
+	}
+}
+
+// CloseBecause tags the connection of requestID so that its next close is recorded as caused by the
+// FaultApplied with sequence seq. Call it before the close happens.
+func (t *Transport) CloseBecause(requestID string, seq uint64) {
+	t.mu.Lock()
+	f := t.byRequest[requestID]
+	t.mu.Unlock()
+	if f == nil {
+		return
+	}
+	f.conn.mu.Lock()
+	defer f.conn.mu.Unlock()
+	if !f.conn.closed && f.conn.cause == nil {
+		f.conn.cause = &closeCause{requestID: requestID, seq: seq}
+	}
+}
+
+// AnsweredBy tags the response to requestID as produced by the FaultApplied with sequence seq,
+// carrying errorCode.
+func (t *Transport) AnsweredBy(requestID string, seq uint64, errorCode int16) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if f := t.byRequest[requestID]; f != nil {
+		f.responseCause = seq
+		f.responseError = &errorCode
+	}
+}
+
+// Observe attaches the observer. Connections accepted from now on are reported; earlier ones are not.
+func (t *Transport) Observe(o TransportObserver) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.obs = o
+}
+
+// Shutdown closes every connection, reporting each as closed by shutdown, so that the close events
+// are recorded before the session's stream ends and not raced by it.
+func (t *Transport) Shutdown() {
+	t.mu.Lock()
+	t.shutdown = true
+	conns := make([]*tconn, 0, len(t.conns))
+	for c := range t.conns {
+		conns = append(conns, c)
+	}
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// install registers the controls that attribute frames to requests. Call it before the engine is
+// installed: the staging control then runs first for every request, and a subscription made right
+// after the engine's install binds the request id before any observer records it.
+func (t *Transport) install(c *kfake.Cluster) {
+	for key := int16(0); key <= 255; key++ {
+		if kmsg.RequestForKey(key) == nil {
+			continue
+		}
+		c.ControlKey(key, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
+			c.KeepControl()
+			t.stage(r)
+			return nil, nil, false
+		})
+	}
+}

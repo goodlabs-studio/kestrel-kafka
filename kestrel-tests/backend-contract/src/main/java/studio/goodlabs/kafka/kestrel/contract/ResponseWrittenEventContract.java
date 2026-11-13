@@ -50,9 +50,17 @@ public interface ResponseWrittenEventContract extends ObservationFixture {
                     "the fixture's rule does not return an error");
             ObservationProbe probe = observeRequestFor(session, rule);
 
+            // The client's own earlier requests (versions, metadata) are answered too: look for the
+            // response of the request the fault hit.
+            ScenarioEvent.FaultApplied applied =
+                    probe.awaitFirst(ScenarioEvent.FaultApplied.class, observationTimeout())
+                            .orElseThrow(() -> new AssertionError("no FaultApplied was delivered"));
             ScenarioEvent.ResponseWritten written =
-                    probe.awaitFirst(ScenarioEvent.ResponseWritten.class, observationTimeout())
-                            .orElseThrow(() -> new AssertionError("no ResponseWritten was delivered"));
+                    probe.awaitFirst(
+                                    ScenarioEvent.ResponseWritten.class,
+                                    w -> w.requestId().equals(applied.requestId()),
+                                    observationTimeout())
+                            .orElseThrow(() -> new AssertionError("no ResponseWritten for the faulted request was delivered"));
             var action = (studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError) rule.action();
             assertThat(written.error()).as("the error is optional, but one that is reported must be right")
                     .satisfiesAnyOf(

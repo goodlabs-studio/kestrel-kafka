@@ -9,6 +9,9 @@ import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -69,6 +72,31 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
             throw new IllegalStateException(e);
         } catch (java.util.concurrent.TimeoutException e) {
             throw new AssertionError("the produce neither succeeded nor failed within 15s", e);
+        }
+    }
+
+    @Override
+    public long recordsInLog(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            return consumer.endOffsets(List.of(partition)).get(partition)
+                    - consumer.beginningOffsets(List.of(partition)).get(partition);
+        }
+    }
+
+    @Override
+    public void closeConnection(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            admin.describeCluster().nodes().get(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException("could not open and close a connection", e);
         }
     }
 

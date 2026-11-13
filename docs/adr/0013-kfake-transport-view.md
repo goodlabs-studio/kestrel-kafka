@@ -1,0 +1,56 @@
+# ADR-0013: The transport view of the kfake backend
+
+**Status:** Proposed (#45). It builds on ADR-0003 (phases, atomic local execution), ADR-0006 (`ResponseWritten`, `ConnectionClosed`) and ADR-0011 (the backend), and it promotes the `ListenFn` workaround of the feasibility spike (#3, #7) into production behind its own contracts.
+
+## Context
+
+kfake gives a request loop and a view of requests, not of connections. It cannot apply a request and then lose its acknowledgment, cannot say that a response was written, and cannot say that a connection closed or why. KESTREL's original goal, client recovery under realistic failures, needs exactly these: the defining Kafka failure is a Produce that **was applied** and whose acknowledgment never arrives, after which the client retries.
+
+## Decision
+
+### A listener wrapper, installed when the cluster is created
+
+`adapter/cluster` wraps kfake's listener (`kfake.ListenFn`, a creation option) so every connection of a session passes through KESTREL. The wrapper lives with the only code allowed to import franz-go; nothing imports `spike/transportfault` (#12): it was re-implemented, not promoted.
+
+It relies on facts about kfake that are not documented contract, which is why each is covered by a test, and why the wrapper stays experimental until a second Kafka client passes the same contracts (only the Apache Java client and franz-go are exercised so far):
+
+- a connection handles **one request at a time** (the next is submitted only after the previous response was written), so at most one request per connection is in flight;
+- a response is **one `Write`** whose first 8 bytes are the frame size and the correlation id;
+- a request is **applied before its response is written**.
+
+### Attributing a frame to a request
+
+An event must name the request id the engine assigned, but kfake hands a control the parsed request and no connection. The wrapper therefore parses the same frames the same way, remembers each connection's frames in arrival order, and, in the request loop and before the engine assigns the id, **claims** the connection whose oldest unanswered frame is the request being handled (same API, version and encoded body). The id is bound right after, before any observer records the request. An acks=0 Produce, which is never answered, is dropped from its connection's queue instead of blocking it.
+
+The limit, and what happens at it: two connections whose oldest frames are byte-identical cannot be told apart. The wrapper **fails closed**. It claims neither, so no fault is applied through the transport for that request and none is recorded as applied, and it reports a defect, which fails the recorder (every subscription fails with the recorder failure, and the run is an `InfrastructureError`, never a completed trace). Choosing one could pin the request, its response or an after-apply fault on another client connection, and every conclusion drawn from the events would be unsound. The same holds for a request no connection holds and for a response on an observed connection that cannot be attributed to a request (its `ResponseWritten` would otherwise vanish silently). Connections accepted before observation is attached stay outside the trace and raise nothing. The cost is that two clients sending byte-identical requests at the same moment fail the session; a reliable connection identity (#7) would remove the claim step and the limitation.
+
+### What is recorded
+
+- `ResponseWritten`: after the **complete** frame was written and the write returned without error. It is recorded after the write, so it can trail the client's receipt of the response; a consumer waits for the event and never infers its absence. It is caused by the request's `RequestObserved`, or by the `FaultApplied` when the backend built the response (an error answered by a fault), and it reports the error code only in that second case, where the backend knows it.
+- `ConnectionClosed`: once per connection, with the reason: **fault** (names the request and the `FaultApplied` that closed it), **shutdown** (the session closes its connections itself, before its stream ends, so the events are recorded and not raced by the end of the stream), or **peer** (anything else; it includes kfake closing a connection it could not parse, which the wrapper cannot tell apart from the client leaving).
+- Connections accepted before observation is attached (the backend's own API-version probe while a session starts) are never reported: the stream holds what the system under test did.
+
+### After-apply acknowledgment loss
+
+`fault.after-apply-before-response.disconnect.api-0` is advertised. The rule is matched in the loop like any rule and the request is **let through and applied**. When kfake writes its response, the wrapper discards it, records `FaultApplied` at that moment (caused by the `RuleMatched`), closes the connection, and records `ConnectionClosed` caused by that fault. The per-request order is `RequestObserved`, `RuleMatched`, `FaultApplied`, `ConnectionClosed`, with **no** `ResponseWritten` for that request.
+
+`FaultApplied` is recorded when the acknowledgment is lost, not when the rule matches, because that is when the fault happens. Where there is nothing to lose, nothing is recorded as applied: an **acks=0 Produce has no response**, so an after-apply fault on it matches and never fires. The stream does not claim a loss that did not happen.
+
+### Proof
+
+`AfterApplyFaultContract` (registered for every `fault.<phase>.disconnect.<api>` after apply, and extending `FaultExecutionContract`) needs a witness that reads the log, `ObservationTraffic.recordsInLog`: the record **is in the log** though the client was not acknowledged; the fault is recorded at its phase; the close names the fault; no response is recorded for that request; and the next request is acknowledged and applied. `ResponseWrittenEventContract` and `ConnectionClosedEventContract` prove the events. `LostAcknowledgmentRecoveryTest` runs the scenario itself: an unmodified idempotent, retrying producer recovers and the log holds the record once, while the observations show the loss and the retry. The Go tests read the log the same way, and mutation shows the contract bites: running an after-apply rule before apply fails it at "the request was applied".
+
+## Not done
+
+- **Before-send faults and after-apply error answers** (`fault.before-send.*`, `fault.after-apply-before-response.error.*`): not advertised and refused with the missing ids. They need their own contracts.
+- **Rule-triggered mutations and APIs beyond Produce**, as before.
+- **Hardening.** The wrapper buffers request bytes and keeps frame metadata per connection without a stated bound on frame size or outstanding frames; both need a documented, tested limit before it is production-hardened.
+- **A scenario-engine run of the acknowledgment loss.** `LostAcknowledgmentRecoveryTest` drives the ports directly; running it through `ScenarioExecutionService` is the natural next test.
+- **Other clients.** Both a Java and a Go client are used in tests, but the wrapper is not "proven" until the same contracts run with more clients (#7).
+- **An upstream kfake extension** (a documented after-apply disconnect, connection identity, a request-lifecycle callback). With connection identity the attribution above would not need a claim step.
+
+## Consequences
+
+- The backend advertises `observation.event.response-written`, `observation.event.connection-closed` and the one after-apply fault, each with a registered, passing contract.
+- Closing a session may itself record events (connections closed by shutdown), so `closingTheSessionDrainsWhatIsStillRetainedThenCompletes` compares a subscriber with the witness at the end of the stream, not with what was recorded before closing.
+- The contracts that look for the event of one request no longer take the first one: a real client makes requests of its own (versions, metadata) that are answered and closed too.

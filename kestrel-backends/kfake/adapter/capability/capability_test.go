@@ -41,10 +41,22 @@ func TestMissingNamesExactlyWhatIsNotAdvertisedOnce(t *testing.T) {
 	}
 }
 
-func TestTransportEventsAreNotAdvertisedUntilSomethingRecordsThem(t *testing.T) {
+func TestOnlyTheAfterApplyFaultTheTransportProvesIsAdvertised(t *testing.T) {
+	got := map[string]bool{}
 	for _, id := range Advertised() {
-		if id == "observation.event.response-written" || id == "observation.event.connection-closed" {
-			t.Fatalf("%s needs a view of the transport that does not exist yet", id)
+		got[id] = true
+	}
+	for _, id := range []string{ResponseWritten, ConnectionClosed, DisconnectID(PhaseAfterApply, ProduceAPI)} {
+		if !got[id] {
+			t.Errorf("%s is proven by the transport contracts and must be advertised", id)
+		}
+	}
+	for _, id := range []string{
+		ErrorID(PhaseAfterApply, ProduceAPI, 7), // answering after apply is not proven
+		DisconnectID("before-send", ProduceAPI),
+	} {
+		if got[id] {
+			t.Errorf("%s has no contract and must not be advertised", id)
 		}
 	}
 }
