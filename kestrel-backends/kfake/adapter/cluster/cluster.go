@@ -50,6 +50,7 @@ type APIRange struct {
 type Cluster struct {
 	c      *kfake.Cluster
 	eng    *requestmatch.Engine
+	tr     *Transport
 	addrs  []string
 	major  int
 	minor  int
@@ -73,7 +74,8 @@ func Start(spec Spec) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder()}
+	tr := newTransport()
+	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn())}
 	for _, t := range spec.Topics {
 		opts = append(opts, kfake.SeedTopics(t.Partitions, t.Name))
 	}
@@ -84,12 +86,17 @@ func Start(spec Spec) (*Cluster, error) {
 	if err != nil {
 		return nil, fmt.Errorf("starting kfake: %w", err)
 	}
+	tr.install(c)
 	eng := requestmatch.Install(c)
-	return &Cluster{c: c, eng: eng, addrs: c.ListenAddrs(), major: spec.Major, minor: spec.Minor}, nil
+	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID) })
+	return &Cluster{c: c, eng: eng, tr: tr, addrs: c.ListenAddrs(), major: spec.Major, minor: spec.Minor}, nil
 }
 
 // Engine is the request-matching engine of this cluster.
 func (c *Cluster) Engine() *requestmatch.Engine { return c.eng }
+
+// Transport is the cluster's view of its connections (see transport.go).
+func (c *Cluster) Transport() *Transport { return c.tr }
 
 // Addrs are the bootstrap addresses of the brokers.
 func (c *Cluster) Addrs() []string { return append([]string(nil), c.addrs...) }
@@ -100,6 +107,7 @@ func (c *Cluster) Close() {
 		return
 	}
 	c.closed = true
+	c.tr.Shutdown()
 	c.c.Close()
 }
 

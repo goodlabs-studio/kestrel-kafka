@@ -114,6 +114,8 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	rec := recorder.New(opts...)
 	s := &Session{id: id, cl: cl, rec: rec, effective: effective, done: make(chan struct{})}
 	s.obs = observe.New(cl.Engine(), rec)
+	// Attached after the probe above, so the backend own connections are never reported.
+	cl.Transport().Observe(transportObserver{s.obs})
 	// The executor for Produce, registered after the engine's controls so it runs after the request
 	// was counted and its matches were reported.
 	cl.Execute(capability.ProduceAPI, s.decide)
@@ -183,22 +185,53 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 	if p == nil {
 		return cluster.Decision{Kind: cluster.Proceed}
 	}
+	tr := s.cl.Transport()
 	switch p.action {
 	case ActionReturnError:
 		if req.NoResponse {
 			// An error cannot be delivered for a request nobody answers, so what is executed, and
 			// what is recorded, is the disconnect: FaultApplied names the action actually taken.
-			s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+			tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
-		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
+		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
+		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
 	case ActionDisconnect:
-		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+		if p.phase == capability.PhaseAfterApply {
+			// The request proceeds and is applied. Its acknowledgment is what is lost: the transport
+			// runs this when the response is about to be written, so FaultApplied is recorded then,
+			// after the request took effect, and only if there is a response to lose.
+			tr.Withhold(p.request, func() uint64 {
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+			})
+			return cluster.Decision{Kind: cluster.Proceed}
+		}
+		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}
 }
+
+// transportObserver records what the transport reports.
+type transportObserver struct{ obs *observe.Observer }
+
+func (t transportObserver) ResponseWritten(requestID string, errorCode *int16, cause uint64) {
+	t.obs.RecordResponseWritten(requestID, errorCode, cause)
+}
+
+func (t transportObserver) ConnectionClosed(requestID string, reason cluster.CloseReason, cause uint64) {
+	name := "peer"
+	switch reason {
+	case cluster.CloseFault:
+		name = "fault"
+	case cluster.CloseShutdown:
+		name = "shutdown"
+	}
+	t.obs.RecordConnectionClosed(requestID, name, cause)
+}
+
+func (t transportObserver) Defect(err error) { t.obs.Fail(err) }
 
 // MoveLeader executes the standalone leader-move mutation.
 func (s *Session) MoveLeader(topic string, partition, node int32) error {

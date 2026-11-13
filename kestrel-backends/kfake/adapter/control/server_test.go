@@ -365,10 +365,10 @@ func TestARuleTheBackendCannotHonorIsRefusedWithTheExactMissingCapabilities(t *t
 			produceRule("b", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(1234)),
 			"fault.before-apply.error.api-0.code-1234",
 		},
-		"a disconnect after apply": {
-			produceRule("c", wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE,
+		"a disconnect before send, which is not advertised": {
+			produceRule("c", wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND,
 				&wire.RuleAction{Action: &wire.RuleAction_Disconnect_{Disconnect: &wire.RuleAction_Disconnect{}}}),
-			"fault.after-apply-before-response.disconnect.api-0",
+			"fault.before-send.disconnect.api-0",
 		},
 	}
 	for name, c := range cases {
@@ -490,12 +490,12 @@ func TestPreflightNamesExactlyTheCapabilitiesTheBackendLacks(t *testing.T) {
 	h := newHarness(t, control.Options{})
 
 	resp, err := h.client.Preflight(context.Background(), &wire.PreflightRequest{Spec: spec(1, nil),
-		RequiredCapabilityIds: []string{"fault.arming", "state.inspection", "observation.event.response-written"}})
+		RequiredCapabilityIds: []string{"fault.arming", "state.inspection", "fault.before-send.disconnect.api-0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resp.Supported || len(resp.MissingCapabilityIds) != 2 ||
-		resp.MissingCapabilityIds[0] != "observation.event.response-written" || resp.MissingCapabilityIds[1] != "state.inspection" {
+		resp.MissingCapabilityIds[0] != "fault.before-send.disconnect.api-0" || resp.MissingCapabilityIds[1] != "state.inspection" {
 		t.Fatalf("expected exactly the two unadvertised ids, got %v", resp)
 	}
 }
@@ -506,8 +506,8 @@ func TestTheBackendNeverAdvertisesWhatItCannotRecordOrDo(t *testing.T) {
 		caps[id] = true
 	}
 	for _, id := range []string{
-		"state.inspection", "observation.event.response-written", "observation.event.connection-closed",
-		"fault.after-apply-before-response.disconnect.api-0", "fault.before-send.disconnect.api-0",
+		"state.inspection", "fault.before-send.disconnect.api-0",
+		"fault.after-apply-before-response.error.api-0.code-7",
 	} {
 		if caps[id] {
 			t.Errorf("%s must not be advertised: nothing in the backend can honor or record it", id)

@@ -2,10 +2,10 @@
 // an observed request into RequestObserved, an armed rule into RuleArmed, and a rule's Nth
 // occurrence into RuleMatched, all through one recorder.
 //
-// It records only what the engine can substantiate. FaultApplied, ResponseWritten and
-// ConnectionClosed need a view of fault execution and of the transport that this package does
-// not have, so a backend built on it must not advertise those event types until something
-// records them.
+// It records what the engine can substantiate. FaultApplied, ResponseWritten and
+// ConnectionClosed need a view of fault execution and of the transport that the engine does not
+// have; the session records them through this observer as fault execution and the transport
+// (cluster.Transport) report them.
 package observe
 
 import (
@@ -149,12 +149,13 @@ func (o *Observer) onMatch(m requestmatch.Match) uint64 {
 // RecordFaultApplied records that rule's action was executed for requestID at phase, caused by
 // the RuleMatched event with sequence matched. The fault layer calls it as the action takes
 // effect, which is why the observer cannot do it alone (see the package comment). A zero matched
-// means the match was not recorded, and then nothing is recorded as its consequence either.
-func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind string, matched uint64) {
+// means the match was not recorded, and then nothing is recorded as its consequence either. It
+// returns the sequence of the event, or 0 if none was recorded.
+func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind string, matched uint64) uint64 {
 	if matched == 0 {
-		return
+		return 0
 	}
-	o.record(recorder.Event{
+	ev, _ := o.record(recorder.Event{
 		Kind:       recorder.KindFaultApplied,
 		RuleID:     ruleID,
 		RequestID:  requestID,
@@ -162,7 +163,35 @@ func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind strin
 		ActionKind: actionKind,
 		CausedBy:   matched,
 	})
+	return ev.Seq
 }
+
+// RecordResponseWritten records that a complete response to requestID was written. Its cause is the
+// FaultApplied that produced the response (cause, if not 0), otherwise the request own
+// RequestObserved. A response whose request has no recorded RequestObserved would break ADR-0006
+// causes, so it fails the recorder instead of being recorded without one.
+func (o *Observer) RecordResponseWritten(requestID string, errorCode *int16, cause uint64) {
+	if cause == 0 {
+		o.mu.Lock()
+		observed, known := o.observed[requestID]
+		o.mu.Unlock()
+		if !known {
+			o.rec.Fail(fmt.Errorf("a response to request %s was written, which has no recorded RequestObserved", requestID))
+			return
+		}
+		cause = observed
+	}
+	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, CausedBy: cause})
+}
+
+// RecordConnectionClosed records a closed connection. requestID and cause are set for a close a
+// fault caused, and then name that request and its FaultApplied.
+func (o *Observer) RecordConnectionClosed(requestID, reason string, cause uint64) {
+	o.record(recorder.Event{Kind: recorder.KindConnectionClosed, RequestID: requestID, CloseReason: reason, CausedBy: cause})
+}
+
+// Fail fails the recorder, which fails every subscription loudly.
+func (o *Observer) Fail(err error) { o.rec.Fail(err) }
 
 // record records ev. Nothing on the request path may wait or fail because of observation, so a
 // failure is not returned to it. A closed or already failed recorder means the session is

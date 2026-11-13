@@ -67,6 +67,15 @@ public interface ObservationTraffic {
     }
 
     /**
+     * How many records the log of {@code contract-topic}, partition 0, holds, read through a Kafka
+     * client. This is the only way to show that a request was <em>applied</em>, which is what an
+     * after-apply fault promises, so a backend that advertises one must supply it.
+     */
+    default long recordsInLog(ClusterSession session) {
+        throw new UnsupportedOperationException("this traffic driver cannot read the log");
+    }
+
+    /**
      * Opens a connection and closes it from the client side, without a fault, and returns once
      * the backend has noticed. Needed only by a backend that advertises
      * {@code observation.event.connection-closed}.
