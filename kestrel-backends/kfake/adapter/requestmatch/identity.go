@@ -8,7 +8,7 @@ import (
 )
 
 // Batch is one record batch of a Produce: the partition it was addressed to and the sequence it
-// started at.
+// started at. A partition's records can hold several batches; each is listed, in wire order.
 type Batch struct {
 	Entity       Entity
 	BaseSequence int32
@@ -48,25 +48,35 @@ func (p *ProducerIdentity) clone() *ProducerIdentity {
 //	12 LeaderEpoch int32         53 FirstSequence int32
 //	16 Magic int8
 //
-// kmsg's wire decoder is not importable, so the fixed offsets are read directly.
-const recordBatchHeaderLen = 57
+// Length counts the bytes after itself, so a batch occupies 12+Length bytes. kmsg's wire decoder
+// is not importable, so the fixed offsets are read directly.
+const (
+	recordBatchHeaderLen = 57
+	recordBatchLenPrefix = 12 // FirstOffset and Length
+)
 
-// identityOf reads the producer identity req carried, or nil if its kind carries none.
+// identityOf reads the producer identity req carried, or nil if its kind, its version or its
+// bytes do not let it be read. Nil is "not reported": a field a request version does not carry is
+// never read as a zero.
 //
-// A Produce whose batches cannot be read (a pre-0.11 message set, whose bytes at these offsets
-// would decode into convincing nonsense, or a truncated batch) reports no identity rather than a
-// guess: the magic byte is checked, and a request with no readable v2 batch is nil. A request
-// with readable and unreadable batches mixed in has no single trustworthy pair, so it too is
-// nil. Every batch of one Produce comes from one producer, so a readable set that disagrees with
-// itself is a defect of the client and is reported as no identity as well, never as the first one.
+// Where one request cannot be given one identity it has none, never the first of several: a
+// Produce whose batches cannot be read or disagree about the producer, and an AddPartitionsToTxn
+// for several transactions. InitProducerId before version 3 carries no producer id or epoch.
 func identityOf(c *kfake.Cluster, r kmsg.Request) *ProducerIdentity {
 	switch req := r.(type) {
 	case *kmsg.ProduceRequest:
 		return produceIdentity(c, req)
 	case *kmsg.InitProducerIDRequest:
+		if req.Version < 3 {
+			return nil
+		}
 		return &ProducerIdentity{ProducerID: req.ProducerID, ProducerEpoch: req.ProducerEpoch, TransactionalID: req.TransactionalID}
 	case *kmsg.AddPartitionsToTxnRequest:
-		if len(req.Transactions) > 0 {
+		if req.Version >= 4 {
+			// Version 4 moved the identity into a list of transactions, each with its own.
+			if len(req.Transactions) != 1 {
+				return nil
+			}
 			t := req.Transactions[0]
 			id := t.TransactionalID
 			return &ProducerIdentity{ProducerID: t.ProducerID, ProducerEpoch: t.ProducerEpoch, TransactionalID: &id}
@@ -86,6 +96,10 @@ func identityOf(c *kfake.Cluster, r kmsg.Request) *ProducerIdentity {
 	return nil
 }
 
+// produceIdentity reads every record batch of every partition. A batch must be a v2 batch whose
+// declared length lies within the bytes present, so truncated or malformed records yield no
+// identity rather than a plausible one; all batches must come from one producer id and epoch.
+// A request whose partitions hold no batches at all has no identity.
 func produceIdentity(c *kfake.Cluster, req *kmsg.ProduceRequest) *ProducerIdentity {
 	var (
 		out   ProducerIdentity
@@ -94,21 +108,28 @@ func produceIdentity(c *kfake.Cluster, req *kmsg.ProduceRequest) *ProducerIdenti
 	for _, t := range req.Topics {
 		name, unresolved := topicName(c, t.Topic, t.TopicID)
 		for _, p := range t.Partitions {
-			b := p.Records
-			if len(b) < recordBatchHeaderLen || b[16] != 2 {
-				return nil
+			for rest := p.Records; len(rest) > 0; {
+				if len(rest) < recordBatchLenPrefix {
+					return nil
+				}
+				length := int64(int32(binary.BigEndian.Uint32(rest[8:12])))
+				total := recordBatchLenPrefix + length
+				if length < recordBatchHeaderLen-recordBatchLenPrefix || total > int64(len(rest)) || rest[16] != 2 {
+					return nil
+				}
+				id := int64(binary.BigEndian.Uint64(rest[43:51]))
+				epoch := int16(binary.BigEndian.Uint16(rest[51:53]))
+				if first {
+					out.ProducerID, out.ProducerEpoch, first = id, epoch, false
+				} else if id != out.ProducerID || epoch != out.ProducerEpoch {
+					return nil
+				}
+				out.Batches = append(out.Batches, Batch{
+					Entity:       entityOf(name, unresolved, p.Partition),
+					BaseSequence: int32(binary.BigEndian.Uint32(rest[53:57])),
+				})
+				rest = rest[total:]
 			}
-			id := int64(binary.BigEndian.Uint64(b[43:51]))
-			epoch := int16(binary.BigEndian.Uint16(b[51:53]))
-			if first {
-				out.ProducerID, out.ProducerEpoch, first = id, epoch, false
-			} else if id != out.ProducerID || epoch != out.ProducerEpoch {
-				return nil
-			}
-			out.Batches = append(out.Batches, Batch{
-				Entity:       entityOf(name, unresolved, p.Partition),
-				BaseSequence: int32(binary.BigEndian.Uint32(b[53:57])),
-			})
 		}
 	}
 	if first {

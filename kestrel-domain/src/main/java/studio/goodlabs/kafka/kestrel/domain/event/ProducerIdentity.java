@@ -10,8 +10,10 @@ import java.util.Optional;
  * ("the same batch was sent again", "the epoch was bumped") needs.
  *
  * <p>For a Produce the identity lives in each record batch header: {@code producerId} and
- * {@code producerEpoch} are shared by every batch of the request, the base sequence is per
- * partition ({@link #batches()}). The transaction APIs carry the pair as request fields and have
+ * {@code producerEpoch} are shared by every batch of the request, the base sequence is per batch
+ * ({@link #batches()}, every batch of every partition in wire order). A request whose batches
+ * cannot all be read, or that name different producers, or a request that holds several
+ * transactions, has no single identity and reports none. The transaction APIs carry the pair as request fields and have
  * no batches. A producer that is not idempotent sends {@code -1}/{@code -1}, which is reported as
  * it is: "this request declared no identity" is a fact, and not the same as the request not being
  * a kind that has one (that is an absent {@code ProducerIdentity}, see
@@ -42,12 +44,16 @@ public record ProducerIdentity(
         return batchesTruncated ? Optional.empty() : Optional.of(batches);
     }
 
-    /** The first sequence number the request's batch for {@code partition} carried, if it is known. */
-    public Optional<Integer> baseSequenceOf(PartitionReference partition) {
+    /**
+     * The base sequence of every batch the request carried for {@code partition}, in wire order. A
+     * partition's records can hold several batches, so this is a list; it is empty when the request
+     * carried none for the partition (or, if {@link #batchesTruncated()}, when they were cut).
+     */
+    public List<Integer> baseSequencesOf(PartitionReference partition) {
         return batches.stream()
                 .filter(batch -> batch.partition().equals(partition))
                 .map(ProducedBatch::baseSequence)
-                .findFirst();
+                .toList();
     }
 
     /** One record batch of a Produce: where it was addressed and the sequence it started at. */

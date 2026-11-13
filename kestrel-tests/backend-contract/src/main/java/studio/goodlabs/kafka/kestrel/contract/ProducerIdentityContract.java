@@ -54,9 +54,9 @@ public interface ProducerIdentityContract extends ObservationFixture {
                         .as("one epoch while the producer is not fenced")
                         .isEqualTo(first.producerEpoch());
                 assertThat(identity.completeBatches()).as("a small request is not truncated").isPresent();
-                assertThat(identity.baseSequenceOf(CONTRACT_PARTITION))
+                assertThat(identity.baseSequencesOf(CONTRACT_PARTITION))
                         .as("one record per Produce, so the base sequence of Produce %d", i)
-                        .contains(i);
+                        .containsExactly(i);
             }
         }
     }

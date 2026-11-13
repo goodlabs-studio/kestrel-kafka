@@ -20,15 +20,18 @@ class ProducerIdentityTest {
     }
 
     @Test
-    void theBaseSequenceIsPerPartition() {
+    void theBaseSequencesAreKeptPerBatchAndListedPerPartitionInWireOrder() {
         ProducerIdentity identity = new ProducerIdentity(
                 7, (short) 1, Optional.empty(),
-                List.of(new ProducerIdentity.ProducedBatch(P0, 5), new ProducerIdentity.ProducedBatch(P1, 9)),
+                List.of(
+                        new ProducerIdentity.ProducedBatch(P0, 5),
+                        new ProducerIdentity.ProducedBatch(P1, 9),
+                        new ProducerIdentity.ProducedBatch(P0, 6)),
                 false);
 
-        assertThat(identity.baseSequenceOf(P0)).contains(5);
-        assertThat(identity.baseSequenceOf(P1)).contains(9);
-        assertThat(identity.baseSequenceOf(new PartitionReference(new TopicReference.Resolved("t"), 2))).isEmpty();
+        assertThat(identity.baseSequencesOf(P0)).containsExactly(5, 6);
+        assertThat(identity.baseSequencesOf(P1)).containsExactly(9);
+        assertThat(identity.baseSequencesOf(new PartitionReference(new TopicReference.Resolved("t"), 2))).isEmpty();
     }
 
     @Test
