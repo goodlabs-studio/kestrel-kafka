@@ -66,6 +66,13 @@ public interface FrameBytesContract extends ObservationFixture {
             traffic.sendRequestWithPayload(session, LARGE);
 
             List<ScenarioEvent.RequestObserved> produces = twoProduces(session, probe, traffic);
+            // A response is recorded after its write returns, so it can trail the client's receipt of it.
+            assertThat(probe.awaitMatching(
+                            seen -> produces.stream().allMatch(r -> seen.stream().anyMatch(e ->
+                                    e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(r.requestId()))),
+                            observationTimeout()))
+                    .as("both Produce requests were answered")
+                    .isTrue();
             List<ScenarioEvent> events = probe.events();
             List<ScenarioEvent.ResponseWritten> responses = produces.stream()
                     .map(r -> responseTo(events, r.requestId()))

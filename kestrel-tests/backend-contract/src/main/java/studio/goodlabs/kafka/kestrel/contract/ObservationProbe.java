@@ -122,6 +122,16 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
                 && lastSequence() >= sequence;
     }
 
+    /**
+     * Waits until {@code condition} holds for the events received so far, or the stream ended. True only
+     * if it held. A response is recorded after its write returns, so it can trail the client's receipt of
+     * it and the boundary a stimulus reports; a contract that depends on a response waits for that
+     * response with this, and never takes silence for its absence.
+     */
+    public boolean awaitMatching(java.util.function.Predicate<List<ScenarioEvent>> condition, Duration timeout) {
+        return await(() -> condition.test(events()) || error != null || completed, timeout) && condition.test(events());
+    }
+
     /** Waits until the subscription has ended, normally or with a failure. False on timeout. */
     public boolean awaitEnd(Duration timeout) {
         return await(() -> error != null || completed, timeout);

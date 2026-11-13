@@ -46,7 +46,9 @@ public interface ResponseErrorsContract extends ObservationFixture {
 
             traffic.fetchBeyondTheEndOfTheLog(session);
 
-            List<ResponseErrors> fetches = responsesOf(session, probe, traffic, FETCH);
+            // The response is recorded after its write returns, so wait for the one that carries the error.
+            List<ResponseErrors> fetches = responsesOf(session, probe, traffic, FETCH,
+                    answered -> answered.stream().anyMatch(e -> e.errorFor(CONTRACT_PARTITION).isPresent()));
             assertThat(fetches)
                     .as("a Fetch response reports the error of the partition the consumer asked beyond the log")
                     .anySatisfy(errors -> {
@@ -69,7 +71,8 @@ public interface ResponseErrorsContract extends ObservationFixture {
 
             traffic.sendRequest(session);
 
-            List<ResponseErrors> produces = responsesOf(session, probe, traffic, KnownKafkaIds.PRODUCE);
+            List<ResponseErrors> produces = responsesOf(session, probe, traffic, KnownKafkaIds.PRODUCE,
+                    answered -> !answered.isEmpty());
             assertThat(produces).as("the Produce was answered").isNotEmpty();
             for (ResponseErrors errors : produces) {
                 assertThat(errors.topLevel()).as("a Produce response has no top-level code").isEmpty();
@@ -81,20 +84,44 @@ public interface ResponseErrorsContract extends ObservationFixture {
         }
     }
 
-    /** The error details of every response to a request of {@code api}, once the stimulus is recorded. */
+    /**
+     * The error details of every response to a request of {@code api}, once {@code ready} holds for the
+     * ones recorded so far. The response is recorded after its write returns, so it can trail both the
+     * client's receipt and the sequence the stimulus reported; it is waited for, never assumed absent.
+     */
     private List<ResponseErrors> responsesOf(
-            ClusterSession session, ObservationProbe probe, ObservationTraffic traffic, KafkaApiKey api) {
+            ClusterSession session,
+            ObservationProbe probe,
+            ObservationTraffic traffic,
+            KafkaApiKey api,
+            java.util.function.Predicate<List<ResponseErrors>> ready) {
         long boundary = traffic.lastRecordedSequence(session);
         assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+        assertThat(probe.awaitMatching(events -> ready.test(responsesTo(events, api)), observationTimeout()))
+                .as("the responses the contract depends on were recorded")
+                .isTrue();
         List<ScenarioEvent> events = probe.events();
         return events.stream()
                 .filter(ScenarioEvent.ResponseWritten.class::isInstance)
                 .map(ScenarioEvent.ResponseWritten.class::cast)
-                .filter(w -> events.stream().anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
-                        && r.requestId().equals(w.requestId())
-                        && r.api().equals(api)))
+                .filter(w -> isTo(events, w, api))
                 .map(w -> w.errors()
                         .orElseThrow(() -> new AssertionError("a response was written without its errors: " + w)))
                 .toList();
+    }
+
+    private static List<ResponseErrors> responsesTo(List<ScenarioEvent> events, KafkaApiKey api) {
+        return events.stream()
+                .filter(ScenarioEvent.ResponseWritten.class::isInstance)
+                .map(ScenarioEvent.ResponseWritten.class::cast)
+                .filter(w -> isTo(events, w, api))
+                .flatMap(w -> w.errors().stream())
+                .toList();
+    }
+
+    private static boolean isTo(List<ScenarioEvent> events, ScenarioEvent.ResponseWritten response, KafkaApiKey api) {
+        return events.stream().anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
+                && r.requestId().equals(response.requestId())
+                && r.api().equals(api));
     }
 }
