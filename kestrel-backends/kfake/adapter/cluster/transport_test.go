@@ -488,6 +488,23 @@ func TestAnAmbiguousRequestIsNotForgottenWhileItsFramesAreLiveWhateverElsePasses
 		tr.stage(produceRequest(fmt.Sprintf("v%d", i)))
 		tr.bind(fmt.Sprintf("other-%d", i))
 	}
+	// And other ambiguous requests, which come and go while req-1 stays unanswered: its entry must not be
+	// displaced by theirs, nor lost when theirs end.
+	for i := 0; i < 200; i++ {
+		x, y := observedConn(t, tr), observedConn(t, tr)
+		x.collect(apiVersionsFrame(1))
+		y.collect(apiVersionsFrame(1))
+		tr.stage(apiVersionsRequest())
+		tr.bind(fmt.Sprintf("amb-%d", i))
+		for _, c := range []*tconn{x, y} {
+			if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if trackedAmbiguous(tr) != 1 {
+		t.Fatalf("only req-1, whose frames are live, is still tracked, got %d", trackedAmbiguous(tr))
+	}
 
 	tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
 	if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
