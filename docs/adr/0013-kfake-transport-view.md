@@ -30,6 +30,7 @@ The limit, and what happens at it: two connections whose oldest frames are byte-
 - the request is recorded with `responseAttributionUnknown` (control protocol and `RequestObserved`), so the stream says its response and close could not be tied to it;
 - `RequestView.neverAnswered()` is **undecided** for such a request, on a completed trace too: the absence of a `ResponseWritten` is not evidence that there was no response;
 - a transport action (withhold, close, answer with an error) requested for such a request **fails closed**, as before;
+- the transport tracks such a request only through the frames it could have been, and the entry ends when all of them are answered or their connections closed (after which no transport action can take effect on it anyway); it is never forgotten while one is live, so the tracking is bounded by what is live and never by a cache that could permit the unsafe action;
 - a frame marked for an earlier request that becomes the only holder of a later identical one (the other connection's frame was answered meanwhile) is claimed and attributed, and its mark is cleared.
 
 Every other API, Produce included, keeps the strict failure above until its ambiguity is deliberately supported. Connection identity from kfake (#7) remains the way to remove the limitation altogether; this tolerance is an intermediate step and not the end state.
