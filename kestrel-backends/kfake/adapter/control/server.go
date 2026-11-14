@@ -493,7 +493,7 @@ func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
 	if g == nil {
 		return nil
 	}
-	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation, MemberEpoch: g.MemberEpoch}
+	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation, MemberEpoch: g.MemberEpoch, GenerationOrMemberEpoch: g.GenerationOrMemberEpoch}
 }
 
 // responseErrorsOf is the wire form of what a response reported: unset when nothing was reported.
@@ -514,6 +514,10 @@ func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
 	}
 	for _, e := range r.Entities {
 		ent := &wire.ResponseErrors_EntityError{ErrorCode: int32(e.Code)}
+		if e.Group != "" {
+			group := e.Group
+			ent.GroupScope = &group
+		}
 		switch e.Kind {
 		case recorder.EntityPartition:
 			ent.Entity = &wire.ResponseErrors_EntityError_Partition{Partition: partitionOf(recorder.PartitionRef{Topic: e.Topic, Partition: e.Partition})}

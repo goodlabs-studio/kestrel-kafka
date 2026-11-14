@@ -30,12 +30,31 @@ public record ResponseErrors(Optional<KafkaErrorCode> topLevel, List<EntityError
         return entitiesTruncated ? Optional.empty() : Optional.of(entities);
     }
 
-    /** The code the response reported for {@code partition}, if it reported one. */
+    /**
+     * The code the response reported for {@code partition} outside any group, if it reported one. A
+     * partition of an OffsetFetch response from version 8 is reported <em>under a group</em>, and the
+     * same partition can have a different code for each group: ask {@link #errorFor(String,
+     * PartitionReference)} for those. This never picks one group's code for another's.
+     */
     public Optional<KafkaErrorCode> errorFor(PartitionReference partition) {
         return entities.stream()
-                .filter(e -> e.entity().equals(new Entity.Partition(partition)))
+                .filter(e -> e.group().isEmpty() && e.entity().equals(new Entity.Partition(partition)))
                 .map(EntityError::error)
                 .findFirst();
+    }
+
+    /** The code the response reported for {@code partition} under {@code group}, if it reported one. */
+    public Optional<KafkaErrorCode> errorFor(String group, PartitionReference partition) {
+        return entities.stream()
+                .filter(e -> e.group().equals(Optional.of(group)) && e.entity().equals(new Entity.Partition(partition)))
+                .map(EntityError::error)
+                .findFirst();
+    }
+
+    /** Whether the response reported {@code partition} under some group, for which {@link #errorFor(PartitionReference)} cannot answer. */
+    public boolean reportsUnderAGroup(PartitionReference partition) {
+        return entities.stream()
+                .anyMatch(e -> e.group().isPresent() && e.entity().equals(new Entity.Partition(partition)));
     }
 
     /** What an error code applies to. */
@@ -69,11 +88,20 @@ public record ResponseErrors(Optional<KafkaErrorCode> topLevel, List<EntityError
         }
     }
 
-    /** The outcome one entity of a batched response reported. */
-    public record EntityError(Entity entity, KafkaErrorCode error) {
+    /**
+     * The outcome one entity of a batched response reported. {@code group} is the group the entity
+     * belongs to in an OffsetFetch response from version 8, and absent everywhere else.
+     */
+    public record EntityError(Entity entity, KafkaErrorCode error, Optional<String> group) {
         public EntityError {
             Objects.requireNonNull(entity, "entity");
             Objects.requireNonNull(error, "error");
+            Objects.requireNonNull(group, "group");
+        }
+
+        /** An entity that belongs to no group. */
+        public EntityError(Entity entity, KafkaErrorCode error) {
+            this(entity, error, Optional.empty());
         }
     }
 }

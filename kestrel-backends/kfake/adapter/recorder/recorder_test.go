@@ -728,3 +728,26 @@ func TestATransactionalIDBeyondTheStructuralCapIsRefusedNotShortened(t *testing.
 		t.Fatalf("err = %v, want ErrFieldTooLong", err)
 	}
 }
+
+// The byte count is a pointer like every other optional an event holds, so it is copied: a caller
+// that keeps its pointer, and a subscriber that changes the event it was given, alter nobody else's.
+func TestTheRecordedByteCountIsIsolatedFromCallersAndSubscribers(t *testing.T) {
+	r := recorder.New()
+	size := 100
+	if _, err := r.Record(recorder.Event{Kind: recorder.KindRequestObserved, RequestID: "req-1", Bytes: &size}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	size = 999 // the caller still holds its pointer
+
+	first := next(t, subscribe(t, r, recorder.StartOfSession()))
+	if first.Bytes == nil || *first.Bytes != 100 {
+		t.Fatalf("a change to the caller's value reached the recorder: %v", first.Bytes)
+	}
+	*first.Bytes = 555 // a subscriber changes the event it received
+
+	second := next(t, subscribe(t, r, recorder.StartOfSession()))
+	if second.Bytes == nil || *second.Bytes != 100 {
+		t.Fatalf("a subscriber's change reached another subscription: %v", second.Bytes)
+	}
+}

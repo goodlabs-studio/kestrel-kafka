@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 public interface ResponseErrorsContract extends ObservationFixture {
 
     KafkaApiKey FETCH = KafkaApiKey.of(1);
+    KafkaApiKey OFFSET_FETCH = KafkaApiKey.of(9);
     PartitionReference CONTRACT_PARTITION =
             new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
     KafkaErrorCode NONE = KafkaErrorCode.of(0);
@@ -57,6 +58,44 @@ public interface ResponseErrorsContract extends ObservationFixture {
                                 .as("the top-level code is a carried NONE, so the partition error is not at the top")
                                 .contains(NONE);
                     });
+        }
+    }
+
+    /**
+     * From version 8 an OffsetFetch response is a list of groups, each with its own topics and
+     * partitions. The group's own code and the code of the partition under it are both reported, and
+     * the partition is reported under its group, so another group's code for it cannot be mistaken for
+     * this one's. (Before version 8 the partitions are at the top, and that form is accepted too.)
+     */
+    @Test
+    default void anOffsetFetchReportsItsGroupAndThePartitionUnderIt() {
+        assumeAdvertised(ObservationCapabilities.RESPONSE_ERRORS);
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            traffic.runStaticGroupMember(session, GroupMemberContract.GROUP, GroupMemberContract.INSTANCE);
+
+            List<ResponseErrors> fetched = responsesOf(session, probe, traffic, OFFSET_FETCH,
+                    answered -> answered.stream().anyMatch(e -> e.errorFor(CONTRACT_PARTITION).isPresent()
+                            || e.errorFor(GroupMemberContract.GROUP, CONTRACT_PARTITION).isPresent()));
+            assertThat(fetched).as("the member asked for its committed offsets").isNotEmpty();
+            assertThat(fetched).anySatisfy(errors -> {
+                boolean nested = errors.entities().stream()
+                        .anyMatch(e -> e.entity().equals(new ResponseErrors.Entity.Group(GroupMemberContract.GROUP)));
+                if (nested) {
+                    assertThat(errors.errorFor(GroupMemberContract.GROUP, CONTRACT_PARTITION))
+                            .as("the partition is reported under its group, with its code, and not lost under the group")
+                            .contains(NONE);
+                    assertThat(errors.errorFor(CONTRACT_PARTITION))
+                            .as("and it is not reported outside the group as well")
+                            .isEmpty();
+                } else {
+                    assertThat(errors.errorFor(CONTRACT_PARTITION)).contains(NONE);
+                }
+            });
         }
     }
 

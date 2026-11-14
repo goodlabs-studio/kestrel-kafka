@@ -99,6 +99,10 @@ type GroupRef struct {
 	Generation *int32
 	// MemberEpoch is the epoch of a KIP-848 member; nil for a classic request.
 	MemberEpoch *int32
+	// GenerationOrMemberEpoch is the wire value of a field that is a classic generation under the
+	// classic protocol and a member epoch under the consumer protocol (OffsetCommit, TxnOffsetCommit).
+	// The request does not say which, so it is not classified.
+	GenerationOrMemberEpoch *int32
 }
 
 func (g *GroupRef) clone() *GroupRef {
@@ -122,6 +126,10 @@ func (g *GroupRef) clone() *GroupRef {
 		v := *g.MemberEpoch
 		c.MemberEpoch = &v
 	}
+	if g.GenerationOrMemberEpoch != nil {
+		v := *g.GenerationOrMemberEpoch
+		c.GenerationOrMemberEpoch = &v
+	}
 	return &c
 }
 
@@ -141,7 +149,11 @@ type EntityErrorRef struct {
 	Topic     TopicRef // EntityPartition and EntityTopic
 	Partition int32    // EntityPartition
 	Key       string   // EntityGroup and EntityKey
-	Code      int16
+	// Group is the group an entity of an OffsetFetch v8+ response belongs to, "" when it belongs to
+	// none (a group id is never empty there). Without it a partition's error could not be told from the
+	// same partition's error for another group in the same response.
+	Group string
+	Code  int16
 }
 
 // ResponseErrorsRef is what a response reported: its top-level code where its API and version have
@@ -235,6 +247,10 @@ func (e Event) clone() Event {
 	e.Producer = e.Producer.clone()
 	e.Group = e.Group.clone()
 	e.Errors = e.Errors.clone()
+	if e.Bytes != nil {
+		n := *e.Bytes
+		e.Bytes = &n
+	}
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
@@ -340,7 +356,7 @@ func bound(e Event, maxBytes int) Event {
 		r := e.Errors.clone()
 		kept, size := 0, 0
 		for _, en := range r.Entities {
-			cost := len(en.Topic.Name) + len(en.Topic.UnresolvedID) + len(en.Key) + 6 // partition and code
+			cost := len(en.Topic.Name) + len(en.Topic.UnresolvedID) + len(en.Key) + len(en.Group) + 6 // partition and code
 			if size+cost > maxBytes {
 				break
 			}
@@ -359,6 +375,10 @@ func bound(e Event, maxBytes int) Event {
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
+	}
+	if e.Bytes != nil {
+		n := *e.Bytes
+		e.Bytes = &n
 	}
 	return e
 }

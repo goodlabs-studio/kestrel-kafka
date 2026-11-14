@@ -30,6 +30,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -131,6 +132,23 @@ class WireMapperTest {
                         new EventId("e2d"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         Optional.of(new ProducerIdentity(-1, (short) -1, Optional.empty(), List.of(), false)),
                         Optional.empty(), Optional.empty(), Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2f"), 3, WHEN, request, KafkaApiKey.of(8), (short) 9, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(),
+                        Optional.of(new GroupMember("g", Optional.of("m"), Optional.empty(),
+                                java.util.OptionalInt.empty(), java.util.OptionalInt.empty(), java.util.OptionalInt.of(-1))),
+                        Optional.empty()),
+                new ScenarioEvent.ResponseWritten(
+                        new EventId("e5c"), 6, WHEN, request, Optional.empty(),
+                        Optional.of(new ResponseErrors(Optional.empty(), List.of(
+                                new ResponseErrors.EntityError(new ResponseErrors.Entity.Group("g1"), KafkaErrorCode.of(0)),
+                                new ResponseErrors.EntityError(
+                                        new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("t"), 0)),
+                                        KafkaErrorCode.of(3), Optional.of("g1")),
+                                new ResponseErrors.EntityError(
+                                        new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("t"), 0)),
+                                        KafkaErrorCode.of(0))), false)),
+                        Optional.of(cause)),
                 new ScenarioEvent.RuleMatched(new EventId("e3"), 4, WHEN, new RuleId("r"), request, "scope", Optional.of(cause)),
                 new ScenarioEvent.FaultApplied(
                         new EventId("e4"), 5, WHEN, new RuleId("r"), request, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "ReturnError", Optional.of(cause)),

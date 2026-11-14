@@ -115,6 +115,10 @@ public final class ObservingBackend implements ClusterBackend {
         ERRORS_TOP_LEVEL_ONLY,
         /** A failed partition is reported as NONE. */
         ERRORS_PARTITION_CODE_NONE,
+        /** An OffsetFetch reports its groups but not the partitions under them. */
+        ERRORS_OFFSET_FETCH_NESTED_DROPPED,
+        /** The ambiguous commit value is reported as a classic generation. */
+        GROUP_COMMIT_VALUE_AS_GENERATION,
         /** The request size is the same whatever the request carried. */
         BYTES_REQUEST_CONSTANT,
         /** A response is reported with a size of 0. */
@@ -719,6 +723,46 @@ public final class ObservingBackend implements ClusterBackend {
                     Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
             observe(KafkaApiKey.of(12), (short) 4, Optional.empty(),
                     Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
+            // The commit's field is a generation or a member epoch depending on the group's protocol, which
+            // the request does not say: it is carried as that ambiguous value.
+            boolean classified = flaw == Flaw.GROUP_COMMIT_VALUE_AS_GENERATION;
+            observe(KafkaApiKey.of(8), (short) 9, Optional.empty(),
+                    Optional.of(new GroupMember(
+                            group, assigned, instanceId,
+                            classified ? java.util.OptionalInt.of(1) : java.util.OptionalInt.empty(),
+                            java.util.OptionalInt.empty(),
+                            classified ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(1))));
+            // The group asks for its committed offsets, and the response reports the group and, under it, the partition.
+            ResponseErrors committed = new ResponseErrors(
+                    Optional.empty(),
+                    flaw == Flaw.ERRORS_OFFSET_FETCH_NESTED_DROPPED
+                            ? List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(group), KafkaErrorCode.of(0)))
+                            : List.of(
+                                    new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(group), KafkaErrorCode.of(0)),
+                                    new ResponseErrors.EntityError(
+                                            new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(0), Optional.of(group))),
+                    false);
+            answered(KafkaApiKey.of(9), (short) 9, committed);
+        }
+
+        /** A request of some other API and the response written for it, with the errors that response reported. */
+        private void answered(KafkaApiKey api, short version, ResponseErrors errors) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (!has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                return;
+            }
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty())));
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        Optional.of(observed)));
+            }
         }
 
         /** Heartbeats of a consumer-protocol member: epoch 0 to join, then 1 once it is assigned. */

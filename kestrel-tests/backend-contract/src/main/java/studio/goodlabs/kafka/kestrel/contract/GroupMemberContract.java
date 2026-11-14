@@ -26,6 +26,7 @@ public interface GroupMemberContract extends ObservationFixture {
 
     KafkaApiKey JOIN_GROUP = KafkaApiKey.of(11);
     KafkaApiKey SYNC_GROUP = KafkaApiKey.of(14);
+    KafkaApiKey OFFSET_COMMIT = KafkaApiKey.of(8);
 
     KafkaApiKey CONSUMER_GROUP_HEARTBEAT = KafkaApiKey.of(68);
 
@@ -90,6 +91,23 @@ public interface GroupMemberContract extends ObservationFixture {
                     assertThat(sync.generation().orElseThrow(() -> new AssertionError("a SyncGroup carries a generation")))
                             .as("the first generation of a group is 1")
                             .isGreaterThanOrEqualTo(1);
+                }
+                // The commit's field is a generation under the classic protocol and a member epoch under the
+                // consumer protocol, and the request does not say which. The classic member of this test
+                // knows its generation from its SyncGroup; the observation must carry the value as the
+                // ambiguous one, and claim to be neither.
+                List<GroupMember> commits = observed.stream()
+                        .filter(r -> r.api().equals(OFFSET_COMMIT))
+                        .map(r -> r.groupMember().orElseThrow(() ->
+                                new AssertionError("an OffsetCommit without its member: " + r)))
+                        .toList();
+                assertThat(commits).as("the member committed").isNotEmpty();
+                for (GroupMember commit : commits) {
+                    assertThat(commit.generationOrMemberEpoch())
+                            .as("the commit carries the same number as the SyncGroup, as the ambiguous value")
+                            .hasValue(syncs.get(0).generation().getAsInt());
+                    assertThat(commit.generation()).as("not claimed to be a classic generation").isEmpty();
+                    assertThat(commit.memberEpoch()).as("nor a KIP-848 member epoch").isEmpty();
                 }
             });
         }
@@ -191,7 +209,9 @@ public interface GroupMemberContract extends ObservationFixture {
                         .append(" member=").append(m.memberId().map(id -> "'" + id + "'").orElse("<absent>"))
                         .append(" instance=").append(m.instanceId().orElse("<absent>"))
                         .append(" generation=").append(m.generation().isPresent() ? m.generation().getAsInt() : "<absent>")
-                        .append(" epoch=").append(m.memberEpoch().isPresent() ? m.memberEpoch().getAsInt() : "<absent>");
+                        .append(" epoch=").append(m.memberEpoch().isPresent() ? m.memberEpoch().getAsInt() : "<absent>")
+                        .append(" generationOrEpoch=")
+                        .append(m.generationOrMemberEpoch().isPresent() ? m.generationOrMemberEpoch().getAsInt() : "<absent>");
             });
             what.append("\n  group requests: ").append(observed.stream().filter(r -> r.groupMember().isPresent()).count())
                     .append(" of ").append(observed.size()).append(" observed requests");

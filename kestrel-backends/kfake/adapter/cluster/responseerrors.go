@@ -29,7 +29,9 @@ type EntityError struct {
 	UnresolvedTopicID string // the topic id in hex, only when Topic is empty
 	Partition         int32
 	Key               string
-	Code              int16
+	// Group is the group an OffsetFetch v8+ entity belongs to, "" when it belongs to none.
+	Group string
+	Code  int16
 }
 
 // MaxEntitiesKept bounds how many per-entity errors are retained from one response. The whole
@@ -120,6 +122,11 @@ func partitionError(topic, unresolved string, partition int32, code int16) Entit
 	return EntityError{Kind: EntityPartition, Topic: topic, UnresolvedTopicID: unresolved, Partition: partition, Code: code}
 }
 
+func scoped(group string, e EntityError) EntityError {
+	e.Group = group
+	return e
+}
+
 func top(code int16) *int16 { return &code }
 
 // errorsOf extracts the errors of a decoded response, only those its version carries.
@@ -183,8 +190,17 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 			}
 		}
+		// From version 8 the response is a list of groups, each with its own topics and partitions
+		// (topic ids from version 10). Each group's error is kept, and so is every partition error under
+		// it, tagged with its group so that the same partition asked about for two groups stays two.
 		for _, g := range r.Groups {
 			out.add(EntityError{Kind: EntityGroup, Key: g.Group, Code: g.ErrorCode})
+			for _, t := range g.Topics {
+				name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
+				for _, p := range t.Partitions {
+					out.add(scoped(g.Group, partitionError(name, unresolved, p.Partition, p.ErrorCode)))
+				}
+			}
 		}
 	case *kmsg.JoinGroupResponse:
 		out.TopLevel = top(r.ErrorCode)

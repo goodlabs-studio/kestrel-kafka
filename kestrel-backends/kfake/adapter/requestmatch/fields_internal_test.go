@@ -80,8 +80,8 @@ func TestGroupFieldsAreOnlyThoseTheVersionCarries(t *testing.T) {
 		t.Fatalf("offset commit v0 has no member or generation: %+v", g)
 	}
 	oc.Version = 6
-	if g := groupMemberOf(oc); g == nil || g.InstanceID != nil || gen(g.Generation) != -1 {
-		t.Fatalf("offset commit v6: generation -1 is carried, no instance id: %+v", g)
+	if g := groupMemberOf(oc); g == nil || g.InstanceID != nil || gen(g.GenerationOrMemberEpoch) != -1 || g.Generation != nil || g.MemberEpoch != nil {
+		t.Fatalf("offset commit v6: -1 is carried, as the ambiguous value, with no instance id: %+v", g)
 	}
 	oc.Version = 7
 	if g := groupMemberOf(oc); g == nil || str(g.InstanceID) != "static-1" {
@@ -95,8 +95,8 @@ func TestGroupFieldsAreOnlyThoseTheVersionCarries(t *testing.T) {
 		t.Fatalf("txn offset commit v2 has no group member: %+v", g)
 	}
 	tc.Version = 3
-	if g := groupMemberOf(tc); g == nil || gen(g.Generation) != 2 || g.InstanceID != nil {
-		t.Fatalf("txn offset commit v3: %+v", g)
+	if g := groupMemberOf(tc); g == nil || gen(g.GenerationOrMemberEpoch) != 2 || g.Generation != nil || g.MemberEpoch != nil || g.InstanceID != nil {
+		t.Fatalf("txn offset commit v3: the value is ambiguous: %+v", g)
 	}
 
 	lg := kmsg.NewPtrLeaveGroupRequest()
@@ -143,5 +143,31 @@ func TestAConsumerGroupHeartbeatCarriesAMemberEpochAndNoGeneration(t *testing.T)
 	classic.Group, classic.MemberID, classic.Generation = "g", "m", 4
 	if g := groupMemberOf(classic); g == nil || g.MemberEpoch != nil {
 		t.Fatalf("a classic request never carries a member epoch: %+v", g)
+	}
+}
+
+// OffsetCommit's and TxnOffsetCommit's field is a classic generation under the classic protocol and
+// a member epoch under the consumer protocol, and the request does not say which. Whatever the
+// value, it is carried as the ambiguous value and never classified as either.
+func TestAnOffsetCommitValueIsNeverClassifiedAsAGenerationOrAnEpoch(t *testing.T) {
+	for _, value := range []int32{-1, 0, 1, 7, 42} {
+		oc := kmsg.NewPtrOffsetCommitRequest()
+		oc.Version = 9
+		oc.Group, oc.MemberID, oc.Generation = "g", "m", value
+		tc := kmsg.NewPtrTxnOffsetCommitRequest()
+		tc.Version = 4
+		tc.Group, tc.MemberID, tc.Generation = "g", "m", value
+
+		for name, g := range map[string]*GroupMember{"offset commit": groupMemberOf(oc), "txn offset commit": groupMemberOf(tc)} {
+			if g == nil || gen(g.GenerationOrMemberEpoch) != value {
+				t.Fatalf("%s %d: the wire value is lost: %+v", name, value, g)
+			}
+			if g.Generation != nil {
+				t.Errorf("%s %d: claimed to be a classic generation", name, value)
+			}
+			if g.MemberEpoch != nil {
+				t.Errorf("%s %d: claimed to be a KIP-848 member epoch", name, value)
+			}
+		}
 	}
 }

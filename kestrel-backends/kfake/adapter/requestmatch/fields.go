@@ -23,6 +23,11 @@ type GroupMember struct {
 	// MemberEpoch is the epoch of a member of the KIP-848 consumer protocol. It is not the classic
 	// generation: a request of one protocol never carries the other's field.
 	MemberEpoch *int32
+	// GenerationOrMemberEpoch is the wire value of OffsetCommit's and TxnOffsetCommit's field, which
+	// is a classic generation under the classic protocol and a member epoch under the consumer
+	// protocol. The request alone does not say which protocol the group uses, so the value is reported
+	// as what it is, ambiguous, and never as one of the two.
+	GenerationOrMemberEpoch *int32
 }
 
 func (g *GroupMember) clone() *GroupMember {
@@ -39,6 +44,10 @@ func (g *GroupMember) clone() *GroupMember {
 	if g.MemberEpoch != nil {
 		epoch := *g.MemberEpoch
 		c.MemberEpoch = &epoch
+	}
+	if g.GenerationOrMemberEpoch != nil {
+		v := *g.GenerationOrMemberEpoch
+		c.GenerationOrMemberEpoch = &v
 	}
 	return &c
 }
@@ -95,7 +104,7 @@ func groupMemberOf(r kmsg.Request) *GroupMember {
 		if req.Version < 1 {
 			return nil
 		}
-		g := &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation)}
+		g := &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), GenerationOrMemberEpoch: i32p(req.Generation)}
 		if req.Version >= 7 {
 			g.InstanceID = cloneString(req.InstanceID)
 		}
@@ -104,7 +113,7 @@ func groupMemberOf(r kmsg.Request) *GroupMember {
 		if req.Version < 3 {
 			return nil
 		}
-		return &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), Generation: i32p(req.Generation), InstanceID: cloneString(req.InstanceID)}
+		return &GroupMember{Group: req.Group, MemberID: strp(req.MemberID), GenerationOrMemberEpoch: i32p(req.Generation), InstanceID: cloneString(req.InstanceID)}
 	case *kmsg.ConsumerGroupHeartbeatRequest:
 		// The consumer protocol of KIP-848: a member id the client chose, the epoch it holds (0 when it
 		// joins) and, for a static member, its instance id. There is no classic generation.

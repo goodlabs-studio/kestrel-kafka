@@ -7,6 +7,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
+	"github.com/twmb/franz-go/pkg/kversion"
 )
 
 // produces collects the Produce requests the engine sees.
@@ -139,5 +140,20 @@ func TestARequestWithoutProducerIdentityHasNone(t *testing.T) {
 		if r.Producer != nil {
 			t.Fatalf("Metadata has no producer identity, got %+v", r.Producer)
 		}
+	}
+}
+
+// A request version that names its topics by name decodes a topic id of zeros that it never
+// declared. That must not be learned as the id of whichever topic was last seen, or a response
+// naming an unknown id of zeros would be given that topic's name.
+func TestNameBasedTrafficNeverTeachesTheZeroTopicID(t *testing.T) {
+	c, e := newCluster(t, 1)
+	cl := newClient(t, c, kgo.MaxVersions(kversion.V3_0_0()))
+
+	produce(t, cl, 0, "a")
+	produce(t, cl, 1, "b")
+
+	if name, ok := e.TopicName([16]byte{}); ok {
+		t.Fatalf("the zero topic id was learned as %q", name)
 	}
 }

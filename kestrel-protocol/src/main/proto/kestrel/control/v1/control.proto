@@ -424,6 +424,8 @@ message ResponseErrors {
       string coordinator_key = 4;        // the key a coordinator lookup was for
     }
     int32 error_code = 10;
+    // The group an entity of an OffsetFetch v8+ response belongs to; unset when it belongs to none.
+    optional string group_scope = 11;
   }
   message TopicEntity {
     oneof topic {
@@ -456,6 +458,10 @@ message GroupMember {
   // The epoch of a member of the KIP-848 consumer protocol (ConsumerGroupHeartbeat). Not the classic
   // generation: a request of one protocol never carries the other's field.
   optional int32 member_epoch = 5;
+  // OffsetCommit's and TxnOffsetCommit's field: a classic generation under the classic protocol and a
+  // member epoch under the consumer protocol. The request does not say which, so it is carried as
+  // what it is and neither generation nor member_epoch is set for it.
+  optional int32 generation_or_member_epoch = 6;
 }
 
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records

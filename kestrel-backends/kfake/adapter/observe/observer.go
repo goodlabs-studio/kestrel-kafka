@@ -244,5 +244,5 @@ func groupRef(g *requestmatch.GroupMember) *recorder.GroupRef {
 		return nil
 	}
 	c := *g
-	return &recorder.GroupRef{Group: c.Group, MemberID: c.MemberID, InstanceID: c.InstanceID, Generation: c.Generation, MemberEpoch: c.MemberEpoch}
+	return &recorder.GroupRef{Group: c.Group, MemberID: c.MemberID, InstanceID: c.InstanceID, Generation: c.Generation, MemberEpoch: c.MemberEpoch, GenerationOrMemberEpoch: c.GenerationOrMemberEpoch}
 }

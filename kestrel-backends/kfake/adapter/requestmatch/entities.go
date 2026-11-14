@@ -21,7 +21,7 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request, learn func(id [16]byte, name s
 	case *kmsg.ProduceRequest:
 		for _, t := range req.Topics {
 			name, unresolved := topicName(c, t.Topic, t.TopicID)
-			if learn != nil && name != "" {
+			if learn != nil && name != "" && t.TopicID != zeroTopicID {
 				learn(t.TopicID, name)
 			}
 			for _, p := range t.Partitions {
@@ -32,7 +32,7 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request, learn func(id [16]byte, name s
 	case *kmsg.FetchRequest:
 		for _, t := range req.Topics {
 			name, unresolved := topicName(c, t.Topic, t.TopicID)
-			if learn != nil && name != "" {
+			if learn != nil && name != "" && t.TopicID != zeroTopicID {
 				learn(t.TopicID, name)
 			}
 			for _, p := range t.Partitions {
@@ -43,6 +43,10 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request, learn func(id [16]byte, name s
 	}
 	return nil, false
 }
+
+// zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an
+// id the request declared, so it must never be learned as one.
+var zeroTopicID [16]byte
 
 // hasEntities reports whether requests of this API can be matched by topic and partition.
 func hasEntities(api int16) bool {

@@ -52,6 +52,14 @@ public final class EventTrace {
                 throw new IllegalArgumentException("event " + event.eventId() + " is caused by "
                         + event.causedBy().get() + ", which is not an earlier event of the trace");
             }
+            if (event instanceof ScenarioEvent.ConnectionClosed closed
+                    && closed.requestId().isPresent()
+                    && closed.causedBy().isEmpty()) {
+                // Without a cause the trace cannot tell the fault of that request from any other reason
+                // the connection closed, and neverAnswered() would conclude from it.
+                throw new IllegalArgumentException("event " + event.eventId() + " closes a connection for request "
+                        + closed.requestId().get() + " but names no FaultApplied that caused it");
+            }
             event.causedBy().ifPresent(cause -> checkCause(event, byId.get(cause)));
         }
         index();

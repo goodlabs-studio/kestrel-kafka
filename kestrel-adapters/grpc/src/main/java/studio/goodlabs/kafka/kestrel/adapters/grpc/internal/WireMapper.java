@@ -578,6 +578,7 @@ public final class WireMapper {
         group.instanceId().ifPresent(wire::setInstanceId);
         group.generation().ifPresent(wire::setGeneration);
         group.memberEpoch().ifPresent(wire::setMemberEpoch);
+        group.generationOrMemberEpoch().ifPresent(wire::setGenerationOrMemberEpoch);
         return wire.build();
     }
 
@@ -587,7 +588,10 @@ public final class WireMapper {
                 group.hasMemberId() ? Optional.of(group.getMemberId()) : Optional.empty(),
                 group.hasInstanceId() ? Optional.of(group.getInstanceId()) : Optional.empty(),
                 group.hasGeneration() ? java.util.OptionalInt.of(group.getGeneration()) : java.util.OptionalInt.empty(),
-                group.hasMemberEpoch() ? java.util.OptionalInt.of(group.getMemberEpoch()) : java.util.OptionalInt.empty());
+                group.hasMemberEpoch() ? java.util.OptionalInt.of(group.getMemberEpoch()) : java.util.OptionalInt.empty(),
+                group.hasGenerationOrMemberEpoch()
+                        ? java.util.OptionalInt.of(group.getGenerationOrMemberEpoch())
+                        : java.util.OptionalInt.empty());
     }
 
     private static int bytesFromWire(int unsigned) {
@@ -611,6 +615,7 @@ public final class WireMapper {
         for (ResponseErrors.EntityError entity : errors.entities()) {
             ControlProto.ResponseErrors.EntityError.Builder out =
                     ControlProto.ResponseErrors.EntityError.newBuilder().setErrorCode(entity.error().value());
+            entity.group().ifPresent(out::setGroupScope);
             if (entity.entity() instanceof ResponseErrors.Entity.Partition p) {
                 out.setPartition(toWire(p.partition()));
             } else if (entity.entity() instanceof ResponseErrors.Entity.Topic t) {
@@ -663,7 +668,10 @@ public final class WireMapper {
                 default:
                     throw new IllegalArgumentException("a response error names no entity");
             }
-            entities.add(new ResponseErrors.EntityError(mapped, KafkaErrorCode.of(entity.getErrorCode())));
+            entities.add(new ResponseErrors.EntityError(
+                    mapped,
+                    KafkaErrorCode.of(entity.getErrorCode()),
+                    entity.hasGroupScope() ? Optional.of(entity.getGroupScope()) : Optional.empty()));
         }
         return new ResponseErrors(
                 errors.hasTopLevelErrorCode()

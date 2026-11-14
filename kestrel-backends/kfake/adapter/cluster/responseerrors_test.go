@@ -186,3 +186,113 @@ func TestOnlyABoundedPrefixOfEntitiesIsRetainedAndTheRestIsCounted(t *testing.T)
 		t.Fatal("what is retained must be the prefix")
 	}
 }
+
+func offsetFetchGroup(group string, groupCode int16, topic string, id [16]byte, partitionCodes ...int16) kmsg.OffsetFetchResponseGroup {
+	g := kmsg.NewOffsetFetchResponseGroup()
+	g.Group = group
+	g.ErrorCode = groupCode
+	t := kmsg.NewOffsetFetchResponseGroupTopic()
+	t.Topic = topic
+	t.TopicID = id
+	for i, c := range partitionCodes {
+		p := kmsg.NewOffsetFetchResponseGroupTopicPartition()
+		p.Partition = int32(i)
+		p.ErrorCode = c
+		t.Partitions = append(t.Partitions, p)
+	}
+	g.Topics = append(g.Topics, t)
+	return g
+}
+
+// From version 8 an OffsetFetch response is a list of groups, each with its own topics and partitions.
+// Every group's error and every partition error under it is reported, tagged with its group, so the
+// same partition asked about for two groups stays two entries.
+func TestOffsetFetchFromVersion8KeepsGroupAndNestedPartitionErrors(t *testing.T) {
+	resp := kmsg.NewPtrOffsetFetchResponse()
+	resp.Version = 8
+	resp.Groups = []kmsg.OffsetFetchResponseGroup{
+		offsetFetchGroup("g1", 0, "orders", [16]byte{}, 0, 6),
+		offsetFetchGroup("g2", 15, "orders", [16]byte{}, 3, 0),
+	}
+
+	got, err := decodeResponse(9, 8, frameOf(resp, true), nil)
+	if err != nil || got == nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if got.TopLevel != nil {
+		t.Fatalf("version 8 has no top-level code, got %d", code(got.TopLevel))
+	}
+	find := func(group string, kind EntityKind, partition int32) (EntityError, bool) {
+		for _, e := range got.Entities {
+			if e.Kind == kind && (kind == EntityGroup && e.Key == group || kind == EntityPartition && e.Group == group && e.Partition == partition) {
+				return e, true
+			}
+		}
+		return EntityError{}, false
+	}
+	if e, ok := find("g1", EntityGroup, 0); !ok || e.Code != 0 {
+		t.Fatalf("g1's own error is lost: %+v", got.Entities)
+	}
+	if e, ok := find("g2", EntityGroup, 0); !ok || e.Code != 15 {
+		t.Fatalf("g2's own error is lost: %+v", got.Entities)
+	}
+	for _, want := range []struct {
+		group     string
+		partition int32
+		code      int16
+	}{{"g1", 0, 0}, {"g1", 1, 6}, {"g2", 0, 3}, {"g2", 1, 0}} {
+		e, ok := find(want.group, EntityPartition, want.partition)
+		if !ok || e.Code != want.code || e.Topic != "orders" {
+			t.Errorf("%s orders/%d: got %+v (found %v), want code %d", want.group, want.partition, e, ok, want.code)
+		}
+	}
+}
+
+func TestOffsetFetchFromVersion10NamesTopicsByIDOrReportsThemUnresolved(t *testing.T) {
+	known := [16]byte{9, 9}
+	unknown := [16]byte{7, 7}
+	resp := kmsg.NewPtrOffsetFetchResponse()
+	resp.Version = 10
+	resp.Groups = []kmsg.OffsetFetchResponseGroup{
+		offsetFetchGroup("g1", 0, "", known, 6),
+		offsetFetchGroup("g2", 0, "", unknown, 3),
+	}
+
+	got, err := decodeResponse(9, 10, frameOf(resp, true), func(id [16]byte) (string, bool) { return "orders", id == known })
+	if err != nil || got == nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	var g1, g2 *EntityError
+	for i, e := range got.Entities {
+		if e.Kind == EntityPartition && e.Group == "g1" {
+			g1 = &got.Entities[i]
+		}
+		if e.Kind == EntityPartition && e.Group == "g2" {
+			g2 = &got.Entities[i]
+		}
+	}
+	if g1 == nil || g1.Topic != "orders" || g1.UnresolvedTopicID != "" || g1.Code != 6 {
+		t.Fatalf("a known topic id is named: %+v", g1)
+	}
+	if g2 == nil || g2.Topic != "" || g2.UnresolvedTopicID != "07070000000000000000000000000000" || g2.Code != 3 {
+		t.Fatalf("an unknown topic id stays unresolved: %+v", g2)
+	}
+}
+
+func TestOffsetFetchBeforeVersion8StaysOnTheTopLevelTopics(t *testing.T) {
+	resp := kmsg.NewPtrOffsetFetchResponse()
+	resp.Version = 7
+	resp.ErrorCode = 0
+	top := kmsg.NewOffsetFetchResponseTopic()
+	top.Topic = "orders"
+	p := kmsg.NewOffsetFetchResponseTopicPartition()
+	p.Partition = 2
+	p.ErrorCode = 3
+	top.Partitions = append(top.Partitions, p)
+	resp.Topics = append(resp.Topics, top)
+
+	got, err := decodeResponse(9, 7, frameOf(resp, true), nil)
+	if err != nil || got == nil || code(got.TopLevel) != 0 || len(got.Entities) != 1 || got.Entities[0].Code != 3 || got.Entities[0].Group != "" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}

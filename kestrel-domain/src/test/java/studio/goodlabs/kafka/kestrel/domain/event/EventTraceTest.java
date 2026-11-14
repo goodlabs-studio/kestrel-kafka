@@ -304,4 +304,56 @@ class EventTraceTest {
                 .as("its connection was closed by the fault, so no response can follow")
                 .contains(true);
     }
+
+    // --- an uncaused close cannot establish that a request was never answered ---
+
+    @Test
+    void aCloseTiedToARequestWithNoCauseIsRefusedSoItCannotEstablishNeverAnswered() {
+        ScenarioEvent.ConnectionClosed uncaused = new ScenarioEvent.ConnectionClosed(
+                id(2), 2, NOW, ConnectionCloseReason.PEER, Optional.of(new RequestId("req-1")), Optional.empty());
+
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(produce(1, "req-1", 7), uncaused)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("names no FaultApplied");
+        // A close that is not tied to any request is ordinary and stays valid, and proves nothing about requests.
+        ScenarioEvent.ConnectionClosed unrelated = new ScenarioEvent.ConnectionClosed(
+                id(2), 2, NOW, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
+        EventTrace live = EventTrace.snapshot(List.of(produce(1, "req-1", 7), unrelated));
+        assertThat(live.request(new RequestId("req-1")).orElseThrow().neverAnswered()).isEmpty();
+    }
+
+    // --- group-scoped partition errors (OffsetFetch from version 8) ---
+
+    private static ResponseErrors offsetFetch() {
+        return new ResponseErrors(Optional.empty(), List.of(
+                new ResponseErrors.EntityError(new ResponseErrors.Entity.Group("g1"), KafkaErrorCode.of(0)),
+                new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(P0), KafkaErrorCode.of(0), Optional.of("g1")),
+                new ResponseErrors.EntityError(new ResponseErrors.Entity.Group("g2"), KafkaErrorCode.of(0)),
+                new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(P0), KafkaErrorCode.of(3), Optional.of("g2"))), false);
+    }
+
+    @Test
+    void thePartitionOfAnotherGroupIsNeverTakenForThisGroupsOrForAnUnscopedOne() {
+        ResponseErrors errors = offsetFetch();
+
+        assertThat(errors.errorFor("g1", P0)).contains(KafkaErrorCode.of(0));
+        assertThat(errors.errorFor("g2", P0)).contains(KafkaErrorCode.of(3));
+        assertThat(errors.errorFor("g3", P0)).isEmpty();
+        assertThat(errors.errorFor(P0)).as("it is reported only under a group").isEmpty();
+        assertThat(errors.reportsUnderAGroup(P0)).isTrue();
+    }
+
+    @Test
+    void aResponseFilterThatDoesNotSayWhichGroupCannotDecideOnAGroupScopedPartition() {
+        ScenarioEvent.RequestObserved request = request(1, "req-1", KafkaApiKey.of(9), List.of(), false, Optional.empty(), Optional.empty());
+        ScenarioEvent.ResponseWritten written = response(2, "req-1", 1, Optional.of(offsetFetch()));
+        EventTrace trace = EventTrace.snapshot(List.of(request, written));
+
+        assertThat(trace.responses(ResponseFilter.any().partitionErrorUnderGroup("g2", P0, KafkaErrorCode.of(3))))
+                .containsExactly(written);
+        assertThat(trace.responses(ResponseFilter.any().partitionErrorUnderGroup("g1", P0, KafkaErrorCode.of(3)))).isEmpty();
+        assertThat(trace.undecidableResponses(ResponseFilter.any().partitionError(P0, KafkaErrorCode.of(3))))
+                .as("which group's code is meant is not said")
+                .containsExactly(written);
+    }
 }

@@ -11,11 +11,12 @@ import java.util.Optional;
  */
 public record ResponseFilter(Optional<KafkaErrorCode> topLevel, Optional<PartitionError> partitionError) {
 
-    /** A partition and the code a response is expected to have reported for it. */
-    public record PartitionError(PartitionReference partition, KafkaErrorCode error) {
+    /** A partition, optionally under a group, and the code a response is expected to have reported for it. */
+    public record PartitionError(PartitionReference partition, KafkaErrorCode error, Optional<String> group) {
         public PartitionError {
             Objects.requireNonNull(partition, "partition");
             Objects.requireNonNull(error, "error");
+            Objects.requireNonNull(group, "group");
         }
     }
 
@@ -33,7 +34,12 @@ public record ResponseFilter(Optional<KafkaErrorCode> topLevel, Optional<Partiti
     }
 
     public ResponseFilter partitionError(PartitionReference partition, KafkaErrorCode code) {
-        return new ResponseFilter(topLevel, Optional.of(new PartitionError(partition, code)));
+        return new ResponseFilter(topLevel, Optional.of(new PartitionError(partition, code, Optional.empty())));
+    }
+
+    /** As {@link #partitionError}, for a partition reported under {@code group} (OffsetFetch from version 8). */
+    public ResponseFilter partitionErrorUnderGroup(String group, PartitionReference partition, KafkaErrorCode code) {
+        return new ResponseFilter(topLevel, Optional.of(new PartitionError(partition, code, Optional.of(group))));
     }
 
     /** Whether {@code response} is one this filter selects. */
@@ -48,9 +54,17 @@ public record ResponseFilter(Optional<KafkaErrorCode> topLevel, Optional<Partiti
         if (partitionError.isPresent()) {
             PartitionError wanted = partitionError.get();
             result = result.and(response.errors()
-                    .map(errors -> errors.errorFor(wanted.partition())
-                            .map(code -> Decision.of(code.equals(wanted.error())))
-                            .orElse(errors.entitiesTruncated() ? Decision.NOT_REPORTED : Decision.DOES_NOT_MATCH))
+                    .map(errors -> {
+                        Optional<KafkaErrorCode> reported = wanted.group().isPresent()
+                                ? errors.errorFor(wanted.group().get(), wanted.partition())
+                                : errors.errorFor(wanted.partition());
+                        if (reported.isPresent()) {
+                            return Decision.of(reported.get().equals(wanted.error()));
+                        }
+                        // Reported under a group, and the filter did not say which: cannot decide.
+                        boolean ambiguous = wanted.group().isEmpty() && errors.reportsUnderAGroup(wanted.partition());
+                        return errors.entitiesTruncated() || ambiguous ? Decision.NOT_REPORTED : Decision.DOES_NOT_MATCH;
+                    })
                     .orElse(Decision.NOT_REPORTED));
         }
         return result;
