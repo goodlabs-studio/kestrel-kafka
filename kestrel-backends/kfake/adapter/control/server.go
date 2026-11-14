@@ -452,6 +452,87 @@ func observationError(ctx context.Context, err error) error {
 	return internal(ctx, codes.Internal, "%v", err)
 }
 
+// partitionOf is the wire form of a partition an event refers to.
+func partitionOf(p recorder.PartitionRef) *wire.PartitionReference {
+	ref := &wire.PartitionReference{Partition: uint32(p.Partition)}
+	if p.Topic.Name != "" {
+		ref.Topic = &wire.PartitionReference_TopicName{TopicName: p.Topic.Name}
+	} else {
+		ref.Topic = &wire.PartitionReference_TopicId{TopicId: p.Topic.UnresolvedID}
+	}
+	return ref
+}
+
+// producerOf is the wire form of a request's producer identity: unset when none was reported.
+func producerOf(p *recorder.ProducerRef) *wire.ProducerIdentity {
+	if p == nil {
+		return nil
+	}
+	out := &wire.ProducerIdentity{
+		ProducerId:       p.ProducerID,
+		ProducerEpoch:    int32(p.ProducerEpoch),
+		TransactionalId:  p.TransactionalID,
+		BatchesTruncated: p.BatchesTruncated,
+	}
+	for _, b := range p.Batches {
+		out.Batches = append(out.Batches, &wire.ProducerIdentity_ProducedBatch{Partition: partitionOf(b.Partition), BaseSequence: b.BaseSequence})
+	}
+	return out
+}
+
+// fetchSessionOf is the wire form of a request's fetch session: unset when none was reported.
+func fetchSessionOf(s *recorder.FetchSessionRef) *wire.FetchSession {
+	if s == nil {
+		return nil
+	}
+	return &wire.FetchSession{SessionId: s.ID, SessionEpoch: s.Epoch, ForgottenPartitions: uint32(s.Forgotten)}
+}
+
+// groupMemberOf is the wire form of a request's group identity: unset fields were not carried.
+func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
+	if g == nil {
+		return nil
+	}
+	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation, MemberEpoch: g.MemberEpoch, GenerationOrMemberEpoch: g.GenerationOrMemberEpoch}
+}
+
+// responseErrorsOf is the wire form of what a response reported: unset when nothing was reported.
+func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
+	if r == nil {
+		return nil
+	}
+	out := &wire.ResponseErrors{EntitiesTruncated: r.EntitiesTruncated}
+	if r.TopLevel != nil {
+		code := int32(*r.TopLevel)
+		out.TopLevelErrorCode = &code
+	}
+	topic := func(t recorder.TopicRef) *wire.ResponseErrors_TopicEntity {
+		if t.Name != "" {
+			return &wire.ResponseErrors_TopicEntity{Topic: &wire.ResponseErrors_TopicEntity_TopicName{TopicName: t.Name}}
+		}
+		return &wire.ResponseErrors_TopicEntity{Topic: &wire.ResponseErrors_TopicEntity_TopicId{TopicId: t.UnresolvedID}}
+	}
+	for _, e := range r.Entities {
+		ent := &wire.ResponseErrors_EntityError{ErrorCode: int32(e.Code)}
+		if e.Group != "" {
+			group := e.Group
+			ent.GroupScope = &group
+		}
+		switch e.Kind {
+		case recorder.EntityPartition:
+			ent.Entity = &wire.ResponseErrors_EntityError_Partition{Partition: partitionOf(recorder.PartitionRef{Topic: e.Topic, Partition: e.Partition})}
+		case recorder.EntityTopic:
+			ent.Entity = &wire.ResponseErrors_EntityError_Topic{Topic: topic(e.Topic)}
+		case recorder.EntityGroup:
+			ent.Entity = &wire.ResponseErrors_EntityError_GroupId{GroupId: e.Key}
+		default:
+			ent.Entity = &wire.ResponseErrors_EntityError_CoordinatorKey{CoordinatorKey: e.Key}
+		}
+		out.Entities = append(out.Entities, ent)
+	}
+	return out
+}
+
 func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	out := &wire.ScenarioEvent{
 		EventId:   e.ID(),
@@ -471,13 +552,15 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			PartitionsTruncated: e.PartitionsTruncated,
 		}
 		for _, p := range e.Partitions {
-			ref := &wire.PartitionReference{Partition: uint32(p.Partition)}
-			if p.Topic.Name != "" {
-				ref.Topic = &wire.PartitionReference_TopicName{TopicName: p.Topic.Name}
-			} else {
-				ref.Topic = &wire.PartitionReference_TopicId{TopicId: p.Topic.UnresolvedID}
-			}
-			ro.Partitions = append(ro.Partitions, ref)
+			ro.Partitions = append(ro.Partitions, partitionOf(p))
+		}
+		ro.Producer = producerOf(e.Producer)
+		ro.FetchSession = fetchSessionOf(e.FetchSession)
+		ro.GroupMember = groupMemberOf(e.Group)
+		ro.ResponseAttributionUnknown = e.ResponseAttributionUnknown
+		if e.Bytes != nil {
+			n := uint32(*e.Bytes)
+			ro.RequestBytes = &n
 		}
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:
@@ -491,6 +574,11 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		if e.ErrorCode != nil {
 			code := int32(*e.ErrorCode)
 			rw.ErrorCode = &code
+		}
+		rw.Errors = responseErrorsOf(e.Errors)
+		if e.Bytes != nil {
+			n := uint32(*e.Bytes)
+			rw.ResponseBytes = &n
 		}
 		out.Body = &wire.ScenarioEvent_ResponseWritten_{ResponseWritten: rw}
 	case recorder.KindConnectionClosed:

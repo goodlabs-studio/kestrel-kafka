@@ -668,3 +668,86 @@ func TestSummarizeOfAnEntirelyFittingRequestOmitsNothing(t *testing.T) {
 		t.Fatalf("a complete summary was marked truncated: %+v", ev)
 	}
 }
+
+// The producer identity is read from the wire and recorded as it is; only its batches are
+// bounded, whole trailing entries at a time, and the cut is counted and marked.
+func TestProducerIdentityBatchesAreBoundedWithTheCutCountedAndTheIdentityKept(t *testing.T) {
+	r := recorder.New(recorder.WithMaxEventBytes(1024))
+	var batches []recorder.BatchRef
+	for i := 0; i < 5_000; i++ {
+		batches = append(batches, recorder.BatchRef{
+			Partition:    recorder.PartitionRef{Topic: recorder.TopicRef{Name: "orders"}, Partition: int32(i)},
+			BaseSequence: int32(i),
+		})
+	}
+	txn := "txn-1"
+	if _, err := r.Record(recorder.Event{
+		Kind:      recorder.KindRequestObserved,
+		RequestID: "req-1",
+		Producer:  &recorder.ProducerRef{ProducerID: 42, ProducerEpoch: 3, TransactionalID: &txn, Batches: batches},
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	got := next(t, subscribe(t, r, recorder.StartOfSession()))
+
+	p := got.Producer
+	if p == nil || p.ProducerID != 42 || p.ProducerEpoch != 3 || p.TransactionalID == nil || *p.TransactionalID != "txn-1" {
+		t.Fatalf("the identity itself must never be cut: %+v", p)
+	}
+	if !p.BatchesTruncated || !got.Truncated {
+		t.Fatalf("the cut is not marked: %+v", got)
+	}
+	if len(p.Batches) == 0 || len(p.Batches)+p.BatchesOmitted != 5_000 {
+		t.Fatalf("kept %d and omitted %d of 5000: the cut must be accounted for", len(p.Batches), p.BatchesOmitted)
+	}
+	if p.Batches[0].BaseSequence != 0 || p.Batches[len(p.Batches)-1].BaseSequence != int32(len(p.Batches)-1) {
+		t.Fatal("what is kept must be a prefix, unaltered")
+	}
+}
+
+func TestNoProducerIdentityStaysNoneAndIsNeverAZeroIdentity(t *testing.T) {
+	r := recorder.New()
+	if _, err := r.Record(recorder.Event{Kind: recorder.KindRequestObserved, RequestID: "req-1"}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if got := next(t, subscribe(t, r, recorder.StartOfSession())); got.Producer != nil {
+		t.Fatalf("an event without an identity must not gain one: %+v", got.Producer)
+	}
+}
+
+// A transactional id is an identity: it is refused rather than shortened, like the other ids.
+func TestATransactionalIDBeyondTheStructuralCapIsRefusedNotShortened(t *testing.T) {
+	r := recorder.New()
+	txn := strings.Repeat("t", recorder.MaxStructuralBytes+1)
+	_, err := r.Record(recorder.Event{
+		Kind: recorder.KindRequestObserved, RequestID: "req-1",
+		Producer: &recorder.ProducerRef{ProducerID: 1, TransactionalID: &txn},
+	})
+	if !errors.Is(err, recorder.ErrFieldTooLong) {
+		t.Fatalf("err = %v, want ErrFieldTooLong", err)
+	}
+}
+
+// The byte count is a pointer like every other optional an event holds, so it is copied: a caller
+// that keeps its pointer, and a subscriber that changes the event it was given, alter nobody else's.
+func TestTheRecordedByteCountIsIsolatedFromCallersAndSubscribers(t *testing.T) {
+	r := recorder.New()
+	size := 100
+	if _, err := r.Record(recorder.Event{Kind: recorder.KindRequestObserved, RequestID: "req-1", Bytes: &size}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	size = 999 // the caller still holds its pointer
+
+	first := next(t, subscribe(t, r, recorder.StartOfSession()))
+	if first.Bytes == nil || *first.Bytes != 100 {
+		t.Fatalf("a change to the caller's value reached the recorder: %v", first.Bytes)
+	}
+	*first.Bytes = 555 // a subscriber changes the event it received
+
+	second := next(t, subscribe(t, r, recorder.StartOfSession()))
+	if second.Bytes == nil || *second.Bytes != 100 {
+		t.Fatalf("a subscriber's change reached another subscription: %v", second.Bytes)
+	}
+}

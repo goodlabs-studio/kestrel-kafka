@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * Something a backend observed (ADR-0006). Identity is split across three ids because they
@@ -70,6 +71,22 @@ public sealed interface ScenarioEvent {
      * <p>{@code partitionsTruncated} is true when the backend cut {@code partitions} to keep the
      * event within its size bound (ADR-0006); the list is then a prefix of what the request
      * addressed.
+     *
+     * <p>{@code producer} is the identity the request carried (see {@link ProducerIdentity}). It
+     * is present only for a request that has one and only from a backend that advertises
+     * {@code observation.field.request-observed.producer-identity}; absent means "not reported",
+     * never an identity of zeros. {@code fetchSession} and {@code groupMember} follow the same rule
+     * for a Fetch and for a group request, under their own capabilities
+     * ({@code observation.field.request-observed.fetch-session} and {@code ...group-member}).
+     * {@code requestBytes} is the size of the request frame without its 4-byte length prefix, from a
+     * backend that advertises {@code observation.field.request-observed.bytes}; it is read from the
+     * wire, and absent means "not reported", never 0.
+     *
+     * <p>{@code responseAttributionUnknown} is true when the backend could not tie any response or
+     * close on the wire to this request (several connections held it identically and the backend
+     * tolerated that for a request nothing can target). Its response is then neither recorded nor known
+     * to be missing, so a trace must not read the absence of a {@link ResponseWritten} for it as proof
+     * that there was none. It is false for every attributed request.
      */
     record RequestObserved(
             EventId eventId,
@@ -81,6 +98,11 @@ public sealed interface ScenarioEvent {
             int broker,
             List<PartitionReference> partitions,
             boolean partitionsTruncated,
+            Optional<ProducerIdentity> producer,
+            Optional<FetchSession> fetchSession,
+            Optional<GroupMember> groupMember,
+            OptionalInt requestBytes,
+            boolean responseAttributionUnknown,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
@@ -88,7 +110,69 @@ public sealed interface ScenarioEvent {
             EventChecks.requireNoCause(causedBy, "RequestObserved");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(api, "api");
+            Objects.requireNonNull(producer, "producer");
+            Objects.requireNonNull(fetchSession, "fetchSession");
+            Objects.requireNonNull(groupMember, "groupMember");
+            Objects.requireNonNull(requestBytes, "requestBytes");
+            if (requestBytes.isPresent() && requestBytes.getAsInt() < 0) {
+                throw new IllegalArgumentException("requestBytes must not be negative: " + requestBytes.getAsInt());
+            }
             partitions = List.copyOf(partitions);
+        }
+
+        /** A request whose responses and closes were attributed to it, which is every request but a tolerated ambiguity. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, false, causedBy);
+        }
+
+        /** A request observed with typed identity fields but no byte count. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, OptionalInt.empty(), false, causedBy);
+        }
+
+        /** A request observed without any typed identity field, which is what most backends report. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, causedBy);
         }
 
         /**
@@ -158,6 +242,15 @@ public sealed interface ScenarioEvent {
      *
      * <p>{@code error} is optional: a response can carry different errors for different
      * partitions, and not every backend can parse responses.
+     *
+     * <p>{@code errors} is what the response frame itself reported, top level and per entity (see
+     * {@link ResponseErrors}), from a backend that advertises
+     * {@code observation.field.response-written.errors}; absent means "not reported".
+     *
+     * <p>{@code bytes} is the size of the response frame written, without its 4-byte length prefix,
+     * from a backend that advertises {@code observation.field.response-written.bytes}. It is the size
+     * of what was handed to the transport, which is not proof the client received it: whether it did
+     * is what the transport events say. Absent means "not reported", never 0.
      */
     record ResponseWritten(
             EventId eventId,
@@ -165,6 +258,8 @@ public sealed interface ScenarioEvent {
             Instant timestamp,
             RequestId requestId,
             Optional<KafkaErrorCode> error,
+            Optional<ResponseErrors> errors,
+            OptionalInt bytes,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public ResponseWritten {
@@ -172,6 +267,34 @@ public sealed interface ScenarioEvent {
             EventChecks.requireCause(causedBy, "ResponseWritten", "RequestObserved or FaultApplied");
             Objects.requireNonNull(requestId, "requestId");
             Objects.requireNonNull(error, "error");
+            Objects.requireNonNull(errors, "errors");
+            Objects.requireNonNull(bytes, "bytes");
+            if (bytes.isPresent() && bytes.getAsInt() < 0) {
+                throw new IllegalArgumentException("bytes must not be negative: " + bytes.getAsInt());
+            }
+        }
+
+        /** A response written with error detail but no byte count. */
+        public ResponseWritten(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                Optional<KafkaErrorCode> error,
+                Optional<ResponseErrors> errors,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, error, errors, OptionalInt.empty(), causedBy);
+        }
+
+        /** A response written without any typed error detail, which is what most backends report. */
+        public ResponseWritten(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                Optional<KafkaErrorCode> error,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, error, Optional.empty(), OptionalInt.empty(), causedBy);
         }
     }
 

@@ -20,7 +20,23 @@ public final class ObservationCapabilities {
     public static final CapabilityId RESPONSE_WRITTEN = event("response-written");
     public static final CapabilityId CONNECTION_CLOSED = event("connection-closed");
 
+    /**
+     * Typed fields on an event, beyond its type (ADR-0006). A field capability promises that the
+     * backend reads the field from the wire and reports it on every event where the field exists,
+     * and that it reports nothing where it cannot, instead of a default. Each has its own contract.
+     */
+    public static final CapabilityId PRODUCER_IDENTITY = field("request-observed.producer-identity");
+    public static final CapabilityId FETCH_SESSION = field("request-observed.fetch-session");
+    public static final CapabilityId GROUP_MEMBER = field("request-observed.group-member");
+    public static final CapabilityId RESPONSE_ERRORS = field("response-written.errors");
+    public static final CapabilityId REQUEST_BYTES = field("request-observed.bytes");
+    public static final CapabilityId RESPONSE_BYTES = field("response-written.bytes");
+
     private ObservationCapabilities() {}
+
+    private static CapabilityId field(String name) {
+        return new CapabilityId("observation.field." + name);
+    }
 
     private static CapabilityId event(String kebabCaseType) {
         return new CapabilityId("observation.event." + kebabCaseType);

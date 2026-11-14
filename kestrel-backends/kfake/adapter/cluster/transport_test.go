@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -20,8 +21,8 @@ type defects struct {
 	list []error
 }
 
-func (d *defects) ResponseWritten(string, *int16, uint64)       {}
-func (d *defects) ConnectionClosed(string, CloseReason, uint64) {}
+func (d *defects) ResponseWritten(string, *int16, *ResponseErrors, int, uint64) {}
+func (d *defects) ConnectionClosed(string, CloseReason, uint64)                 {}
 func (d *defects) Defect(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -162,5 +163,378 @@ func TestAResponseOnAConnectionThatWasNeverObservedIsNotADefect(t *testing.T) {
 
 	if got := d.all(); len(got) != 0 {
 		t.Fatalf("unobserved traffic is outside the trace: %v", got)
+	}
+}
+
+// Requests arrive as a byte stream: a frame can be split across reads and several frames can share
+// one. The transport reassembles them as kfake does, one frame per request, whatever the chunking.
+func TestFramesAreReassembledWhateverTheChunking(t *testing.T) {
+	stream := append(produceFrame(1, "first"), produceFrame(2, "second")...)
+
+	for name, chunk := range map[string]int{"one byte at a time": 1, "inside the size prefix": 3, "across frames": 41, "whole": len(stream)} {
+		tr := newTransport()
+		tc := observedConn(t, tr)
+		for i := 0; i < len(stream); i += chunk {
+			end := i + chunk
+			if end > len(stream) {
+				end = len(stream)
+			}
+			tc.collect(stream[i:end])
+		}
+		tc.mu.Lock()
+		corrs := []int32{}
+		for _, f := range tc.queue {
+			corrs = append(corrs, f.corr)
+		}
+		leftover := len(tc.buf)
+		tc.mu.Unlock()
+		if len(corrs) != 2 || corrs[0] != 1 || corrs[1] != 2 || leftover != 0 {
+			t.Errorf("%s: frames %v with %d bytes left over, want [1 2] and none", name, corrs, leftover)
+		}
+	}
+}
+
+// A frame that is still incomplete is held, not guessed at.
+func TestAnIncompleteFrameIsHeldUntilItsLastByteArrives(t *testing.T) {
+	tr := newTransport()
+	tc := observedConn(t, tr)
+	frame := produceFrame(9, "x")
+
+	tc.collect(frame[:len(frame)-1])
+	tc.mu.Lock()
+	held := len(tc.queue)
+	tc.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("an incomplete frame was parsed: %d frames", held)
+	}
+
+	tc.collect(frame[len(frame)-1:])
+	tc.mu.Lock()
+	complete := len(tc.queue)
+	tc.mu.Unlock()
+	if complete != 1 {
+		t.Fatalf("the completed frame was not parsed: %d frames", complete)
+	}
+}
+
+// --- ambiguity that is tolerated, and recorded as unknown (#71) ---
+
+// recordingObserver keeps what the transport reports, so a test can say what was recorded and what was not.
+type recordingObserver struct {
+	defects
+	mu        sync.Mutex
+	responses []string
+}
+
+func (r *recordingObserver) ResponseWritten(requestID string, _ *int16, _ *ResponseErrors, _ int, _ uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.responses = append(r.responses, requestID)
+}
+
+func (r *recordingObserver) written() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.responses...)
+}
+
+// apiVersionsFrame is the bytes of an ApiVersions v3 request frame (flexible header), as a client sends it.
+func apiVersionsFrame(corr int32) []byte {
+	req := kmsg.NewPtrApiVersionsRequest()
+	req.SetVersion(3)
+	req.ClientSoftwareName = "kestrel-test"
+	req.ClientSoftwareVersion = "1"
+	header := make([]byte, 0, 16)
+	header = binary.BigEndian.AppendUint16(header, uint16(req.Key()))
+	header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
+	header = binary.BigEndian.AppendUint32(header, uint32(corr))
+	header = binary.BigEndian.AppendUint16(header, 0xffff) // null client id
+	header = append(header, 0)                             // tagged fields
+	body := req.AppendTo(nil)
+	frame := binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body)))
+	return append(append(frame, header...), body...)
+}
+
+// apiVersionsResponse is a complete, decodable ApiVersions v3 response frame for correlation id corr.
+func apiVersionsResponse(corr int32) []byte {
+	resp := kmsg.NewPtrApiVersionsResponse()
+	resp.SetVersion(3)
+	body := binary.BigEndian.AppendUint32(nil, uint32(corr))
+	body = resp.AppendTo(body)
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+}
+
+func apiVersionsRequest() kmsg.Request {
+	req := kmsg.NewPtrApiVersionsRequest()
+	req.SetVersion(3)
+	req.ClientSoftwareName = "kestrel-test"
+	req.ClientSoftwareVersion = "1"
+	return req
+}
+
+func observedPair(t *testing.T) (*Transport, *recordingObserver, *tconn, *tconn) {
+	t.Helper()
+	tr := newTransport()
+	obs := &recordingObserver{}
+	tr.Observe(obs)
+	a, b := observedConn(t, tr), observedConn(t, tr)
+	a.collect(apiVersionsFrame(1))
+	b.collect(apiVersionsFrame(1))
+	return tr, obs, a, b
+}
+
+func TestTwoIdenticalApiVersionsAreToleratedAndMarkedUnattributed(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+
+	tr.stage(apiVersionsRequest())
+	if !tr.CurrentRequestAmbiguous() {
+		t.Fatal("the request must be reported as unattributed to the engine")
+	}
+	tr.bind("req-1")
+
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("a tolerated ambiguity is not a defect: %v", got)
+	}
+	if tr.CurrentRequestAmbiguous() {
+		t.Fatal("the mark belongs to one request and is cleared when it is bound")
+	}
+	for _, c := range []*tconn{a, b} {
+		if c.queue[0].claimed || c.queue[0].requestID != "" {
+			t.Fatal("neither connection may be claimed")
+		}
+		if !c.queue[0].ambiguous {
+			t.Fatal("both frames are marked, so their responses are recognized as deliberately unattributed")
+		}
+	}
+	if _, ok := tr.CurrentRequestBytes(); ok {
+		t.Fatal("no size is reported for a request no frame was claimed for")
+	}
+}
+
+func TestTheResponsesOfTolerantlyAmbiguousRequestsArePassedThroughNeverRecordedAndNeverADefect(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+
+	for _, c := range []*tconn{a, b} {
+		resp := apiVersionsResponse(1)
+		if n, err := c.Write(resp); err != nil || n != len(resp) {
+			t.Fatalf("the response is written unharmed: %d, %v", n, err)
+		}
+	}
+
+	if got := obs.written(); len(got) != 0 {
+		t.Fatalf("a response must not be recorded against a request it cannot be tied to: %v", got)
+	}
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("an unattributed response of a tolerated request is not a defect: %v", got)
+	}
+}
+
+func TestAnApiVersionsHeldByOneConnectionIsFullyAttributedAndNotMarked(t *testing.T) {
+	tr := newTransport()
+	obs := &recordingObserver{}
+	tr.Observe(obs)
+	a, _ := observedConn(t, tr), observedConn(t, tr)
+	a.collect(apiVersionsFrame(1))
+
+	tr.stage(apiVersionsRequest())
+	if tr.CurrentRequestAmbiguous() {
+		t.Fatal("a request with one holder is not ambiguous")
+	}
+	tr.bind("req-1")
+	resp := apiVersionsResponse(1)
+	if _, err := a.Write(resp); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := obs.written(); len(got) != 1 || got[0] != "req-1" {
+		t.Fatalf("the response is recorded for its own request: %v", got)
+	}
+	if len(obs.all()) != 0 {
+		t.Fatalf("unexpected defects: %v", obs.all())
+	}
+}
+
+func TestATransportFaultForATolerantlyAmbiguousRequestFailsClosed(t *testing.T) {
+	for name, act := range map[string]func(tr *Transport){
+		"withhold": func(tr *Transport) {
+			tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
+		},
+		"close because": func(tr *Transport) { tr.CloseBecause("req-1", 3) },
+		"answered by":   func(tr *Transport) { tr.AnsweredBy("req-1", 3, 7) },
+	} {
+		tr, obs, a, b := observedPair(t)
+		tr.stage(apiVersionsRequest())
+		tr.bind("req-1")
+
+		act(tr)
+
+		if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
+			t.Errorf("%s: a transport action on an unattributed request must fail closed, got %v", name, got)
+		}
+		for _, c := range []*tconn{a, b} {
+			if c.cause != nil {
+				t.Errorf("%s: no connection may be tagged for a fault", name)
+			}
+		}
+	}
+}
+
+// The tolerance is for ApiVersions only: the same collision on any other API keeps failing closed.
+func TestTheToleranceIsNarrowAndEveryOtherApiStillFailsClosed(t *testing.T) {
+	if !tolerableAmbiguity(int16(kmsg.ApiVersions)) {
+		t.Fatal("ApiVersions is the one API that is tolerated")
+	}
+	for key := int16(0); key <= 100; key++ {
+		if key != int16(kmsg.ApiVersions) && tolerableAmbiguity(key) {
+			t.Errorf("API %d must keep failing closed", key)
+		}
+	}
+}
+
+// A frame tolerated as ambiguous for one request can be the only one left for a later request: the
+// other connection's frame was answered in between. The later request is then attributable after all, and
+// its response must be recorded, not passed through as if it were still unattributed.
+func TestAFrameToleratedEarlierIsAttributedWhenItBecomesTheOnlyHolderOfALaterRequest(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+
+	tr.stage(apiVersionsRequest()) // both connections hold it: tolerated, both frames marked
+	tr.bind("req-1")
+	if _, err := a.Write(apiVersionsResponse(1)); err != nil { // the first of them is answered
+		t.Fatal(err)
+	}
+
+	b2 := b.queue[0]
+	tr.stage(apiVersionsRequest()) // now only b's frame is left: it is that request's
+	if tr.CurrentRequestAmbiguous() {
+		t.Fatal("a single remaining holder is not ambiguous")
+	}
+	tr.bind("req-2")
+	if !b2.claimed || b2.ambiguous || b2.requestID != "req-2" {
+		t.Fatalf("the frame must be claimed, with its ambiguity cleared: claimed=%v ambiguous=%v id=%q", b2.claimed, b2.ambiguous, b2.requestID)
+	}
+	if _, err := b.Write(apiVersionsResponse(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := obs.written(); len(got) != 1 || got[0] != "req-2" {
+		t.Fatalf("req-2 was attributed, so its response is recorded for it, and req-1's never is: %v", got)
+	}
+	if len(obs.all()) != 0 {
+		t.Fatalf("unexpected defects: %v", obs.all())
+	}
+}
+
+// --- the tracking of ambiguous requests is bounded by the frames that are live (#71 review) ---
+
+func trackedAmbiguous(tr *Transport) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return len(tr.ambiguous)
+}
+
+func TestTrackingOfAmbiguousRequestsEndsWhenTheirFramesAreAnswered(t *testing.T) {
+	tr := newTransport()
+	tr.Observe(&recordingObserver{})
+	for i := 0; i < 300; i++ {
+		a, b := observedConn(t, tr), observedConn(t, tr)
+		a.collect(apiVersionsFrame(1))
+		b.collect(apiVersionsFrame(1))
+		tr.stage(apiVersionsRequest())
+		tr.bind(fmt.Sprintf("req-%d", i))
+		if trackedAmbiguous(tr) != 1 {
+			t.Fatalf("round %d: the request is tracked while its frames are live: %d", i, trackedAmbiguous(tr))
+		}
+		for _, c := range []*tconn{a, b} {
+			if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if trackedAmbiguous(tr) != 0 {
+			t.Fatalf("round %d: tracking outlived the frames it was for: %d entries", i, trackedAmbiguous(tr))
+		}
+	}
+}
+
+func TestTrackingOfAnAmbiguousRequestEndsWhenItsConnectionsClose(t *testing.T) {
+	tr, _, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+	if trackedAmbiguous(tr) != 1 {
+		t.Fatalf("tracked while live: %d", trackedAmbiguous(tr))
+	}
+
+	_ = a.Close()
+	if trackedAmbiguous(tr) != 1 {
+		t.Fatal("one of its frames is still live, so the request must still be tracked: it could still be that one")
+	}
+	_ = b.Close()
+	if trackedAmbiguous(tr) != 0 {
+		t.Fatalf("every frame it could have been is gone, got %d entries", trackedAmbiguous(tr))
+	}
+}
+
+// A request that is not yet answered is never forgotten, however many other requests pass: a bounded
+// cache would silently permit the unsafe action this tracking exists to refuse.
+func TestAnAmbiguousRequestIsNotForgottenWhileItsFramesAreLiveWhateverElsePasses(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+
+	for i := 0; i < 500; i++ {
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("v%d", i)))
+		tr.stage(produceRequest(fmt.Sprintf("v%d", i)))
+		tr.bind(fmt.Sprintf("other-%d", i))
+	}
+	// And other ambiguous requests, which come and go while req-1 stays unanswered: its entry must not be
+	// displaced by theirs, nor lost when theirs end.
+	for i := 0; i < 200; i++ {
+		x, y := observedConn(t, tr), observedConn(t, tr)
+		x.collect(apiVersionsFrame(1))
+		y.collect(apiVersionsFrame(1))
+		tr.stage(apiVersionsRequest())
+		tr.bind(fmt.Sprintf("amb-%d", i))
+		for _, c := range []*tconn{x, y} {
+			if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
+	if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
+		t.Fatalf("a fault for it must still fail closed after 700 other requests, got %v", got)
+	}
+
+	// The later ambiguous requests overlapped req-1's still-unanswered frames, so they are tracked for as
+	// long as those are (it could be either of them). Everything ends together when the frames do, so
+	// the tracking is bounded by what is live and never grows once the frames are answered.
+	for _, c := range []*tconn{a, b} {
+		if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if trackedAmbiguous(tr) != 0 {
+		t.Fatalf("every tracked request ended with the frames it could have been, got %d", trackedAmbiguous(tr))
+	}
+}
+
+// If both frames were answered between staging and binding, there is nothing live to track, and
+// registering the request would leave an entry that nothing removes.
+func TestAnAmbiguousRequestWhoseFramesWereAnsweredBeforeItWasBoundIsNotTracked(t *testing.T) {
+	tr, _, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	for _, c := range []*tconn{a, b} {
+		if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tr.bind("req-1")
+
+	if trackedAmbiguous(tr) != 0 {
+		t.Fatalf("an entry would never be removed: %d", trackedAmbiguous(tr))
 	}
 }

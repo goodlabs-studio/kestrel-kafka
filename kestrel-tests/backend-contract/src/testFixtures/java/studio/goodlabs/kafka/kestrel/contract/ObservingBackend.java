@@ -20,11 +20,18 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
+import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
+import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import java.time.Instant;
@@ -43,6 +50,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * checked. It is a double for the contract suite, not a simulator.
  */
 public final class ObservingBackend implements ClusterBackend {
+
+    private static final PartitionReference CONTRACT_PARTITION =
+            new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
 
     /** One deliberate departure from the contract. */
     public enum Flaw {
@@ -74,7 +84,45 @@ public final class ObservingBackend implements ClusterBackend {
         /** A close caused by a fault does not name the fault. */
         FAULT_CLOSE_WITHOUT_CAUSE,
         /** Subscribing fails once a session already has subscribers: the contract must fail, not hang. */
-        SUBSCRIBE_FAILS_UNDER_LOAD
+        SUBSCRIBE_FAILS_UNDER_LOAD,
+        /** A producer that is not idempotent is reported with the identity 0/0 instead of -1/-1. */
+        IDENTITY_ZEROED,
+        /** Every Produce is reported under a new producer id. */
+        IDENTITY_NEW_ID_PER_REQUEST,
+        /** The base sequence never advances. */
+        IDENTITY_STUCK_SEQUENCE,
+        /** The session epoch of a Fetch never advances. */
+        FETCH_EPOCH_STUCK,
+        /** Every request, a Produce too, is reported with a fetch session. */
+        FETCH_SESSION_ON_EVERY_REQUEST,
+        /** The member id assigned by the broker is reported as the empty id. */
+        GROUP_MEMBER_ID_EMPTY,
+        /** The static instance id is not reported. */
+        GROUP_INSTANCE_DROPPED,
+        /** A generation that was not on the wire is reported as 0 on a JoinGroup. */
+        GROUP_GENERATION_ZERO_ON_JOIN,
+        /** Every request, a Produce too, is reported with a group identity. */
+        GROUP_ON_EVERY_REQUEST,
+        /** The member epoch of a consumer-protocol heartbeat is not reported. */
+        GROUP_MEMBER_EPOCH_MISSING,
+        /** The member epoch is reported as the classic generation. */
+        GROUP_EPOCH_AS_GENERATION,
+        /** A Produce response is reported with a top-level code it does not have. */
+        ERRORS_PRODUCE_TOP_LEVEL_ZERO,
+        /** The partitions of a successful response are left out instead of reported as NONE. */
+        ERRORS_ZERO_OMITTED,
+        /** Only the top level of a response is reported: the partition errors are dropped. */
+        ERRORS_TOP_LEVEL_ONLY,
+        /** A failed partition is reported as NONE. */
+        ERRORS_PARTITION_CODE_NONE,
+        /** An OffsetFetch reports its groups but not the partitions under them. */
+        ERRORS_OFFSET_FETCH_NESTED_DROPPED,
+        /** The ambiguous commit value is reported as a classic generation. */
+        GROUP_COMMIT_VALUE_AS_GENERATION,
+        /** The request size is the same whatever the request carried. */
+        BYTES_REQUEST_CONSTANT,
+        /** A response is reported with a size of 0. */
+        BYTES_RESPONSE_ZERO
     }
 
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -85,7 +133,13 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RULE_MATCHED,
             ObservationCapabilities.FAULT_APPLIED,
             ObservationCapabilities.RESPONSE_WRITTEN,
-            ObservationCapabilities.CONNECTION_CLOSED);
+            ObservationCapabilities.CONNECTION_CLOSED,
+            ObservationCapabilities.PRODUCER_IDENTITY,
+            ObservationCapabilities.FETCH_SESSION,
+            ObservationCapabilities.GROUP_MEMBER,
+            ObservationCapabilities.RESPONSE_ERRORS,
+            ObservationCapabilities.REQUEST_BYTES,
+            ObservationCapabilities.RESPONSE_BYTES);
 
     private final Set<CapabilityId> advertised;
     private final int retention;
@@ -141,7 +195,39 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public void sendRequest(ClusterSession session) {
-                ((Session) session).handleRequest();
+                ((Session) session).handleRequest(false);
+            }
+
+            @Override
+            public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+                ((Session) session).handleFetchBeyondTheEndOfTheLog();
+            }
+
+            @Override
+            public void sendFetches(ClusterSession session, int count) {
+                ((Session) session).handleFetches(count);
+            }
+
+            @Override
+            public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+                ((Session) session).handleRequest(false, payloadBytes);
+            }
+
+            @Override
+            public void runConsumerProtocolMember(ClusterSession session, String group) {
+                ((Session) session).handleConsumerProtocolMember(group);
+            }
+
+            @Override
+            public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+                ((Session) session).handleGroupMember(group, instanceId);
+            }
+
+            @Override
+            public void sendIdempotentProduces(ClusterSession session, int count) {
+                for (int i = 0; i < count; i++) {
+                    ((Session) session).handleRequest(true);
+                }
             }
 
             @Override
@@ -159,6 +245,7 @@ public final class ObservingBackend implements ClusterBackend {
         private final List<Subscription> subscriptions = new ArrayList<>();
         private long nextSequence = 1;
         private long requests;
+        private int nextSequenceOfProducer;
         private long lastSequence;
         private boolean closed;
         private final List<FaultRule> armedRules = new ArrayList<>();
@@ -472,12 +559,19 @@ public final class ObservingBackend implements ClusterBackend {
          * advertised, without its cause). Rules are matched in arming order, and the first that
          * executes is applied, so a later rule's match can follow the first rule's fault.
          */
-        void handleRequest() {
+        void handleRequest(boolean idempotent) {
+            handleRequest(idempotent, 5);
+        }
+
+        /** A Produce of one record with a value of {@code payload} bytes: a 100-byte frame plus the payload. */
+        void handleRequest(boolean idempotent, int payload) {
             long requestNumber;
             List<FaultRule> rules;
+            ProducerIdentity identity;
             synchronized (lock) {
                 requestNumber = ++requests;
                 rules = List.copyOf(armedRules);
+                identity = producerIdentity(idempotent, requestNumber);
             }
             RequestId request = new RequestId("req-" + requestNumber);
             boolean disconnects = rules.stream().anyMatch(r -> r.action() instanceof RuleAction.DisconnectConnection);
@@ -489,6 +583,16 @@ public final class ObservingBackend implements ClusterBackend {
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
                         eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        has(ObservationCapabilities.PRODUCER_IDENTITY) ? Optional.of(identity) : Optional.empty(),
+                        has(ObservationCapabilities.FETCH_SESSION) && flaw == Flaw.FETCH_SESSION_ON_EVERY_REQUEST
+                                ? Optional.of(new FetchSession(0, 0, 0))
+                                : Optional.empty(),
+                        has(ObservationCapabilities.GROUP_MEMBER) && flaw == Flaw.GROUP_ON_EVERY_REQUEST
+                                ? Optional.of(new GroupMember("g", Optional.of("m"), Optional.empty(), java.util.OptionalInt.of(1)))
+                                : Optional.empty(),
+                        has(ObservationCapabilities.REQUEST_BYTES)
+                                ? java.util.OptionalInt.of(flaw == Flaw.BYTES_REQUEST_CONSTANT ? 200 : 100 + payload)
+                                : java.util.OptionalInt.empty(),
                         Optional.empty())));
             }
             EventId last = observed;
@@ -521,8 +625,173 @@ public final class ObservingBackend implements ClusterBackend {
                 Optional<KafkaErrorCode> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
                         ? Optional.of(e.error())
                         : Optional.empty();
+                ResponseErrors errors = produceErrors(error);
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, error, Optional.of(cause)));
+                        eventId(seq), seq, Instant.now(), request, error,
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_BYTES)
+                                ? java.util.OptionalInt.of(flaw == Flaw.BYTES_RESPONSE_ZERO ? 0 : 60)
+                                : java.util.OptionalInt.empty(),
+                        Optional.of(cause)));
+            }
+        }
+
+        private ResponseErrors produceErrors(Optional<KafkaErrorCode> error) {
+            KafkaErrorCode code = error.orElse(KafkaErrorCode.of(0));
+            boolean omitted = flaw == Flaw.ERRORS_ZERO_OMITTED && code.value() == 0;
+            return new ResponseErrors(
+                    flaw == Flaw.ERRORS_PRODUCE_TOP_LEVEL_ZERO ? Optional.of(KafkaErrorCode.of(0)) : Optional.empty(),
+                    omitted
+                            ? List.of()
+                            : List.of(new ResponseErrors.EntityError(
+                                    new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), code)),
+                    false);
+        }
+
+        /** A consumer asking beyond the end of the log: the Fetch is answered NONE at the top and OFFSET_OUT_OF_RANGE for the partition. */
+        void handleFetchBeyondTheEndOfTheLog() {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (!has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                return;
+            }
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, KafkaApiKey.of(1), (short) 12, 0, List.of(), false,
+                    Optional.empty())));
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                KafkaErrorCode partitionCode = KafkaErrorCode.of(flaw == Flaw.ERRORS_PARTITION_CODE_NONE ? 0 : 1);
+                ResponseErrors errors = new ResponseErrors(
+                        Optional.of(KafkaErrorCode.of(0)),
+                        flaw == Flaw.ERRORS_TOP_LEVEL_ONLY
+                                ? List.of()
+                                : List.of(new ResponseErrors.EntityError(
+                                        new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), partitionCode)),
+                        false);
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        Optional.of(observed)));
+            }
+        }
+
+        /**
+         * What the Produce carried: the one idempotent producer of the double (id 7, epoch 0, a base
+         * sequence that advances by one record per Produce) or the identity of a producer that is not
+         * idempotent. Called with the lock held.
+         */
+        private ProducerIdentity producerIdentity(boolean idempotent, long requestNumber) {
+            PartitionReference partition = new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
+            if (!idempotent) {
+                long id = flaw == Flaw.IDENTITY_ZEROED ? 0 : -1;
+                short epoch = (short) (flaw == Flaw.IDENTITY_ZEROED ? 0 : -1);
+                return new ProducerIdentity(
+                        id, epoch, Optional.empty(), List.of(new ProducerIdentity.ProducedBatch(partition, 0)), false);
+            }
+            int sequence = flaw == Flaw.IDENTITY_STUCK_SEQUENCE ? 0 : nextSequenceOfProducer++;
+            long id = flaw == Flaw.IDENTITY_NEW_ID_PER_REQUEST ? 100 + requestNumber : 7;
+            return new ProducerIdentity(
+                    id, (short) 0, Optional.empty(), List.of(new ProducerIdentity.ProducedBatch(partition, sequence)), false);
+        }
+
+        /**
+         * Observed requests of other kinds than a Produce, with the typed fields the double's one
+         * consumer would send: a session that is granted after the first Fetch (id 55, epochs 1, 2, ...).
+         */
+        void handleFetches(int count) {
+            for (int i = 0; i < count; i++) {
+                FetchSession fetchSession = i == 0
+                        ? new FetchSession(0, 0, 0)
+                        : new FetchSession(55, flaw == Flaw.FETCH_EPOCH_STUCK ? 1 : i, 0);
+                observe(KafkaApiKey.of(1), (short) 12, Optional.of(fetchSession), Optional.empty());
+            }
+        }
+
+        /** A static member's JoinGroup without an id, the JoinGroup that carries the assigned id, then Sync and Heartbeat. */
+        void handleGroupMember(String group, String instance) {
+            Optional<String> instanceId = flaw == Flaw.GROUP_INSTANCE_DROPPED ? Optional.empty() : Optional.of(instance);
+            Optional<String> assigned = Optional.of(flaw == Flaw.GROUP_MEMBER_ID_EMPTY ? "" : "member-1");
+            java.util.OptionalInt joinGeneration =
+                    flaw == Flaw.GROUP_GENERATION_ZERO_ON_JOIN ? java.util.OptionalInt.of(0) : java.util.OptionalInt.empty();
+            observe(KafkaApiKey.of(11), (short) 9, Optional.empty(),
+                    Optional.of(new GroupMember(group, Optional.of(""), instanceId, joinGeneration)));
+            observe(KafkaApiKey.of(11), (short) 9, Optional.empty(),
+                    Optional.of(new GroupMember(group, assigned, instanceId, joinGeneration)));
+            observe(KafkaApiKey.of(14), (short) 5, Optional.empty(),
+                    Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
+            observe(KafkaApiKey.of(12), (short) 4, Optional.empty(),
+                    Optional.of(new GroupMember(group, assigned, instanceId, java.util.OptionalInt.of(1))));
+            // The commit's field is a generation or a member epoch depending on the group's protocol, which
+            // the request does not say: it is carried as that ambiguous value.
+            boolean classified = flaw == Flaw.GROUP_COMMIT_VALUE_AS_GENERATION;
+            observe(KafkaApiKey.of(8), (short) 9, Optional.empty(),
+                    Optional.of(new GroupMember(
+                            group, assigned, instanceId,
+                            classified ? java.util.OptionalInt.of(1) : java.util.OptionalInt.empty(),
+                            java.util.OptionalInt.empty(),
+                            classified ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(1))));
+            // The group asks for its committed offsets, and the response reports the group and, under it, the partition.
+            ResponseErrors committed = new ResponseErrors(
+                    Optional.empty(),
+                    flaw == Flaw.ERRORS_OFFSET_FETCH_NESTED_DROPPED
+                            ? List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(group), KafkaErrorCode.of(0)))
+                            : List.of(
+                                    new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(group), KafkaErrorCode.of(0)),
+                                    new ResponseErrors.EntityError(
+                                            new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(0), Optional.of(group))),
+                    false);
+            answered(KafkaApiKey.of(9), (short) 9, committed);
+        }
+
+        /** A request of some other API and the response written for it, with the errors that response reported. */
+        private void answered(KafkaApiKey api, short version, ResponseErrors errors) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (!has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                return;
+            }
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty())));
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        Optional.of(observed)));
+            }
+        }
+
+        /** Heartbeats of a consumer-protocol member: epoch 0 to join, then 1 once it is assigned. */
+        void handleConsumerProtocolMember(String group) {
+            for (int epoch = 0; epoch <= 2; epoch++) {
+                int held = Math.min(epoch, 1);
+                java.util.OptionalInt memberEpoch = flaw == Flaw.GROUP_MEMBER_EPOCH_MISSING || flaw == Flaw.GROUP_EPOCH_AS_GENERATION
+                        ? java.util.OptionalInt.empty()
+                        : java.util.OptionalInt.of(held);
+                java.util.OptionalInt generation =
+                        flaw == Flaw.GROUP_EPOCH_AS_GENERATION ? java.util.OptionalInt.of(held) : java.util.OptionalInt.empty();
+                observe(KafkaApiKey.of(68), (short) 0, Optional.empty(),
+                        Optional.of(new GroupMember(group, Optional.of("client-chosen-id"), Optional.empty(), generation, memberEpoch)));
+            }
+        }
+
+        private void observe(
+                KafkaApiKey api, short version, Optional<FetchSession> fetchSession, Optional<GroupMember> groupMember) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                        has(ObservationCapabilities.FETCH_SESSION) ? fetchSession : Optional.empty(),
+                        has(ObservationCapabilities.GROUP_MEMBER) ? groupMember : Optional.empty(),
+                        Optional.empty()));
             }
         }
 

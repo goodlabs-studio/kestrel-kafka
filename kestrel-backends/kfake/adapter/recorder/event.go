@@ -50,6 +50,137 @@ type PartitionRef struct {
 	Partition int32
 }
 
+// BatchRef is one record batch of a Produce: its partition and the sequence it started at.
+type BatchRef struct {
+	Partition    PartitionRef
+	BaseSequence int32
+}
+
+// ProducerRef is the producer identity a request carried on the wire. A nil *ProducerRef on an
+// Event means no identity was reported, which is not the same as the identity -1/-1 of a producer
+// that is not idempotent.
+type ProducerRef struct {
+	ProducerID      int64
+	ProducerEpoch   int16
+	TransactionalID *string
+	Batches         []BatchRef
+	// BatchesOmitted is how many batches were cut to keep the event within its size bound, and
+	// BatchesTruncated is true exactly when it is above zero.
+	BatchesOmitted   int
+	BatchesTruncated bool
+}
+
+func (p *ProducerRef) clone() *ProducerRef {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	c.Batches = append([]BatchRef(nil), p.Batches...)
+	if p.TransactionalID != nil {
+		id := *p.TransactionalID
+		c.TransactionalID = &id
+	}
+	return &c
+}
+
+// FetchSessionRef is the fetch session a Fetch request carried (KIP-227).
+type FetchSessionRef struct {
+	ID        int32
+	Epoch     int32
+	Forgotten int
+}
+
+// GroupRef is the consumer group identity a request carried. A nil field was not on the wire for
+// that request kind and version; it is not an empty or zero value.
+type GroupRef struct {
+	Group      string
+	MemberID   *string
+	InstanceID *string
+	Generation *int32
+	// MemberEpoch is the epoch of a KIP-848 member; nil for a classic request.
+	MemberEpoch *int32
+	// GenerationOrMemberEpoch is the wire value of a field that is a classic generation under the
+	// classic protocol and a member epoch under the consumer protocol (OffsetCommit, TxnOffsetCommit).
+	// The request does not say which, so it is not classified.
+	GenerationOrMemberEpoch *int32
+}
+
+func (g *GroupRef) clone() *GroupRef {
+	if g == nil {
+		return nil
+	}
+	c := *g
+	if g.MemberID != nil {
+		v := *g.MemberID
+		c.MemberID = &v
+	}
+	if g.InstanceID != nil {
+		v := *g.InstanceID
+		c.InstanceID = &v
+	}
+	if g.Generation != nil {
+		v := *g.Generation
+		c.Generation = &v
+	}
+	if g.MemberEpoch != nil {
+		v := *g.MemberEpoch
+		c.MemberEpoch = &v
+	}
+	if g.GenerationOrMemberEpoch != nil {
+		v := *g.GenerationOrMemberEpoch
+		c.GenerationOrMemberEpoch = &v
+	}
+	return &c
+}
+
+// EntityKind says what an EntityErrorRef applies to.
+type EntityKind int
+
+const (
+	EntityPartition EntityKind = iota + 1
+	EntityTopic
+	EntityGroup
+	EntityKey
+)
+
+// EntityErrorRef is the outcome one entity of a batched response reports.
+type EntityErrorRef struct {
+	Kind      EntityKind
+	Topic     TopicRef // EntityPartition and EntityTopic
+	Partition int32    // EntityPartition
+	Key       string   // EntityGroup and EntityKey
+	// Group is the group an entity of an OffsetFetch v8+ response belongs to, "" when it belongs to
+	// none (a group id is never empty there). Without it a partition's error could not be told from the
+	// same partition's error for another group in the same response.
+	Group string
+	Code  int16
+}
+
+// ResponseErrorsRef is what a response reported: its top-level code where its API and version have
+// one, and per-entity codes. A nil *ResponseErrorsRef on an event means none was reported, which is
+// not a response whose codes are all 0.
+type ResponseErrorsRef struct {
+	TopLevel *int16
+	Entities []EntityErrorRef
+	// EntitiesOmitted is how many entries were cut to keep the event within its size bound, and
+	// EntitiesTruncated is true exactly when it is above zero.
+	EntitiesOmitted   int
+	EntitiesTruncated bool
+}
+
+func (r *ResponseErrorsRef) clone() *ResponseErrorsRef {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.Entities = append([]EntityErrorRef(nil), r.Entities...)
+	if r.TopLevel != nil {
+		v := *r.TopLevel
+		c.TopLevel = &v
+	}
+	return &c
+}
+
 // Event is one recorded observation. The recorder assigns Seq; everything else is set by the
 // caller. Which fields are meaningful depends on Kind (see ADR-0006); the rest stay zero.
 //
@@ -76,6 +207,21 @@ type Event struct {
 	Partitions          []PartitionRef
 	PartitionsOmitted   int  // partitions cut to keep the event within its size bound
 	PartitionsTruncated bool // true exactly when PartitionsOmitted > 0
+	// Producer is the identity the request carried, nil when none was reported. Its batches are
+	// bounded like Partitions, and by their own budget.
+	Producer *ProducerRef
+	// FetchSession and Group are what the request carried, nil when none was reported. They are
+	// small and fixed in size apart from their identifiers, which are never shortened.
+	FetchSession *FetchSessionRef
+	Group        *GroupRef
+	// Errors is what a ResponseWritten response reported, nil when none was reported.
+	Errors *ResponseErrorsRef
+	// Bytes is the size of the frame without its 4-byte length prefix: the request frame of a
+	// RequestObserved, the response frame of a ResponseWritten. Nil when not reported.
+	Bytes *int
+	// ResponseAttributionUnknown marks a RequestObserved whose response and close could not be tied to
+	// it, so the absence of a ResponseWritten proves nothing.
+	ResponseAttributionUnknown bool
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string
@@ -100,6 +246,17 @@ func (e Event) clone() Event {
 	if e.ErrorCode != nil {
 		code := *e.ErrorCode
 		e.ErrorCode = &code
+	}
+	e.Producer = e.Producer.clone()
+	e.Group = e.Group.clone()
+	e.Errors = e.Errors.clone()
+	if e.Bytes != nil {
+		n := *e.Bytes
+		e.Bytes = &n
+	}
+	if e.FetchSession != nil {
+		s := *e.FetchSession
+		e.FetchSession = &s
 	}
 	return e
 }
@@ -129,6 +286,21 @@ func checkStructural(e *Event) error {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))
 		}
+	}
+	// Group, member and instance ids are identities too.
+	if g := e.Group; g != nil {
+		for _, f := range []struct {
+			name  string
+			value *string
+		}{{"Group", &g.Group}, {"MemberID", g.MemberID}, {"InstanceID", g.InstanceID}} {
+			if f.value != nil && len(*f.value) > MaxStructuralBytes {
+				return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(*f.value))
+			}
+		}
+	}
+	// A transactional id is an identity, so like the others it is never shortened.
+	if p := e.Producer; p != nil && p.TransactionalID != nil && len(*p.TransactionalID) > MaxStructuralBytes {
+		return fmt.Errorf("%w: TransactionalID is %d bytes", ErrFieldTooLong, len(*p.TransactionalID))
 	}
 	return nil
 }
@@ -163,6 +335,53 @@ func bound(e Event, maxBytes int) Event {
 	if e.ErrorCode != nil {
 		code := *e.ErrorCode
 		e.ErrorCode = &code
+	}
+	if e.Producer != nil {
+		p := e.Producer.clone()
+		keptBatches, size := 0, 0
+		for _, b := range p.Batches {
+			cost := partitionCost(b.Partition) + 4 // the base sequence
+			if size+cost > maxBytes {
+				break
+			}
+			size += cost
+			keptBatches++
+		}
+		if omitted := p.BatchesOmitted + len(p.Batches) - keptBatches; omitted > 0 {
+			p.BatchesOmitted = omitted
+			p.BatchesTruncated = true
+			e.Truncated = true
+		}
+		p.Batches = p.Batches[:keptBatches]
+		e.Producer = p
+	}
+	if e.Errors != nil {
+		r := e.Errors.clone()
+		kept, size := 0, 0
+		for _, en := range r.Entities {
+			cost := len(en.Topic.Name) + len(en.Topic.UnresolvedID) + len(en.Key) + len(en.Group) + 6 // partition and code
+			if size+cost > maxBytes {
+				break
+			}
+			size += cost
+			kept++
+		}
+		if omitted := r.EntitiesOmitted + len(r.Entities) - kept; omitted > 0 {
+			r.EntitiesOmitted = omitted
+			r.EntitiesTruncated = true
+			e.Truncated = true
+		}
+		r.Entities = r.Entities[:kept]
+		e.Errors = r
+	}
+	e.Group = e.Group.clone()
+	if e.FetchSession != nil {
+		s := *e.FetchSession
+		e.FetchSession = &s
+	}
+	if e.Bytes != nil {
+		n := *e.Bytes
+		e.Bytes = &n
 	}
 	return e
 }

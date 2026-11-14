@@ -17,6 +17,11 @@ import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
 import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
+import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
+import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
@@ -45,6 +50,11 @@ class KfakeBackendContractTest
                 FaultAppliedEventContract,
                 ResponseWrittenEventContract,
                 ConnectionClosedEventContract,
+                ProducerIdentityContract,
+                FetchSessionContract,
+                GroupMemberContract,
+                ResponseErrorsContract,
+                FrameBytesContract,
                 AfterApplyFaultContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */

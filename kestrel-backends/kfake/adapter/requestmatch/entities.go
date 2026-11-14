@@ -13,11 +13,17 @@ import (
 // Recent request versions identify topics by ID and leave the name empty, so the name is
 // resolved through the cluster. Only the APIs scenarios need today are registered; add an
 // extractor when a scenario needs another.
-func entitiesOf(c *kfake.Cluster, r kmsg.Request) (entities []Entity, known bool) {
+//
+// learn, if set, is told each topic id the request carried together with the name it resolved to,
+// so a response that names topics by id only can be read later without asking the cluster again.
+func entitiesOf(c *kfake.Cluster, r kmsg.Request, learn func(id [16]byte, name string)) (entities []Entity, known bool) {
 	switch req := r.(type) {
 	case *kmsg.ProduceRequest:
 		for _, t := range req.Topics {
 			name, unresolved := topicName(c, t.Topic, t.TopicID)
+			if learn != nil && name != "" && t.TopicID != zeroTopicID {
+				learn(t.TopicID, name)
+			}
 			for _, p := range t.Partitions {
 				entities = append(entities, entityOf(name, unresolved, p.Partition))
 			}
@@ -26,6 +32,9 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request) (entities []Entity, known bool
 	case *kmsg.FetchRequest:
 		for _, t := range req.Topics {
 			name, unresolved := topicName(c, t.Topic, t.TopicID)
+			if learn != nil && name != "" && t.TopicID != zeroTopicID {
+				learn(t.TopicID, name)
+			}
 			for _, p := range t.Partitions {
 				entities = append(entities, entityOf(name, unresolved, p.Partition))
 			}
@@ -34,6 +43,10 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request) (entities []Entity, known bool
 	}
 	return nil, false
 }
+
+// zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an
+// id the request declared, so it must never be learned as one.
+var zeroTopicID [16]byte
 
 // hasEntities reports whether requests of this API can be matched by topic and partition.
 func hasEntities(api int16) bool {

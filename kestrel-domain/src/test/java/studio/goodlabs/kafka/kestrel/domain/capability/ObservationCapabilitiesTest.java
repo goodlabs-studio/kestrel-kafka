@@ -29,9 +29,18 @@ class ObservationCapabilitiesTest {
         }
         Set<String> declared = new HashSet<>();
         for (java.lang.reflect.Field field : ObservationCapabilities.class.getFields()) {
-            declared.add(((CapabilityId) field.get(null)).value());
+            String id = ((CapabilityId) field.get(null)).value();
+            if (id.startsWith("observation.event.")) {
+                declared.add(id);
+            }
         }
 
         assertThat(declared).isEqualTo(expected);
+    }
+
+    @Test
+    void typedFieldsAreCapabilitiesOfTheirOwn() {
+        assertThat(ObservationCapabilities.PRODUCER_IDENTITY.value())
+                .isEqualTo("observation.field.request-observed.producer-identity");
     }
 }

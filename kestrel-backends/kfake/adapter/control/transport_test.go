@@ -2,12 +2,16 @@ package control_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
@@ -352,4 +356,110 @@ func TestTheBackendsOwnProbeConnectionsAreNeverRecorded(t *testing.T) {
 	for _, ev := range events {
 		t.Errorf("a session nothing connected to records nothing but its own arming: %v", ev)
 	}
+}
+
+// --- ambiguity that is tolerated and recorded as unknown (#71) ---
+
+// apiVersionsBytes is a complete ApiVersions v3 request frame, byte-identical whoever sends it.
+func apiVersionsBytes(corr int32) []byte {
+	req := kmsg.NewPtrApiVersionsRequest()
+	req.SetVersion(3)
+	req.ClientSoftwareName = "kestrel-stress"
+	req.ClientSoftwareVersion = "1"
+	header := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
+	header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
+	header = binary.BigEndian.AppendUint32(header, uint32(corr))
+	header = binary.BigEndian.AppendUint16(header, 0xffff) // null client id
+	header = append(header, 0)                             // tagged fields
+	body := req.AppendTo(nil)
+	frame := binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body)))
+	return append(append(frame, header...), body...)
+}
+
+// readFrame reads one response frame.
+func readFrame(c net.Conn) error {
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var size [4]byte
+	if _, err := io.ReadFull(c, size[:]); err != nil {
+		return err
+	}
+	_, err := io.ReadFull(c, make([]byte, binary.BigEndian.Uint32(size[:])))
+	return err
+}
+
+// Many pairs of connections send a byte-identical ApiVersions at the same moment, which is the collision
+// that used to fail the session. The session must go on, and every such request must be either attributed
+// (its response recorded) or marked as unattributed: never silently without a response, never answered
+// with someone else's, and never failing the recorder. Which of the two it is depends on timing, so the
+// invariant is what is asserted, over enough rounds that the unattributed case occurs.
+func TestSimultaneousIdenticalApiVersionsNeverFailTheSessionAndAreAttributedOrMarked(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	started := h.start("s1", spec(1, nil))
+	addr := started.BootstrapAddresses[0]
+	const rounds = 60
+
+	events := h.closeAndCollect("s1", func() {
+		for round := 0; round < rounds; round++ {
+			a, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := apiVersionsBytes(7)
+			var wg sync.WaitGroup
+			for _, c := range []net.Conn{a, b} {
+				wg.Add(1)
+				go func(c net.Conn) {
+					defer wg.Done()
+					if _, err := c.Write(frame); err != nil {
+						t.Error(err)
+						return
+					}
+					if err := readFrame(c); err != nil {
+						t.Error(err)
+					}
+				}(c)
+			}
+			wg.Wait()
+			_ = a.Close()
+			_ = b.Close()
+		}
+	})
+
+	responded := map[string]bool{}
+	for _, ev := range events {
+		if ev.GetResponseWritten() != nil {
+			responded[ev.GetCausedBy()] = true
+		}
+	}
+	var requests, marked int
+	for _, ev := range events {
+		ro := ev.GetRequestObserved()
+		if ro == nil || ro.ApiKey != 18 || ro.GetApiVersion() != 3 {
+			continue
+		}
+		requests++
+		switch {
+		case ro.ResponseAttributionUnknown:
+			marked++
+			if responded[ev.EventId] {
+				t.Fatalf("a request marked as unattributed was also given a response: %v", ev)
+			}
+		case !responded[ev.EventId]:
+			t.Fatalf("an attributed request has no recorded response, which would read as never answered: %v", ev)
+		}
+	}
+	if requests != 2*rounds {
+		t.Fatalf("every one of the %d requests is recorded, got %d", 2*rounds, requests)
+	}
+	if marked == 0 {
+		// The invariant above would hold vacuously. The deterministic guarantee that ambiguity is
+		// tolerated lives in the transport tests; this test exists to exercise it against a real cluster,
+		// so a scheduling change that stopped producing collisions must fail it, not pass it.
+		t.Fatalf("none of the %d requests collided, so the ambiguous path was not exercised", requests)
+	}
+	t.Logf("%d requests, %d marked as unattributed, %d attributed", requests, marked, requests-marked)
 }

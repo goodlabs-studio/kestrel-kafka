@@ -21,6 +21,10 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.EventTrace;
+import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestFilter;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestView;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
@@ -86,8 +90,8 @@ class LostAcknowledgmentRecoveryTest {
         try (ClusterSession session = GrpcClusterBackend.connect(sidecar.channel()).start(SPEC);
                 KafkaTraffic traffic = new KafkaTraffic(sidecar);
                 KafkaProducer<byte[], byte[]> producer = retryingIdempotentProducer(session)) {
-            long cursor = session.faults().arm(loseAcknowledgment).replayCursor().getAsLong();
-            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(cursor));
+            session.faults().arm(loseAcknowledgment);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
             // The client is never told about the loss: its retry succeeds.
             producer.send(new ProducerRecord<>("contract-topic", 0, null, "once".getBytes()))
@@ -118,13 +122,39 @@ class LostAcknowledgmentRecoveryTest {
             assertThat(acknowledged.requestId()).as("a different request than the one whose acknowledgment was lost")
                     .isNotEqualTo(applied.requestId());
 
-            // 4. The lost request has no response, and everything follows its cause.
-            assertThat(probe.events())
-                    .noneMatch(e -> e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(applied.requestId()));
-            assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestObserved r
-                            && r.api().equals(KnownKafkaIds.PRODUCE)))
+            // 4. Everything above, read as one complete trace: the lost request has a fault and a close
+            // caused by it and no response; the retry is a different request with a response; and what
+            // the broker deduplicates on (producer id, epoch and base sequence of the batch) is the
+            // same for both, read from the wire. This is the evidence the claim in step 1 rests on,
+            // instead of the client library's word for it.
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, java.time.Duration.ofSeconds(10))).isTrue();
+            EventTrace trace = EventTrace.snapshot(probe.events());
+
+            RequestView lost = trace.request(applied.requestId()).orElseThrow();
+            RequestView retry = trace.request(acknowledged.requestId()).orElseThrow();
+            assertThat(lost.neverAnswered()).as("its connection was closed by the fault, so no acknowledgment can follow").contains(true);
+            assertThat(lost.faults()).extracting(ScenarioEvent.FaultApplied::eventId).containsExactly(applied.eventId());
+            assertThat(lost.closes()).extracting(ScenarioEvent.ConnectionClosed::causedBy)
+                    .containsExactly(java.util.Optional.of(applied.eventId()));
+            assertThat(retry.answered()).as("the retry was acknowledged").isTrue();
+            assertThat(trace.requests(RequestFilter.any().api(KnownKafkaIds.PRODUCE)))
                     .as("the original Produce and its retry")
                     .hasSizeGreaterThanOrEqualTo(2);
+            assertThat(trace.undecidable(RequestFilter.any().api(KnownKafkaIds.PRODUCE).producerId(-2)))
+                    .as("every Produce reports its identity, so a filter on it is never undecidable")
+                    .isEmpty();
+
+            ProducerIdentity lostIdentity = lost.request().producer().orElseThrow();
+            ProducerIdentity retryIdentity = retry.request().producer().orElseThrow();
+            assertThat(lostIdentity.declared()).as("an idempotent producer declares its identity").isTrue();
+            assertThat(retryIdentity.producerId()).as("the retry comes from the same producer").isEqualTo(lostIdentity.producerId());
+            assertThat(retryIdentity.producerEpoch()).as("in the same epoch").isEqualTo(lostIdentity.producerEpoch());
+            assertThat(retryIdentity.batches()).as("with the same batch, at the same base sequence").isEqualTo(lostIdentity.batches());
+            assertThat(trace.requests(RequestFilter.any().producerId(lostIdentity.producerId()).api(KnownKafkaIds.PRODUCE)))
+                    .as("both Produce requests are found by the producer id")
+                    .extracting(v -> v.request().requestId())
+                    .contains(applied.requestId(), acknowledged.requestId());
         }
     }
 }

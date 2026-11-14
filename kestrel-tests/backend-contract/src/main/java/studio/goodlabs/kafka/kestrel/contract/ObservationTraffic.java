@@ -76,6 +76,66 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Sends {@code count} Produce requests of one record each to {@code contract-topic}, partition
+     * 0, from <em>one idempotent producer</em> (one producer id and epoch, base sequences 0 to
+     * count-1), and returns once the backend has handled the last. Needed only by a backend that
+     * advertises {@code observation.field.request-observed.producer-identity}.
+     */
+    default void sendIdempotentProduces(ClusterSession session, int count) {
+        throw new UnsupportedOperationException("this traffic driver cannot send idempotent produces");
+    }
+
+    /**
+     * Makes one consumer fetch from {@code contract-topic}, partition 0, until the backend has
+     * handled at least {@code count} Fetch requests of that consumer, and returns. Needed only by a
+     * backend that advertises {@code observation.field.request-observed.fetch-session}.
+     */
+    default void sendFetches(ClusterSession session, int count) {
+        throw new UnsupportedOperationException("this traffic driver cannot send fetches");
+    }
+
+    /**
+     * Sends one ordinary Produce like {@link #sendRequest} whose value is {@code payloadBytes} bytes
+     * long, so two calls differ only in the size of what they carry, and returns once the backend has
+     * handled it. Needed only by a backend that advertises
+     * {@code observation.field.request-observed.bytes} or {@code observation.field.response-written.bytes}.
+     */
+    default void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+        throw new UnsupportedOperationException("this traffic driver cannot send a payload of a given size");
+    }
+
+    /**
+     * Runs one member of {@code group} on the KIP-848 consumer protocol ({@code group.protocol=consumer}:
+     * a consumer that subscribes to {@code contract-topic}, heartbeats until it is assigned the
+     * partition, and stops) and returns once the backend has handled it. Needed only by a backend that
+     * advertises {@code observation.field.request-observed.group-member}; a backend that cannot
+     * process the consumer protocol must not advertise the member epoch, and so must not implement it.
+     */
+    default void runConsumerProtocolMember(ClusterSession session, String group) {
+        throw new UnsupportedOperationException("this traffic driver cannot run a member of the consumer protocol");
+    }
+
+    /**
+     * Makes one consumer ask for {@code contract-topic}, partition 0, at an offset far beyond the end
+     * of its log, so that the backend answers the Fetch with {@code OFFSET_OUT_OF_RANGE} for that
+     * partition (and {@code NONE} at the top level), and returns once the backend has answered. Needed
+     * only by a backend that advertises {@code observation.field.response-written.errors}.
+     */
+    default void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+        throw new UnsupportedOperationException("this traffic driver cannot fetch beyond the end of the log");
+    }
+
+    /**
+     * Runs one static member of {@code group} with {@code instanceId} (a consumer that subscribes to
+     * {@code contract-topic}, joins, is assigned the partition, commits an offset and stops without
+     * leaving) and returns once the backend has handled it. Needed only by a backend that advertises
+     * {@code observation.field.request-observed.group-member}.
+     */
+    default void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+        throw new UnsupportedOperationException("this traffic driver cannot run a group member");
+    }
+
+    /**
      * Opens a connection and closes it from the client side, without a fault, and returns once
      * the backend has noticed. Needed only by a backend that advertises
      * {@code observation.event.connection-closed}.

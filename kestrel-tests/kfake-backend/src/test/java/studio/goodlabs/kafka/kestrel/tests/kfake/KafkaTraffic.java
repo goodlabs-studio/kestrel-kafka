@@ -75,6 +75,138 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
         }
     }
 
+    /** An idempotent producer of its own: one producer id and epoch, and sequences that advance from 0. */
+    @Override
+    public void sendIdempotentProduces(ClusterSession session, int count) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        config.put(ProducerConfig.ACKS_CONFIG, "all");
+        config.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 1);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            for (int i = 0; i < count; i++) {
+                producer.send(new ProducerRecord<>("contract-topic", 0, null, ("v" + i).getBytes())).get(15, TimeUnit.SECONDS);
+            }
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the idempotent produces did not all succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        long recorded = sidecar.lastRecordedSequence(session.id().value());
+        if (recorded < 1) {
+            throw new AssertionError("nothing was recorded for the idempotent produces");
+        }
+    }
+
+    private static Properties consumerConfig(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 100);
+        return config;
+    }
+
+    /** One consumer polling a partition it was assigned directly: every poll is at least one Fetch. */
+    @Override
+    public void sendFetches(ClusterSession session, int count) {
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(consumerConfig(session))) {
+            consumer.assign(List.of(partition));
+            for (int i = 0; i < count + 2; i++) {
+                consumer.poll(java.time.Duration.ofMillis(300));
+            }
+        }
+        waitForRecordedEvents(session);
+    }
+
+    /** A consumer that asks for an offset far beyond the end of the log, so the Fetch reports the partition out of range. */
+    @Override
+    public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+        Properties config = consumerConfig(session);
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, 1_000_000L);
+            try {
+                consumer.poll(java.time.Duration.ofSeconds(5));
+            } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException expected) {
+                // The broker said so, which is the point.
+            }
+        }
+        waitForRecordedEvents(session);
+    }
+
+    /** One Produce whose value is the given number of bytes, from the session's producer. */
+    @Override
+    public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value(), id -> producer(session));
+        try {
+            producer.send(new ProducerRecord<>("contract-topic", 0, null, new byte[payloadBytes])).get(15, TimeUnit.SECONDS);
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produce did not succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A member of the KIP-848 consumer protocol: it heartbeats until it is assigned the partition, then stops. */
+    @Override
+    public void runConsumerProtocolMember(ClusterSession session, String group) {
+        Properties config = consumerConfig(session);
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put("group.protocol", "consumer");
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.subscribe(List.of("contract-topic"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (consumer.assignment().isEmpty() && System.nanoTime() < deadline) {
+                consumer.poll(java.time.Duration.ofMillis(200));
+            }
+            if (consumer.assignment().isEmpty()) {
+                throw new AssertionError("the consumer-protocol member was never assigned the partition");
+            }
+            consumer.poll(java.time.Duration.ofMillis(200));
+        }
+        waitForRecordedEvents(session);
+    }
+
+    /** A static member: it joins, is assigned the partition, commits, and stops without leaving. */
+    @Override
+    public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+        Properties config = consumerConfig(session);
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, instanceId);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.subscribe(List.of("contract-topic"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (consumer.assignment().isEmpty() && System.nanoTime() < deadline) {
+                consumer.poll(java.time.Duration.ofMillis(200));
+            }
+            if (consumer.assignment().isEmpty()) {
+                throw new AssertionError("the static member was never assigned the partition");
+            }
+            consumer.poll(java.time.Duration.ofMillis(200));
+            consumer.commitSync(java.util.Map.of(
+                    new org.apache.kafka.common.TopicPartition("contract-topic", 0),
+                    new org.apache.kafka.clients.consumer.OffsetAndMetadata(0)));
+        }
+        waitForRecordedEvents(session);
+    }
+
+    private void waitForRecordedEvents(ClusterSession session) {
+        if (sidecar.lastRecordedSequence(session.id().value()) < 1) {
+            throw new AssertionError("nothing was recorded for the stimulus");
+        }
+    }
+
     @Override
     public long recordsInLog(ClusterSession session) {
         Properties config = new Properties();

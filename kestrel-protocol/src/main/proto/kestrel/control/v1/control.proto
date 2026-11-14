@@ -396,6 +396,74 @@ message PartitionReference {
   uint32 partition = 3;
 }
 
+// The producer identity of a request (ADR-0006). For a Produce it comes from the record batch
+// headers: the id and epoch are shared by the request's batches, the base sequence is per
+// partition. -1/-1 is an idempotence-free producer and is reported as it is.
+message ProducerIdentity {
+  message ProducedBatch {
+    PartitionReference partition = 1;
+    int32 base_sequence = 2;
+  }
+  int64 producer_id = 1;
+  // Kafka's epoch is an int16; the range is checked on receipt.
+  int32 producer_epoch = 2;
+  optional string transactional_id = 3;
+  repeated ProducedBatch batches = 4;
+  // True when batches was cut to keep the event within its size bound: a prefix, not the whole.
+  bool batches_truncated = 5;
+}
+
+// The errors a response reported. A field the API version does not carry is unset; a code of 0 is a
+// carried value.
+message ResponseErrors {
+  message EntityError {
+    oneof entity {
+      PartitionReference partition = 1;  // a topic-partition
+      TopicEntity topic = 2;             // a whole topic
+      string group_id = 3;               // a consumer group
+      string coordinator_key = 4;        // the key a coordinator lookup was for
+    }
+    int32 error_code = 10;
+    // The group an entity of an OffsetFetch v8+ response belongs to; unset when it belongs to none.
+    optional string group_scope = 11;
+  }
+  message TopicEntity {
+    oneof topic {
+      string topic_name = 1;
+      string topic_id = 2;  // hex, only when the backend could not resolve the id
+    }
+  }
+  optional int32 top_level_error_code = 1;
+  repeated EntityError entities = 2;
+  // True when entities was cut to keep the event within its size bound: a prefix, not the whole.
+  bool entities_truncated = 3;
+}
+
+// The fetch session a Fetch carried (KIP-227). An initial request has id 0 and epoch 0, a request
+// outside sessions has epoch -1.
+message FetchSession {
+  int32 session_id = 1;
+  int32 session_epoch = 2;
+  // How many partitions the request asked to forget.
+  uint32 forgotten_partitions = 3;
+}
+
+// The group identity a request carried. member_id "" is a carried value (the first JoinGroup of a
+// member), as is generation -1; an unset field was not on the wire for that request version.
+message GroupMember {
+  string group_id = 1;
+  optional string member_id = 2;
+  optional string instance_id = 3;
+  optional int32 generation = 4;
+  // The epoch of a member of the KIP-848 consumer protocol (ConsumerGroupHeartbeat). Not the classic
+  // generation: a request of one protocol never carries the other's field.
+  optional int32 member_epoch = 5;
+  // OffsetCommit's and TxnOffsetCommit's field: a classic generation under the classic protocol and a
+  // member epoch under the consumer protocol. The request does not say which, so it is carried as
+  // what it is and neither generation nor member_epoch is set for it.
+  optional int32 generation_or_member_epoch = 6;
+}
+
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records
 // observation order only, never processing order or causality (ADR-0003, ADR-0006).
 message ScenarioEvent {
@@ -409,6 +477,25 @@ message ScenarioEvent {
     int32 broker = 4;
     repeated PartitionReference partitions = 5;
     bool partitions_truncated = 6;
+    // The producer identity the request carried. Set only when the backend read one from the wire
+    // (capability observation.field.request-observed.producer-identity); unset is "not reported",
+    // never an identity of zeros. Additive to version 1: a client that does not know the field
+    // ignores it, and a backend that does not advertise it never sets it.
+    optional ProducerIdentity producer = 7;
+    // The fetch session of a Fetch (capability observation.field.request-observed.fetch-session).
+    // Unset for any other request and for a Fetch version without sessions.
+    optional FetchSession fetch_session = 8;
+    // The consumer group identity of a group request (capability
+    // observation.field.request-observed.group-member). Each field inside is set only when the
+    // request kind and version carries it.
+    optional GroupMember group_member = 9;
+    // The size of the request frame in bytes, without its 4-byte length prefix (capability
+    // observation.field.request-observed.bytes). Read from the wire; unset when not reported.
+    optional uint32 request_bytes = 10;
+    // True when the backend could not tie any response or close on the wire to this request, so the
+    // absence of a ResponseWritten for it proves nothing. False for every request that was attributed
+    // (and a backend that never tolerates ambiguity never sets it).
+    bool response_attribution_unknown = 11;
   }
   message RuleMatched {
     string rule_id = 1;
@@ -424,6 +511,13 @@ message ScenarioEvent {
   message ResponseWritten {
     string request_id = 1;
     optional int32 error_code = 2;
+    // What the response reported: its top-level code where its API and version have one and a code
+    // for each entity of a batched response (capability observation.field.response-written.errors).
+    // Unset when the backend reported none, which is not a response whose codes are all 0.
+    optional ResponseErrors errors = 3;
+    // The size of the response frame written, in bytes, without its 4-byte length prefix (capability
+    // observation.field.response-written.bytes). Unset when not reported.
+    optional uint32 response_bytes = 4;
   }
   message ConnectionClosed {
     ConnectionCloseReason reason = 1;

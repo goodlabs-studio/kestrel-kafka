@@ -23,6 +23,40 @@ type Engine struct {
 	seq   uint64
 	rules []*armed
 	subs  []func(Request)
+
+	sizer func() (int, bool) // the size of the frame being handled, set once before traffic
+	// attribution says whether the request being handled could not be tied to a connection, set once
+	// before traffic.
+	attribution func() bool
+
+	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
+}
+
+// SetRequestSizer sets how the size of the request frame being handled is learned. The transport
+// owns frames, so the engine only asks, from inside the request loop. Call it before traffic.
+func (e *Engine) SetRequestSizer(f func() (int, bool)) {
+	e.mu.Lock()
+	e.sizer = f
+	e.mu.Unlock()
+}
+
+// SetAttributionProbe sets how the engine learns that the request being handled was tolerated as
+// ambiguous by the transport. Call it before traffic.
+func (e *Engine) SetAttributionProbe(f func() bool) {
+	e.mu.Lock()
+	e.attribution = f
+	e.mu.Unlock()
+}
+
+// TopicName names a topic by an id a request carried, if one did and the cluster resolved it. It
+// does not call into the cluster, so it is safe from any goroutine, and it answers only what the
+// request loop already learned.
+func (e *Engine) TopicName(id [16]byte) (string, bool) {
+	v, ok := e.names.Load(id)
+	if !ok {
+		return "", false
+	}
+	return v.(string), true
 }
 
 type armed struct {
@@ -145,17 +179,37 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	e.c.KeepControl()
 
 	// Resolving entities calls into the cluster, so it happens outside the engine's lock.
-	entities, _ := entitiesOf(e.c, r)
+	entities, _ := entitiesOf(e.c, r, func(id [16]byte, name string) { e.names.Store(id, name) })
+	producer := identityOf(e.c, r)
+	fetchSession := fetchSessionOf(r)
+	group := groupMemberOf(r)
 	node := e.c.CurrentNode()
+	var bytes *int
+	e.mu.Lock()
+	sizer := e.sizer
+	probe := e.attribution
+	e.mu.Unlock()
+	unattributed := probe != nil && probe()
+	if sizer != nil {
+		if n, ok := sizer(); ok {
+			bytes = &n
+		}
+	}
 
 	e.mu.Lock()
 	e.seq++
 	req := Request{
-		ID:       fmt.Sprintf("req-%d", e.seq),
-		API:      r.Key(),
-		Version:  r.GetVersion(),
-		Node:     node,
-		Entities: entities,
+		ID:           fmt.Sprintf("req-%d", e.seq),
+		API:          r.Key(),
+		Version:      r.GetVersion(),
+		Node:         node,
+		Entities:     entities,
+		Producer:     producer,
+		FetchSession: fetchSession,
+		Group:        group,
+		Bytes:        bytes,
+
+		ResponseAttributionUnknown: unattributed,
 	}
 	subs := append([]func(Request){}, e.subs...)
 	var matches []fire

@@ -89,6 +89,9 @@ func Start(spec Spec) (*Cluster, error) {
 	tr.install(c)
 	eng := requestmatch.Install(c)
 	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID) })
+	tr.SetTopicResolver(eng.TopicName)
+	eng.SetRequestSizer(tr.CurrentRequestBytes)
+	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	return &Cluster{c: c, eng: eng, tr: tr, addrs: c.ListenAddrs(), major: spec.Major, minor: spec.Minor}, nil
 }
 

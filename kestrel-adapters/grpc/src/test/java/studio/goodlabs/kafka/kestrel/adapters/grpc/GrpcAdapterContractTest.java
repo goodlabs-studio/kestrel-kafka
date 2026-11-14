@@ -6,6 +6,11 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
+import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
+import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
@@ -26,7 +31,12 @@ import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
  */
 class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
-        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
+        ProducerIdentityContract,
+        FetchSessionContract,
+        GroupMemberContract,
+        ResponseErrorsContract,
+        FrameBytesContract {
 
     private static final int RETENTION = 8;
 
@@ -58,7 +68,12 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
 /** The same, with the hosted double delivering from another thread after a delay. */
 class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
-        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract {
+        FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
+        ProducerIdentityContract,
+        FetchSessionContract,
+        GroupMemberContract,
+        ResponseErrorsContract,
+        FrameBytesContract {
 
     private static final int RETENTION = 8;
 
@@ -134,6 +149,36 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void sendMatchingRequest(ClusterSession session, FaultRule rule) {
         direct.sendMatchingRequest(hosted(session), rule);
+    }
+
+    @Override
+    public void sendIdempotentProduces(ClusterSession session, int count) {
+        direct.sendIdempotentProduces(hosted(session), count);
+    }
+
+    @Override
+    public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
+        direct.fetchBeyondTheEndOfTheLog(hosted(session));
+    }
+
+    @Override
+    public void sendFetches(ClusterSession session, int count) {
+        direct.sendFetches(hosted(session), count);
+    }
+
+    @Override
+    public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
+        direct.sendRequestWithPayload(hosted(session), payloadBytes);
+    }
+
+    @Override
+    public void runConsumerProtocolMember(ClusterSession session, String group) {
+        direct.runConsumerProtocolMember(hosted(session), group);
+    }
+
+    @Override
+    public void runStaticGroupMember(ClusterSession session, String group, String instanceId) {
+        direct.runStaticGroupMember(hosted(session), group, instanceId);
     }
 
     @Override

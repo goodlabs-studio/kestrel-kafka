@@ -112,6 +112,12 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Broker:            req.Node,
 		Partitions:        parts,
 		PartitionsOmitted: omitted,
+		Producer:          producerRef(req.Producer),
+		FetchSession:      fetchSessionRef(req.FetchSession),
+		Group:             groupRef(req.Group),
+		Bytes:             req.Bytes,
+
+		ResponseAttributionUnknown: req.ResponseAttributionUnknown,
 	})
 	if !ok {
 		return
@@ -170,7 +176,7 @@ func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind strin
 // FaultApplied that produced the response (cause, if not 0), otherwise the request own
 // RequestObserved. A response whose request has no recorded RequestObserved would break ADR-0006
 // causes, so it fails the recorder instead of being recorded without one.
-func (o *Observer) RecordResponseWritten(requestID string, errorCode *int16, cause uint64) {
+func (o *Observer) RecordResponseWritten(requestID string, errorCode *int16, errs *recorder.ResponseErrorsRef, bytes int, cause uint64) {
 	if cause == 0 {
 		o.mu.Lock()
 		observed, known := o.observed[requestID]
@@ -181,7 +187,7 @@ func (o *Observer) RecordResponseWritten(requestID string, errorCode *int16, cau
 		}
 		cause = observed
 	}
-	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, CausedBy: cause})
+	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, Errors: errs, Bytes: &bytes, CausedBy: cause})
 }
 
 // RecordConnectionClosed records a closed connection. requestID and cause are set for a close a
@@ -207,4 +213,38 @@ func (o *Observer) record(ev recorder.Event) (recorder.Event, bool) {
 		o.rec.Fail(err)
 	}
 	return recorder.Event{}, false
+}
+
+// producerRef is the producer identity of a request as the recorder holds it, or nil if the
+// request carried none that could be read.
+func producerRef(p *requestmatch.ProducerIdentity) *recorder.ProducerRef {
+	if p == nil {
+		return nil
+	}
+	out := &recorder.ProducerRef{
+		ProducerID: p.ProducerID, ProducerEpoch: p.ProducerEpoch, TransactionalID: p.TransactionalID,
+		BatchesOmitted: p.BatchesOmitted,
+	}
+	for _, b := range p.Batches {
+		out.Batches = append(out.Batches, recorder.BatchRef{
+			Partition:    recorder.PartitionRef{Topic: recorder.TopicRef{Name: b.Entity.Topic, UnresolvedID: b.Entity.UnresolvedTopicID}, Partition: b.Entity.Partition},
+			BaseSequence: b.BaseSequence,
+		})
+	}
+	return out
+}
+
+func fetchSessionRef(s *requestmatch.FetchSession) *recorder.FetchSessionRef {
+	if s == nil {
+		return nil
+	}
+	return &recorder.FetchSessionRef{ID: s.ID, Epoch: s.Epoch, Forgotten: s.Forgotten}
+}
+
+func groupRef(g *requestmatch.GroupMember) *recorder.GroupRef {
+	if g == nil {
+		return nil
+	}
+	c := *g
+	return &recorder.GroupRef{Group: c.Group, MemberID: c.MemberID, InstanceID: c.InstanceID, Generation: c.Generation, MemberEpoch: c.MemberEpoch, GenerationOrMemberEpoch: c.GenerationOrMemberEpoch}
 }

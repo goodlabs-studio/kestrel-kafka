@@ -27,7 +27,8 @@ class ObservationContractBitesTest {
     /** Every contract a backend advertising all of observation must pass, bound to one backend. */
     private abstract static class AllContracts implements CoreBackendContract, FaultArmingContract, ObservationContract,
             RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract, FaultAppliedEventContract,
-            ResponseWrittenEventContract, ConnectionClosedEventContract {}
+            ResponseWrittenEventContract, ConnectionClosedEventContract, ProducerIdentityContract, FetchSessionContract,
+            GroupMemberContract, ResponseErrorsContract, FrameBytesContract {}
 
     private static AllContracts contractsFor(ObservingBackend.Flaw flaw) {
         ObservingBackend backend = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, flaw);
@@ -87,6 +88,21 @@ class ObservationContractBitesTest {
             mode = EnumSource.Mode.EXCLUDE)
     void eachDeliberateFlawIsCaughtByAContractTest(ObservingBackend.Flaw flaw) throws Exception {
         assertThat(failures(flaw)).as("contract tests that fail for %s", flaw).isNotEmpty();
+    }
+
+    @Test
+    void aFailureOfTheGroupContractSaysWhatTheTraceHeld() throws Exception {
+        AllContracts contracts = contractsFor(ObservingBackend.Flaw.GROUP_MEMBER_ID_EMPTY);
+
+        Method method = GroupMemberContract.class.getDeclaredMethod(
+                "aStaticMemberCarriesItsGroupItsInstanceItsAssignedMemberIdAndGeneration");
+        InvocationTargetException failure = org.junit.jupiter.api.Assertions.assertThrows(
+                InvocationTargetException.class, () -> method.invoke(contracts));
+
+        assertThat(failure.getCause()).isInstanceOf(AssertionError.class);
+        assertThat(failure.getCause().getMessage())
+                .contains("what the trace held", "api=11", "api=14", "instance=contract-instance-1")
+                .contains("stream completed:", "subscription error: none");
     }
 
     @Test

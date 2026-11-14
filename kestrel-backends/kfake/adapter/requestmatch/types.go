@@ -70,11 +70,31 @@ type Request struct {
 	Version  int16
 	Node     int32    // the broker that received it
 	Entities []Entity // the topic-partitions it addresses; empty for APIs without a known shape
+	// Producer is the producer identity the request carried, nil for a kind that carries none or
+	// whose identity cannot be read. Read from the wire, never inferred.
+	Producer *ProducerIdentity
+	// FetchSession and Group are the fetch session and consumer group identity the request
+	// carried, nil for a request kind or version that carries none. Read from the wire.
+	FetchSession *FetchSession
+	Group        *GroupMember
+	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
+	// transport could not attribute a frame to the request. It is read from the wire, not computed.
+	Bytes *int
+	// ResponseAttributionUnknown is true when the transport could not tie any response or close on
+	// the wire to this request (several connections held it identically and it was tolerated). Its
+	// response is then neither recorded nor known to be missing.
+	ResponseAttributionUnknown bool
 }
 
 // clone returns a copy that shares no memory with r.
 func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
+	r.Producer = r.Producer.clone()
+	r.Group = r.Group.clone()
+	if r.FetchSession != nil {
+		s := *r.FetchSession
+		r.FetchSession = &s
+	}
 	return r
 }
 
