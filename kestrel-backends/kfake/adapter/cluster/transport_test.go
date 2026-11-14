@@ -478,7 +478,7 @@ func TestTrackingOfAnAmbiguousRequestEndsWhenItsConnectionsClose(t *testing.T) {
 // A request that is not yet answered is never forgotten, however many other requests pass: a bounded
 // cache would silently permit the unsafe action this tracking exists to refuse.
 func TestAnAmbiguousRequestIsNotForgottenWhileItsFramesAreLiveWhateverElsePasses(t *testing.T) {
-	tr, obs, _, _ := observedPair(t)
+	tr, obs, a, b := observedPair(t)
 	tr.stage(apiVersionsRequest())
 	tr.bind("req-1")
 
@@ -502,13 +502,22 @@ func TestAnAmbiguousRequestIsNotForgottenWhileItsFramesAreLiveWhateverElsePasses
 			}
 		}
 	}
-	if trackedAmbiguous(tr) != 1 {
-		t.Fatalf("only req-1, whose frames are live, is still tracked, got %d", trackedAmbiguous(tr))
-	}
 
 	tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
 	if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
-		t.Fatalf("a fault for it must still fail closed after 500 other requests, got %v", got)
+		t.Fatalf("a fault for it must still fail closed after 700 other requests, got %v", got)
+	}
+
+	// The later ambiguous requests overlapped req-1's still-unanswered frames, so they are tracked for as
+	// long as those are (it could be either of them). Everything ends together when the frames do, so
+	// the tracking is bounded by what is live and never grows once the frames are answered.
+	for _, c := range []*tconn{a, b} {
+		if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if trackedAmbiguous(tr) != 0 {
+		t.Fatalf("every tracked request ended with the frames it could have been, got %d", trackedAmbiguous(tr))
 	}
 }
 

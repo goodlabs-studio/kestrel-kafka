@@ -87,7 +87,9 @@ type Transport struct {
 	// fault for it fails closed. An entry lives exactly as long as one of its frames does. When they
 	// have all been answered or their connections closed, no transport action can take effect on the
 	// request at all (the same as for any request whose connection is gone), so nothing is forgotten
-	// that could still be acted on, and the map never outgrows the live frames.
+	// that could still be acted on, and the map never outgrows the live frames. An unanswered frame keeps
+	// every ambiguous request that overlapped it tracked until it is answered or closed; kfake answers an
+	// ApiVersions at once, so a stalled one is the only way entries could pile up, and they all end with it.
 	ambiguous map[string][]*frame
 }
 
