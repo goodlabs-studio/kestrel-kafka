@@ -85,3 +85,32 @@ func TestAHugeRequestIsSummarizedWithTheOmissionRecorded(t *testing.T) {
 		t.Fatal("what is kept must be a prefix")
 	}
 }
+
+// A request the transport could not tie to a connection is recorded with that said on it, so a
+// response missing for it is never read as a response that never came. An attributed request is not marked.
+func TestAnUnattributedRequestIsRecordedAsSuch(t *testing.T) {
+	o := &Observer{rec: recorder.New(), observed: map[string]uint64{}}
+
+	o.onRequest(requestmatch.Request{ID: "req-1", API: 18, ResponseAttributionUnknown: true})
+	o.onRequest(requestmatch.Request{ID: "req-2", API: 18})
+
+	s, err := o.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first, err := s.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.ResponseAttributionUnknown {
+		t.Fatalf("the unattributed request is not marked: %+v", first)
+	}
+	if second.ResponseAttributionUnknown {
+		t.Fatalf("an attributed request must not be marked: %+v", second)
+	}
+}

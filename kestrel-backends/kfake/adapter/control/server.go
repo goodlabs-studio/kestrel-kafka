@@ -557,6 +557,7 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		ro.Producer = producerOf(e.Producer)
 		ro.FetchSession = fetchSessionOf(e.FetchSession)
 		ro.GroupMember = groupMemberOf(e.Group)
+		ro.ResponseAttributionUnknown = e.ResponseAttributionUnknown
 		if e.Bytes != nil {
 			n := uint32(*e.Bytes)
 			ro.RequestBytes = &n

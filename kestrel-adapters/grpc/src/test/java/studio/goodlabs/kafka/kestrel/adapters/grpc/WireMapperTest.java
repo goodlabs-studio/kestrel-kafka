@@ -149,6 +149,10 @@ class WireMapperTest {
                                         new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("t"), 0)),
                                         KafkaErrorCode.of(0))), false)),
                         Optional.of(cause)),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2g"), 3, WHEN, request, KafkaApiKey.of(18), (short) 3, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), true,
+                        Optional.empty()),
                 new ScenarioEvent.RuleMatched(new EventId("e3"), 4, WHEN, new RuleId("r"), request, "scope", Optional.of(cause)),
                 new ScenarioEvent.FaultApplied(
                         new EventId("e4"), 5, WHEN, new RuleId("r"), request, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "ReturnError", Optional.of(cause)),

@@ -25,6 +25,9 @@ type Engine struct {
 	subs  []func(Request)
 
 	sizer func() (int, bool) // the size of the frame being handled, set once before traffic
+	// attribution says whether the request being handled could not be tied to a connection, set once
+	// before traffic.
+	attribution func() bool
 
 	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
 }
@@ -34,6 +37,14 @@ type Engine struct {
 func (e *Engine) SetRequestSizer(f func() (int, bool)) {
 	e.mu.Lock()
 	e.sizer = f
+	e.mu.Unlock()
+}
+
+// SetAttributionProbe sets how the engine learns that the request being handled was tolerated as
+// ambiguous by the transport. Call it before traffic.
+func (e *Engine) SetAttributionProbe(f func() bool) {
+	e.mu.Lock()
+	e.attribution = f
 	e.mu.Unlock()
 }
 
@@ -176,7 +187,9 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	var bytes *int
 	e.mu.Lock()
 	sizer := e.sizer
+	probe := e.attribution
 	e.mu.Unlock()
+	unattributed := probe != nil && probe()
 	if sizer != nil {
 		if n, ok := sizer(); ok {
 			bytes = &n
@@ -195,6 +208,8 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		FetchSession: fetchSession,
 		Group:        group,
 		Bytes:        bytes,
+
+		ResponseAttributionUnknown: unattributed,
 	}
 	subs := append([]func(Request){}, e.subs...)
 	var matches []fire

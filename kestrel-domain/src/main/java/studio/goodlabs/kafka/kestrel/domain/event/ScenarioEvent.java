@@ -81,6 +81,12 @@ public sealed interface ScenarioEvent {
      * {@code requestBytes} is the size of the request frame without its 4-byte length prefix, from a
      * backend that advertises {@code observation.field.request-observed.bytes}; it is read from the
      * wire, and absent means "not reported", never 0.
+     *
+     * <p>{@code responseAttributionUnknown} is true when the backend could not tie any response or
+     * close on the wire to this request (several connections held it identically and the backend
+     * tolerated that for a request nothing can target). Its response is then neither recorded nor known
+     * to be missing, so a trace must not read the absence of a {@link ResponseWritten} for it as proof
+     * that there was none. It is false for every attributed request.
      */
     record RequestObserved(
             EventId eventId,
@@ -96,6 +102,7 @@ public sealed interface ScenarioEvent {
             Optional<FetchSession> fetchSession,
             Optional<GroupMember> groupMember,
             OptionalInt requestBytes,
+            boolean responseAttributionUnknown,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
@@ -111,6 +118,26 @@ public sealed interface ScenarioEvent {
                 throw new IllegalArgumentException("requestBytes must not be negative: " + requestBytes.getAsInt());
             }
             partitions = List.copyOf(partitions);
+        }
+
+        /** A request whose responses and closes were attributed to it, which is every request but a tolerated ambiguity. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, false, causedBy);
         }
 
         /** A request observed with typed identity fields but no byte count. */
@@ -129,7 +156,7 @@ public sealed interface ScenarioEvent {
                 Optional<GroupMember> groupMember,
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
-                    producer, fetchSession, groupMember, OptionalInt.empty(), causedBy);
+                    producer, fetchSession, groupMember, OptionalInt.empty(), false, causedBy);
         }
 
         /** A request observed without any typed identity field, which is what most backends report. */
@@ -145,7 +172,7 @@ public sealed interface ScenarioEvent {
                 boolean partitionsTruncated,
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
-                    Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), causedBy);
+                    Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, causedBy);
         }
 
         /**

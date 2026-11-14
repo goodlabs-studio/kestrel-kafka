@@ -219,6 +219,9 @@ type Event struct {
 	// Bytes is the size of the frame without its 4-byte length prefix: the request frame of a
 	// RequestObserved, the response frame of a ResponseWritten. Nil when not reported.
 	Bytes *int
+	// ResponseAttributionUnknown marks a RequestObserved whose response and close could not be tied to
+	// it, so the absence of a ResponseWritten proves nothing.
+	ResponseAttributionUnknown bool
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string

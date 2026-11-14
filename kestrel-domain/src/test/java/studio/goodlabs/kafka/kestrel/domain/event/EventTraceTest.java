@@ -356,4 +356,47 @@ class EventTraceTest {
                 .as("which group's code is meant is not said")
                 .containsExactly(written);
     }
+
+    // --- a request whose responses could not be attributed (#71) ---
+
+    private static ScenarioEvent.RequestObserved unattributed(long seq, String request) {
+        return new ScenarioEvent.RequestObserved(
+                id(seq), seq, NOW, new RequestId(request), KafkaApiKey.of(18), (short) 3, 0, List.of(), false,
+                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), true, Optional.empty());
+    }
+
+    @Test
+    void aMissingResponseOfAnUnattributedRequestIsNeverEvidenceThatItWasNeverAnswered() {
+        EventTrace finished = EventTrace.completed(List.of(unattributed(1, "req-1"), unattributed(2, "req-2")));
+
+        RequestView view = finished.request(new RequestId("req-1")).orElseThrow();
+
+        assertThat(finished.complete()).isTrue();
+        assertThat(view.answered()).as("no response was invented for it").isFalse();
+        assertThat(view.neverAnswered())
+                .as("even on a completed trace the backend could not tell which response was its own")
+                .isEmpty();
+    }
+
+    @Test
+    void anAttributedRequestOnACompletedTraceStillSupportsNever() {
+        ScenarioEvent.RequestObserved attributed = request(
+                1, "req-1", KafkaApiKey.of(18), List.of(), false, Optional.empty(), Optional.empty());
+        EventTrace finished = EventTrace.completed(List.of(attributed, unattributed(2, "req-2")));
+
+        assertThat(finished.request(new RequestId("req-1")).orElseThrow().neverAnswered()).contains(true);
+        assertThat(finished.request(new RequestId("req-2")).orElseThrow().neverAnswered()).isEmpty();
+    }
+
+    @Test
+    void anUnattributedRequestIsNotAttributedAResponseOfAnother() {
+        ScenarioEvent.RequestObserved other = request(
+                3, "req-3", KafkaApiKey.of(18), List.of(), false, Optional.empty(), Optional.empty());
+        EventTrace trace = EventTrace.snapshot(List.of(
+                unattributed(1, "req-1"), unattributed(2, "req-2"), other, response(4, "req-3", 3, Optional.empty())));
+
+        assertThat(trace.request(new RequestId("req-3")).orElseThrow().neverAnswered()).contains(false);
+        assertThat(trace.request(new RequestId("req-1")).orElseThrow().response()).isEmpty();
+        assertThat(trace.request(new RequestId("req-2")).orElseThrow().response()).isEmpty();
+    }
 }

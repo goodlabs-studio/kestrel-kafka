@@ -514,6 +514,7 @@ public final class WireMapper {
                     .setForgottenPartitions(session.forgottenPartitions())));
             e.groupMember().ifPresent(group -> observed.setGroupMember(toWire(group)));
             e.requestBytes().ifPresent(observed::setRequestBytes);
+            observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -748,6 +749,7 @@ public final class WireMapper {
                             e.hasFetchSession() ? Optional.of(fetchSessionFromWire(e.getFetchSession())) : Optional.empty(),
                             e.hasGroupMember() ? Optional.of(groupFromWire(e.getGroupMember())) : Optional.empty(),
                             e.hasRequestBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getRequestBytes())) : java.util.OptionalInt.empty(),
+                            e.getResponseAttributionUnknown(),
                             causedBy);
                 }
                 case RULE_MATCHED: {

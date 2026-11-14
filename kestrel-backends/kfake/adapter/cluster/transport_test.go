@@ -215,3 +215,179 @@ func TestAnIncompleteFrameIsHeldUntilItsLastByteArrives(t *testing.T) {
 		t.Fatalf("the completed frame was not parsed: %d frames", complete)
 	}
 }
+
+// --- ambiguity that is tolerated, and recorded as unknown (#71) ---
+
+// recordingObserver keeps what the transport reports, so a test can say what was recorded and what was not.
+type recordingObserver struct {
+	defects
+	mu        sync.Mutex
+	responses []string
+}
+
+func (r *recordingObserver) ResponseWritten(requestID string, _ *int16, _ *ResponseErrors, _ int, _ uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.responses = append(r.responses, requestID)
+}
+
+func (r *recordingObserver) written() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.responses...)
+}
+
+// apiVersionsFrame is the bytes of an ApiVersions v3 request frame (flexible header), as a client sends it.
+func apiVersionsFrame(corr int32) []byte {
+	req := kmsg.NewPtrApiVersionsRequest()
+	req.SetVersion(3)
+	req.ClientSoftwareName = "kestrel-test"
+	req.ClientSoftwareVersion = "1"
+	header := make([]byte, 0, 16)
+	header = binary.BigEndian.AppendUint16(header, uint16(req.Key()))
+	header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
+	header = binary.BigEndian.AppendUint32(header, uint32(corr))
+	header = binary.BigEndian.AppendUint16(header, 0xffff) // null client id
+	header = append(header, 0)                             // tagged fields
+	body := req.AppendTo(nil)
+	frame := binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body)))
+	return append(append(frame, header...), body...)
+}
+
+// apiVersionsResponse is a complete, decodable ApiVersions v3 response frame for correlation id corr.
+func apiVersionsResponse(corr int32) []byte {
+	resp := kmsg.NewPtrApiVersionsResponse()
+	resp.SetVersion(3)
+	body := binary.BigEndian.AppendUint32(nil, uint32(corr))
+	body = resp.AppendTo(body)
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+}
+
+func apiVersionsRequest() kmsg.Request {
+	req := kmsg.NewPtrApiVersionsRequest()
+	req.SetVersion(3)
+	req.ClientSoftwareName = "kestrel-test"
+	req.ClientSoftwareVersion = "1"
+	return req
+}
+
+func observedPair(t *testing.T) (*Transport, *recordingObserver, *tconn, *tconn) {
+	t.Helper()
+	tr := newTransport()
+	obs := &recordingObserver{}
+	tr.Observe(obs)
+	a, b := observedConn(t, tr), observedConn(t, tr)
+	a.collect(apiVersionsFrame(1))
+	b.collect(apiVersionsFrame(1))
+	return tr, obs, a, b
+}
+
+func TestTwoIdenticalApiVersionsAreToleratedAndMarkedUnattributed(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+
+	tr.stage(apiVersionsRequest())
+	if !tr.CurrentRequestAmbiguous() {
+		t.Fatal("the request must be reported as unattributed to the engine")
+	}
+	tr.bind("req-1")
+
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("a tolerated ambiguity is not a defect: %v", got)
+	}
+	if tr.CurrentRequestAmbiguous() {
+		t.Fatal("the mark belongs to one request and is cleared when it is bound")
+	}
+	for _, c := range []*tconn{a, b} {
+		if c.queue[0].claimed || c.queue[0].requestID != "" {
+			t.Fatal("neither connection may be claimed")
+		}
+		if !c.queue[0].ambiguous {
+			t.Fatal("both frames are marked, so their responses are recognized as deliberately unattributed")
+		}
+	}
+	if _, ok := tr.CurrentRequestBytes(); ok {
+		t.Fatal("no size is reported for a request no frame was claimed for")
+	}
+}
+
+func TestTheResponsesOfTolerantlyAmbiguousRequestsArePassedThroughNeverRecordedAndNeverADefect(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+
+	for _, c := range []*tconn{a, b} {
+		resp := apiVersionsResponse(1)
+		if n, err := c.Write(resp); err != nil || n != len(resp) {
+			t.Fatalf("the response is written unharmed: %d, %v", n, err)
+		}
+	}
+
+	if got := obs.written(); len(got) != 0 {
+		t.Fatalf("a response must not be recorded against a request it cannot be tied to: %v", got)
+	}
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("an unattributed response of a tolerated request is not a defect: %v", got)
+	}
+}
+
+func TestAnApiVersionsHeldByOneConnectionIsFullyAttributedAndNotMarked(t *testing.T) {
+	tr := newTransport()
+	obs := &recordingObserver{}
+	tr.Observe(obs)
+	a, _ := observedConn(t, tr), observedConn(t, tr)
+	a.collect(apiVersionsFrame(1))
+
+	tr.stage(apiVersionsRequest())
+	if tr.CurrentRequestAmbiguous() {
+		t.Fatal("a request with one holder is not ambiguous")
+	}
+	tr.bind("req-1")
+	resp := apiVersionsResponse(1)
+	if _, err := a.Write(resp); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := obs.written(); len(got) != 1 || got[0] != "req-1" {
+		t.Fatalf("the response is recorded for its own request: %v", got)
+	}
+	if len(obs.all()) != 0 {
+		t.Fatalf("unexpected defects: %v", obs.all())
+	}
+}
+
+func TestATransportFaultForATolerantlyAmbiguousRequestFailsClosed(t *testing.T) {
+	for name, act := range map[string]func(tr *Transport){
+		"withhold": func(tr *Transport) {
+			tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
+		},
+		"close because": func(tr *Transport) { tr.CloseBecause("req-1", 3) },
+		"answered by":   func(tr *Transport) { tr.AnsweredBy("req-1", 3, 7) },
+	} {
+		tr, obs, a, b := observedPair(t)
+		tr.stage(apiVersionsRequest())
+		tr.bind("req-1")
+
+		act(tr)
+
+		if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
+			t.Errorf("%s: a transport action on an unattributed request must fail closed, got %v", name, got)
+		}
+		for _, c := range []*tconn{a, b} {
+			if c.cause != nil {
+				t.Errorf("%s: no connection may be tagged for a fault", name)
+			}
+		}
+	}
+}
+
+// The tolerance is for ApiVersions only: the same collision on any other API keeps failing closed.
+func TestTheToleranceIsNarrowAndEveryOtherApiStillFailsClosed(t *testing.T) {
+	if !tolerableAmbiguity(int16(kmsg.ApiVersions)) {
+		t.Fatal("ApiVersions is the one API that is tolerated")
+	}
+	for key := int16(0); key <= 100; key++ {
+		if key != int16(kmsg.ApiVersions) && tolerableAmbiguity(key) {
+			t.Errorf("API %d must keep failing closed", key)
+		}
+	}
+}

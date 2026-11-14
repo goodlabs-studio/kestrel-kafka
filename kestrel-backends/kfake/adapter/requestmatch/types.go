@@ -80,6 +80,10 @@ type Request struct {
 	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
 	// transport could not attribute a frame to the request. It is read from the wire, not computed.
 	Bytes *int
+	// ResponseAttributionUnknown is true when the transport could not tie any response or close on
+	// the wire to this request (several connections held it identically and it was tolerated). Its
+	// response is then neither recorded nor known to be missing.
+	ResponseAttributionUnknown bool
 }
 
 // clone returns a copy that shares no memory with r.

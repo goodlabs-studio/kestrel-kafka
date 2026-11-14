@@ -42,11 +42,18 @@ public record RequestView(
      * response can come any more, and empty when one still can. No response can come after the stream
      * ended ({@code traceComplete}) or after the request's own connection was closed by a fault that
      * the trace ties to it; a request that is merely unanswered in a live prefix is undecided, and a
-     * negative assertion about it must say so instead of passing.
+     * negative assertion about it must say so instead of passing. It is also empty for a request marked
+     * {@code responseAttributionUnknown}, on a completed trace too: the backend could not tell which
+     * response was its own.
      */
     public Optional<Boolean> neverAnswered() {
         if (answered()) {
             return Optional.of(false);
+        }
+        if (request.responseAttributionUnknown()) {
+            // The backend said it could not tie any response to this request, so none being recorded
+            // says nothing, even after the stream ended.
+            return Optional.empty();
         }
         return traceComplete || !closes.isEmpty() ? Optional.of(true) : Optional.empty();
     }

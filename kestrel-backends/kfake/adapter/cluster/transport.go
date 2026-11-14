@@ -76,11 +76,32 @@ type Transport struct {
 	resolve TopicResolver // names topic ids in responses; set once before traffic
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
+
+	// currentAmbiguous is set when the request the loop is handling was held by several connections
+	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
+	currentAmbiguous bool
+	// ambiguous are the ids of the requests that were tolerated as ambiguous. No frame is bound to
+	// them, so nothing can be done to their connections: a fault for one fails closed.
+	ambiguous map[string]struct{}
 }
 
 func newTransport() *Transport {
-	return &Transport{conns: make(map[*tconn]struct{}), byRequest: make(map[string]*frame)}
+	return &Transport{
+		conns:     make(map[*tconn]struct{}),
+		byRequest: make(map[string]*frame),
+		ambiguous: make(map[string]struct{}),
+	}
 }
+
+// tolerableAmbiguity says whether a request that several connections hold at once, byte for byte, may
+// go on without being attributed to one of them. Only ApiVersions qualifies: it is answered by the
+// broker itself, no fault is ever armed against it (the transport can withhold and close only for
+// Produce), and which of two identical ApiVersions is called which changes nothing an observer can say
+// about either. It is not ignored: the request is recorded as one whose responses and closes could not
+// be tied to it (RequestObserved.responseAttributionUnknown), so a trace never reads the absence of a
+// response as proof that there was none. Every other API keeps failing closed until its ambiguity is
+// deliberately supported.
+func tolerableAmbiguity(api int16) bool { return api == int16(kmsg.ApiVersions) }
 
 // frame is one request frame the transport has read from a connection.
 type frame struct {
@@ -91,6 +112,10 @@ type frame struct {
 	digest     [32]byte
 	noResponse bool
 	size       int // the frame without its 4-byte length prefix, which is its own size field
+
+	// ambiguous marks a frame that several connections held identically when its request was
+	// staged and that was deliberately not claimed. It is answered without being recorded.
+	ambiguous bool
 
 	claimed       bool
 	requestID     string
@@ -221,7 +246,12 @@ func (c *tconn) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
-	f := c.answered(corr)
+	f, unattributed := c.answered(corr)
+	if f != nil && unattributed {
+		// The response to a request that could not be attributed: written as it is, never recorded as
+		// the response of some request, and not a defect, since the request says so itself.
+		return c.Conn.Write(p)
+	}
 	if f == nil || f.requestID == "" {
 		// A response nothing can be attributed to. On an observed connection its ResponseWritten
 		// cannot be recorded, so the trace would silently be incomplete: the session fails instead.
@@ -252,20 +282,23 @@ func (c *tconn) Write(p []byte) (int, error) {
 }
 
 // answered pops the frame the response with corr answers, and the unanswerable frames before it.
-func (c *tconn) answered(corr int32) *frame {
+//
+// unattributed is true when the frame was tolerated as ambiguous and never claimed afterwards. It is
+// read here, under the connection's lock, because staging sets and clears it concurrently.
+func (c *tconn) answered(corr int32) (f *frame, unattributed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, f := range c.queue {
-		if f.corr != corr || !f.claimed {
+		if f.corr != corr || !(f.claimed || f.ambiguous) {
 			continue
 		}
 		for _, gone := range c.queue[:i+1] {
 			c.t.forget(gone)
 		}
 		c.queue = c.queue[i+1:]
-		return f
+		return f, f.ambiguous && !f.claimed
 	}
-	return nil
+	return nil, false
 }
 
 // Close records the close once, whoever causes it.
@@ -348,20 +381,34 @@ func (t *Transport) stage(r kmsg.Request) {
 	// told so that the session fails instead of recording a trace that may be wrong.
 	var best *frame
 	ambiguous := len(candidates) > 1
+	tolerated := ambiguous && tolerableAmbiguity(r.Key())
 	if len(candidates) == 1 {
 		best = candidates[0]
 	}
 	if best != nil {
 		best.conn.mu.Lock()
 		best.claimed = true
+		// A frame tolerated as ambiguous for an earlier request can be the only one left for a later
+		// one (the other connection's was answered meanwhile). It is then attributable after all.
+		best.ambiguous = false
 		best.conn.mu.Unlock()
+	}
+	if tolerated {
+		for _, f := range candidates {
+			f.conn.mu.Lock()
+			f.ambiguous = true
+			f.conn.mu.Unlock()
+		}
 	}
 	t.mu.Lock()
 	t.current = best
+	t.currentAmbiguous = tolerated
 	obs := t.obs
 	t.mu.Unlock()
 	if obs != nil {
 		switch {
+		case tolerated:
+			// Nothing is claimed and nothing fails: the request will be recorded as unattributed.
 		case ambiguous:
 			obs.Defect(fmt.Errorf("transport: %d connections hold identical %s requests, so the request being handled cannot be attributed to one of them", len(candidates), kmsg.NameForKey(r.Key())))
 		case best == nil:
@@ -376,6 +423,10 @@ func (t *Transport) bind(requestID string) {
 	defer t.mu.Unlock()
 	f := t.current
 	t.current = nil
+	if t.currentAmbiguous {
+		t.currentAmbiguous = false
+		t.ambiguous[requestID] = struct{}{}
+	}
 	if f == nil {
 		return
 	}
@@ -389,6 +440,9 @@ func (t *Transport) bind(requestID string) {
 // has no response (an acks=0 Produce) or its connection is already gone, applied never runs: nothing
 // was lost, so nothing is recorded as a fault.
 func (t *Transport) Withhold(requestID string, applied func() uint64) {
+	if t.refuseAmbiguous(requestID, "withhold its response") {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse {
@@ -399,6 +453,9 @@ func (t *Transport) Withhold(requestID string, applied func() uint64) {
 // CloseBecause tags the connection of requestID so that its next close is recorded as caused by the
 // FaultApplied with sequence seq. Call it before the close happens.
 func (t *Transport) CloseBecause(requestID string, seq uint64) {
+	if t.refuseAmbiguous(requestID, "close its connection") {
+		return
+	}
 	t.mu.Lock()
 	f := t.byRequest[requestID]
 	t.mu.Unlock()
@@ -415,12 +472,41 @@ func (t *Transport) CloseBecause(requestID string, seq uint64) {
 // AnsweredBy tags the response to requestID as produced by the FaultApplied with sequence seq,
 // carrying errorCode.
 func (t *Transport) AnsweredBy(requestID string, seq uint64, errorCode int16) {
+	if t.refuseAmbiguous(requestID, "answer it with an error") {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil {
 		f.responseCause = seq
 		f.responseError = &errorCode
 	}
+}
+
+// refuseAmbiguous reports a defect, and returns true, when a transport action is asked of a request
+// whose connection could not be attributed. Acting on either connection would pin the fault on a
+// client that may not be the one the rule selected, so it fails closed instead of doing nothing.
+func (t *Transport) refuseAmbiguous(requestID, action string) bool {
+	t.mu.Lock()
+	_, ambiguous := t.ambiguous[requestID]
+	obs := t.obs
+	t.mu.Unlock()
+	if !ambiguous {
+		return false
+	}
+	if obs != nil {
+		obs.Defect(fmt.Errorf("transport: asked to %s for request %s, whose connection could not be attributed", action, requestID))
+	}
+	return true
+}
+
+// CurrentRequestAmbiguous reports whether the request the request loop is handling now was held by
+// several connections at once and tolerated, so that no frame, size or response can be tied to it.
+// Valid in the same place as CurrentRequestBytes.
+func (t *Transport) CurrentRequestAmbiguous() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.currentAmbiguous
 }
 
 // CurrentRequestBytes is the size, without its 4-byte length prefix, of the request frame the

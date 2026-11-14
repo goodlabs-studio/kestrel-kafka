@@ -492,6 +492,10 @@ message ScenarioEvent {
     // The size of the request frame in bytes, without its 4-byte length prefix (capability
     // observation.field.request-observed.bytes). Read from the wire; unset when not reported.
     optional uint32 request_bytes = 10;
+    // True when the backend could not tie any response or close on the wire to this request, so the
+    // absence of a ResponseWritten for it proves nothing. False for every request that was attributed
+    // (and a backend that never tolerates ambiguity never sets it).
+    bool response_attribution_unknown = 11;
   }
   message RuleMatched {
     string rule_id = 1;
