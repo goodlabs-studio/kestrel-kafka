@@ -140,14 +140,17 @@ public final class EventTrace {
                 matches.computeIfAbsent(e.requestId(), k -> new ArrayList<>()).add(e);
             } else if (event instanceof ScenarioEvent.FaultApplied e) {
                 requireKnown(requests, e.requestId(), e);
+                requireAttributable(requests, e.requestId(), e);
                 faults.computeIfAbsent(e.requestId(), k -> new ArrayList<>()).add(e);
             } else if (event instanceof ScenarioEvent.ResponseWritten e) {
                 requireKnown(requests, e.requestId(), e);
+                requireAttributable(requests, e.requestId(), e);
                 if (responses.put(e.requestId(), e) != null) {
                     throw new IllegalArgumentException("two responses written for " + e.requestId());
                 }
             } else if (event instanceof ScenarioEvent.ConnectionClosed e && e.requestId().isPresent()) {
                 requireKnown(requests, e.requestId().get(), e);
+                requireAttributable(requests, e.requestId().get(), e);
                 closes.computeIfAbsent(e.requestId().get(), k -> new ArrayList<>()).add(e);
             }
         }
@@ -160,6 +163,20 @@ public final class EventTrace {
                     Optional.ofNullable(responses.get(id)),
                     closes.getOrDefault(id, List.of()),
                     complete));
+        }
+    }
+
+    /**
+     * A request marked {@code responseAttributionUnknown} is one the backend could not tie any response,
+     * close or fault to. Evidence that attributes one anyway contradicts the marker, and a trace that
+     * contradicts itself is refused like any other: it could not say which of the two to believe.
+     */
+    private static void requireAttributable(
+            Map<RequestId, ScenarioEvent.RequestObserved> requests, RequestId id, ScenarioEvent event) {
+        if (requests.get(id).responseAttributionUnknown()) {
+            throw new IllegalArgumentException(event.eventId() + " (" + event.getClass().getSimpleName()
+                    + ") is attributed to request " + id + ", which is marked responseAttributionUnknown: the "
+                    + "backend said no response, close or fault could be tied to it");
         }
     }
 

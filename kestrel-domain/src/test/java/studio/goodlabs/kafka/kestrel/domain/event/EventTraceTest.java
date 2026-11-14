@@ -399,4 +399,45 @@ class EventTraceTest {
         assertThat(trace.request(new RequestId("req-1")).orElseThrow().response()).isEmpty();
         assertThat(trace.request(new RequestId("req-2")).orElseThrow().response()).isEmpty();
     }
+
+    // --- contradictory attribution evidence is refused (#71 review) ---
+
+    @Test
+    void aResponseAttributedToARequestMarkedUnattributedIsRefused() {
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(
+                        unattributed(1, "req-1"), response(2, "req-1", 1, Optional.empty()))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("marked responseAttributionUnknown")
+                .hasMessageContaining("ResponseWritten");
+    }
+
+    @Test
+    void aFaultOrACloseAttributedToARequestMarkedUnattributedIsRefused() {
+        // A fault could not have been applied to a request whose connection was never attributed, and
+        // the close that fault would cause is equally contradictory.
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(
+                        unattributed(1, "req-1"), matched(2, "r", "req-1", 1), applied(3, "r", "req-1", 2))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("FaultApplied")
+                .hasMessageContaining("marked responseAttributionUnknown");
+
+        ScenarioEvent.ConnectionClosed closed = new ScenarioEvent.ConnectionClosed(
+                id(2), 2, NOW, ConnectionCloseReason.FAULT, Optional.of(new RequestId("req-1")), Optional.of(id(1)));
+        assertThatThrownBy(() -> EventTrace.snapshot(List.of(unattributed(1, "req-1"), closed)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void anUnrelatedCloseAndOtherRequestsAreUnaffectedByAnUnattributedOne() {
+        ScenarioEvent.ConnectionClosed unrelated = new ScenarioEvent.ConnectionClosed(
+                id(3), 3, NOW, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
+        ScenarioEvent.RequestObserved attributed = request(
+                2, "req-2", KafkaApiKey.of(18), List.of(), false, Optional.empty(), Optional.empty());
+
+        EventTrace trace = EventTrace.snapshot(List.of(unattributed(1, "req-1"), attributed, unrelated,
+                response(4, "req-2", 2, Optional.empty())));
+
+        assertThat(trace.request(new RequestId("req-2")).orElseThrow().answered()).isTrue();
+        assertThat(trace.request(new RequestId("req-1")).orElseThrow().neverAnswered()).isEmpty();
+    }
 }

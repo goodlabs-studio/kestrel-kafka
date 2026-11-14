@@ -80,16 +80,22 @@ type Transport struct {
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
 	currentAmbiguous bool
-	// ambiguous are the ids of the requests that were tolerated as ambiguous. No frame is bound to
-	// them, so nothing can be done to their connections: a fault for one fails closed.
-	ambiguous map[string]struct{}
+	// currentCandidates are the frames the request being handled could be, when it was tolerated.
+	currentCandidates []*frame
+	// ambiguous maps the id of a request that was tolerated as ambiguous to the frames it could have
+	// been that are still live. No frame is bound to it, so nothing can be done to its connection: a
+	// fault for it fails closed. An entry lives exactly as long as one of its frames does. When they
+	// have all been answered or their connections closed, no transport action can take effect on the
+	// request at all (the same as for any request whose connection is gone), so nothing is forgotten
+	// that could still be acted on, and the map never outgrows the live frames.
+	ambiguous map[string][]*frame
 }
 
 func newTransport() *Transport {
 	return &Transport{
 		conns:     make(map[*tconn]struct{}),
 		byRequest: make(map[string]*frame),
-		ambiguous: make(map[string]struct{}),
+		ambiguous: make(map[string][]*frame),
 	}
 }
 
@@ -116,6 +122,11 @@ type frame struct {
 	// ambiguous marks a frame that several connections held identically when its request was
 	// staged and that was deliberately not claimed. It is answered without being recorded.
 	ambiguous bool
+	// forgotten is set when the frame can no longer be acted on (answered, or its connection closed);
+	// ambiguousFor are the requests tolerated on this frame, so that forgetting it can end their entries.
+	// Both are guarded by the transport's lock.
+	forgotten    bool
+	ambiguousFor []string
 
 	claimed       bool
 	requestID     string
@@ -346,9 +357,24 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 func (t *Transport) forget(f *frame) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	f.forgotten = true
 	if f.requestID != "" && t.byRequest[f.requestID] == f {
 		delete(t.byRequest, f.requestID)
 	}
+	for _, id := range f.ambiguousFor {
+		live := t.ambiguous[id][:0:0]
+		for _, other := range t.ambiguous[id] {
+			if other != f {
+				live = append(live, other)
+			}
+		}
+		if len(live) == 0 {
+			delete(t.ambiguous, id)
+		} else {
+			t.ambiguous[id] = live
+		}
+	}
+	f.ambiguousFor = nil
 }
 
 // stage runs in kfake's request loop, before the engine assigns the request an id: it finds the
@@ -403,6 +429,10 @@ func (t *Transport) stage(r kmsg.Request) {
 	t.mu.Lock()
 	t.current = best
 	t.currentAmbiguous = tolerated
+	t.currentCandidates = nil
+	if tolerated {
+		t.currentCandidates = candidates
+	}
 	obs := t.obs
 	t.mu.Unlock()
 	if obs != nil {
@@ -425,7 +455,19 @@ func (t *Transport) bind(requestID string) {
 	t.current = nil
 	if t.currentAmbiguous {
 		t.currentAmbiguous = false
-		t.ambiguous[requestID] = struct{}{}
+		// Track the request only through the frames that are still live: one answered or closed since
+		// staging can no longer be acted on, and registering it would leave an entry nothing removes.
+		var live []*frame
+		for _, f := range t.currentCandidates {
+			if !f.forgotten {
+				live = append(live, f)
+				f.ambiguousFor = append(f.ambiguousFor, requestID)
+			}
+		}
+		if len(live) > 0 {
+			t.ambiguous[requestID] = live
+		}
+		t.currentCandidates = nil
 	}
 	if f == nil {
 		return
@@ -488,7 +530,7 @@ func (t *Transport) AnsweredBy(requestID string, seq uint64, errorCode int16) {
 // client that may not be the one the rule selected, so it fails closed instead of doing nothing.
 func (t *Transport) refuseAmbiguous(requestID, action string) bool {
 	t.mu.Lock()
-	_, ambiguous := t.ambiguous[requestID]
+	ambiguous := len(t.ambiguous[requestID]) > 0
 	obs := t.obs
 	t.mu.Unlock()
 	if !ambiguous {

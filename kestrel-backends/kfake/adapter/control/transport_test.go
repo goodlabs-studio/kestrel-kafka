@@ -455,5 +455,11 @@ func TestSimultaneousIdenticalApiVersionsNeverFailTheSessionAndAreAttributedOrMa
 	if requests != 2*rounds {
 		t.Fatalf("every one of the %d requests is recorded, got %d", 2*rounds, requests)
 	}
+	if marked == 0 {
+		// The invariant above would hold vacuously. The deterministic guarantee that ambiguity is
+		// tolerated lives in the transport tests; this test exists to exercise it against a real cluster,
+		// so a scheduling change that stopped producing collisions must fail it, not pass it.
+		t.Fatalf("none of the %d requests collided, so the ambiguous path was not exercised", requests)
+	}
 	t.Logf("%d requests, %d marked as unattributed, %d attributed", requests, marked, requests-marked)
 }

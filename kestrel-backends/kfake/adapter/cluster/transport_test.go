@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -422,5 +423,92 @@ func TestAFrameToleratedEarlierIsAttributedWhenItBecomesTheOnlyHolderOfALaterReq
 	}
 	if len(obs.all()) != 0 {
 		t.Fatalf("unexpected defects: %v", obs.all())
+	}
+}
+
+// --- the tracking of ambiguous requests is bounded by the frames that are live (#71 review) ---
+
+func trackedAmbiguous(tr *Transport) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return len(tr.ambiguous)
+}
+
+func TestTrackingOfAmbiguousRequestsEndsWhenTheirFramesAreAnswered(t *testing.T) {
+	tr := newTransport()
+	tr.Observe(&recordingObserver{})
+	for i := 0; i < 300; i++ {
+		a, b := observedConn(t, tr), observedConn(t, tr)
+		a.collect(apiVersionsFrame(1))
+		b.collect(apiVersionsFrame(1))
+		tr.stage(apiVersionsRequest())
+		tr.bind(fmt.Sprintf("req-%d", i))
+		if trackedAmbiguous(tr) != 1 {
+			t.Fatalf("round %d: the request is tracked while its frames are live: %d", i, trackedAmbiguous(tr))
+		}
+		for _, c := range []*tconn{a, b} {
+			if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if trackedAmbiguous(tr) != 0 {
+			t.Fatalf("round %d: tracking outlived the frames it was for: %d entries", i, trackedAmbiguous(tr))
+		}
+	}
+}
+
+func TestTrackingOfAnAmbiguousRequestEndsWhenItsConnectionsClose(t *testing.T) {
+	tr, _, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+	if trackedAmbiguous(tr) != 1 {
+		t.Fatalf("tracked while live: %d", trackedAmbiguous(tr))
+	}
+
+	_ = a.Close()
+	if trackedAmbiguous(tr) != 1 {
+		t.Fatal("one of its frames is still live, so the request must still be tracked: it could still be that one")
+	}
+	_ = b.Close()
+	if trackedAmbiguous(tr) != 0 {
+		t.Fatalf("every frame it could have been is gone, got %d entries", trackedAmbiguous(tr))
+	}
+}
+
+// A request that is not yet answered is never forgotten, however many other requests pass: a bounded
+// cache would silently permit the unsafe action this tracking exists to refuse.
+func TestAnAmbiguousRequestIsNotForgottenWhileItsFramesAreLiveWhateverElsePasses(t *testing.T) {
+	tr, obs, _, _ := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+
+	for i := 0; i < 500; i++ {
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("v%d", i)))
+		tr.stage(produceRequest(fmt.Sprintf("v%d", i)))
+		tr.bind(fmt.Sprintf("other-%d", i))
+	}
+
+	tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
+	if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
+		t.Fatalf("a fault for it must still fail closed after 500 other requests, got %v", got)
+	}
+}
+
+// If both frames were answered between staging and binding, there is nothing live to track, and
+// registering the request would leave an entry that nothing removes.
+func TestAnAmbiguousRequestWhoseFramesWereAnsweredBeforeItWasBoundIsNotTracked(t *testing.T) {
+	tr, _, a, b := observedPair(t)
+	tr.stage(apiVersionsRequest())
+	for _, c := range []*tconn{a, b} {
+		if _, err := c.Write(apiVersionsResponse(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tr.bind("req-1")
+
+	if trackedAmbiguous(tr) != 0 {
+		t.Fatalf("an entry would never be removed: %d", trackedAmbiguous(tr))
 	}
 }
