@@ -391,3 +391,36 @@ func TestTheToleranceIsNarrowAndEveryOtherApiStillFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A frame tolerated as ambiguous for one request can be the only one left for a later request: the
+// other connection's frame was answered in between. The later request is then attributable after all, and
+// its response must be recorded, not passed through as if it were still unattributed.
+func TestAFrameToleratedEarlierIsAttributedWhenItBecomesTheOnlyHolderOfALaterRequest(t *testing.T) {
+	tr, obs, a, b := observedPair(t)
+
+	tr.stage(apiVersionsRequest()) // both connections hold it: tolerated, both frames marked
+	tr.bind("req-1")
+	if _, err := a.Write(apiVersionsResponse(1)); err != nil { // the first of them is answered
+		t.Fatal(err)
+	}
+
+	b2 := b.queue[0]
+	tr.stage(apiVersionsRequest()) // now only b's frame is left: it is that request's
+	if tr.CurrentRequestAmbiguous() {
+		t.Fatal("a single remaining holder is not ambiguous")
+	}
+	tr.bind("req-2")
+	if !b2.claimed || b2.ambiguous || b2.requestID != "req-2" {
+		t.Fatalf("the frame must be claimed, with its ambiguity cleared: claimed=%v ambiguous=%v id=%q", b2.claimed, b2.ambiguous, b2.requestID)
+	}
+	if _, err := b.Write(apiVersionsResponse(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := obs.written(); len(got) != 1 || got[0] != "req-2" {
+		t.Fatalf("req-2 was attributed, so its response is recorded for it, and req-1's never is: %v", got)
+	}
+	if len(obs.all()) != 0 {
+		t.Fatalf("unexpected defects: %v", obs.all())
+	}
+}
