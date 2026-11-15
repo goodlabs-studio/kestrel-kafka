@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kbin"
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -91,14 +92,58 @@ type Transport struct {
 	// every ambiguous request that overlapped it tracked until it is answered or closed; kfake answers an
 	// ApiVersions at once, so a stalled one is the only way entries could pile up, and they all end with it.
 	ambiguous map[string][]*frame
+
+	// writing counts the responses between their first byte and the end of their recording. A response
+	// that reached the socket is visible to the client before its ResponseWritten is recorded, so
+	// Shutdown waits for the count to reach zero: the trace of a closed session must hold every response
+	// a client could have read, or "never answered" would be said of a request that was answered (#81).
+	// writeMu is separate from mu because the recording happens outside every other lock.
+	writeMu     sync.Mutex
+	writeCond   *sync.Cond
+	writing     int
+	writeGaveUp bool
 }
 
 func newTransport() *Transport {
-	return &Transport{
+	t := &Transport{
 		conns:     make(map[*tconn]struct{}),
 		byRequest: make(map[string]*frame),
 		ambiguous: make(map[string][]*frame),
 	}
+	t.writeCond = sync.NewCond(&t.writeMu)
+	return t
+}
+
+func (t *Transport) beginWrite() {
+	t.writeMu.Lock()
+	t.writing++
+	t.writeMu.Unlock()
+}
+
+func (t *Transport) endWrite() {
+	t.writeMu.Lock()
+	t.writing--
+	t.writeCond.Broadcast()
+	t.writeMu.Unlock()
+}
+
+// drainWrites waits for the responses in flight to be recorded, for at most writeDrainLimit: a write that
+// never finishes must not make closing a session hang. It returns how many were still outstanding when it
+// stopped waiting, which is zero unless the limit expired.
+func (t *Transport) drainWrites() int {
+	giveUp := time.AfterFunc(writeDrainLimit, func() {
+		t.writeMu.Lock()
+		t.writeGaveUp = true
+		t.writeCond.Broadcast()
+		t.writeMu.Unlock()
+	})
+	defer giveUp.Stop()
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	for t.writing > 0 && !t.writeGaveUp {
+		t.writeCond.Wait()
+	}
+	return t.writing
 }
 
 // tolerableAmbiguity says whether a request that several connections hold at once, byte for byte, may
@@ -257,6 +302,11 @@ func (c *tconn) dropAnswered() {
 func (c *tconn) Write(p []byte) (int, error) {
 	if len(p) < 8 {
 		return c.Conn.Write(p)
+	}
+	if c.observed {
+		// Only an observed connection records its responses, so only its writes are waited for.
+		c.t.beginWrite()
+		defer c.t.endWrite()
 	}
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
 	f, unattributed := c.answered(corr)
@@ -593,6 +643,15 @@ func (t *Transport) Shutdown() {
 	for _, c := range conns {
 		_ = c.Close()
 	}
+	// Closing the connections ends writes that have not reached the socket; those that have are
+	// recorded before this returns, so the recorder is never ended under a response a client has read.
+	// If the wait runs out, the trace may be missing a response that was delivered, and a trace that
+	// ends normally would be read as complete: that is a defect, which fails the observation instead.
+	if outstanding := t.drainWrites(); outstanding > 0 {
+		if obs := t.observer(); obs != nil {
+			obs.Defect(fmt.Errorf("transport: shutdown gave up after %s with %d response writes still being recorded", writeDrainLimit, outstanding))
+		}
+	}
 }
 
 // install registers the controls that attribute frames to requests. Call it before the engine is
@@ -610,3 +669,6 @@ func (t *Transport) install(c *kfake.Cluster) {
 		})
 	}
 }
+
+// writeDrainLimit bounds how long Shutdown waits for writes in flight (#81).
+var writeDrainLimit = 5 * time.Second

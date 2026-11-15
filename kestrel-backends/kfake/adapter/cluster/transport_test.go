@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -536,5 +537,156 @@ func TestAnAmbiguousRequestWhoseFramesWereAnsweredBeforeItWasBoundIsNotTracked(t
 
 	if trackedAmbiguous(tr) != 0 {
 		t.Fatalf("an entry would never be removed: %d", trackedAmbiguous(tr))
+	}
+}
+
+// blockedObserver holds a response's recording until it is released, so the window between the socket
+// write and the recording is as wide as a test needs and is ended by the test, not by a clock.
+type blockedObserver struct {
+	recordingObserver
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newBlockedObserver() *blockedObserver {
+	return &blockedObserver{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (b *blockedObserver) ResponseWritten(requestID string, e *int16, errs *ResponseErrors, n int, cause uint64) {
+	b.once.Do(func() { close(b.entered) }) // the socket write has returned: the client could read it now
+	<-b.release
+	b.recordingObserver.ResponseWritten(requestID, e, errs, n, cause)
+}
+
+// unblock ends the recording and is safe to call twice, so a test can release early and still clean up.
+func (b *blockedObserver) unblock() {
+	select {
+	case <-b.release:
+	default:
+		close(b.release)
+	}
+}
+
+// writeBlocked starts a response write whose recording blocks, and returns once the socket write is done.
+func writeBlocked(t *testing.T, limit time.Duration) (*Transport, *blockedObserver) {
+	t.Helper()
+	old := writeDrainLimit
+	writeDrainLimit = limit
+	t.Cleanup(func() { writeDrainLimit = old })
+
+	tr := newTransport()
+	obs := newBlockedObserver()
+	t.Cleanup(obs.unblock) // never leave a goroutine blocked
+	tr.Observe(obs)
+	c := observedConn(t, tr)
+	c.collect(apiVersionsFrame(1))
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
+	select {
+	case <-obs.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the response was never written")
+	}
+	return tr, obs
+}
+
+func shutdownReturns(tr *Transport) <-chan struct{} {
+	done := make(chan struct{})
+	go func() { tr.Shutdown(); close(done) }()
+	return done
+}
+
+// A response the client has been given must be in the trace once the transport is shut down: the trace of
+// a closed session is the one that says "never answered", and that must not be said of a request whose
+// response was on the wire (#81).
+func TestShutdownWaitsForAResponseAlreadyOnTheWireToBeRecorded(t *testing.T) {
+	tr, obs := writeBlocked(t, 30*time.Second)
+	done := shutdownReturns(tr)
+
+	select {
+	case <-done:
+		t.Fatal("shutdown returned while a response that was already written had not been recorded")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	obs.unblock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not return once the recording finished")
+	}
+	if got := obs.written(); len(got) != 1 || got[0] != "req-1" {
+		t.Fatalf("the response is in the trace when shutdown returns: %v", got)
+	}
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("a drained shutdown is not a defect: %v", got)
+	}
+}
+
+// If the wait runs out the trace may be missing a delivered response, so it must fail rather than end as
+// if complete, and shutdown must still return.
+func TestShutdownThatGivesUpFailsTheObservationInsteadOfCompletingIt(t *testing.T) {
+	tr, obs := writeBlocked(t, 100*time.Millisecond)
+
+	select {
+	case <-shutdownReturns(tr):
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown hung on a write that never finished")
+	}
+
+	got := obs.all()
+	if len(got) != 1 || !strings.Contains(got[0].Error(), "still being recorded") {
+		t.Fatalf("giving up is reported as a defect, which fails the recorder: %v", got)
+	}
+}
+
+// A recording that finishes just inside the limit is not a failure.
+func TestARecordingThatFinishesInsideTheLimitIsNotADefect(t *testing.T) {
+	tr, obs := writeBlocked(t, 5*time.Second)
+	done := shutdownReturns(tr)
+	time.Sleep(50 * time.Millisecond)
+	obs.unblock()
+	<-done
+
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("no defect when the recording completed in time: %v", got)
+	}
+	if got := obs.written(); len(got) != 1 {
+		t.Fatalf("the response was recorded: %v", got)
+	}
+}
+
+// stuckConn is a connection whose write does not return, close or no close, until released.
+type stuckConn struct {
+	net.Conn
+	release chan struct{}
+}
+
+func (s *stuckConn) Write(p []byte) (int, error) {
+	<-s.release
+	return len(p), nil
+}
+
+// A write on a connection nobody observes records nothing, so it is not waited for.
+func TestAWriteOnAnUnobservedConnectionIsNotWaitedFor(t *testing.T) {
+	tr := newTransport()
+	tr.Observe(&recordingObserver{})
+	near, far := net.Pipe()
+	defer far.Close()
+	stuck := &stuckConn{Conn: near, release: make(chan struct{})}
+	defer close(stuck.release)
+	c := &tconn{Conn: stuck, t: tr} // not observed
+	tr.mu.Lock()
+	tr.conns[c] = struct{}{}
+	tr.mu.Unlock()
+	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
+	time.Sleep(50 * time.Millisecond)
+
+	select {
+	case <-shutdownReturns(tr):
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited for a write nothing would record")
 	}
 }
