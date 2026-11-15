@@ -8,7 +8,7 @@ KESTREL is an experimental framework for testing how Kafka clients and applicati
 
 ## Why KESTREL?
 
-Real Kafka clusters remain essential for integration, compatibility and performance testing. Relying on them for every resilience scenario costs startup time and resources, and makes failures depend on timing. Mocks, at the other end, do not speak the Kafka protocol, so they cannot show how an unmodified client really recovers.
+Real Kafka clusters remain essential for integration, compatibility and performance testing. Relying on them for every resilience scenario costs startup time and resources, and makes failures depend on timing. API-level mocks, at the other end, do not exercise the Kafka wire protocol, so they cannot demonstrate how an unmodified Kafka client responds to broker-level failures.
 
 KESTREL targets the space between them:
 
@@ -25,7 +25,7 @@ KESTREL is aimed at Kafka client libraries, Kafka proxies, producer and consumer
 **Demonstrated today**, with an unmodified Apache Kafka client against the kfake backend:
 
 - An error on the first Produce request, which a retrying producer recovers from.
-- A Produce that is applied but whose acknowledgment is lost, which an idempotent producer retries exactly once.
+- A Produce that is applied but whose acknowledgment is lost, from which an idempotent producer recovers without duplicating the record.
 
 **Targets:** a partition leader or group coordinator that changes mid-operation, rebalances and stale metadata, transactional errors, a slow broker, quota throttling, and several faults in a controlled order.
 
@@ -34,18 +34,13 @@ KESTREL is aimed at Kafka client libraries, Kafka proxies, producer and consumer
 A Java core organised as ports and adapters (Clean Architecture): dependencies point inward, and simulators are replaceable adapters. The scenario engine orchestrates; each backend executes fault rules locally and atomically, so the engine is never in the request path. The system under test talks to the simulated brokers directly over the Kafka wire protocol, never through KESTREL's control plane.
 
 ```text
-  Driving adapters:  JUnit 5 | CLI | scenario files          (later)
-                              |
-                              v
-        Application   ExecuteScenario, capability gate, session lifecycle
-                              |   defines the ports
-                              v
-        Domain        Scenario, FaultRule, events, capabilities, outcomes
-                              ^
-                              |   implement the ports
-  Backends:  in-memory stub | gRPC adapter -> Go kfake sidecar | other simulators or real Kafka (potential)
+  JUnit / CLI / scenario files (planned) ──> Application ──> Domain
+                                                  ^
+                                                  | implements port.out
+              in-memory stub | gRPC adapter ──RPC──> Go kfake sidecar
+                                      (other simulators or real Kafka: potential)
 
-  System under test --- Kafka wire protocol (TCP) ---> simulated brokers
+  System under test ────── Kafka wire protocol (TCP) ──────> simulated brokers
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the modules, determinism model and trade-offs, and [docs/adr/](docs/adr/README.md) for the decisions.
