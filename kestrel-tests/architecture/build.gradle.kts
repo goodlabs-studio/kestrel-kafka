@@ -54,6 +54,9 @@ tasks.test {
             )
         },
     )
+    // The tree below the root contains the output of generateGoWire, so Gradle needs the order spelled out.
+    // This is ordering only: the architecture tests still run without Go when that task is not scheduled.
+    mustRunAfter(":kestrel-backends:kfake:generateGoWire")
     inputs.files(
         fileTree(repositoryRoot) {
             include("**/src/main/java/**/*.java", "settings.gradle.kts")
