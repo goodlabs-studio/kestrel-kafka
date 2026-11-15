@@ -1,6 +1,8 @@
 # ADR-0012: The scenario runner
 
-**Status:** Proposed (#37). It builds on ADR-0004 (capabilities and the no-silent-pass rule), ADR-0005 (occurrence counting) and ADR-0006 (observation), and uses the ports of ADR-0003.
+**Status:** Accepted (#37). It builds on ADR-0004 (capabilities and the no-silent-pass rule), ADR-0005 (occurrence counting) and ADR-0006 (observation), and uses the ports of ADR-0003.
+
+**Implementation:** Verified. `StepScenarioRunner` (`StepScenarioRunnerTest`) runs scenarios end to end on the in-memory double and on the sidecar (`FirstVerticalSliceTest`).
 
 ## Context
 

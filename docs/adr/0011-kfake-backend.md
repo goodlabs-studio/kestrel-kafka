@@ -1,6 +1,8 @@
 # ADR-0011: The production kfake backend
 
-**Status:** Proposed (#36). It implements ADR-0010 (the control protocol) on ADR-0005 (request matching) and ADR-0006 (observation), under ADR-0003 and ADR-0004. The feasibility evidence is `docs/spikes/kfake-feasibility.md`.
+**Status:** Accepted (#36). It implements ADR-0010 (the control protocol) on ADR-0005 (request matching) and ADR-0006 (observation), under ADR-0003 and ADR-0004. The feasibility evidence is `docs/spikes/kfake-feasibility.md`.
+
+**Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`).
 
 ## Context
 

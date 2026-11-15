@@ -1,6 +1,8 @@
 # ADR-0007: Kafka release, protocol and feature compatibility
 
-**Status:** Proposed. Revised after architectural review: the KIP-848 activation example, three-valued variant selection, and a separate client-compatibility source. The review accepted the five recommendations below. The model is not implemented (#24).
+**Status:** Accepted. Revised after architectural review: the KIP-848 activation example, three-valued variant selection, and a separate client-compatibility source. The review accepted the five recommendations below.
+
+**Implementation:** Implemented (#24, #25) with one verified fact in the registry. The matrix of initial Kafka and client targets is not chosen yet (#26). See [Implementation status](#implementation-status-24).
 
 ## Context
 
@@ -177,7 +179,7 @@ All five recommendations were accepted in review (two outcomes; registry as a po
 
 ## Implementation status (#24)
 
-Stages 1 to 3 and 5 are implemented for broker and client requirements; the ADR stays Proposed.
+Stages 1 to 3 and 5 are implemented for broker and client requirements. The ADR was accepted once they were (#74).
 
 - **Domain** (`domain.compatibility`): `KafkaTarget` (release plus raw broker settings) replaces `ClusterSpecification.protocolVersion`, and `KafkaVersion` is now `KafkaRelease`. `CompatibilityProfile` (per-API supported ranges keyed by numeric API id, per-feature `FeatureStatus`), `ClusterCompatibility` (per broker, uniform for now, answers are intersections), `ClientProfile`, three requirement kinds (`ApiVersions`, `Feature`, `ClientMode`), the pure `CompatibilityEvaluator`, and `CompatibilityRequirements`, which rejects a self-contradictory set (a feature both enabled and disabled, disjoint ranges of one API) at construction. A profile lists only what it knows: an API or feature it does not list is *unknown*, never unsupported.
 - **Outcomes:** `Inapplicable` (with the verdicts as evidence) and `Invalid` exist, and neither is a pass. `SuitePolicy` handles `Unsupported`, and the new `InapplicablePolicy` separately handles `Inapplicable`; `Invalid` fails the build under every policy.
@@ -189,7 +191,7 @@ Stages 1 to 3 and 5 are implemented for broker and client requirements; the ADR 
 
 ## Implementation status (#25)
 
-Variants, three-valued selection, runtime premises and the selection record are implemented. The ADR stays Proposed.
+Variants, three-valued selection, runtime premises and the selection record are implemented.
 
 - **Shape.** A `Scenario` gains `variants` (empty means the scenario has one way to run). A `ScenarioVariant` is a name, an applicability (`CompatibilityRequirements`), its own steps and its `RuntimePremise`s. Intent, cluster, shared compatibility requirements and the **assertions** stay on the scenario, so they are not duplicated. A scenario with variants takes its steps only from the selected variant: shared steps next to variants are rejected, because they would be ambiguous. Variant names are unique, and a variant whose requirements contradict the shared ones is rejected when the scenario is constructed.
 - **Selection is exact.** The pure `VariantSelector` applies the three-valued table above: one satisfied and the rest unsatisfied is selected; more than one satisfied is `Ambiguous`; any indeterminate variant makes the selection `Unresolved` even when another is satisfied; all unsatisfied is `NoneApplies`. There is no order and no fallback. `CompatibilityGate` runs it twice: statically, then again with the backend's promise (which turns an unknown into a settled fact). Ambiguity is reported as soon as it is established, before the backend is asked. A scenario without variants is one implicit variant, so the single path and the variant path are the same code.

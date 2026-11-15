@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Implementation:** Verified. The Gradle module graph follows the rule, and ArchUnit (`ArchitectureRulesTest`, `CoreDependenciesTest`) fails the build on a violation.
+
 ## Context
 
 KESTREL's lasting value is its scenario catalog and execution semantics. The simulators that run those scenarios (kfake first, possibly a Java-native engine or real Kafka later) are replaceable. The design has to make replacing them a local change.

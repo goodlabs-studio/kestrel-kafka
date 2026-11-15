@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Implementation:** Verified. The Go request-matching engine (`adapter/requestmatch`) owns identity and occurrence counting, with its own tests under the race detector.
+
 ## Context
 
 A rule fires on "the Nth matching request" within an `OccurrenceScope`. The kfake spike ([report](../spikes/kfake-feasibility.md)) found a gap between that meaning and what kfake offers natively: `Fault.When` is called once per *entity* a request names, so one Produce request carrying batches for two partitions called it twice. Counting there would count partitions, not requests. The spike also found that recent request versions identify topics by ID, not name.

@@ -1,12 +1,14 @@
 # ADR-0009: Conformance matrix, comparison contract and result record
 
-**Status:** Proposed. (ADR-0008, the consumer API and distribution strategy, was reserved by #30 and now exists; this ADR took the next number so neither renumbered.)
+**Status:** Accepted. (ADR-0008, the consumer API and distribution strategy, was reserved by #30 and now exists; this ADR took the next number so neither renumbered.)
+
+**Implementation:** Planned for the harness. The comparison and the result record are defined here and nothing executes them: the prerequisites (a production backend, the control protocol, a scenario runner) now exist, but no conformance harness, matrix or real-Kafka reference run has been built (#26).
 
 ## Context
 
 A simulator accepting an API version does not establish that its behavior matches real Kafka. Real Kafka is the reference for protocol-visible behavior (ADR-0002, `docs/ARCHITECTURE.md`), so KESTREL needs a repeatable way to check a simulator backend against representative real Kafka releases and client configurations (#26).
 
-Executing that check needs a production backend, a control protocol and a scenario runner, none of which exist yet (#35, #36, #37, the vertical slice #38). A harness built around the experimental spike broker would test the wrong implementation and need disposable orchestration, so none is built here. What can be settled now, and what a later harness must implement, is **what conformance compares** and **what a conformance run records**. This ADR defines only that. It adds no code.
+Executing that check needs a production backend, a control protocol and a scenario runner. When this ADR was written none existed; they do now (#35, #36, #37, the vertical slice #38), and the harness is still not built. A harness built around the experimental spike broker would test the wrong implementation and need disposable orchestration, so none is built here. What can be settled now, and what a later harness must implement, is **what conformance compares** and **what a conformance run records**. This ADR defines only that. It adds no code.
 
 ## Decision
 

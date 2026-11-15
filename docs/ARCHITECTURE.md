@@ -1,7 +1,7 @@
 # KESTREL architecture
 
 **Project:** [kestrel-kafka](../README.md)
-**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub). The control protocol (version 1) and the Java gRPC adapter exist ([ADR-0010](adr/0010-control-protocol.md)); there is no simulator backend or scenario engine yet.
+**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub), the control protocol (version 1) with its Java gRPC adapter ([ADR-0010](adr/0010-control-protocol.md)), the production kfake backend ([ADR-0011](adr/0011-kfake-backend.md)), the scenario runner ([ADR-0012](adr/0012-scenario-runner.md)) and the transport view ([ADR-0013](adr/0013-kfake-transport-view.md)). There is no scenario catalog, scenario file format, CLI, JUnit adapter or published artifact yet. Each ADR has a decision status and an implementation status: see the [ADR index](adr/README.md).
 
 The decisions are recorded as ADRs and are authoritative where this overview is shorter:
 
@@ -11,7 +11,13 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md): Capability negotiation and the outcome taxonomy
 - [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md): Request identity and occurrence counting
 - [ADR-0006](adr/0006-observation-contract.md): Observation contract: events, recorder, replay and failure
-- [ADR-0007](adr/0007-kafka-compatibility.md) (proposed): Kafka release, protocol and feature compatibility
+- [ADR-0007](adr/0007-kafka-compatibility.md): Kafka release, protocol and feature compatibility
+- [ADR-0008](adr/0008-consumer-api-distribution-release.md): Consumer API, distribution and release strategy
+- [ADR-0009](adr/0009-conformance-contract.md): Conformance matrix, comparison contract and result record
+- [ADR-0010](adr/0010-control-protocol.md): The control protocol and the gRPC adapter
+- [ADR-0011](adr/0011-kfake-backend.md): The production kfake backend
+- [ADR-0012](adr/0012-scenario-runner.md): The scenario runner
+- [ADR-0013](adr/0013-kfake-transport-view.md): The transport view of the kfake backend
 
 ## Context
 
@@ -139,7 +145,7 @@ The three request-lifecycle cases are not interchangeable and map to different m
 
 Real Kafka remains the reference for protocol-visible behavior. For selected scenarios, run a controlled workload against real Kafka, run the same scenario against the simulator, and compare semantic invariants rather than broker-internal timing or an exact ordering of independent events. Document deviations and scope compatibility claims to the tested Kafka versions. Real-cluster tests are still needed for broker plugins, storage and replication behavior, true resource saturation and performance.
 
-What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md) (proposed): semantic outcomes and correctness invariants, never identical traces or timings; real Kafka must pass first (a failing reference gives no verdict, and a subject failure against a passing reference is a deviation, never an equivalent failure); the intended fault must be shown to have occurred at the required stage on both sides, or the comparison is inconclusive; unsupported, inapplicable, invalid, cancelled and void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. Executable conformance waits for the production backend, control protocol and scenario runner (#35, #36, #37, #38); no harness is built around the spike broker.
+What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md) (accepted; the harness is not built): semantic outcomes and correctness invariants, never identical traces or timings; real Kafka must pass first (a failing reference gives no verdict, and a subject failure against a passing reference is a deviation, never an equivalent failure); the intended fault must be shown to have occurred at the required stage on both sides, or the comparison is inconclusive; unsupported, inapplicable, invalid, cancelled and void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. Executable conformance waits for the production backend, control protocol and scenario runner (#35, #36, #37, #38); no harness is built around the spike broker.
 
 ## What exists, and what is next
 
@@ -152,13 +158,13 @@ Kafka compatibility profiles and their evaluation exist in the core with a first
 1. ~~Build the observation model on the request identity from ADR-0005 (#6).~~ Done: the contract is [ADR-0006](adr/0006-observation-contract.md); the Java types and ports are in place and the kfake adapter has the recorder (`adapter/recorder`) and an observer over the request engine (`adapter/observe`). `FaultApplied` is recorded by the fault layer of the kfake backend (#36); `ResponseWritten` and `ConnectionClosed` by its transport view (#45, [ADR-0013](adr/0013-kfake-transport-view.md)). Typed, capability-gated fields on events start with the producer identity of a request (#61, [ADR-0006](adr/0006-observation-contract.md) "Typed fields").
 2. ~~Author the control protocol and the gRPC adapter from the spike's findings.~~ Done (#35): [ADR-0010](adr/0010-control-protocol.md). The adapter passes the backend contract suite against a Java host of the protocol and against the Go sidecar.
 3. ~~Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.~~ Done (#36): [ADR-0011](adr/0011-kfake-backend.md). The backend contract suite passes against the real sidecar through the adapter, with an unmodified Kafka client making the traffic; it advertises only what a contract proves. The transport layer followed (#45, [ADR-0013](adr/0013-kfake-transport-view.md)): response and connection events and the loss of the acknowledgment of an applied Produce, with a contract that reads the log; before-send faults and after-apply error answers are still refused.
-   The scenario runner is done too (#37): [ADR-0012](adr/0012-scenario-runner.md) (proposed). `StepScenarioRunner` runs a fault, an observation wait and assertions end to end on the in-memory double and the production sidecar; assertions are decided only on a trace the backend has completed, and every other way a run can end is its own outcome. The scenario run as a vertical slice is done (#38): `FirstVerticalSliceTest` runs one scenario (an error on the first Produce, a retrying unmodified client, and the recovery invariant) through `ScenarioExecutionService` on the sidecar and gets `Passed` from a trace the backend completed; the same `Scenario` on the in-memory double is `Unsupported(PREFLIGHT)`, and with a client that does not retry the invariant fails. It adds no contract or port.
+   The scenario runner is done too (#37): [ADR-0012](adr/0012-scenario-runner.md). `StepScenarioRunner` runs a fault, an observation wait and assertions end to end on the in-memory double and the production sidecar; assertions are decided only on a trace the backend has completed, and every other way a run can end is its own outcome. The scenario run as a vertical slice is done (#38): `FirstVerticalSliceTest` runs one scenario (an error on the first Produce, a retrying unmodified client, and the recovery invariant) through `ScenarioExecutionService` on the sidecar and gets `Passed` from a trace the backend completed; the same `Scenario` on the in-memory double is `Unsupported(PREFLIGHT)`, and with a client that does not retry the invariant fails. It adds no contract or port.
 4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; observation replay and loss; network reachability and isolation) before the backend advertises anything.
 5. Add a second backend that processes requests, to prove portability for real.
 
 ## Consumption and distribution
 
-How a developer consumes KESTREL (JUnit 5, a programmatic API and a future CLI as driving adapters over `ExecuteScenario`), which artifacts are public, how the Go sidecar is packaged and launched without a local Go or Docker, how the four versions (release, control protocol, Kafka compatibility, client library) stay distinct, and the release policy are decided in [ADR-0008](adr/0008-consumer-api-distribution-release.md) (proposed). It changes no module, port or contract: it states what is published and how, and what a JUnit run does with each outcome (only `Passed` passes).
+How a developer consumes KESTREL (JUnit 5, a programmatic API and a future CLI as driving adapters over `ExecuteScenario`), which artifacts are public, how the Go sidecar is packaged and launched without a local Go or Docker, how the four versions (release, control protocol, Kafka compatibility, client library) stay distinct, and the release policy are decided in [ADR-0008](adr/0008-consumer-api-distribution-release.md) (accepted, partially implemented). It changes no module, port or contract: it states what is published and how, and what a JUnit run does with each outcome (only `Passed` passes).
 
 ## Alternatives considered
 
@@ -175,4 +181,4 @@ How a developer consumes KESTREL (JUnit 5, a programmatic API and a future CLI a
 - Which upstream kfake changes (a documented after-apply disconnect action, connection identity, a request-lifecycle callback) should we propose, and when?
 - What is the minimum useful inspection API for groups, transactions, records and offsets?
 - How should the runner represent acceptable concurrent outcomes and partial-order traces?
-- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) (proposed) defines the compatibility model; the model is implemented (#24) with one verified fact, and the initial targets are chosen when the matrix is built (#26).
+- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) defines the compatibility model; the model is implemented (#24) with one verified fact, and the initial targets are chosen when the matrix is built (#26).

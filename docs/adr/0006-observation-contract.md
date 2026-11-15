@@ -1,6 +1,8 @@
 # ADR-0006: Observation contract
 
-**Status:** Accepted and implemented (#6): the domain and port changes, and the first backend-local recorder in the kfake adapter. What is still pending is listed under [Implementation status](#implementation-status).
+**Status:** Accepted
+
+**Implementation:** Verified for the kfake backend: six event types and six typed fields (#61), each advertised behind a contract that runs against the real sidecar. The typed fields and event types not yet recorded are listed under [Implementation status](#implementation-status).
 
 ## Context
 
@@ -193,7 +195,7 @@ What is deliberately not done, and so not advertised:
 
 - **`FaultApplied`, `ResponseWritten`, `ConnectionClosed`.** They needed fault execution and a transport-level view. The kfake backend records `FaultApplied` from its fault layer (#36) and, since #45, the other two from a wrapper over the kfake listener ([ADR-0013](0013-kfake-transport-view.md)): `ResponseWritten` after a complete frame was written (it can trail the receipt by the client, so a consumer waits for it and never infers its absence), and `ConnectionClosed` with the reason (fault, shutdown, peer). An after-apply acknowledgment loss is `RequestObserved`, `RuleMatched`, `FaultApplied`, `ConnectionClosed` and no `ResponseWritten`.
 - **Typed fields not listed above (#61).** Client or connection identity, member errors of `LeaveGroup` v3+, the member epoch of other KIP-848 requests than `ConsumerGroupHeartbeat` and the partition scopes of APIs beyond Produce and Fetch are not recorded and not advertised. Each needs its own field capability, contract and flawed-double case.
-- **A production backend passing the observation contract.** The contract is written (below) and the gRPC adapter passes it against a Java host of the control protocol (#35, [ADR-0010](0010-control-protocol.md)), but no production backend advertises `observation.events` yet: that needs the Go side (#36). Until then the Go tests carry the acceptance table for the kfake adapter.
+- **A second backend passing the observation contract.** The contract is written (below), the gRPC adapter passes it against a Java host of the control protocol (#35, [ADR-0010](0010-control-protocol.md)), and the kfake sidecar advertises `observation.events` and passes it end to end (#36, `KfakeBackendContractTest`). No other production backend exists, so nothing yet shows the contract is satisfiable by a backend with a different request pipeline.
 - **Transport.** Decided in ADR-0010: a replay position and a loss cross the control protocol as one server stream per subscription, with an explicit `Subscribed` message, a typed terminal error carrying both sequences, and gap detection by the client. In-process, a failure at subscribe time (an evicted start) is a returned error; over a stream it is a terminal error on that stream, delivered after the subscription.
 
 ### The Java observation capability contract (#21)
