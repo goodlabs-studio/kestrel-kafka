@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -536,5 +537,71 @@ func TestAnAmbiguousRequestWhoseFramesWereAnsweredBeforeItWasBoundIsNotTracked(t
 
 	if trackedAmbiguous(tr) != 0 {
 		t.Fatalf("an entry would never be removed: %d", trackedAmbiguous(tr))
+	}
+}
+
+// slowObserver records a response only after a delay, so the window between the socket write and the
+// recording (the client may have read the response by then) is wide and certain instead of a matter of
+// scheduling.
+type slowObserver struct {
+	recordingObserver
+	entered chan struct{}
+	delay   time.Duration
+}
+
+func (s *slowObserver) ResponseWritten(requestID string, e *int16, errs *ResponseErrors, n int, cause uint64) {
+	close(s.entered) // the socket write has returned: the client could read the response now
+	time.Sleep(s.delay)
+	s.recordingObserver.ResponseWritten(requestID, e, errs, n, cause)
+}
+
+// A response the client has been given must be in the trace once the transport is shut down: the trace of
+// a closed session is the one that says "never answered", and that must not be said of a request whose
+// response was on the wire (#81).
+func TestAResponseAlreadyOnTheWireIsRecordedBeforeShutdownReturns(t *testing.T) {
+	tr := newTransport()
+	obs := &slowObserver{entered: make(chan struct{}), delay: 150 * time.Millisecond}
+	tr.Observe(obs)
+	c := observedConn(t, tr)
+	c.collect(apiVersionsFrame(1))
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+
+	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
+	select {
+	case <-obs.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the response was never written")
+	}
+
+	tr.Shutdown()
+
+	if got := obs.written(); len(got) != 1 || got[0] != "req-1" {
+		t.Fatalf("shutdown returned while a response that was already written had not been recorded: %v", got)
+	}
+}
+
+// Shutdown must not hang on a write that never finishes recording.
+func TestShutdownGivesUpOnAWriteThatNeverFinishesRecording(t *testing.T) {
+	old := writeDrainLimit
+	writeDrainLimit = 100 * time.Millisecond
+	defer func() { writeDrainLimit = old }()
+
+	tr := newTransport()
+	obs := &slowObserver{entered: make(chan struct{}), delay: time.Hour}
+	tr.Observe(obs)
+	c := observedConn(t, tr)
+	c.collect(apiVersionsFrame(1))
+	tr.stage(apiVersionsRequest())
+	tr.bind("req-1")
+	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
+	<-obs.entered
+
+	done := make(chan struct{})
+	go func() { tr.Shutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown hung on a write that never finished")
 	}
 }
