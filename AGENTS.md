@@ -58,7 +58,7 @@ scenarios ─► domain + application port.in
 
 ### Architecture enforcement
 
-`kestrel-tests/architecture` (ArchUnit, `src/main` classes only) fails the build on dependency violations, including generated wire types leaking out of `adapters.grpc` or into its public API; `CoreDependenciesTest` fails if a transport library reaches the core's runtime classpath. A **new production module must be added to that module's `build.gradle.kts` test classpath or it is not inspected**; adapter modules must be added before they get code. Rules that select a still-empty package (scenarios, transport types) allow empty selection, so they bite as soon as code appears.
+`kestrel-tests/architecture` (ArchUnit, `src/main` classes only) fails the build on dependency violations, including generated wire types leaking out of `adapters.grpc` or into its public API; `CoreDependenciesTest` fails if a transport library reaches the core's runtime classpath. Production modules are **discovered from the Gradle project graph** (every leaf project except those under `:kestrel-tests`, `:kestrel-dist`, `:kestrel-spikes` and the Go backend), so a new one is inspected without registration (#76). `ModuleCoverageTest` checks that against the files on disk and fails the build on any module with `src/main/java` sources that is neither enrolled nor in its short, justified exemption list (today only `kestrel-tests/backend-contract`); put production Java under one of the excluded prefixes, or outside `settings.gradle.kts`, and it fails. Rules that select a still-empty package (scenarios, transport types) allow empty selection, so they bite as soon as code appears.
 
 ### Deferred on purpose
 
