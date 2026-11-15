@@ -1,12 +1,19 @@
-// Scans every production module, so all of them are on the test classpath.
+// Scans every production module, so all of them are on the test classpath. They are discovered from
+// the project graph, not listed by hand: a new module is inspected from the day it is added.
+//
+// A production module is a leaf project that is not under one of the prefixes below. Those are test
+// infrastructure (:kestrel-tests), the assembled artifacts (:kestrel-dist, which merge the modules
+// already scanned), the opt-in spikes, and the Go backend. ModuleCoverageTest checks the result against
+// the files on disk, so a module with Java sources that is neither enrolled nor exempt fails the build.
+val notProduction = listOf(":kestrel-tests", ":kestrel-dist", ":kestrel-spikes", ":kestrel-backends:kfake")
+val enrolledModules = rootProject.subprojects.filter { module ->
+    module.childProjects.isEmpty() &&
+        module.plugins.hasPlugin("java-library") &&
+        notProduction.none { module.path == it || module.path.startsWith("$it:") }
+}
+
 dependencies {
-    testImplementation(project(":kestrel-domain"))
-    testImplementation(project(":kestrel-application"))
-    testImplementation(project(":kestrel-bootstrap"))
-    testImplementation(project(":kestrel-adapters:compatibility-registry"))
-    testImplementation(project(":kestrel-adapters:grpc"))
-    testImplementation(project(":kestrel-scenarios"))
-    testImplementation(project(":kestrel-backends:inmemory-stub"))
+    enrolledModules.forEach { testImplementation(project(it.path)) }
     testImplementation(libs.archunit.junit5)
     // Reads .github/workflows to check how credentials are isolated (WorkflowSecurityTest).
     testImplementation(libs.snakeyaml)
@@ -32,6 +39,27 @@ tasks.test {
             listOf("-Dkestrel.coreRuntimeClasspath=" + coreRuntime.files.joinToString(File.pathSeparator) { it.name })
         },
     )
+}
+
+// ModuleCoverageTest: which modules are enrolled, and the tree to compare them with. The Java sources
+// are inputs so that adding a module re-runs it.
+val repositoryRoot = rootProject.layout.projectDirectory
+tasks.test {
+    val enrolled = enrolledModules.map { repositoryRoot.asFile.toPath().relativize(it.projectDir.toPath()).toString().replace(File.separatorChar, '/') }
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Dkestrel.repositoryRoot=" + repositoryRoot.asFile.absolutePath,
+                "-Dkestrel.enrolledModules=" + enrolled.joinToString(","),
+            )
+        },
+    )
+    inputs.files(
+        fileTree(repositoryRoot) {
+            include("**/src/main/java/**/*.java", "settings.gradle.kts")
+            exclude("**/build/**", "**/.gradle/**")
+        },
+    ).withPropertyName("javaSources")
 }
 
 // WorkflowSecurityTest reads the workflow files, so changing one must re-run it.
