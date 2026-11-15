@@ -4,13 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.stream.Stream;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -33,34 +38,53 @@ class ModuleCoverageTest {
 
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("build", ".gradle", ".git", "node_modules");
 
-    /** The module directories (relative, with '/') that have a Java source under {@code src/main/java}. */
+    /** The module directories (relative, with '/'; "." is the repository root) that have a Java source under {@code src/main/java}. */
     static Set<String> modulesWithProductionJava(Path root) {
+        return modulesWithProductionJava(root, directory -> { });
+    }
+
+    /**
+     * As above, reporting every directory it enters. Directories that cannot hold production sources are
+     * pruned, not walked and filtered afterwards: a built repository holds a great deal of generated output.
+     */
+    static Set<String> modulesWithProductionJava(Path root, Consumer<Path> entered) {
         Set<String> modules = new TreeSet<>();
-        try (Stream<Path> walk = Files.walk(root)) {
-            walk.filter(Files::isRegularFile)
-                    .filter(file -> file.getFileName().toString().endsWith(".java"))
-                    .filter(file -> !passesThroughSkippedDirectory(root.relativize(file)))
-                    .forEach(file -> moduleOf(root.relativize(file)).ifPresent(modules::add));
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
+                    if (!directory.equals(root) && SKIPPED_DIRECTORIES.contains(directory.getFileName().toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    entered.accept(directory);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                    if (file.getFileName().toString().endsWith(".java")) {
+                        moduleOf(root.relativize(file)).ifPresent(modules::add);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
         return modules;
     }
 
-    private static boolean passesThroughSkippedDirectory(Path relative) {
-        for (Path part : relative) {
-            if (SKIPPED_DIRECTORIES.contains(part.toString())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** The module a file belongs to: everything before {@code src/main/java}, or empty if it is not under one. */
-    private static java.util.Optional<String> moduleOf(Path relative) {
+    /**
+     * The module a file belongs to: everything before {@code src/main/java}, "." for the repository root
+     * itself, or empty if the file is not under one.
+     */
+    private static Optional<String> moduleOf(Path relative) {
         String path = relative.toString().replace('\\', '/');
+        if (path.startsWith("src/main/java/")) {
+            return Optional.of(".");
+        }
         int at = path.indexOf("/src/main/java/");
-        return at < 0 ? java.util.Optional.empty() : java.util.Optional.of(path.substring(0, at));
+        return at < 0 ? Optional.empty() : Optional.of(path.substring(0, at));
     }
 
     /** Modules with production Java that are neither enrolled nor exempt. */
@@ -145,5 +169,36 @@ class ModuleCoverageTest {
         java(root, "placeholder", "src/main/resources");
 
         assertThat(uncovered(root, Set.of(), Set.of())).isEmpty();
+    }
+
+    @Test
+    void productionJavaDirectlyUnderTheRepositoryRootIsDetected(@TempDir Path root) throws IOException {
+        Path file = root.resolve("src/main/java/p/A.java");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "class A {}");
+
+        assertThat(uncovered(root, Set.of("kestrel-domain"), Set.of())).containsExactly(".");
+    }
+
+    @Test
+    void directoriesThatCannotHoldSourcesAreNeverEntered(@TempDir Path root) throws IOException {
+        java(root, "kestrel-domain", "src/main/java/p");
+        java(root, "kestrel-domain", "build/generated/p");
+        java(root, "kestrel-domain", ".gradle/caches/p");
+        java(root, "node_modules/lib", "src/main/java/p");
+        java(root, "other", ".git/objects");
+
+        List<Path> entered = new ArrayList<>();
+        Set<String> found = modulesWithProductionJava(root, directory -> entered.add(root.relativize(directory)));
+
+        assertThat(found).containsExactly("kestrel-domain");
+        assertThat(entered).as("the walk did enter the directories that can hold sources").isNotEmpty();
+        for (Path directory : entered) {
+            for (Path part : directory) {
+                assertThat(SKIPPED_DIRECTORIES)
+                        .as("a skipped directory is pruned, so nothing at or below it is entered: " + directory)
+                        .doesNotContain(part.toString());
+            }
+        }
     }
 }
