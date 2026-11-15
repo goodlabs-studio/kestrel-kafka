@@ -1,6 +1,8 @@
 # ADR-0008: Consumer API, distribution and release strategy
 
-**Status:** Proposed (#30). It states architectural contracts, not method signatures. It preserves ADR-0001 (dependency rule), ADR-0002 (Java core, Go sidecar), ADR-0004 (capability negotiation, no silent pass), ADR-0006 (observation) and ADR-0007 (Kafka compatibility), and refines ADR-0002 and ADR-0010 where it must (see "Consequences"). Artifact names, platforms and policies marked *proposed* are recommendations for review, not approvals. Nothing here is implemented, published or released.
+**Status:** Accepted (#30). It states architectural contracts, not method signatures. It preserves ADR-0001 (dependency rule), ADR-0002 (Java core, Go sidecar), ADR-0004 (capability negotiation, no silent pass), ADR-0006 (observation) and ADR-0007 (Kafka compatibility), and refines ADR-0002 and ADR-0010 where it must (see "Consequences"). Artifact names, platforms and policies marked *proposed* are recommendations that the implementation has not yet confirmed.
+
+**Implementation:** Partial. The distribution is implemented (#31): the three published artifacts are assembled, `verifyDistribution` checks them against a local staging repository, and the release workflow and its gates exist. Not implemented: the launcher, the consumer adapters (JUnit 5, CLI, scenario files), the smoke test and the external-consumer acceptance, which `kestrel-dist/pending-gates.properties` records as mandatory gates. Nothing is published or released.
 
 ## Context
 

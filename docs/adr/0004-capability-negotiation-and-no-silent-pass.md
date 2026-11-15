@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Implementation:** Verified. Preflight, runtime negotiation and the outcome taxonomy are implemented, and `HonestyCheck` with `ContractRegistry` fails a backend that advertises a capability without its contract.
+
 ## Context
 
 Simulators differ in Kafka fidelity. Limiting the framework to what every backend can do would cap it at a simplistic lowest common denominator. A test that silently passes because a required fault could not be injected is worse than no test.
@@ -14,7 +16,7 @@ Backends declare fine-grained capabilities as open string ids (`CapabilityId`), 
 
 `CoreCapabilities` names the four optional parts of a session (fault arming, cluster mutation, observation, state inspection). A port whose capability is not advertised rejects operations with `BackendError.CapabilityMissing`; it never ignores them.
 
-> **Refined by [ADR-0007](0007-kafka-compatibility.md) (proposed).** Kafka release, API-version and feature compatibility is a separate axis from backend capabilities, evaluated and resolved before capability negotiation and checked again against the started session, and the taxonomy gains `Inapplicable` and `Invalid`. Capability ids, derivation and the no-silent-pass rule are unchanged.
+> **Refined by [ADR-0007](0007-kafka-compatibility.md).** Kafka release, API-version and feature compatibility is a separate axis from backend capabilities, evaluated and resolved before capability negotiation and checked again against the started session, and the taxonomy gains `Inapplicable` and `Invalid`. Capability ids, derivation and the no-silent-pass rule are unchanged.
 
 ### Preflight and runtime
 

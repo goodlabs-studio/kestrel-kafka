@@ -1,6 +1,8 @@
 # ADR-0013: The transport view of the kfake backend
 
-**Status:** Proposed (#45). It builds on ADR-0003 (phases, atomic local execution), ADR-0006 (`ResponseWritten`, `ConnectionClosed`) and ADR-0011 (the backend), and it promotes the `ListenFn` workaround of the feasibility spike (#3, #7) into production behind its own contracts.
+**Status:** Accepted (#45). It builds on ADR-0003 (phases, atomic local execution), ADR-0006 (`ResponseWritten`, `ConnectionClosed`) and ADR-0011 (the backend), and it promotes the `ListenFn` workaround of the feasibility spike (#3, #7) into production behind its own contracts.
+
+**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused.
 
 ## Context
 

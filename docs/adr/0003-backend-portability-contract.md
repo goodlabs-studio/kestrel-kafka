@@ -2,6 +2,8 @@
 
 **Status:** Accepted. The ports are provisional and will be refined by the first vertical slice.
 
+**Implementation:** Partial. Sessions, rules, event identity and ordering, and the transport phases are implemented and exercised by the in-memory double and the kfake backend. The portability claim itself is not proven: one request-processing backend exists, and the in-memory double tests orchestration, not Kafka request processing.
+
 ## Context
 
 Scenarios must describe *what must happen*, not how kfake achieves it. A Java-native simulator or real Kafka must be able to replace kfake without changes to scenarios or the engine. Portability is only real if it can be checked.

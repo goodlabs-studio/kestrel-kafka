@@ -1,0 +1,37 @@
+# Architecture decision records
+
+The ADRs are authoritative. This index says where each one stands and where to look for its enforcement. It does not restate a decision: read the ADR.
+
+Every ADR header carries two independent statuses, because an accepted decision can be only partly implemented:
+
+| | Values | Meaning |
+|---|---|---|
+| **Decision status** (`Status:`) | `Proposed`, `Accepted`, `Superseded`, `Rejected` | Whether the decision stands. Changes only by a decision. |
+| **Implementation status** (`Implementation:`) | `Planned`, `Partial`, `Implemented`, `Verified` | How much of the decision exists. `Verified` means a test that fails the build checks it against the real implementation, not only against a double. A sentence after the value says what is missing. |
+
+When a change moves an implementation forward or contradicts an ADR, update its header in the same PR (see `AGENTS.md`, Conventions).
+
+| ADR | Decision | Implementation | Main modules | Verified by |
+|---|---|---|---|---|
+| [0001](0001-clean-architecture-dependency-rule.md) Clean Architecture and the dependency rule | Accepted | Verified | all | `ArchitectureRulesTest`, `CoreDependenciesTest` |
+| [0002](0002-java-core-go-sidecar.md) Java core, Go kfake sidecar | Accepted | Implemented | `kestrel-domain`, `kestrel-application`, `kestrel-backends/kfake` | `internal/boundaries` (Go import rules) |
+| [0003](0003-backend-portability-contract.md) Backend portability contract | Accepted | Partial: portability across a second request-processing backend is unproven | `kestrel-application`, `kestrel-tests/backend-contract` | `CoreBackendContract`, the in-memory double |
+| [0004](0004-capability-negotiation-and-no-silent-pass.md) Capability negotiation and the outcome taxonomy | Accepted | Verified | `kestrel-domain`, `kestrel-application`, `kestrel-tests/backend-contract` | `HonestyCheck`, `ContractRegistry` |
+| [0005](0005-request-identity-and-occurrence-counting.md) Request identity and occurrence counting | Accepted | Verified | `kestrel-backends/kfake/adapter/requestmatch` | `requestmatch` Go tests (`-race`) |
+| [0006](0006-observation-contract.md) Observation contract | Accepted | Verified for kfake | `kestrel-domain`, `kestrel-tests/backend-contract`, `adapter/recorder`, `adapter/observe` | `ObservationContractBitesTest`, `KfakeBackendContractTest` |
+| [0007](0007-kafka-compatibility.md) Kafka release, protocol and feature compatibility | Accepted | Implemented; the matrix of initial targets is pending (#26) | `kestrel-domain`, `kestrel-application`, `kestrel-adapters/compatibility-registry` | `CompatibilityEvaluatorTest` |
+| [0008](0008-consumer-api-distribution-release.md) Consumer API, distribution and release | Accepted | Partial: distribution is implemented; the launcher and the consumer adapters are not | `kestrel-dist`, `.github/workflows/release.yml` | `:kestrel-dist:verifyDistribution`, `WorkflowSecurityTest` |
+| [0009](0009-conformance-contract.md) Conformance matrix and result record | Accepted | Planned: the harness is not built | none yet (`kestrel-tests/simulator-conformance` is a placeholder) | none |
+| [0010](0010-control-protocol.md) The control protocol and the gRPC adapter | Accepted | Verified | `kestrel-protocol`, `kestrel-adapters/grpc` | `KfakeBackendContractTest` (real sidecar) and the suite against a Java host |
+| [0011](0011-kfake-backend.md) The production kfake backend | Accepted | Verified | `kestrel-backends/kfake`, `kestrel-tests/kfake-backend` | `KfakeBackendContractTest` |
+| [0012](0012-scenario-runner.md) The scenario runner | Accepted | Verified | `kestrel-application` | `StepScenarioRunnerTest`, `FirstVerticalSliceTest` |
+| [0013](0013-kfake-transport-view.md) The transport view of the kfake backend | Accepted | Implemented, experimental: stays so until a second Kafka client passes the same contracts | `kestrel-backends/kfake/adapter/cluster` | `LostAcknowledgmentRecoveryTest`, the transport contracts |
+
+## Known gaps between decision and proof
+
+These are tracked work, not layering defects:
+
+- **Portability (ADR-0003).** Only the kfake sidecar processes Kafka requests. The in-memory double tests orchestration, so "the same scenario runs unchanged on two simulators" is an objective, not a result.
+- **Transport (ADR-0013).** The wrapper relies on kfake's one-request-per-connection handling, which kfake does not document. It fails closed when it cannot attribute a request, with the one tolerated exception recorded in the ADR (#71). Reliable connection identity is #7.
+- **Conformance (ADR-0009).** Nothing yet compares a backend with real Kafka.
+- **Distribution (ADR-0008).** No launcher, consumer adapter or published artifact.

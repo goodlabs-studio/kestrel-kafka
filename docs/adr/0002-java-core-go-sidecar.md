@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Implementation:** Implemented. The Java core, the Go sidecar and the gRPC control plane exist (ADR-0010, ADR-0011); the feasibility spike stays isolated from production code (`internal/boundaries`).
+
 ## Context
 
 KESTREL's difficulty is orchestrating scenarios, matching protocol conditions, evaluating recovery invariants and producing understandable failures. Targets include Kafka client libraries, Kafka Streams and Flink, which run on the JVM. The initial simulator, kfake, is written in Go.
