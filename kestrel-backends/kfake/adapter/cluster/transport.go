@@ -128,8 +128,9 @@ func (t *Transport) endWrite() {
 }
 
 // drainWrites waits for the responses in flight to be recorded, for at most writeDrainLimit: a write that
-// never finishes must not make closing a session hang.
-func (t *Transport) drainWrites() {
+// never finishes must not make closing a session hang. It returns how many were still outstanding when it
+// stopped waiting, which is zero unless the limit expired.
+func (t *Transport) drainWrites() int {
 	giveUp := time.AfterFunc(writeDrainLimit, func() {
 		t.writeMu.Lock()
 		t.writeGaveUp = true
@@ -142,6 +143,7 @@ func (t *Transport) drainWrites() {
 	for t.writing > 0 && !t.writeGaveUp {
 		t.writeCond.Wait()
 	}
+	return t.writing
 }
 
 // tolerableAmbiguity says whether a request that several connections hold at once, byte for byte, may
@@ -301,8 +303,11 @@ func (c *tconn) Write(p []byte) (int, error) {
 	if len(p) < 8 {
 		return c.Conn.Write(p)
 	}
-	c.t.beginWrite()
-	defer c.t.endWrite()
+	if c.observed {
+		// Only an observed connection records its responses, so only its writes are waited for.
+		c.t.beginWrite()
+		defer c.t.endWrite()
+	}
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
 	f, unattributed := c.answered(corr)
 	if f != nil && unattributed {
@@ -640,7 +645,13 @@ func (t *Transport) Shutdown() {
 	}
 	// Closing the connections ends writes that have not reached the socket; those that have are
 	// recorded before this returns, so the recorder is never ended under a response a client has read.
-	t.drainWrites()
+	// If the wait runs out, the trace may be missing a response that was delivered, and a trace that
+	// ends normally would be read as complete: that is a defect, which fails the observation instead.
+	if outstanding := t.drainWrites(); outstanding > 0 {
+		if obs := t.observer(); obs != nil {
+			obs.Defect(fmt.Errorf("transport: shutdown gave up after %s with %d response writes still being recorded", writeDrainLimit, outstanding))
+		}
+	}
 }
 
 // install registers the controls that attribute frames to requests. Call it before the engine is
