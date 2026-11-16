@@ -18,6 +18,9 @@ const (
 	MoveLeader      = "cluster.mutation.move-leader"
 	Observation     = "observation.events"
 
+	// Endpoints is the choice of bind host, advertised host and ports (#83).
+	Endpoints = "cluster.endpoints"
+
 	RuleArmed        = "observation.event.rule-armed"
 	RequestObserved  = "observation.event.request-observed"
 	RuleMatched      = "observation.event.rule-matched"
@@ -58,7 +61,7 @@ var ErrorCodes = []int16{
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
-		FaultArming, ClusterMutation, MoveLeader, Observation,
+		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),

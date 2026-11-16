@@ -604,8 +604,14 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 		Brokers: int(s.GetBrokers()), Major: int(s.GetKafkaRelease().GetMajor()), Minor: int(s.GetKafkaRelease().GetMinor()),
 		Settings: s.GetBrokerSettings(),
 	}
+	if e := s.GetEndpoints(); e != nil {
+		out.Endpoints = cluster.Endpoints{BindHost: e.GetBindHost(), AdvertisedHost: e.GetAdvertisedHost(), BasePort: int(e.GetBasePort())}
+	}
 	if out.Brokers < 1 {
 		return out, errors.New("a cluster needs at least one broker")
+	}
+	if err := out.Endpoints.Validate(out.Brokers); err != nil {
+		return out, err
 	}
 	for _, t := range s.GetTopics() {
 		if t.GetName() == "" || t.GetPartitions() < 1 {

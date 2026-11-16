@@ -12,6 +12,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
@@ -37,6 +38,20 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 class ScenarioRequirementsTest {
 
     private static final Occurrence THIRD = new Occurrence(3, OccurrenceScope.TOPIC_PARTITION);
+
+    @Test
+    void aClusterOffDefaultEndpointsRequiresTheEndpointsCapabilityAndADefaultOneDoesNot() {
+        Scenario plain = scenario(Set.of(), List.of(), List.of());
+        Scenario advertising = new Scenario(
+                "s",
+                plain.cluster().withEndpoints(BrokerEndpoints.advertising("0.0.0.0", "host.docker.internal")),
+                Set.of(), List.of(), List.of(), Duration.ofSeconds(30));
+
+        assertThat(plain.requiredCapabilities()).extracting(CapabilityRequirement::id)
+                .doesNotContain(CoreCapabilities.CLUSTER_ENDPOINTS);
+        assertThat(advertising.requiredCapabilities()).extracting(CapabilityRequirement::id)
+                .contains(CoreCapabilities.CLUSTER_ENDPOINTS);
+    }
 
     private static CapabilityId id(String value) {
         return new CapabilityId(value);

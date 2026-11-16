@@ -15,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
@@ -118,6 +119,12 @@ public final class WireMapper {
         for (TopicSpec topic : spec.topics()) {
             builder.addTopics(ControlProto.TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()));
         }
+        BrokerEndpoints endpoints = spec.endpoints();
+        ControlProto.EndpointSpec.Builder wire = ControlProto.EndpointSpec.newBuilder()
+                .setBindHost(endpoints.bindHost())
+                .setAdvertisedHost(endpoints.advertisedHost());
+        endpoints.basePort().ifPresent(wire::setBasePort);
+        builder.setEndpoints(wire);
         return builder.build();
     }
 
@@ -131,7 +138,16 @@ public final class WireMapper {
                 throw new IllegalArgumentException("the cluster specification names no Kafka release");
             }
             KafkaTarget target = new KafkaTarget(fromWire(spec.getKafkaRelease()), spec.getBrokerSettingsMap());
-            return new ClusterSpecification(spec.getBrokers(), topics, target);
+            // Absent means the default, which a backend that predates the field also assumes.
+            BrokerEndpoints endpoints = BrokerEndpoints.LOOPBACK;
+            if (spec.hasEndpoints()) {
+                ControlProto.EndpointSpec wire = spec.getEndpoints();
+                String bind = wire.getBindHost().isEmpty() ? BrokerEndpoints.LOOPBACK.bindHost() : wire.getBindHost();
+                String advertised = wire.getAdvertisedHost().isEmpty() ? bind : wire.getAdvertisedHost();
+                endpoints = new BrokerEndpoints(
+                        bind, advertised, wire.getBasePort() == 0 ? OptionalInt.empty() : OptionalInt.of(wire.getBasePort()));
+            }
+            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints);
         });
     }
 

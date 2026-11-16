@@ -24,6 +24,7 @@ public final class ContractRegistry {
         contracts.put(CoreCapabilities.FAULT_ARMING, FaultArmingContract.class);
         contracts.put(CoreCapabilities.CLUSTER_MUTATION, ClusterMutationContract.class);
         contracts.put(MOVE_LEADER, ClusterMutationContract.class);
+        contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(CoreCapabilities.OBSERVATION, ObservationContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class);
         contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);

@@ -188,21 +188,40 @@ func (t *Transport) observer() TransportObserver {
 	return t.obs
 }
 
-// listenFn is passed to kfake.ListenFn.
-func (t *Transport) listenFn() func(network, address string) (net.Listener, error) {
+// listenFn is passed to kfake.ListenFn. kfake asks for a loopback address with the port it wants; the
+// socket binds bindHost on that port, and the listener reports advertisedHost, which is what kfake puts
+// in Metadata and in ListenAddrs.
+func (t *Transport) listenFn(bindHost, advertisedHost string) func(network, address string) (net.Listener, error) {
 	return func(network, address string) (net.Listener, error) {
-		l, err := net.Listen(network, address)
+		_, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
-		return &listener{Listener: l, t: t}, nil
+		l, err := net.Listen(network, net.JoinHostPort(bindHost, port))
+		if err != nil {
+			return nil, err
+		}
+		return &listener{Listener: l, t: t, advertised: advertisedHost}, nil
 	}
 }
 
 type listener struct {
 	net.Listener
-	t *Transport
+	t          *Transport
+	advertised string
 }
+
+// Addr is the address clients are told to use: the advertised host on the port that is bound.
+func (l *listener) Addr() net.Addr {
+	_, port, _ := net.SplitHostPort(l.Listener.Addr().String())
+	return advertisedAddr(net.JoinHostPort(l.advertised, port))
+}
+
+// advertisedAddr is a host:port that may be a name, which net.TCPAddr cannot hold.
+type advertisedAddr string
+
+func (advertisedAddr) Network() string  { return "tcp" }
+func (a advertisedAddr) String() string { return string(a) }
 
 func (l *listener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
