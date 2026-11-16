@@ -175,7 +175,8 @@ public interface TopicsContract extends BackendContractFixture {
             assertThatThrownBy(() -> session.mutations().execute(
                             new ClusterMutation.CreateTopic(new TopicSpec("configured", 1, Map.of("retention.ms", "1")))))
                     .as("configuration is never silently dropped")
-                    .isInstanceOf(BackendError.CapabilityMissing.class);
+                    .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, refused ->
+                            assertThat(refused.missing()).contains(CoreCapabilities.TOPIC_CONFIG));
         }
     }
 

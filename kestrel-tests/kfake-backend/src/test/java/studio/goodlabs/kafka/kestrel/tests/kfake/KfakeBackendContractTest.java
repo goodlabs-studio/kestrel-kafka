@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
 import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
+import studio.goodlabs.kafka.kestrel.contract.MutationCapabilityContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
@@ -44,6 +45,7 @@ class KfakeBackendContractTest
                 HonestyContract,
                 FaultArmingContract,
                 FaultExecutionContract,
+                MutationCapabilityContract,
                 ClusterMutationContract,
                 EndpointsContract,
                 TopicsContract,
