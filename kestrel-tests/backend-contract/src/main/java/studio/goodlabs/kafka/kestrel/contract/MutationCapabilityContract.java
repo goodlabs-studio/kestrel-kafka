@@ -2,7 +2,6 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -20,7 +19,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * the mutation port exists: what it can do is one {@code cluster.mutation.<kind>} capability per kind,
  * each proven by its own contract. So a backend may mutate topics without moving leaders, or the other
  * way round, and this contract asks of it only that the kinds it does not advertise are refused, with the
- * capability that is missing, instead of being ignored.
+ * capability that is missing, instead of being ignored. That a kind is never advertised without the general
+ * capability is enforced by {@link HonestyCheck}, which runs even when this contract is not implemented.
  */
 public interface MutationCapabilityContract extends BackendContractFixture {
 
@@ -49,19 +49,6 @@ public interface MutationCapabilityContract extends BackendContractFixture {
 
         assertThat(everyKind()).as("kinds advertised next to cluster.mutation")
                 .anyMatch(kind -> capabilities.supports(kindCapability(kind)));
-    }
-
-    @Test
-    default void aKindIsNeverAdvertisedWithoutTheGeneralMutationCapability() {
-        var capabilities = createBackend().capabilities();
-        List<CapabilityId> orphans = new ArrayList<>();
-        for (ClusterMutation kind : everyKind()) {
-            if (capabilities.supports(kindCapability(kind)) && !capabilities.supports(CoreCapabilities.CLUSTER_MUTATION)) {
-                orphans.add(kindCapability(kind));
-            }
-        }
-
-        assertThat(orphans).as("a mutation needs cluster.mutation as well as its own capability").isEmpty();
     }
 
     @Test

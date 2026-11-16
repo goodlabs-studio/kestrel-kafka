@@ -37,6 +37,14 @@ public final class HonestyCheck {
                         + "': an event type is observable only through a recorder with replay");
             }
         }
+        // A mutation needs the general capability as well as its own kind, so a kind alone cannot be used.
+        boolean mutation = backend.capabilities().supports(CoreCapabilities.CLUSTER_MUTATION);
+        for (CapabilityId capability : backend.capabilities().supported()) {
+            if (capability.value().startsWith("cluster.mutation.") && !mutation) {
+                violations.add("advertises '" + capability + "' without '" + CoreCapabilities.CLUSTER_MUTATION
+                        + "': a mutation needs the general capability as well as its own kind");
+            }
+        }
         return violations;
     }
 }
