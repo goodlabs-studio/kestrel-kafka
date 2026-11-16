@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -96,14 +98,23 @@ type APIRange struct {
 
 // Cluster is a running kfake cluster with the request-matching engine installed.
 type Cluster struct {
-	c      *kfake.Cluster
-	eng    *requestmatch.Engine
-	tr     *Transport
-	addrs  []string // what clients are told: the advertised endpoints
-	local  []string // where the sidecar itself reaches the brokers, whatever it advertises
-	major  int
-	minor  int
-	closed bool
+	c     *kfake.Cluster
+	eng   *requestmatch.Engine
+	tr    *Transport
+	ep    Endpoints
+	major int
+	minor int
+
+	mu         sync.Mutex
+	nodes      map[int32]node // the brokers there are now
+	controller int32          // kfake picks it at start and never elects another
+	closed     bool
+}
+
+// node is one broker: what clients are told to connect to, and where the sidecar itself reaches it.
+type node struct {
+	advertised string
+	local      string
 }
 
 func versions(major, minor int) (*kversion.Versions, error) {
@@ -167,23 +178,19 @@ func Start(spec Spec) (*Cluster, error) {
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
-	return &Cluster{c: c, eng: eng, tr: tr, addrs: c.ListenAddrs(), local: localAddrs(c.ListenAddrs(), ep.BindHost), major: spec.Major, minor: spec.Minor}, nil
+	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	// kfake numbers the brokers it starts with from 0, in the order of its listeners.
+	advertised := c.ListenAddrs()
+	for i, local := range localAddrs(advertised, ep.BindHost) {
+		cl.nodes[int32(i)] = node{advertised: advertised[i], local: local}
+	}
+	return cl, nil
 }
 
 // localAddrs are the advertised addresses with the host replaced by one the sidecar can dial: the
 // bind host, or loopback when that is a wildcard. An advertised name need not resolve from here.
 func localAddrs(advertised []string, bindHost string) []string {
-	host := bindHost
-	if ip := net.ParseIP(bindHost); host == "" {
-		host = loopback
-	} else if ip != nil && ip.IsUnspecified() {
-		// a wildcard is reached through the loopback of its own family: an IPv6-only listener
-		// does not answer on 127.0.0.1
-		host = loopback
-		if ip.To4() == nil {
-			host = "::1"
-		}
-	}
+	host := localHost(bindHost)
 	out := make([]string, len(advertised))
 	for i, a := range advertised {
 		_, port, _ := net.SplitHostPort(a)
@@ -192,21 +199,136 @@ func localAddrs(advertised []string, bindHost string) []string {
 	return out
 }
 
+// localHost is the host the sidecar dials for a listener bound to bindHost: that host, or the loopback
+// of its own family when it is a wildcard.
+func localHost(bindHost string) string {
+	if bindHost == "" {
+		return loopback
+	}
+	if ip := net.ParseIP(bindHost); ip != nil && ip.IsUnspecified() {
+		// an IPv6-only listener does not answer on 127.0.0.1
+		if ip.To4() == nil {
+			return "::1"
+		}
+		return loopback
+	}
+	return bindHost
+}
+
 // Engine is the request-matching engine of this cluster.
 func (c *Cluster) Engine() *requestmatch.Engine { return c.eng }
 
 // Transport is the cluster's view of its connections (see transport.go).
 func (c *Cluster) Transport() *Transport { return c.tr }
 
-// Addrs are the bootstrap addresses of the brokers.
-func (c *Cluster) Addrs() []string { return append([]string(nil), c.addrs...) }
+// Addrs are the bootstrap addresses of the brokers there are now, in the order of their ids.
+func (c *Cluster) Addrs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.nodes))
+	for _, id := range c.sortedIDs() {
+		out = append(out, c.nodes[id].advertised)
+	}
+	return out
+}
+
+// sortedIDs is the ids of the brokers there are now. The caller holds mu.
+func (c *Cluster) sortedIDs() []int32 {
+	ids := make([]int32, 0, len(c.nodes))
+	for id := range c.nodes {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// Controller is the broker clients are told is the controller. kfake chooses it when the cluster starts
+// and never elects another, which is why that broker cannot be removed.
+func (c *Cluster) Controller() int32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.controller
+}
+
+// AddBroker adds a broker and returns its id: id is -1 for the next free one. kfake gives a new broker
+// the highest id plus one, and moves the leader of every partition at random as it does when a broker
+// leaves, so a leader is not promised to stay where it was. With a base port the broker listens on
+// base port + id, as the brokers the cluster started with do.
+func (c *Cluster) AddBroker(id int32) (int32, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0, errors.New("the cluster is closed")
+	}
+	if _, exists := c.nodes[id]; exists {
+		return 0, fmt.Errorf("broker %d is already in the cluster", id)
+	}
+	want := id
+	if want < 0 {
+		for _, existing := range c.sortedIDs() {
+			if existing >= want {
+				want = existing + 1
+			}
+		}
+		if want < 0 {
+			want = 0
+		}
+	}
+	port := 0
+	if c.ep.BasePort > 0 {
+		port = c.ep.BasePort + int(want)
+		if port > 65535 {
+			return 0, fmt.Errorf("broker %d would need port %d", want, port)
+		}
+	}
+	added, bound, err := c.c.AddNode(want, port)
+	if err != nil {
+		return 0, err
+	}
+	p := strconv.Itoa(bound)
+	c.nodes[added] = node{
+		advertised: net.JoinHostPort(c.ep.AdvertisedHost, p),
+		local:      net.JoinHostPort(localHost(c.ep.BindHost), p),
+	}
+	return added, nil
+}
+
+// RemoveBroker removes a broker from the cluster and ends its connections. An unknown broker, the last
+// one, and the controller are errors: kfake keeps naming a removed controller in Metadata, so the cluster
+// would tell every client about a controller that is gone.
+func (c *Cluster) RemoveBroker(id int32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("the cluster is closed")
+	}
+	n, ok := c.nodes[id]
+	switch {
+	case !ok:
+		return fmt.Errorf("broker %d is not in the cluster", id)
+	case len(c.nodes) == 1:
+		return fmt.Errorf("broker %d is the last broker of the cluster", id)
+	case id == c.controller:
+		return fmt.Errorf("broker %d is the controller, and kfake does not elect another", id)
+	}
+	if err := c.c.RemoveNode(id); err != nil {
+		return err
+	}
+	delete(c.nodes, id)
+	_, port, _ := net.SplitHostPort(n.local)
+	c.tr.CloseConnectionsOn(port)
+	return nil
+}
 
 // Close releases the cluster. It is idempotent.
 func (c *Cluster) Close() {
+	c.mu.Lock()
 	if c.closed {
+		c.mu.Unlock()
 		return
 	}
 	c.closed = true
+	c.mu.Unlock()
 	c.tr.Shutdown()
 	c.c.Close()
 }
@@ -308,13 +430,19 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 // Compatibility asks each broker of the running cluster which API versions it presents, which is
 // the evidence for the effective profile (ADR-0007): what the cluster does, not what was asked.
 func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, error) {
-	out := make(map[int32][]APIRange, len(c.local))
-	for id, addr := range c.local {
+	c.mu.Lock()
+	local := make(map[int32]string, len(c.nodes))
+	for id, n := range c.nodes {
+		local[id] = n.local
+	}
+	c.mu.Unlock()
+	out := make(map[int32][]APIRange, len(local))
+	for id, addr := range local {
 		ranges, err := apiVersions(ctx, addr)
 		if err != nil {
 			return nil, fmt.Errorf("asking broker %d for its API versions: %w", id, err)
 		}
-		out[int32(id)] = ranges
+		out[id] = ranges
 	}
 	return out, nil
 }

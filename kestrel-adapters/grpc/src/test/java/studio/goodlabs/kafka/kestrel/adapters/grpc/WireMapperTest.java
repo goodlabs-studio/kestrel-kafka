@@ -191,7 +191,8 @@ class WireMapperTest {
                 new ScenarioEvent.ResponseWritten(new EventId("e5b"), 7, WHEN, request, Optional.empty(), Optional.of(cause)),
                 new ScenarioEvent.ConnectionClosed(new EventId("e6"), 8, WHEN, ConnectionCloseReason.FAULT, Optional.of(request), Optional.of(cause)),
                 new ScenarioEvent.ConnectionClosed(new EventId("e6b"), 9, WHEN, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()),
-                new ScenarioEvent.ConnectionClosed(new EventId("e6c"), 10, WHEN, ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty()));
+                new ScenarioEvent.ConnectionClosed(new EventId("e6c"), 10, WHEN, ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty()),
+                new ScenarioEvent.ConnectionClosed(new EventId("e6d"), 11, WHEN, ConnectionCloseReason.BROKER_REMOVED, Optional.empty(), Optional.empty()));
 
         for (ScenarioEvent event : events) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
@@ -270,7 +271,10 @@ class WireMapperTest {
                 new ClusterMutation.CreateTopic(new TopicSpec("a", 3)),
                 new ClusterMutation.CreateTopic(new TopicSpec("b", 1, Map.of("retention.ms", "5", "cleanup.policy", "compact"))),
                 new ClusterMutation.DeleteTopic("a"),
-                new ClusterMutation.ExpandPartitions("b", 6));
+                new ClusterMutation.ExpandPartitions("b", 6),
+                ClusterMutation.AddBroker.next(),
+                ClusterMutation.AddBroker.withId(0),
+                new ClusterMutation.RemoveBroker(new BrokerId(2)));
 
         for (ClusterMutation mutation : mutations) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(mutation))).isEqualTo(mutation);

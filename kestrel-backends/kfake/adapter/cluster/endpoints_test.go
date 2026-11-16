@@ -98,7 +98,8 @@ func TestClientsAreToldTheAdvertisedHostWhileTheSocketBindsTheBindHost(t *testin
 		}
 	}
 	// A bound address is not the advertised one: the sidecar reaches the brokers on the bind host.
-	for _, a := range c.local {
+	for _, n := range c.nodes {
+		a := n.local
 		if h, _, _ := net.SplitHostPort(a); h != "127.0.0.1" {
 			t.Fatalf("the sidecar would dial %s", a)
 		}

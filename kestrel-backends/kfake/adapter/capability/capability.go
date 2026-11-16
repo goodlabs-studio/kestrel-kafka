@@ -23,7 +23,12 @@ const (
 	DeleteTopic      = "cluster.mutation.delete-topic"
 	ExpandPartitions = "cluster.mutation.expand-partitions"
 	TopicConfig      = "cluster.topic.config"
-	TopicAutoCreate  = "cluster.topic.auto-create"
+
+	// Broker lifecycle (#85). Only what kfake models: a broker joins or leaves for good. A broker that is
+	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
+	AddBroker       = "cluster.mutation.add-broker"
+	RemoveBroker    = "cluster.mutation.remove-broker"
+	TopicAutoCreate = "cluster.topic.auto-create"
 
 	Observation = "observation.events"
 
@@ -71,7 +76,7 @@ var ErrorCodes = []int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
-		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate,
+		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),

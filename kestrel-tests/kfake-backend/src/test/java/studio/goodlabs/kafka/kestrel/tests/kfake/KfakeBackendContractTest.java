@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.contract.AfterApplyFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
@@ -46,6 +47,7 @@ class KfakeBackendContractTest
                 FaultArmingContract,
                 FaultExecutionContract,
                 MutationCapabilityContract,
+                BrokerLifecycleContract,
                 ClusterMutationContract,
                 EndpointsContract,
                 TopicsContract,
@@ -121,6 +123,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<TopicView> topicView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<MembershipView> membershipView() {
         return Optional.of(traffic());
     }
 

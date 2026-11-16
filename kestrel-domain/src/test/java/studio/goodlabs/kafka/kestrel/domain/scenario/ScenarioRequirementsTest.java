@@ -82,6 +82,14 @@ class ScenarioRequirementsTest {
                 .contains(id("cluster.mutation.expand-partitions"));
     }
 
+    @Test
+    void aBrokerMutationNeedsTheMutationCapabilityOfItsKind() {
+        assertThat(ClusterMutation.AddBroker.next().requiredCapabilities())
+                .containsExactlyInAnyOrder(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.add-broker"));
+        assertThat(new ClusterMutation.RemoveBroker(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(1)).requiredCapabilities())
+                .containsExactlyInAnyOrder(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.remove-broker"));
+    }
+
     private static CapabilityId id(String value) {
         return new CapabilityId(value);
     }

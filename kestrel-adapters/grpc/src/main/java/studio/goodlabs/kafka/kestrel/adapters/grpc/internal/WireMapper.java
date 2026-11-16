@@ -428,6 +428,17 @@ public final class WireMapper {
                             .setPartitions(expand.partitions()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.AddBroker add) {
+            ControlProto.ClusterMutation.AddBroker.Builder builder = ControlProto.ClusterMutation.AddBroker.newBuilder();
+            add.brokerId().ifPresent(builder::setBrokerId);
+            return ControlProto.ClusterMutation.newBuilder().setAddBroker(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.RemoveBroker remove) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setRemoveBroker(ControlProto.ClusterMutation.RemoveBroker.newBuilder()
+                            .setBrokerId(remove.brokerId().value()))
+                    .build();
+        }
         throw new IllegalStateException("no wire mapping for cluster mutation " + mutation.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -446,6 +457,12 @@ public final class WireMapper {
             switch (mutation.getMutationCase()) {
                 case CREATE_TOPIC:
                     return new ClusterMutation.CreateTopic(fromWire(mutation.getCreateTopic()));
+                case ADD_BROKER:
+                    return mutation.getAddBroker().hasBrokerId()
+                            ? ClusterMutation.AddBroker.withId(mutation.getAddBroker().getBrokerId())
+                            : ClusterMutation.AddBroker.next();
+                case REMOVE_BROKER:
+                    return new ClusterMutation.RemoveBroker(new BrokerId(mutation.getRemoveBroker().getBrokerId()));
                 case DELETE_TOPIC:
                     return new ClusterMutation.DeleteTopic(mutation.getDeleteTopic().getTopic());
                 case EXPAND_PARTITIONS:
@@ -535,6 +552,8 @@ public final class WireMapper {
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_PEER;
             case SHUTDOWN:
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_SHUTDOWN;
+            case BROKER_REMOVED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_REMOVED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -548,6 +567,8 @@ public final class WireMapper {
                 return ConnectionCloseReason.PEER;
             case CONNECTION_CLOSE_REASON_SHUTDOWN:
                 return ConnectionCloseReason.SHUTDOWN;
+            case CONNECTION_CLOSE_REASON_BROKER_REMOVED:
+                return ConnectionCloseReason.BROKER_REMOVED;
             default:
                 throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
         }

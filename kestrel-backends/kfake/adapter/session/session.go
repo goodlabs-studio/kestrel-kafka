@@ -254,6 +254,8 @@ func (t transportObserver) ConnectionClosed(requestID string, reason cluster.Clo
 		name = "fault"
 	case cluster.CloseShutdown:
 		name = "shutdown"
+	case cluster.CloseBrokerRemoved:
+		name = "broker-removed"
 	}
 	t.obs.RecordConnectionClosed(requestID, name, cause)
 }
@@ -286,6 +288,22 @@ func (s *Session) DeleteTopic(topic string) error {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.DeleteTopic(topic)
+}
+
+// AddBroker adds a broker to the running cluster; brokerID is -1 for the next id. It returns the id.
+func (s *Session) AddBroker(brokerID int32) (int32, error) {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.AddBroker}); len(missing) > 0 {
+		return 0, &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.AddBroker(brokerID)
+}
+
+// RemoveBroker removes a broker from the running cluster.
+func (s *Session) RemoveBroker(brokerID int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RemoveBroker}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.RemoveBroker(brokerID)
 }
 
 // ExpandPartitions is refused: kfake can grow a topic only through a CreatePartitions request, which would

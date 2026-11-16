@@ -283,6 +283,14 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			return nil, internal(ctx, codes.InvalidArgument, "topic %q needs a name and at least one partition", t.GetName())
 		}
 		err2 = sess.CreateTopic(t.GetName(), int32(t.GetPartitions()), t.GetConfigs())
+	case mut.GetAddBroker() != nil:
+		id := int32(-1)
+		if mut.GetAddBroker().BrokerId != nil {
+			id = int32(mut.GetAddBroker().GetBrokerId())
+		}
+		_, err2 = sess.AddBroker(id)
+	case mut.GetRemoveBroker() != nil:
+		err2 = sess.RemoveBroker(int32(mut.GetRemoveBroker().GetBrokerId()))
 	case mut.GetDeleteTopic() != nil:
 		err2 = sess.DeleteTopic(mut.GetDeleteTopic().GetTopic())
 	case mut.GetExpandPartitions() != nil:
@@ -743,6 +751,8 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_PEER
 	case "shutdown":
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_SHUTDOWN
+	case "broker-removed":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

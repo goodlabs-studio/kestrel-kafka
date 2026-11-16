@@ -19,6 +19,7 @@ import org.apache.kafka.common.errors.NetworkException;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
@@ -36,6 +37,7 @@ final class KafkaTraffic
                 ClusterMutationContract.LeaderView,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
+                BrokerLifecycleContract.MembershipView,
                 AutoCloseable {
 
     private final SidecarProcess sidecar;
@@ -270,6 +272,21 @@ final class KafkaTraffic
             return admin.describeCluster().nodes().get(15, TimeUnit.SECONDS).stream()
                     .map(node -> new EndpointsContract.BrokerAddress(node.id(), node.host(), node.port()))
                     .toList();
+        } catch (Exception e) {
+            throw new IllegalStateException("could not read the brokers of " + session.id(), e);
+        }
+    }
+
+    @Override
+    public BrokerLifecycleContract.Membership membership(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            var cluster = admin.describeCluster();
+            Map<Integer, String> addresses = new java.util.TreeMap<>();
+            cluster.nodes().get(15, TimeUnit.SECONDS).forEach(node -> addresses.put(node.id(), node.host() + ":" + node.port()));
+            int controller = cluster.controller().get(15, TimeUnit.SECONDS).id();
+            return new BrokerLifecycleContract.Membership(java.util.Set.copyOf(addresses.keySet()), controller, addresses);
         } catch (Exception e) {
             throw new IllegalStateException("could not read the brokers of " + session.id(), e);
         }

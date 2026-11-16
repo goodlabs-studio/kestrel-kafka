@@ -1,0 +1,257 @@
+package studio.goodlabs.kafka.kestrel.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+
+/**
+ * Required of a backend that advertises {@code cluster.mutation.add-broker} or
+ * {@code cluster.mutation.remove-broker}: a broker joins or leaves for good, and a client of the cluster is
+ * the witness. Nothing here is proven by an event: the brokers and the controller are read the way a client
+ * reads them, and a removed broker's connections are tried with a plain socket.
+ *
+ * <p>What a lifecycle change does <em>not</em> promise is part of the contract too: the leaders of the
+ * partitions may move when a broker is added or removed, so no test depends on one staying put. A broker
+ * that is only unavailable, or restarted with its state, is not modelled; a backend that cannot do it
+ * advertises nothing for it.
+ */
+public interface BrokerLifecycleContract extends ObservationFixture {
+
+    CapabilityId ADD_BROKER = new CapabilityId("cluster.mutation.add-broker");
+    CapabilityId REMOVE_BROKER = new CapabilityId("cluster.mutation.remove-broker");
+
+    /** The brokers of a cluster and the controller, as a client reads them. */
+    record Membership(Set<Integer> brokers, int controller, java.util.Map<Integer, String> addresses) {}
+
+    /** How a client of the cluster learns who its brokers are. */
+    interface MembershipView {
+        Membership membership(ClusterSession session);
+    }
+
+    default Optional<MembershipView> membershipView() {
+        return Optional.empty();
+    }
+
+    private MembershipView requireMembershipView() {
+        return membershipView().orElseThrow(() -> new AssertionError(
+                "the backend advertises broker lifecycle but its test class supplies no MembershipView to prove it"));
+    }
+
+    private ClusterSpecification brokers(int count) {
+        return sampleSpec().withBrokers(count);
+    }
+
+    private static void assertControllerIsABroker(Membership membership, String when) {
+        assertThat(membership.brokers()).as("the controller %d after %s", membership.controller(), when)
+                .contains(membership.controller());
+    }
+
+    @Test
+    default void anAddedBrokerAppearsForAClientAndNoBrokerChangesItsId() {
+        assumeAdvertised(ADD_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership before = view.membership(session);
+
+            session.mutations().execute(ClusterMutation.AddBroker.next());
+
+            Membership after = view.membership(session);
+            assertThat(after.brokers()).as("the brokers after adding one").hasSize(before.brokers().size() + 1)
+                    .containsAll(before.brokers());
+            assertThat(after.controller()).as("adding a broker does not move the controller").isEqualTo(before.controller());
+            assertControllerIsABroker(after, "an added broker");
+            Set<Integer> added = new TreeSet<>(after.brokers());
+            added.removeAll(before.brokers());
+            assertThat(after.addresses().get(added.iterator().next())).as("the added broker has an address").isNotBlank();
+        }
+    }
+
+    @Test
+    default void aBrokerAddedWithAnIdHasThatIdAndAnIdInUseIsRefused() {
+        assumeAdvertised(ADD_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(2))) {
+            session.mutations().execute(ClusterMutation.AddBroker.withId(10));
+
+            assertThat(view.membership(session).brokers()).contains(10);
+            assertThatThrownBy(() -> session.mutations().execute(ClusterMutation.AddBroker.withId(10)))
+                    .as("an id that is in the cluster")
+                    .isInstanceOf(BackendError.class);
+            assertThatThrownBy(() -> session.mutations().execute(ClusterMutation.AddBroker.withId(0)))
+                    .as("an id the cluster started with")
+                    .isInstanceOf(BackendError.class);
+            assertThat(view.membership(session).brokers()).as("a refused add changes nothing").hasSize(3);
+        }
+    }
+
+    @Test
+    default void aRemovedBrokerIsGoneForAClientAndItsConnectionsEnd() throws IOException {
+        assumeAdvertised(REMOVE_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership before = view.membership(session);
+            int removed = before.brokers().stream().filter(id -> id != before.controller()).findFirst().orElseThrow();
+            InetSocketAddress address = address(before.addresses().get(removed));
+
+            try (Socket connected = new Socket()) {
+                connected.connect(address, 5_000);
+                connected.setSoTimeout(5_000);
+
+                session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+
+                Membership after = view.membership(session);
+                assertThat(after.brokers()).as("the brokers after removing %d", removed)
+                        .doesNotContain(removed).hasSize(before.brokers().size() - 1);
+                assertControllerIsABroker(after, "a removal");
+                assertThat(endsWithoutAnswering(connected)).as("a connection to the removed broker was ended").isTrue();
+            }
+            assertThat(accepts(address)).as("the removed broker accepts no new connection").isFalse();
+        }
+    }
+
+    @Test
+    default void aRemovalThatCannotHappenIsAnErrorAndChangesNothing() {
+        assumeAdvertised(REMOVE_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership before = view.membership(session);
+
+            assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(99))))
+                    .as("a broker that is not in the cluster").isInstanceOf(BackendError.class);
+
+            assertThat(view.membership(session)).isEqualTo(before);
+        }
+        try (ClusterSession session = createBackend().start(brokers(1))) {
+            Membership before = view.membership(session);
+            int only = before.brokers().iterator().next();
+
+            assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(only))))
+                    .as("the last broker").isInstanceOf(BackendError.class);
+
+            assertThat(view.membership(session).brokers()).containsExactly(only);
+        }
+    }
+
+    @Test
+    default void theControllerIsAlwaysABrokerThroughAddsAndRemovals() {
+        assumeAdvertised(REMOVE_BROKER);
+        assumeAdvertised(ADD_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership start = view.membership(session);
+            assertControllerIsABroker(start, "start");
+
+            session.mutations().execute(ClusterMutation.AddBroker.next());
+            assertControllerIsABroker(view.membership(session), "an add");
+
+            Membership beforeRemoval = view.membership(session);
+            // Whatever the backend does with the controller, a client is never told about one that is gone.
+            try {
+                session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(beforeRemoval.controller())));
+            } catch (BackendError refused) {
+                assertThat(view.membership(session)).as("a refused removal of the controller changes nothing")
+                        .isEqualTo(beforeRemoval);
+            }
+            assertControllerIsABroker(view.membership(session), "the removal of the controller was tried");
+        }
+    }
+
+    @Test
+    default void theClosedConnectionsOfARemovedBrokerAreRecordedAsItsRemovalAndNothingElse() throws IOException {
+        assumeAdvertised(REMOVE_BROKER);
+        assumeAdvertised(ObservationCapabilities.CONNECTION_CLOSED);
+        requireObservation();
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership before = view.membership(session);
+            int removed = before.brokers().stream().filter(id -> id != before.controller()).findFirst().orElseThrow();
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            try (Socket connected = new Socket()) {
+                connected.connect(address(before.addresses().get(removed)), 5_000);
+                session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+
+                probe.awaitFirst(ScenarioEvent.ConnectionClosed.class,
+                                closed -> closed.reason() == ConnectionCloseReason.BROKER_REMOVED, observationTimeout())
+                        .orElseThrow(() -> new AssertionError("the removal of a broker closed a connection that was not recorded as such"));
+            }
+            assertThat(probe.events()).filteredOn(ScenarioEvent.ConnectionClosed.class::isInstance)
+                    .map(ScenarioEvent.ConnectionClosed.class::cast)
+                    .as("a connection ended by the removal is never recorded as the client's or a fault's")
+                    .allMatch(closed -> closed.reason() == ConnectionCloseReason.BROKER_REMOVED);
+        }
+    }
+
+    @Test
+    default void aLifecycleChangeTheBackendDoesNotAdvertiseIsRefusedNotIgnored() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.CLUSTER_MUTATION),
+                "cluster mutation is not advertised, so refusal is the general contract's");
+        boolean any = false;
+        for (var entry : java.util.Map.of(
+                ADD_BROKER, ClusterMutation.AddBroker.next(),
+                REMOVE_BROKER, new ClusterMutation.RemoveBroker(new BrokerId(0))).entrySet()) {
+            if (createBackend().capabilities().supports(entry.getKey())) {
+                continue;
+            }
+            any = true;
+            try (ClusterSession session = createBackend().start(brokers(2))) {
+                assertThatThrownBy(() -> session.mutations().execute(entry.getValue()))
+                        .as("%s is not advertised", entry.getKey())
+                        .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, refused ->
+                                assertThat(refused.missing()).contains(entry.getKey()));
+            }
+        }
+        Assumptions.assumeTrue(any, "both lifecycle changes are advertised, so there is nothing to refuse");
+    }
+
+    private static InetSocketAddress address(String hostAndPort) {
+        int colon = hostAndPort.lastIndexOf(':');
+        return new InetSocketAddress(hostAndPort.substring(0, colon), Integer.parseInt(hostAndPort.substring(colon + 1)));
+    }
+
+    /** True when the peer ended the connection (end of stream or a reset), false when it was still open. */
+    private static boolean endsWithoutAnswering(Socket connected) {
+        try {
+            return connected.getInputStream().read() == -1;
+        } catch (SocketTimeoutException stillOpen) {
+            return false;
+        } catch (IOException reset) {
+            return true;
+        }
+    }
+
+    private static boolean accepts(InetSocketAddress address) {
+        try (Socket probe = new Socket()) {
+            probe.connect(address, 2_000);
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
+    }
+}

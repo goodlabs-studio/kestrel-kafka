@@ -9,7 +9,7 @@ import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
  * tests then show that every topic operation is refused rather than ignored.
  */
 class InMemoryStubContractTest
-        implements CoreBackendContract, HonestyContract, TopicsContract, MutationCapabilityContract {
+        implements CoreBackendContract, HonestyContract, TopicsContract, MutationCapabilityContract, BrokerLifecycleContract {
 
     @Override
     public ClusterBackend createBackend() {
