@@ -51,6 +51,10 @@ public record BrokerEndpoints(String bindHost, String advertisedHost, OptionalIn
             if (!host.chars().allMatch(c -> Character.digit(c, 16) >= 0 || c == ':' || c == '.')) {
                 return false;
             }
+            // the JDK accepts leading zeros in an embedded IPv4 suffix, which Go rejects
+            if (host.indexOf('.') >= 0 && !isDottedQuad(host.substring(host.lastIndexOf(':') + 1))) {
+                return false;
+            }
             try {
                 InetAddress.getByName(host);
                 return true;
@@ -58,6 +62,11 @@ public record BrokerEndpoints(String bindHost, String advertisedHost, OptionalIn
                 return false;
             }
         }
+        return isDottedQuad(host);
+    }
+
+    /** Four decimal octets, 0 to 255, without leading zeros. */
+    private static boolean isDottedQuad(String host) {
         String[] parts = host.split("\\.", -1);
         if (parts.length != 4) {
             return false;

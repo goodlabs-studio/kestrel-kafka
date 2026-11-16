@@ -47,7 +47,8 @@ class BrokerEndpointsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {":", "abc:def", "2001:::1", "1:2:3:4:5:6:7:8:9", "::1%eth0", "1:2:3:4:5:6:7", "12345::1",
-            "abc", "1.2.3", "1.2.3.4.5", "01.2.3.4", "1.2.3.04", "1.2.3.-4", "1.2.3.", " 1.2.3.4", "0x7f.0.0.1"})
+            "abc", "1.2.3", "1.2.3.4.5", "01.2.3.4", "1.2.3.04", "1.2.3.-4", "1.2.3.", " 1.2.3.4", "0x7f.0.0.1",
+            "::ffff:001.2.3.4", "::ffff:1.2.3.04", "2001:db8::192.168.001.1", "::ffff:1.2.3", "::ffff:1.2.3.256"})
     void aBindHostThatIsNotAnIpLiteralIsRefusedAtConstruction(String bindHost) {
         assertThatThrownBy(() -> BrokerEndpoints.advertising(bindHost, "x"))
                 .isInstanceOf(IllegalArgumentException.class);
