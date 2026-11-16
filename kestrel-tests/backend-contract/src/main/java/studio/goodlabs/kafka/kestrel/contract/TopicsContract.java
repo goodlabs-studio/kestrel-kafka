@@ -113,7 +113,22 @@ public interface TopicsContract extends BackendContractFixture {
     }
 
     @Test
-    default void aDeletedTopicIsGoneAndOneCreatedAgainHasANewId() {
+    default void aDeletedTopicIsGoneForAClient() {
+        assumeAdvertised(DELETE_TOPIC);
+        TopicView view = requireTopicView();
+
+        try (ClusterSession session = createBackend().start(oneBroker(List.of(new TopicSpec("doomed", 1), new TopicSpec("kept", 1))))) {
+            assertThat(view.describe(session, "doomed")).as("before the delete").isPresent();
+
+            session.mutations().execute(new ClusterMutation.DeleteTopic("doomed"));
+
+            assertThat(view.describe(session, "doomed")).as("after the delete").isEmpty();
+            assertThat(view.describe(session, "kept")).as("another topic is untouched").isPresent();
+        }
+    }
+
+    @Test
+    default void aTopicDeletedAndCreatedAgainHasANewId() {
         assumeAdvertised(DELETE_TOPIC);
         assumeAdvertised(CREATE_TOPIC);
         TopicView view = requireTopicView();
@@ -122,9 +137,8 @@ public interface TopicsContract extends BackendContractFixture {
             String before = view.describe(session, "doomed").orElseThrow().topicId();
 
             session.mutations().execute(new ClusterMutation.DeleteTopic("doomed"));
-            assertThat(view.describe(session, "doomed")).as("after the delete").isEmpty();
-
             session.mutations().execute(new ClusterMutation.CreateTopic(new TopicSpec("doomed", 1)));
+
             assertThat(view.describe(session, "doomed").orElseThrow().topicId())
                     .as("a topic of the same name is not the topic that was deleted")
                     .isNotEqualTo(before);
@@ -132,17 +146,36 @@ public interface TopicsContract extends BackendContractFixture {
     }
 
     @Test
-    default void creatingATopicThatExistsOrDeletingOneThatDoesNotFailsInsteadOfDoingNothing() {
+    default void creatingATopicThatExistsFailsInsteadOfDoingNothing() {
         assumeAdvertised(CREATE_TOPIC);
-        assumeAdvertised(DELETE_TOPIC);
 
         try (ClusterSession session = createBackend().start(oneBroker(List.of(new TopicSpec("there", 1))))) {
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.CreateTopic(new TopicSpec("there", 1))))
-                    .as("creating a topic that exists")
                     .isInstanceOf(BackendError.class);
+        }
+    }
+
+    @Test
+    default void deletingATopicThatDoesNotExistFailsInsteadOfDoingNothing() {
+        assumeAdvertised(DELETE_TOPIC);
+
+        try (ClusterSession session = createBackend().start(oneBroker(List.of()))) {
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.DeleteTopic("not-there")))
-                    .as("deleting a topic that does not exist")
                     .isInstanceOf(BackendError.class);
+        }
+    }
+
+    @Test
+    default void aConfiguredTopicIsRefusedAtRuntimeWhenConfigurationIsNotAdvertised() {
+        assumeAdvertised(CREATE_TOPIC);
+        Assumptions.assumeFalse(advertised(CoreCapabilities.TOPIC_CONFIG),
+                "topic configuration is advertised, so a configured topic is not refused");
+
+        try (ClusterSession session = createBackend().start(oneBroker(List.of()))) {
+            assertThatThrownBy(() -> session.mutations().execute(
+                            new ClusterMutation.CreateTopic(new TopicSpec("configured", 1, Map.of("retention.ms", "1")))))
+                    .as("configuration is never silently dropped")
+                    .isInstanceOf(BackendError.CapabilityMissing.class);
         }
     }
 
