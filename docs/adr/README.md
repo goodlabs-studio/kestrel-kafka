@@ -23,7 +23,7 @@ When a change moves an implementation forward or contradicts an ADR, update its 
 | [0008](0008-consumer-api-distribution-release.md) Consumer API, distribution and release | Accepted | Partial: distribution is implemented; the launcher and the consumer adapters are not | `kestrel-dist`, `.github/workflows/release.yml` | `:kestrel-dist:verifyDistribution`, `WorkflowSecurityTest` |
 | [0009](0009-conformance-contract.md) Conformance matrix and result record | Accepted | Planned: the harness is not built | none yet (`kestrel-tests/simulator-conformance` is a placeholder) | none |
 | [0010](0010-control-protocol.md) The control protocol and the gRPC adapter | Accepted | Verified | `kestrel-protocol`, `kestrel-adapters/grpc` | `KfakeBackendContractTest` (real sidecar) and the suite against a Java host |
-| [0011](0011-kfake-backend.md) The production kfake backend | Accepted | Verified | `kestrel-backends/kfake`, `kestrel-tests/kfake-backend` | `KfakeBackendContractTest`, `EndpointsContract` |
+| [0011](0011-kfake-backend.md) The production kfake backend | Accepted | Verified | `kestrel-backends/kfake`, `kestrel-tests/kfake-backend` | `KfakeBackendContractTest`, `EndpointsContract`, `TopicsContract` |
 | [0012](0012-scenario-runner.md) The scenario runner | Accepted | Verified | `kestrel-application` | `StepScenarioRunnerTest`, `FirstVerticalSliceTest` |
 | [0013](0013-kfake-transport-view.md) The transport view of the kfake backend | Accepted | Implemented, experimental: stays so until a second Kafka client passes the same contracts | `kestrel-backends/kfake/adapter/cluster` | `LostAcknowledgmentRecoveryTest`, the transport contracts |
 

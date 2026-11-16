@@ -9,6 +9,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -265,6 +266,36 @@ func (s *Session) MoveLeader(topic string, partition, node int32) error {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.MoveLeader(topic, partition, node)
+}
+
+// CreateTopic creates a topic while the session runs.
+func (s *Session) CreateTopic(topic string, partitions int32, configs map[string]string) error {
+	need := []string{capability.ClusterMutation, capability.CreateTopic}
+	if len(configs) > 0 {
+		need = append(need, capability.TopicConfig)
+	}
+	if missing := capability.Missing(need); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.CreateTopic(topic, partitions, configs)
+}
+
+// DeleteTopic deletes a topic while the session runs.
+func (s *Session) DeleteTopic(topic string) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.DeleteTopic}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.DeleteTopic(topic)
+}
+
+// ExpandPartitions is refused: kfake can grow a topic only through a CreatePartitions request, which would
+// pass through the engine and be observed, counted and faulted like a client's. A sidecar request in the
+// trace would break the premise that the trace holds only the system under test's traffic.
+func (s *Session) ExpandPartitions(topic string, partitions int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.ExpandPartitions}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "kfake cannot expand a topic outside the request path"}
+	}
+	return errors.New("expand-partitions is advertised but not implemented")
 }
 
 // Done is closed once the session has been released and its recorder ended.

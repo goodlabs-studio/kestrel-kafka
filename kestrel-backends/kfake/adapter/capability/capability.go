@@ -16,7 +16,16 @@ const (
 	FaultArming     = "fault.arming"
 	ClusterMutation = "cluster.mutation"
 	MoveLeader      = "cluster.mutation.move-leader"
-	Observation     = "observation.events"
+
+	// Topic administration (#84). Expanding the partitions of a topic is deliberately not here: kfake has no
+	// way to do it that stays out of the request path (see ExpandPartitions).
+	CreateTopic      = "cluster.mutation.create-topic"
+	DeleteTopic      = "cluster.mutation.delete-topic"
+	ExpandPartitions = "cluster.mutation.expand-partitions"
+	TopicConfig      = "cluster.topic.config"
+	TopicAutoCreate  = "cluster.topic.auto-create"
+
+	Observation = "observation.events"
 
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
@@ -62,6 +71,7 @@ var ErrorCodes = []int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
+		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),

@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
@@ -117,7 +118,13 @@ public final class WireMapper {
                 .setKafkaRelease(toWire(spec.target().release()))
                 .putAllBrokerSettings(spec.target().brokerSettings());
         for (TopicSpec topic : spec.topics()) {
-            builder.addTopics(ControlProto.TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()));
+            builder.addTopics(toWire(topic));
+        }
+        TopicAutoCreation autoCreation = spec.autoCreation();
+        if (autoCreation.enabled()) {
+            builder.setTopicAutoCreation(ControlProto.TopicAutoCreation.newBuilder()
+                    .setEnabled(true)
+                    .setPartitions(autoCreation.partitions()));
         }
         BrokerEndpoints endpoints = spec.endpoints();
         ControlProto.EndpointSpec.Builder wire = ControlProto.EndpointSpec.newBuilder()
@@ -132,7 +139,7 @@ public final class WireMapper {
         return checked("cluster specification", () -> {
             List<TopicSpec> topics = new ArrayList<>();
             for (ControlProto.TopicSpec topic : spec.getTopicsList()) {
-                topics.add(new TopicSpec(topic.getName(), topic.getPartitions()));
+                topics.add(fromWire(topic));
             }
             if (!spec.hasKafkaRelease()) {
                 throw new IllegalArgumentException("the cluster specification names no Kafka release");
@@ -147,8 +154,25 @@ public final class WireMapper {
                 endpoints = new BrokerEndpoints(
                         bind, advertised, wire.getBasePort() == 0 ? OptionalInt.empty() : OptionalInt.of(wire.getBasePort()));
             }
-            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints);
+            // Absent means a topic is created only by being asked for.
+            TopicAutoCreation autoCreation = TopicAutoCreation.DISABLED;
+            if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
+                autoCreation = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
+            }
+            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, autoCreation);
         });
+    }
+
+    static ControlProto.TopicSpec toWire(TopicSpec topic) {
+        return ControlProto.TopicSpec.newBuilder()
+                .setName(topic.name())
+                .setPartitions(topic.partitions())
+                .putAllConfigs(topic.configs())
+                .build();
+    }
+
+    static TopicSpec fromWire(ControlProto.TopicSpec topic) {
+        return new TopicSpec(topic.getName(), topic.getPartitions(), topic.getConfigsMap());
     }
 
     static ControlProto.KafkaRelease toWire(KafkaRelease release) {
@@ -389,6 +413,21 @@ public final class WireMapper {
                             .setNewLeader(move.newLeader().value()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.CreateTopic create) {
+            return ControlProto.ClusterMutation.newBuilder().setCreateTopic(toWire(create.topic())).build();
+        }
+        if (mutation instanceof ClusterMutation.DeleteTopic delete) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setDeleteTopic(ControlProto.ClusterMutation.DeleteTopic.newBuilder().setTopic(delete.topic()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.ExpandPartitions expand) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setExpandPartitions(ControlProto.ClusterMutation.ExpandPartitions.newBuilder()
+                            .setTopic(expand.topic())
+                            .setPartitions(expand.partitions()))
+                    .build();
+        }
         throw new IllegalStateException("no wire mapping for cluster mutation " + mutation.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -404,7 +443,17 @@ public final class WireMapper {
                         new TopicPartition(move.getPartition().getTopic(), move.getPartition().getPartition()),
                         new BrokerId(move.getNewLeader()));
             }
-            throw new IllegalArgumentException("no mutation is set or it is not known to this version");
+            switch (mutation.getMutationCase()) {
+                case CREATE_TOPIC:
+                    return new ClusterMutation.CreateTopic(fromWire(mutation.getCreateTopic()));
+                case DELETE_TOPIC:
+                    return new ClusterMutation.DeleteTopic(mutation.getDeleteTopic().getTopic());
+                case EXPAND_PARTITIONS:
+                    return new ClusterMutation.ExpandPartitions(
+                            mutation.getExpandPartitions().getTopic(), mutation.getExpandPartitions().getPartitions());
+                default:
+                    throw new IllegalArgumentException("no mutation is set or it is not known to this version");
+            }
         });
     }
 

@@ -25,6 +25,11 @@ public final class ContractRegistry {
         contracts.put(CoreCapabilities.CLUSTER_MUTATION, ClusterMutationContract.class);
         contracts.put(MOVE_LEADER, ClusterMutationContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
+        contracts.put(CoreCapabilities.TOPIC_CONFIG, TopicsContract.class);
+        contracts.put(CoreCapabilities.TOPIC_AUTO_CREATE, TopicsContract.class);
+        contracts.put(TopicsContract.CREATE_TOPIC, TopicsContract.class);
+        contracts.put(TopicsContract.DELETE_TOPIC, TopicsContract.class);
+        contracts.put(TopicsContract.EXPAND_PARTITIONS, TopicsContract.class);
         contracts.put(CoreCapabilities.OBSERVATION, ObservationContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class);
         contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);

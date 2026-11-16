@@ -114,6 +114,14 @@ message KafkaRelease {
 message TopicSpec {
   string name = 1;
   uint32 partitions = 2;
+  // Kafka topic configurations, passed through unparsed (capability cluster.topic.config).
+  map<string, string> configs = 3;
+}
+
+// Whether a request for an unknown topic creates it (capability cluster.topic.auto-create).
+message TopicAutoCreation {
+  bool enabled = 1;
+  uint32 partitions = 2;
 }
 
 message ClusterSpec {
@@ -126,6 +134,8 @@ message ClusterSpec {
   // on ports the backend picks. Field 5 is additive: a v1 backend that does not know it never advertises
   // cluster.endpoints, so a client that needs it is refused at preflight.
   EndpointSpec endpoints = 5;
+  // Absent means a topic is created only by being asked for. Additive like endpoints.
+  TopicAutoCreation topic_auto_creation = 6;
 }
 
 message EndpointSpec {
@@ -294,8 +304,19 @@ message ClusterMutation {
     TopicPartition partition = 1;
     uint32 new_leader = 2;
   }
+  message DeleteTopic {
+    string topic = 1;
+  }
+  message ExpandPartitions {
+    string topic = 1;
+    // The partition count the topic grows to.
+    uint32 partitions = 2;
+  }
   oneof mutation {
     MoveLeader move_leader = 1;
+    TopicSpec create_topic = 2;
+    DeleteTopic delete_topic = 3;
+    ExpandPartitions expand_partitions = 4;
   }
 }
 

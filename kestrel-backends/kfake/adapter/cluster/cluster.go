@@ -28,6 +28,13 @@ import (
 type Topic struct {
 	Name       string
 	Partitions int32
+	Configs    map[string]string
+}
+
+// AutoCreate says whether a request for an unknown topic creates it, with how many partitions.
+type AutoCreate struct {
+	Enabled    bool
+	Partitions int32
 }
 
 // Endpoints say where the brokers listen and what they tell clients to connect to. Both default to
@@ -41,12 +48,13 @@ type Endpoints struct {
 
 // Spec is what a session asks of its cluster.
 type Spec struct {
-	Brokers   int
-	Topics    []Topic
-	Major     int
-	Minor     int
-	Settings  map[string]string
-	Endpoints Endpoints
+	Brokers    int
+	Topics     []Topic
+	Major      int
+	Minor      int
+	Settings   map[string]string
+	Endpoints  Endpoints
+	AutoCreate AutoCreate
 }
 
 const loopback = "127.0.0.1"
@@ -129,7 +137,12 @@ func Start(spec Spec) (*Cluster, error) {
 		opts = append(opts, kfake.Ports(ports...))
 	}
 	for _, t := range spec.Topics {
-		opts = append(opts, kfake.SeedTopics(t.Partitions, t.Name))
+		if len(t.Configs) == 0 {
+			opts = append(opts, kfake.SeedTopics(t.Partitions, t.Name))
+		}
+	}
+	if spec.AutoCreate.Enabled {
+		opts = append(opts, kfake.AllowAutoTopicCreation(), kfake.DefaultNumPartitions(int(spec.AutoCreate.Partitions)))
 	}
 	if len(spec.Settings) > 0 {
 		opts = append(opts, kfake.BrokerConfigs(spec.Settings))
@@ -137,6 +150,16 @@ func Start(spec Spec) (*Cluster, error) {
 	c, err := kfake.NewCluster(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("starting kfake: %w", err)
+	}
+	// A topic with configurations is created through the cluster, which kfake does outside the request
+	// path, so nothing is observed or counted for it.
+	for _, t := range spec.Topics {
+		if len(t.Configs) > 0 {
+			if err := c.CreateTopic(t.Name, t.Partitions, t.Configs); err != nil {
+				c.Close()
+				return nil, fmt.Errorf("creating topic %q: %w", t.Name, err)
+			}
+		}
 	}
 	tr.install(c)
 	eng := requestmatch.Install(c)
@@ -186,6 +209,17 @@ func (c *Cluster) Close() {
 	c.closed = true
 	c.tr.Shutdown()
 	c.c.Close()
+}
+
+// CreateTopic creates a topic while the cluster runs. kfake does this outside the request path, so it
+// is neither observed nor counted by a rule; a topic that exists is an error.
+func (c *Cluster) CreateTopic(name string, partitions int32, configs map[string]string) error {
+	return c.c.CreateTopic(name, partitions, configs)
+}
+
+// DeleteTopic deletes a topic; one that does not exist is an error.
+func (c *Cluster) DeleteTopic(name string) error {
+	return c.c.DeleteTopic(name)
 }
 
 // MoveLeader makes node the leader of the partition.

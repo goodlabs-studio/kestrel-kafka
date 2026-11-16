@@ -15,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -51,6 +52,34 @@ class ScenarioRequirementsTest {
                 .doesNotContain(CoreCapabilities.CLUSTER_ENDPOINTS);
         assertThat(advertising.requiredCapabilities()).extracting(CapabilityRequirement::id)
                 .contains(CoreCapabilities.CLUSTER_ENDPOINTS);
+    }
+
+    @Test
+    void topicConfigurationAndAutoCreationAreRequiredOnlyWhenAskedFor() {
+        Scenario plain = scenario(Set.of(), List.of(), List.of());
+        ClusterSpecification configured = plain.cluster().withTopics(List.of(new TopicSpec("t", 1, java.util.Map.of("retention.ms", "1"))));
+        ClusterSpecification autoCreating = plain.cluster().withAutoCreation(TopicAutoCreation.enabled(3));
+
+        assertThat(requirementsOf(plain.cluster())).doesNotContain(CoreCapabilities.TOPIC_CONFIG, CoreCapabilities.TOPIC_AUTO_CREATE);
+        assertThat(requirementsOf(configured)).contains(CoreCapabilities.TOPIC_CONFIG).doesNotContain(CoreCapabilities.TOPIC_AUTO_CREATE);
+        assertThat(requirementsOf(autoCreating)).contains(CoreCapabilities.TOPIC_AUTO_CREATE).doesNotContain(CoreCapabilities.TOPIC_CONFIG);
+    }
+
+    private static Set<CapabilityId> requirementsOf(ClusterSpecification cluster) {
+        Scenario scenario = new Scenario("s", cluster, Set.of(), List.of(), List.of(), Duration.ofSeconds(30));
+        return scenario.requiredCapabilities().stream().map(CapabilityRequirement::id).collect(java.util.stream.Collectors.toSet());
+    }
+
+    @Test
+    void aTopicMutationNeedsTheMutationCapabilityOfItsKindAndConfigurationOnlyWhenItCarriesSome() {
+        assertThat(new ClusterMutation.CreateTopic(new TopicSpec("t", 1)).requiredCapabilities())
+                .containsExactlyInAnyOrder(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.create-topic"));
+        assertThat(new ClusterMutation.CreateTopic(new TopicSpec("t", 1, java.util.Map.of("a", "b"))).requiredCapabilities())
+                .containsExactlyInAnyOrder(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.create-topic"), CoreCapabilities.TOPIC_CONFIG);
+        assertThat(new ClusterMutation.DeleteTopic("t").requiredCapabilities())
+                .contains(id("cluster.mutation.delete-topic"));
+        assertThat(new ClusterMutation.ExpandPartitions("t", 2).requiredCapabilities())
+                .contains(id("cluster.mutation.expand-partitions"));
     }
 
     private static CapabilityId id(String value) {

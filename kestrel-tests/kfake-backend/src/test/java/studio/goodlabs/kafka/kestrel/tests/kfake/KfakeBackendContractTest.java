@@ -12,6 +12,7 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
+import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
@@ -45,6 +46,7 @@ class KfakeBackendContractTest
                 FaultExecutionContract,
                 ClusterMutationContract,
                 EndpointsContract,
+                TopicsContract,
                 ObservationContract,
                 RuleArmedEventContract,
                 RequestObservedEventContract,
@@ -112,6 +114,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<BrokerView> brokerView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<TopicView> topicView() {
         return Optional.of(traffic());
     }
 
