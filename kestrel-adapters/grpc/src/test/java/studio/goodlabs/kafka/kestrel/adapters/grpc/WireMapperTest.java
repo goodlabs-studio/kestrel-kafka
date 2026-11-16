@@ -15,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProtocolMode;
@@ -261,6 +262,30 @@ class WireMapperTest {
         assertThatThrownBy(() -> WireMapper.toWire(new CompatibilityRequirement.ClientMode(new ClientProtocolMode("classic"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("broker-side");
+    }
+
+    @Test
+    void everyTopicMutationSurvivesTheTrip() {
+        List<ClusterMutation> mutations = List.of(
+                new ClusterMutation.CreateTopic(new TopicSpec("a", 3)),
+                new ClusterMutation.CreateTopic(new TopicSpec("b", 1, Map.of("retention.ms", "5", "cleanup.policy", "compact"))),
+                new ClusterMutation.DeleteTopic("a"),
+                new ClusterMutation.ExpandPartitions("b", 6));
+
+        for (ClusterMutation mutation : mutations) {
+            assertThat(WireMapper.fromWire(WireMapper.toWire(mutation))).isEqualTo(mutation);
+        }
+    }
+
+    @Test
+    void topicConfigurationAndAutoCreationSurviveTheTripAndAbsenceMeansOff() {
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec("a", 2, Map.of("retention.ms", "9"))), KafkaTarget.of(3, 7))
+                .withAutoCreation(TopicAutoCreation.enabled(5));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+
+        ControlProto.ClusterSpec withoutIt = WireMapper.toWire(spec).toBuilder().clearTopicAutoCreation().build();
+        assertThat(WireMapper.fromWire(withoutIt).autoCreation()).isEqualTo(TopicAutoCreation.DISABLED);
     }
 
     @Test

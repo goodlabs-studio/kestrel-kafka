@@ -268,11 +268,29 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 	if err != nil {
 		return nil, err
 	}
-	move := req.GetMutation().GetMoveLeader()
-	if move == nil || move.GetPartition() == nil {
+	mut := req.GetMutation()
+	var err2 error
+	switch {
+	case mut.GetMoveLeader() != nil:
+		p := mut.GetMoveLeader().GetPartition()
+		if p == nil {
+			return nil, internal(ctx, codes.InvalidArgument, "a leader move names no partition")
+		}
+		err2 = sess.MoveLeader(p.GetTopic(), int32(p.GetPartition()), int32(mut.GetMoveLeader().GetNewLeader()))
+	case mut.GetCreateTopic() != nil:
+		t := mut.GetCreateTopic()
+		if t.GetName() == "" || t.GetPartitions() < 1 {
+			return nil, internal(ctx, codes.InvalidArgument, "topic %q needs a name and at least one partition", t.GetName())
+		}
+		err2 = sess.CreateTopic(t.GetName(), int32(t.GetPartitions()), t.GetConfigs())
+	case mut.GetDeleteTopic() != nil:
+		err2 = sess.DeleteTopic(mut.GetDeleteTopic().GetTopic())
+	case mut.GetExpandPartitions() != nil:
+		err2 = sess.ExpandPartitions(mut.GetExpandPartitions().GetTopic(), int32(mut.GetExpandPartitions().GetPartitions()))
+	default:
 		return nil, internal(ctx, codes.InvalidArgument, "the mutation names no known kind")
 	}
-	if err := sess.MoveLeader(move.GetPartition().GetTopic(), int32(move.GetPartition().GetPartition()), int32(move.GetNewLeader())); err != nil {
+	if err := err2; err != nil {
 		var m *session.MissingError
 		if errors.As(err, &m) {
 			return nil, missing(ctx, m)
@@ -617,7 +635,13 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 		if t.GetName() == "" || t.GetPartitions() < 1 {
 			return out, fmt.Errorf("topic %q needs a name and at least one partition", t.GetName())
 		}
-		out.Topics = append(out.Topics, cluster.Topic{Name: t.GetName(), Partitions: int32(t.GetPartitions())})
+		out.Topics = append(out.Topics, cluster.Topic{Name: t.GetName(), Partitions: int32(t.GetPartitions()), Configs: t.GetConfigs()})
+	}
+	if a := s.GetTopicAutoCreation(); a.GetEnabled() {
+		if a.GetPartitions() < 1 {
+			return out, errors.New("an auto-created topic needs at least one partition")
+		}
+		out.AutoCreate = cluster.AutoCreate{Enabled: true, Partitions: int32(a.GetPartitions())}
 	}
 	return out, nil
 }

@@ -5,9 +5,11 @@ import studio.goodlabs.kafka.kestrel.backends.inmemory.InMemoryBackend;
 
 /**
  * The stub advertises no capabilities, so it runs only the mandatory contracts. It
- * deliberately does not implement {@link FaultArmingContract}.
+ * deliberately does not implement {@link FaultArmingContract}. It does implement {@link TopicsContract}, whose
+ * tests then show that every topic operation is refused rather than ignored.
  */
-class InMemoryStubContractTest implements CoreBackendContract, HonestyContract {
+class InMemoryStubContractTest
+        implements CoreBackendContract, HonestyContract, TopicsContract, MutationCapabilityContract {
 
     @Override
     public ClusterBackend createBackend() {

@@ -25,5 +25,14 @@ public final class CoreCapabilities {
      */
     public static final CapabilityId CLUSTER_ENDPOINTS = new CapabilityId("cluster.endpoints");
 
+    /**
+     * Topics carry Kafka topic configurations that the cluster honours and reports back (#84). Derived from a
+     * {@code TopicSpec} with configs, at startup or in a {@code CreateTopic} mutation.
+     */
+    public static final CapabilityId TOPIC_CONFIG = new CapabilityId("cluster.topic.config");
+
+    /** A request for an unknown topic creates it (#84). Derived from an enabled {@code TopicAutoCreation}. */
+    public static final CapabilityId TOPIC_AUTO_CREATE = new CapabilityId("cluster.topic.auto-create");
+
     private CoreCapabilities() {}
 }

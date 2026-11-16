@@ -14,17 +14,19 @@ import java.util.Optional;
  */
 public final class ContractRegistry {
 
-    /** {@code cluster.mutation.<kind>} of the one mutation there is so far. */
-    private static final CapabilityId MOVE_LEADER = new CapabilityId("cluster.mutation.move-leader");
-
     private static final Map<CapabilityId, Class<? extends BackendContractFixture>> CONTRACTS = contracts();
 
     private static Map<CapabilityId, Class<? extends BackendContractFixture>> contracts() {
         Map<CapabilityId, Class<? extends BackendContractFixture>> contracts = new HashMap<>();
         contracts.put(CoreCapabilities.FAULT_ARMING, FaultArmingContract.class);
-        contracts.put(CoreCapabilities.CLUSTER_MUTATION, ClusterMutationContract.class);
-        contracts.put(MOVE_LEADER, ClusterMutationContract.class);
+        contracts.put(CoreCapabilities.CLUSTER_MUTATION, MutationCapabilityContract.class);
+        contracts.put(ClusterMutationContract.MOVE_LEADER, ClusterMutationContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
+        contracts.put(CoreCapabilities.TOPIC_CONFIG, TopicsContract.class);
+        contracts.put(CoreCapabilities.TOPIC_AUTO_CREATE, TopicsContract.class);
+        contracts.put(TopicsContract.CREATE_TOPIC, TopicsContract.class);
+        contracts.put(TopicsContract.DELETE_TOPIC, TopicsContract.class);
+        contracts.put(TopicsContract.EXPAND_PARTITIONS, TopicsContract.class);
         contracts.put(CoreCapabilities.OBSERVATION, ObservationContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class);
         contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);

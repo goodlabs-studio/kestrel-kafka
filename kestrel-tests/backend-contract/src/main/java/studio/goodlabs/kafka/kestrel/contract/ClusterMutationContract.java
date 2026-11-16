@@ -19,15 +19,18 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
 /**
- * Required of a backend that advertises {@link CoreCapabilities#CLUSTER_MUTATION} or
- * {@code cluster.mutation.move-leader}: a leader move changes the leader a client sees, and one
- * that cannot be applied fails instead of doing nothing. Skipped only when neither is advertised.
+ * Required of a backend that advertises {@code cluster.mutation.move-leader}, and of it alone: a leader
+ * move changes the leader a client sees, and one that cannot be applied fails instead of doing nothing.
+ * The general {@link CoreCapabilities#CLUSTER_MUTATION} promises no particular kind, so it is proven by
+ * {@link MutationCapabilityContract}, and a backend that mutates only topics is not asked to move leaders.
  *
  * <p>The effect is read from the cluster as a client would read it, so the backend's test class
- * supplies a {@link LeaderView}; a backend that advertises mutation without one fails, because
+ * supplies a {@link LeaderView}; a backend that advertises leader moves without one fails, because
  * nothing else can show that the move happened.
  */
 public interface ClusterMutationContract extends BackendContractFixture {
+
+    CapabilityId MOVE_LEADER = new CapabilityId("cluster.mutation.move-leader");
 
     /** How a client of the cluster learns who leads a partition. */
     interface LeaderView {
@@ -40,16 +43,13 @@ public interface ClusterMutationContract extends BackendContractFixture {
     }
 
     private void assumeMutationAdvertised() {
-        var capabilities = createBackend().capabilities();
-        Assumptions.assumeTrue(
-                capabilities.supports(CoreCapabilities.CLUSTER_MUTATION)
-                        || capabilities.supports(new CapabilityId("cluster.mutation.move-leader")),
-                "no cluster mutation is advertised, so its contract does not apply");
+        Assumptions.assumeTrue(createBackend().capabilities().supports(MOVE_LEADER),
+                "moving a leader is not advertised, so its contract does not apply");
     }
 
     private LeaderView requireLeaderView() {
         return leaderView().orElseThrow(() -> new AssertionError(
-                "the backend advertises cluster mutation but its test class supplies no LeaderView to prove it"));
+                "the backend advertises leader moves but its test class supplies no LeaderView to prove it"));
     }
 
     private ClusterSpecification threeBrokers() {

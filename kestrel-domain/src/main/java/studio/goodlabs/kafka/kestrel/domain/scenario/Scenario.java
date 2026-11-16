@@ -182,6 +182,13 @@ public record Scenario(
         if (!cluster.endpoints().isDefault()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_ENDPOINTS));
         }
+        // Topic configurations and auto-creation are asked for in the cluster specification.
+        if (cluster.topics().stream().anyMatch(topic -> !topic.configs().isEmpty())) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_CONFIG));
+        }
+        if (cluster.autoCreation().enabled()) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_AUTO_CREATE));
+        }
         // Checking a premise reads the observed requests, so it needs observation like any step that does.
         if (!premises.isEmpty()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.OBSERVATION));

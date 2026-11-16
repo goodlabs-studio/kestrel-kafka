@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
 /**
@@ -31,7 +32,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * stimulus is just the Produce.
  */
 final class KafkaTraffic
-        implements ObservationTraffic, ClusterMutationContract.LeaderView, EndpointsContract.BrokerView, AutoCloseable {
+        implements ObservationTraffic,
+                ClusterMutationContract.LeaderView,
+                EndpointsContract.BrokerView,
+                TopicsContract.TopicView,
+                AutoCloseable {
 
     private final SidecarProcess sidecar;
     private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
@@ -268,6 +273,54 @@ final class KafkaTraffic
         } catch (Exception e) {
             throw new IllegalStateException("could not read the brokers of " + session.id(), e);
         }
+    }
+
+    @Override
+    public java.util.Optional<TopicsContract.TopicDescription> describe(ClusterSession session, String topic) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            TopicDescription description;
+            try {
+                description = admin.describeTopics(List.of(topic)).allTopicNames().get(15, TimeUnit.SECONDS).get(topic);
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException) {
+                    return java.util.Optional.empty();
+                }
+                throw e;
+            }
+            org.apache.kafka.common.config.ConfigResource resource =
+                    new org.apache.kafka.common.config.ConfigResource(org.apache.kafka.common.config.ConfigResource.Type.TOPIC, topic);
+            Map<String, String> configs = new java.util.HashMap<>();
+            admin.describeConfigs(List.of(resource)).all().get(15, TimeUnit.SECONDS).get(resource).entries()
+                    .forEach(entry -> {
+                        if (entry.value() != null) {
+                            configs.put(entry.name(), entry.value());
+                        }
+                    });
+            return java.util.Optional.of(new TopicsContract.TopicDescription(
+                    description.topicId().toString(), description.partitions().size(), configs));
+        } catch (Exception e) {
+            throw new IllegalStateException("could not describe " + topic, e);
+        }
+    }
+
+    @Override
+    public java.util.Optional<TopicsContract.TopicDescription> askForCreatingIt(ClusterSession session, String topic) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "4000");
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "4000");
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "6000");
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            // the producer asks Metadata for the topic and allows the cluster to create it
+            producer.partitionsFor(topic);
+        } catch (org.apache.kafka.common.errors.TimeoutException e) {
+            return java.util.Optional.empty();
+        }
+        return describe(session, topic);
     }
 
     @Override

@@ -81,6 +81,25 @@ class HonestyCheckTest {
                 .isEmpty();
     }
 
+    private abstract static class RunsTopicsContract implements TopicsContract {}
+
+    @Test
+    void aMutationKindAdvertisedWithoutTheGeneralCapabilityIsAViolationEvenWhenItsContractIsRun() {
+        assertThat(HonestyCheck.violations(claiming(TopicsContract.DELETE_TOPIC), RunsTopicsContract.class))
+                .singleElement()
+                .asString()
+                .contains("cluster.mutation.delete-topic", "without 'cluster.mutation'");
+    }
+
+    @Test
+    void aMutationKindWithTheGeneralCapabilityAndItsContractsIsAccepted() {
+        abstract class RunsBoth implements TopicsContract, MutationCapabilityContract {}
+
+        assertThat(HonestyCheck.violations(
+                        claiming(CoreCapabilities.CLUSTER_MUTATION, TopicsContract.DELETE_TOPIC), RunsBoth.class))
+                .isEmpty();
+    }
+
     private abstract static class RunsObservationContracts implements ObservationContract, RuleArmedEventContract {}
 
     @Test
