@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 
 class BrokerEndpointsTest {
@@ -41,6 +43,21 @@ class BrokerEndpointsTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(BrokerEndpoints.advertising("::1", "x").bindHost()).isEqualTo("::1");
         assertThat(BrokerEndpoints.advertising("0.0.0.0", "x").bindHost()).isEqualTo("0.0.0.0");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {":", "abc:def", "2001:::1", "1:2:3:4:5:6:7:8:9", "::1%eth0", "1:2:3:4:5:6:7", "12345::1",
+            "abc", "1.2.3", "1.2.3.4.5", "01.2.3.4", "1.2.3.04", "1.2.3.-4", "1.2.3.", " 1.2.3.4", "0x7f.0.0.1"})
+    void aBindHostThatIsNotAnIpLiteralIsRefusedAtConstruction(String bindHost) {
+        assertThatThrownBy(() -> BrokerEndpoints.advertising(bindHost, "x"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "127.0.0.1", "127.0.0.2", "10.0.0.7", "::", "::1", "2001:db8::1",
+            "1:2:3:4:5:6:7:8", "::ffff:1.2.3.4", "fe80::1"})
+    void aBindHostThatIsAnIpLiteralIsAccepted(String bindHost) {
+        assertThat(BrokerEndpoints.advertising(bindHost, "x").bindHost()).isEqualTo(bindHost);
     }
 
     @Test

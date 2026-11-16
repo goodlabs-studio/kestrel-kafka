@@ -151,8 +151,15 @@ func Start(spec Spec) (*Cluster, error) {
 // bind host, or loopback when that is a wildcard. An advertised name need not resolve from here.
 func localAddrs(advertised []string, bindHost string) []string {
 	host := bindHost
-	if ip := net.ParseIP(bindHost); host == "" || (ip != nil && ip.IsUnspecified()) {
+	if ip := net.ParseIP(bindHost); host == "" {
 		host = loopback
+	} else if ip != nil && ip.IsUnspecified() {
+		// a wildcard is reached through the loopback of its own family: an IPv6-only listener
+		// does not answer on 127.0.0.1
+		host = loopback
+		if ip.To4() == nil {
+			host = "::1"
+		}
 	}
 	out := make([]string, len(advertised))
 	for i, a := range advertised {

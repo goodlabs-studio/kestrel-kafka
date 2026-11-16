@@ -112,6 +112,54 @@ func TestAWildcardBindStillLetsTheBackendProbeItsOwnBrokers(t *testing.T) {
 	}
 }
 
+func TestAWildcardIsProbedThroughTheLoopbackOfItsOwnFamily(t *testing.T) {
+	for bind, want := range map[string]string{
+		"0.0.0.0":     "127.0.0.1",
+		"::":          "::1",
+		"":            "127.0.0.1",
+		"10.0.0.7":    "10.0.0.7",
+		"2001:db8::1": "2001:db8::1",
+	} {
+		got := localAddrs([]string{"advertised.example:9092"}, bind)
+		if h, p, _ := net.SplitHostPort(got[0]); h != want || p != "9092" {
+			t.Fatalf("bind %q is probed at %s, want host %s and the same port", bind, got[0], want)
+		}
+	}
+}
+
+func TestAnIPv6WildcardBindIsProbedOverIPv6(t *testing.T) {
+	if l, err := net.Listen("tcp", "[::1]:0"); err != nil {
+		t.Skipf("no IPv6 loopback here: %v", err)
+	} else {
+		l.Close()
+	}
+	c := start(t, 1, Endpoints{BindHost: "::", AdvertisedHost: "localhost"})
+	if _, err := c.Compatibility(context.Background()); err != nil {
+		t.Fatalf("probing through an IPv6 wildcard bind: %v", err)
+	}
+}
+
+// The bind host is where the socket opens, not only what the sidecar dials: a second loopback
+// address is reachable on its own and the default one is not.
+func TestTheSocketOpensOnTheBindHostAndNowhereElse(t *testing.T) {
+	if l, err := net.Listen("tcp", "127.0.0.2:0"); err != nil {
+		t.Skipf("no second loopback address here: %v", err)
+	} else {
+		l.Close()
+	}
+	c := start(t, 1, Endpoints{BindHost: "127.0.0.2", AdvertisedHost: "localhost"})
+	_, port, _ := net.SplitHostPort(c.Addrs()[0])
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.2", port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("the broker is not listening on its bind host: %v", err)
+	}
+	conn.Close()
+	if conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 2*time.Second); err == nil {
+		conn.Close()
+		t.Fatal("the broker answers on 127.0.0.1 although it was bound to 127.0.0.2")
+	}
+}
+
 func TestPinnedPortsMapNodeIdsToAddressesInOrder(t *testing.T) {
 	base := freePorts(t, 3)
 	c := start(t, 3, Endpoints{BasePort: base})

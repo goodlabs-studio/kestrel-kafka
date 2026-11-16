@@ -74,6 +74,34 @@ public interface EndpointsContract extends BackendContractFixture {
         }
     }
 
+    /** A loopback address other than the default one, for telling a bind host apart from it. */
+    String ALTERNATE_LOOPBACK = "127.0.0.2";
+
+    private static boolean canBind(String host) {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.bind(new InetSocketAddress(host, 0));
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Waits briefly for a port to be bindable again; a listener that is never closed never is. */
+    private static void awaitReleased(int port, String after) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (true) {
+            try (ServerSocket socket = new ServerSocket()) {
+                socket.bind(new InetSocketAddress("127.0.0.1", port));
+                return;
+            } catch (IOException e) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("port " + port + " was not released by " + after, e);
+                }
+                Thread.sleep(20);
+            }
+        }
+    }
+
     private static int portOf(String hostPort) {
         return Integer.parseInt(hostPort.substring(hostPort.lastIndexOf(':') + 1));
     }
@@ -176,25 +204,53 @@ public interface EndpointsContract extends BackendContractFixture {
     }
 
     @Test
+    default void brokersListenOnTheBindHostAndNowhereElse() {
+        assumeEndpointsAdvertised();
+        BrokerView view = requireBrokerView();
+        Assumptions.assumeTrue(
+                canBind(ALTERNATE_LOOPBACK),
+                ALTERNATE_LOOPBACK + " cannot be bound here, so a bind host distinct from the default cannot be told apart");
+
+        try (ClusterSession session = createBackend().start(
+                threeBrokers(BrokerEndpoints.advertising(ALTERNATE_LOOPBACK, ALTERNATE_LOOPBACK)))) {
+            // advertised as the bind host, so the client can find the brokers at all
+            List<BrokerAddress> seen = view.brokers(session);
+
+            assertThat(seen).hasSize(3);
+            assertThat(seen).as("every broker accepts connections on the bind host")
+                    .allSatisfy(broker -> assertThat(reachable(ALTERNATE_LOOPBACK, broker.port())).isTrue());
+            assertThat(seen).as("and none of them on the default loopback address")
+                    .allSatisfy(broker -> assertThat(reachable("127.0.0.1", broker.port())).isFalse());
+        }
+    }
+
+    @Test
     default void closingASessionReleasesItsPorts() throws Exception {
         assumeEndpointsAdvertised();
         int base = freePortRange(3);
 
         createBackend().start(threeBrokers(BrokerEndpoints.LOOPBACK.pinnedAt(base))).close();
 
-        long deadline = System.nanoTime() + 5_000_000_000L;
         for (int i = 0; i < 3; i++) {
-            while (true) {
-                try (ServerSocket socket = new ServerSocket()) {
-                    socket.bind(new InetSocketAddress("127.0.0.1", base + i));
-                    break;
-                } catch (IOException e) {
-                    if (System.nanoTime() > deadline) {
-                        throw new AssertionError("port " + (base + i) + " was not released by closing the session", e);
-                    }
-                    Thread.sleep(20);
-                }
-            }
+            awaitReleased(base + i, "closing the session");
+        }
+    }
+
+    @Test
+    default void aStartThatFailsHalfwayReleasesTheBrokersItHadAlreadyBound() throws Exception {
+        assumeEndpointsAdvertised();
+        int base = freePortRange(3);
+
+        // The middle port is taken, so the first broker can bind and the second cannot.
+        try (ServerSocket held = new ServerSocket()) {
+            held.bind(new InetSocketAddress("127.0.0.1", base + 1));
+
+            assertThatThrownBy(() -> createBackend().start(threeBrokers(BrokerEndpoints.LOOPBACK.pinnedAt(base))))
+                    .as("a start that cannot get every port")
+                    .isInstanceOf(BackendError.class);
+
+            awaitReleased(base, "the failed start");
+            awaitReleased(base + 2, "the failed start");
         }
     }
 

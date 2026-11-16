@@ -1,5 +1,7 @@
 package studio.goodlabs.kafka.kestrel.domain.cluster;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Objects;
 import java.util.OptionalInt;
 
@@ -39,17 +41,30 @@ public record BrokerEndpoints(String bindHost, String advertisedHost, OptionalIn
         });
     }
 
-    /** An IPv4 or IPv6 literal. Checked by shape, never by resolving, so no name lookup happens here. */
+    /**
+     * An IPv4 or IPv6 literal, with the semantics of Go's {@code net.ParseIP} (no zone, no leading
+     * zeros). Nothing is resolved: a string with a colon is parsed by the JDK as an IPv6 literal and
+     * rejected if malformed, and anything else must be a strict dotted quad before it is handed over.
+     */
     private static boolean isIpLiteral(String host) {
         if (host.indexOf(':') >= 0) {
-            return host.chars().allMatch(c -> Character.digit(c, 16) >= 0 || c == ':' || c == '.');
+            if (!host.chars().allMatch(c -> Character.digit(c, 16) >= 0 || c == ':' || c == '.')) {
+                return false;
+            }
+            try {
+                InetAddress.getByName(host);
+                return true;
+            } catch (UnknownHostException e) {
+                return false;
+            }
         }
         String[] parts = host.split("\\.", -1);
         if (parts.length != 4) {
             return false;
         }
         for (String part : parts) {
-            if (part.isEmpty() || part.length() > 3 || !part.chars().allMatch(c -> c >= '0' && c <= '9') || Integer.parseInt(part) > 255) {
+            boolean decimal = !part.isEmpty() && part.length() <= 3 && part.chars().allMatch(c -> c >= '0' && c <= '9');
+            if (!decimal || (part.length() > 1 && part.charAt(0) == '0') || Integer.parseInt(part) > 255) {
                 return false;
             }
         }
