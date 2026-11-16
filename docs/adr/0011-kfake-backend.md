@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#36). It implements ADR-0010 (the control protocol) on ADR-0005 (request matching) and ADR-0006 (observation), under ADR-0003 and ADR-0004. The feasibility evidence is `docs/spikes/kfake-feasibility.md`.
 
-**Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`), including `EndpointsContract` for `cluster.endpoints` (#83) and `TopicsContract` for topic administration (#84). Not yet done from #55: `BrokerLifecycleContract` for adding and removing a broker (#85). Not done from #55: expanding the partitions of a topic, which kfake cannot do outside the request path (#90), and the broker lifecycle kfake cannot model (below, #91).
+**Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`), including `EndpointsContract` for `cluster.endpoints` (#83) and `TopicsContract` for topic administration (#84). `BrokerLifecycleContract` proves adding and removing a broker (#85); what #85 still lacks is the client-recovery witness (a Java client and franz-go resuming after a membership change), which is tracked separately from the ORKA witness, and the lifecycle kfake cannot model (#91). Not done from #55: expanding the partitions of a topic, which kfake cannot do outside the request path (#90).
 
 ## Context
 

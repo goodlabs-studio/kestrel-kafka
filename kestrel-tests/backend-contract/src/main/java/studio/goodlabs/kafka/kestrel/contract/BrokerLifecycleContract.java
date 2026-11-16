@@ -46,6 +46,12 @@ public interface BrokerLifecycleContract extends ObservationFixture {
     /** How a client of the cluster learns who its brokers are. */
     interface MembershipView {
         Membership membership(ClusterSession session);
+
+        /**
+         * Completes an ordinary Kafka request with a client that knows only this broker address, so the broker
+         * is listening and speaks the protocol; fails when it does not.
+         */
+        void answers(String hostAndPort);
     }
 
     default Optional<MembershipView> membershipView() {
@@ -83,7 +89,9 @@ public interface BrokerLifecycleContract extends ObservationFixture {
             assertControllerIsABroker(after, "an added broker");
             Set<Integer> added = new TreeSet<>(after.brokers());
             added.removeAll(before.brokers());
-            assertThat(after.addresses().get(added.iterator().next())).as("the added broker has an address").isNotBlank();
+            String address = after.addresses().get(added.iterator().next());
+            assertThat(address).as("the added broker has an address").isNotBlank();
+            view.answers(address);
         }
     }
 
@@ -119,6 +127,7 @@ public interface BrokerLifecycleContract extends ObservationFixture {
             try (Socket connected = new Socket()) {
                 connected.connect(address, 5_000);
                 connected.setSoTimeout(5_000);
+                servesAKafkaRequest(connected);
 
                 session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
 
@@ -153,6 +162,27 @@ public interface BrokerLifecycleContract extends ObservationFixture {
                     .as("the last broker").isInstanceOf(BackendError.class);
 
             assertThat(view.membership(session).brokers()).containsExactly(only);
+        }
+    }
+
+    @Test
+    default void removingTheControllerIsRefusedOrLeavesALiveOne() {
+        assumeAdvertised(REMOVE_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership before = view.membership(session);
+            try {
+                session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(before.controller())));
+            } catch (BackendError refused) {
+                assertThat(view.membership(session)).as("a refused removal of the controller changes nothing")
+                        .isEqualTo(before);
+                return;
+            }
+            Membership after = view.membership(session);
+            assertThat(after.brokers()).as("the removed controller").doesNotContain(before.controller())
+                    .hasSize(before.brokers().size() - 1);
+            assertControllerIsABroker(after, "the removal of the controller");
         }
     }
 
@@ -195,6 +225,9 @@ public interface BrokerLifecycleContract extends ObservationFixture {
 
             try (Socket connected = new Socket()) {
                 connected.connect(address(before.addresses().get(removed)), 5_000);
+                connected.setSoTimeout(5_000);
+                // The connection is accepted and served before the broker goes, not merely connected.
+                servesAKafkaRequest(connected);
                 session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
 
                 probe.awaitFirst(ScenarioEvent.ConnectionClosed.class,
@@ -233,6 +266,21 @@ public interface BrokerLifecycleContract extends ObservationFixture {
     private static InetSocketAddress address(String hostAndPort) {
         int colon = hostAndPort.lastIndexOf(':');
         return new InetSocketAddress(hostAndPort.substring(0, colon), Integer.parseInt(hostAndPort.substring(colon + 1)));
+    }
+
+    /** An ApiVersions (v0) exchange: the broker has accepted the connection and is serving it. */
+    private static void servesAKafkaRequest(Socket connected) throws IOException {
+        java.io.DataOutputStream out = new java.io.DataOutputStream(connected.getOutputStream());
+        out.writeInt(10); // api key, version, correlation id, and a null client id
+        out.writeShort(18);
+        out.writeShort(0);
+        out.writeInt(1);
+        out.writeShort(-1);
+        out.flush();
+        java.io.DataInputStream in = new java.io.DataInputStream(connected.getInputStream());
+        int size = in.readInt();
+        assertThat(size).as("the size of the response to ApiVersions").isPositive();
+        in.readFully(new byte[size]);
     }
 
     /** True when the peer ended the connection (end of stream or a reset), false when it was still open. */

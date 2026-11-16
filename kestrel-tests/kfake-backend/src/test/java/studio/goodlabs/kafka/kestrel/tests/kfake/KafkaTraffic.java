@@ -293,6 +293,17 @@ final class KafkaTraffic
     }
 
     @Override
+    public void answers(String hostAndPort) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, hostAndPort);
+        try (Admin admin = Admin.create(config)) {
+            admin.describeCluster().nodes().get(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("the broker at " + hostAndPort + " does not answer a Kafka client", e);
+        }
+    }
+
+    @Override
     public java.util.Optional<TopicsContract.TopicDescription> describe(ClusterSession session, String topic) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
