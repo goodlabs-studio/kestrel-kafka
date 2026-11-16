@@ -30,6 +30,8 @@ public interface MutationCapabilityContract extends BackendContractFixture {
                 new ClusterMutation.MoveLeader(new TopicPartition("contract-topic", 0), new BrokerId(0)),
                 new ClusterMutation.CreateTopic(new TopicSpec("refused", 1)),
                 new ClusterMutation.DeleteTopic("refused"),
+                ClusterMutation.AddBroker.next(),
+                new ClusterMutation.RemoveBroker(new BrokerId(0)),
                 new ClusterMutation.ExpandPartitions("refused", 2));
     }
 

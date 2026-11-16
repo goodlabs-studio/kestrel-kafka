@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#36). It implements ADR-0010 (the control protocol) on ADR-0005 (request matching) and ADR-0006 (observation), under ADR-0003 and ADR-0004. The feasibility evidence is `docs/spikes/kfake-feasibility.md`.
 
-**Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`), including `EndpointsContract` for `cluster.endpoints` (#83) and `TopicsContract` for topic administration (#84). Not yet done from #55: broker lifecycle (#85), and expanding the partitions of a topic, which kfake cannot do outside the request path (below).
+**Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`), including `EndpointsContract` for `cluster.endpoints` (#83) and `TopicsContract` for topic administration (#84). `BrokerLifecycleContract` proves adding and removing a broker (#85); what #85 still lacks is the client-recovery witness (a Java client and franz-go resuming after a membership change), which is tracked separately from the ORKA witness, and the lifecycle kfake cannot model (#91). Not done from #55: expanding the partitions of a topic, which kfake cannot do outside the request path (#90).
 
 ## Context
 
@@ -47,6 +47,16 @@ A topic is created and deleted through kfake's own `CreateTopic` and `DeleteTopi
 - `cluster.mutation.create-topic` and `cluster.mutation.delete-topic`: `ClusterMutation.CreateTopic`, `DeleteTopic` and `ExpandPartitions` are modelled once as mutations, so a rule can trigger them like a leader move. A topic that already exists or does not exist is an error, never a no-op. A topic deleted and created again has a new topic id, which the contract checks; ids are stable across reads and distinct per topic.
 
 **`cluster.mutation.expand-partitions` is not advertised.** kfake has no public way to add partitions; its CreatePartitions handler is reachable only as a request, and sending one from the sidecar would pass through the engine, where it would be recorded, counted for occurrences and open to faults like a client's. The mutation exists in the domain and the protocol, the sidecar answers it with the missing capability id, and `TopicsContract` refuses an unadvertised operation and proves an advertised one, so the capability appears the day a backend can honour it. Upstream kfake exposing a direct call would be enough.
+
+### Broker lifecycle (#85)
+
+A broker joins or leaves for good: `ClusterMutation.AddBroker` (the next id, or one the caller names) and `RemoveBroker`, capabilities `cluster.mutation.add-broker` and `cluster.mutation.remove-broker`, proven by `BrokerLifecycleContract` with an unmodified Java `Admin` reading the brokers and the controller, and a plain socket trying a removed broker. The simulated topology is **simulated**: it is kfake's list of nodes, not a real broker's lifecycle. What the sidecar adds to kfake, because the contract found it missing:
+
+- **A removed broker stops serving.** `RemoveNode` closes only the listener, so a client already connected would be served by a broker that no longer exists. The transport ends every connection accepted on that broker's listener, and records it as `ConnectionClosed` with the reason `BROKER_REMOVED`, never as the client's (`PEER`) or a fault's: no false evidence of what happened. No event is the proof of a lifecycle change; the brokers a client reads are.
+- **The controller is never one that is gone.** kfake fixes the controller at start (the last broker) and keeps naming it in Metadata after it is removed. The sidecar refuses to remove it, as it refuses an unknown broker and the last one (errors, never no-ops), so the controller a client reads is always a broker of the cluster, through adds and removals. Electing another controller needs a kfake call that does not exist; it is a follow-up (#91).
+- **Leaders move.** kfake reassigns the leader of every partition at random whenever a node joins or leaves, so a scenario and the contract assume nothing about a leader across a change. Brokers keep their ids; a new broker takes the highest id plus one, and with a base port it listens on `basePort + id`.
+
+Not advertised, because kfake cannot model it: a broker that is unavailable and comes back with its state, a graceful or an abrupt restart, and removing the controller. They are not in the domain either, so nothing can ask for one and be ignored (#91).
 
 ### Fault execution
 

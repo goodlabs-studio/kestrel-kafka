@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"testing"
 	"time"
@@ -858,5 +859,50 @@ func TestADuplicateStartFromAnotherConnectionIsRefusedOverTheWire(t *testing.T) 
 
 	if status.Code(err) != codes.AlreadyExists {
 		t.Fatalf("a connection that does not own the session is refused, got %v", err)
+	}
+}
+
+func TestABrokerIdThatDoesNotFitAnInt32IsRefusedNotWrappedIntoAnotherId(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	started := h.start("s1", spec(3, nil))
+	brokers := func() int {
+		cl, err := kgo.NewClient(kgo.SeedBrokers(started.BootstrapAddresses...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cl.Close()
+		resp, err := kmsg.NewPtrMetadataRequest().RequestWith(context.Background(), cl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(resp.Brokers)
+	}
+	mutate := func(m *wire.ClusterMutation) error {
+		_, err := h.client.ExecuteMutation(context.Background(), &wire.ExecuteMutationRequest{SessionId: "s1", Mutation: m})
+		return err
+	}
+	for _, id := range []uint32{math.MaxInt32 + 1, math.MaxUint32} {
+		id := id
+		err := mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_AddBroker_{
+			AddBroker: &wire.ClusterMutation_AddBroker{BrokerId: &id}}})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("adding broker %d: %v, want InvalidArgument (it must not become the next id)", id, err)
+		}
+		err = mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_RemoveBroker_{
+			RemoveBroker: &wire.ClusterMutation_RemoveBroker{BrokerId: id}}})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("removing broker %d: %v, want InvalidArgument", id, err)
+		}
+	}
+	if n := brokers(); n != 3 {
+		t.Fatalf("a refused mutation changed the cluster: %d brokers", n)
+	}
+	// Absence, and only absence, selects the next id.
+	if err := mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_AddBroker_{
+		AddBroker: &wire.ClusterMutation_AddBroker{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := brokers(); n != 4 {
+		t.Fatalf("an add with no id left %d brokers", n)
 	}
 }

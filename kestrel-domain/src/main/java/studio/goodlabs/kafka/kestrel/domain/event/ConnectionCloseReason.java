@@ -7,5 +7,7 @@ public enum ConnectionCloseReason {
     /** The peer closed it. */
     PEER,
     /** The backend shut down. */
-    SHUTDOWN
+    SHUTDOWN,
+    /** The broker the connection was to was removed from the cluster. */
+    BROKER_REMOVED
 }

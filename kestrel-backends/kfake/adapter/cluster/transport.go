@@ -48,6 +48,8 @@ const (
 	ClosePeer
 	// CloseShutdown is a close because the cluster is being released.
 	CloseShutdown
+	// CloseBrokerRemoved is a close because the broker the connection was to left the cluster.
+	CloseBrokerRemoved
 )
 
 // TransportObserver is told what the transport sees, from the goroutines that write and close
@@ -232,7 +234,8 @@ func (l *listener) Accept() (net.Conn, error) {
 	defer l.t.mu.Unlock()
 	// A connection accepted before an observer was attached (the backend's own probes while the
 	// session starts) is never reported: the stream holds what the system under test did.
-	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil}
+	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
+	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port}
 	l.t.conns[tc] = struct{}{}
 	return tc, nil
 }
@@ -240,12 +243,15 @@ func (l *listener) Accept() (net.Conn, error) {
 type closeCause struct {
 	requestID string
 	seq       uint64
+	// reason is CloseFault when unset: a close tied to a request is a fault's.
+	reason CloseReason
 }
 
 type tconn struct {
 	net.Conn
 	t        *Transport
 	observed bool
+	port     string // the port of the broker's listener this connection was accepted on
 
 	mu       sync.Mutex
 	buf      []byte
@@ -414,6 +420,8 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 
 	if obs != nil && c.observed {
 		switch {
+		case cause != nil && cause.reason != 0:
+			obs.ConnectionClosed(cause.requestID, cause.reason, cause.seq)
 		case cause != nil:
 			obs.ConnectionClosed(cause.requestID, CloseFault, cause.seq)
 		case shutdown && !gone:
@@ -647,6 +655,23 @@ func (t *Transport) Observe(o TransportObserver) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.obs = o
+}
+
+// CloseConnectionsOn ends every connection accepted on the listener of port, as the connections of a broker
+// that has left the cluster. kfake closes only the listener when a node is removed, so a client that was
+// already connected would keep being served by a broker that no longer exists.
+func (t *Transport) CloseConnectionsOn(port string) {
+	t.mu.Lock()
+	var conns []*tconn
+	for c := range t.conns {
+		if c.port == port {
+			conns = append(conns, c)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
 }
 
 // Shutdown closes every connection, reporting each as closed by shutdown, so that the close events

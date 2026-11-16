@@ -312,7 +312,16 @@ message ClusterMutation {
     // The partition count the topic grows to.
     uint32 partitions = 2;
   }
+  message AddBroker {
+    // Absent: the backend picks the next id.
+    optional uint32 broker_id = 1;
+  }
+  message RemoveBroker {
+    uint32 broker_id = 1;
+  }
   oneof mutation {
+    AddBroker add_broker = 5;
+    RemoveBroker remove_broker = 6;
     MoveLeader move_leader = 1;
     TopicSpec create_topic = 2;
     DeleteTopic delete_topic = 3;
@@ -419,6 +428,7 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_FAULT = 1;
   CONNECTION_CLOSE_REASON_PEER = 2;
   CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
+  CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
 }
 
 message PartitionReference {

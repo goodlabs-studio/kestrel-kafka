@@ -1,6 +1,7 @@
 package studio.goodlabs.kafka.kestrel.domain.cluster;
 
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
@@ -76,6 +77,49 @@ public sealed interface ClusterMutation {
         @Override
         public String kind() {
             return "expand-partitions";
+        }
+    }
+
+    /**
+     * Adds a broker while the cluster runs. Without an id the backend picks the next one; with one, an id
+     * that is already in the cluster is an error. The partition leaders of the cluster are not promised to
+     * stay where they were.
+     */
+    record AddBroker(OptionalInt brokerId) implements ClusterMutation {
+        public AddBroker {
+            Objects.requireNonNull(brokerId, "brokerId");
+            if (brokerId.isPresent() && brokerId.getAsInt() < 0) {
+                throw new IllegalArgumentException("broker id must be non-negative: " + brokerId.getAsInt());
+            }
+        }
+
+        public static AddBroker next() {
+            return new AddBroker(OptionalInt.empty());
+        }
+
+        public static AddBroker withId(int id) {
+            return new AddBroker(OptionalInt.of(id));
+        }
+
+        @Override
+        public String kind() {
+            return "add-broker";
+        }
+    }
+
+    /**
+     * Removes a broker for good: it leaves the cluster, its connections end, and a client sees it gone. An
+     * unknown broker, the last one, and a broker the backend cannot remove without leaving the cluster
+     * without a controller are errors, never no-ops.
+     */
+    record RemoveBroker(BrokerId brokerId) implements ClusterMutation {
+        public RemoveBroker {
+            Objects.requireNonNull(brokerId, "brokerId");
+        }
+
+        @Override
+        public String kind() {
+            return "remove-broker";
         }
     }
 

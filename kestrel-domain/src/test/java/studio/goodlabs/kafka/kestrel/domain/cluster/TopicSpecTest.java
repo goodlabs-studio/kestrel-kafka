@@ -38,6 +38,12 @@ class TopicSpecTest {
     }
 
     @Test
+    void anAddedBrokerHasNoNegativeId() {
+        assertThatThrownBy(() -> ClusterMutation.AddBroker.withId(-1)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(ClusterMutation.AddBroker.next().brokerId()).isEmpty();
+    }
+
+    @Test
     void aTopicIsExpandedToAtLeastTwoPartitions() {
         assertThatThrownBy(() -> new ExpandPartitions("t", 1)).isInstanceOf(IllegalArgumentException.class);
     }
