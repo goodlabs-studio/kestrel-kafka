@@ -178,6 +178,10 @@ public record Scenario(
         for (Assertion assertion : assertions) {
             derived.addAll(assertion.requires());
         }
+        // A cluster that is not on default loopback endpoints needs a backend that can honour them.
+        if (!cluster.endpoints().isDefault()) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_ENDPOINTS));
+        }
         // Checking a premise reads the observed requests, so it needs observation like any step that does.
         if (!premises.isEmpty()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.OBSERVATION));

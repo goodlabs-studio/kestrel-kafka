@@ -19,5 +19,11 @@ public final class CoreCapabilities {
     /** {@code state().snapshot(...)} is available. */
     public static final CapabilityId STATE_INSPECTION = new CapabilityId("state.inspection");
 
+    /**
+     * Brokers bind one host and advertise another, optionally on pinned ports (#83). Derived by
+     * {@code Scenario.requiredCapabilities()} from a non-default {@code ClusterSpecification.endpoints()}.
+     */
+    public static final CapabilityId CLUSTER_ENDPOINTS = new CapabilityId("cluster.endpoints");
+
     private CoreCapabilities() {}
 }

@@ -13,6 +13,7 @@ import studio.goodlabs.kafka.kestrel.adapters.grpc.internal.WireMapper;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.wire.ControlProto;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
@@ -60,6 +61,35 @@ class WireMapperTest {
                 new KafkaTarget(new KafkaRelease(3, 7), Map.of("auto.create.topics.enable", "false")));
 
         assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+    }
+
+    @Test
+    void brokerEndpointsSurviveTheTrip() {
+        ClusterSpecification spec = new ClusterSpecification(
+                3, List.of(new TopicSpec("a", 1)), KafkaTarget.of(3, 7),
+                BrokerEndpoints.advertising("0.0.0.0", "host.docker.internal").pinnedAt(19092));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+    }
+
+    @Test
+    void aSpecificationWithoutEndpointsIsOnLoopbackNotSomethingElse() {
+        ControlProto.ClusterSpec withoutEndpoints = WireMapper.toWire(
+                new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7))).toBuilder().clearEndpoints().build();
+
+        assertThat(WireMapper.fromWire(withoutEndpoints).endpoints()).isEqualTo(BrokerEndpoints.LOOPBACK);
+    }
+
+    @Test
+    void anEmptyAdvertisedHostMeansTheBindHostAndAnEmptyBindHostMeansLoopback() {
+        ControlProto.ClusterSpec onlyBind = WireMapper.toWire(new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7)))
+                .toBuilder().setEndpoints(ControlProto.EndpointSpec.newBuilder().setBindHost("0.0.0.0")).build();
+        ControlProto.ClusterSpec onlyPort = WireMapper.toWire(new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7)))
+                .toBuilder().setEndpoints(ControlProto.EndpointSpec.newBuilder().setBasePort(9092)).build();
+
+        assertThat(WireMapper.fromWire(onlyBind).endpoints().advertisedHost()).isEqualTo("0.0.0.0");
+        assertThat(WireMapper.fromWire(onlyPort).endpoints())
+                .isEqualTo(BrokerEndpoints.LOOPBACK.pinnedAt(9092));
     }
 
     @Test

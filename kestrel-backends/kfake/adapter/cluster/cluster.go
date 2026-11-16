@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -28,13 +30,51 @@ type Topic struct {
 	Partitions int32
 }
 
+// Endpoints say where the brokers listen and what they tell clients to connect to. Both default to
+// loopback with ports the operating system picks. A BasePort pins broker i to BasePort+i, so the node id to
+// address mapping does not depend on which listener the system happened to create first.
+type Endpoints struct {
+	BindHost       string
+	AdvertisedHost string
+	BasePort       int
+}
+
 // Spec is what a session asks of its cluster.
 type Spec struct {
-	Brokers  int
-	Topics   []Topic
-	Major    int
-	Minor    int
-	Settings map[string]string
+	Brokers   int
+	Topics    []Topic
+	Major     int
+	Minor     int
+	Settings  map[string]string
+	Endpoints Endpoints
+}
+
+const loopback = "127.0.0.1"
+
+// Validate reports why the endpoints cannot be used for a cluster of this many brokers, without starting one.
+func (e Endpoints) Validate(brokers int) error {
+	_, err := e.resolved(brokers)
+	return err
+}
+
+// resolved fills in the defaults and rejects what cannot work.
+func (e Endpoints) resolved(brokers int) (Endpoints, error) {
+	if e.BindHost == "" {
+		e.BindHost = loopback
+	}
+	if net.ParseIP(e.BindHost) == nil {
+		return e, fmt.Errorf("bind host %q is not an IP address", e.BindHost)
+	}
+	if e.AdvertisedHost == "" {
+		e.AdvertisedHost = e.BindHost
+	}
+	if strings.ContainsAny(e.AdvertisedHost, " /:[]") {
+		return e, fmt.Errorf("advertised host %q is not a host name or an IPv4 address", e.AdvertisedHost)
+	}
+	if e.BasePort < 0 || e.BasePort+brokers-1 > 65535 {
+		return e, fmt.Errorf("ports %d..%d are not valid", e.BasePort, e.BasePort+brokers-1)
+	}
+	return e, nil
 }
 
 // ErrUnsupportedRelease is returned for a Kafka release kfake cannot present.
@@ -51,7 +91,8 @@ type Cluster struct {
 	c      *kfake.Cluster
 	eng    *requestmatch.Engine
 	tr     *Transport
-	addrs  []string
+	addrs  []string // what clients are told: the advertised endpoints
+	local  []string // where the sidecar itself reaches the brokers, whatever it advertises
 	major  int
 	minor  int
 	closed bool
@@ -74,8 +115,19 @@ func Start(spec Spec) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
+	ep, err := spec.Endpoints.resolved(spec.Brokers)
+	if err != nil {
+		return nil, err
+	}
 	tr := newTransport()
-	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn())}
+	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn(ep.BindHost, ep.AdvertisedHost))}
+	if ep.BasePort > 0 {
+		ports := make([]int, spec.Brokers)
+		for i := range ports {
+			ports[i] = ep.BasePort + i
+		}
+		opts = append(opts, kfake.Ports(ports...))
+	}
 	for _, t := range spec.Topics {
 		opts = append(opts, kfake.SeedTopics(t.Partitions, t.Name))
 	}
@@ -92,7 +144,29 @@ func Start(spec Spec) (*Cluster, error) {
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
-	return &Cluster{c: c, eng: eng, tr: tr, addrs: c.ListenAddrs(), major: spec.Major, minor: spec.Minor}, nil
+	return &Cluster{c: c, eng: eng, tr: tr, addrs: c.ListenAddrs(), local: localAddrs(c.ListenAddrs(), ep.BindHost), major: spec.Major, minor: spec.Minor}, nil
+}
+
+// localAddrs are the advertised addresses with the host replaced by one the sidecar can dial: the
+// bind host, or loopback when that is a wildcard. An advertised name need not resolve from here.
+func localAddrs(advertised []string, bindHost string) []string {
+	host := bindHost
+	if ip := net.ParseIP(bindHost); host == "" {
+		host = loopback
+	} else if ip != nil && ip.IsUnspecified() {
+		// a wildcard is reached through the loopback of its own family: an IPv6-only listener
+		// does not answer on 127.0.0.1
+		host = loopback
+		if ip.To4() == nil {
+			host = "::1"
+		}
+	}
+	out := make([]string, len(advertised))
+	for i, a := range advertised {
+		_, port, _ := net.SplitHostPort(a)
+		out[i] = net.JoinHostPort(host, port)
+	}
+	return out
 }
 
 // Engine is the request-matching engine of this cluster.
@@ -200,8 +274,8 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 // Compatibility asks each broker of the running cluster which API versions it presents, which is
 // the evidence for the effective profile (ADR-0007): what the cluster does, not what was asked.
 func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, error) {
-	out := make(map[int32][]APIRange, len(c.addrs))
-	for id, addr := range c.addrs {
+	out := make(map[int32][]APIRange, len(c.local))
+	for id, addr := range c.local {
 		ranges, err := apiVersions(ctx, addr)
 		if err != nil {
 			return nil, fmt.Errorf("asking broker %d for its API versions: %w", id, err)
@@ -247,6 +321,7 @@ func Promise(ctx context.Context, spec Spec) (map[int32][]APIRange, error) {
 	probe := spec
 	probe.Topics = nil
 	probe.Settings = nil
+	probe.Endpoints = Endpoints{} // a probe never claims a port of the session it stands for
 	c, err := Start(probe)
 	if err != nil {
 		return nil, err

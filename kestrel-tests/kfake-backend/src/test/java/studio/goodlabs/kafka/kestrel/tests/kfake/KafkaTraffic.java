@@ -20,6 +20,7 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
@@ -29,7 +30,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * One producer per session, so the connection and its metadata requests are made once and a
  * stimulus is just the Produce.
  */
-final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.LeaderView, AutoCloseable {
+final class KafkaTraffic
+        implements ObservationTraffic, ClusterMutationContract.LeaderView, EndpointsContract.BrokerView, AutoCloseable {
 
     private final SidecarProcess sidecar;
     private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
@@ -252,6 +254,19 @@ final class KafkaTraffic implements ObservationTraffic, ClusterMutationContract.
             return description.partitions().get(partition.partition()).leader().id();
         } catch (Exception e) {
             throw new IllegalStateException("could not read the leader of " + partition, e);
+        }
+    }
+
+    @Override
+    public List<EndpointsContract.BrokerAddress> brokers(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            return admin.describeCluster().nodes().get(15, TimeUnit.SECONDS).stream()
+                    .map(node -> new EndpointsContract.BrokerAddress(node.id(), node.host(), node.port()))
+                    .toList();
+        } catch (Exception e) {
+            throw new IllegalStateException("could not read the brokers of " + session.id(), e);
         }
     }
 

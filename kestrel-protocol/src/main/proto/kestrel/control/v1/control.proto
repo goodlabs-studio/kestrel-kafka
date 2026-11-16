@@ -122,6 +122,19 @@ message ClusterSpec {
   KafkaRelease kafka_release = 3;
   // Raw broker settings, passed through unparsed.
   map<string, string> broker_settings = 4;
+  // Where the brokers listen and what they tell clients (capability cluster.endpoints). Absent means loopback
+  // on ports the backend picks. Field 5 is additive: a v1 backend that does not know it never advertises
+  // cluster.endpoints, so a client that needs it is refused at preflight.
+  EndpointSpec endpoints = 5;
+}
+
+message EndpointSpec {
+  // Interface the broker sockets bind. Empty means loopback.
+  string bind_host = 1;
+  // Host brokers advertise in Metadata. Empty means the bind host.
+  string advertised_host = 2;
+  // When non-zero, broker i listens on base_port + i.
+  uint32 base_port = 3;
 }
 
 enum FeatureState {
