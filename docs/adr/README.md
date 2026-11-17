@@ -26,6 +26,7 @@ When a change moves an implementation forward or contradicts an ADR, update its 
 | [0011](0011-kfake-backend.md) The production kfake backend | Accepted | Verified | `kestrel-backends/kfake`, `kestrel-tests/kfake-backend` | `KfakeBackendContractTest`, `EndpointsContract`, `TopicsContract`, `BrokerLifecycleContract`, `ClientRecoveryTest` |
 | [0012](0012-scenario-runner.md) The scenario runner | Accepted | Verified | `kestrel-application` | `StepScenarioRunnerTest`, `FirstVerticalSliceTest` |
 | [0013](0013-kfake-transport-view.md) The transport view of the kfake backend | Accepted | Implemented, experimental: stays so until a second Kafka client passes the same contracts | `kestrel-backends/kfake/adapter/cluster` | `LostAcknowledgmentRecoveryTest`, the transport contracts |
+| [0014](0014-cluster-handle.md) The cluster handle for externally orchestrated tests | Proposed | Planned (#97) | `kestrel-application`, `kestrel-bootstrap`, `kestrel-backends/kfake` launcher | none yet |
 
 ## Known gaps between decision and proof
 
@@ -34,4 +35,4 @@ These are tracked work, not layering defects:
 - **Portability (ADR-0003).** Only the kfake sidecar processes Kafka requests. The in-memory double tests orchestration, so "the same scenario runs unchanged on two simulators" is an objective, not a result.
 - **Transport (ADR-0013).** The wrapper relies on kfake's one-request-per-connection handling, which kfake does not document. It fails closed when it cannot attribute a request, with the one tolerated exception recorded in the ADR (#71). Reliable connection identity is #7.
 - **Conformance (ADR-0009).** Nothing yet compares a backend with real Kafka.
-- **Distribution (ADR-0008).** No launcher, consumer adapter or published artifact.
+- **Distribution (ADR-0008, ADR-0014).** No launcher (#97), consumer adapter or published artifact.
