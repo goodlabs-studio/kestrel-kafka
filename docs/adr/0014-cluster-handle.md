@@ -102,7 +102,7 @@ An API that works only from inside this repository's test fixtures would look us
 - A caller can read a live prefix of the trace and conclude something false from it. The handle's documentation says so and says what a negative assertion needs (A); the terminal-result convenience is deferred.
 - The sidecar gains a flag, and an end-of-file watch that must be proven on each platform the release builds (a test kills the owner and finds no process and no listener), including that a full output pipe does not stop shutdown.
 - `BackendRegistry` becomes closeable and owns the processes it launched, per registry (C2); #97 has a two-registry isolation test and a test that a scenario run after, or during, shutdown ends as described; a registry that is never closed relies on the backstop and the end-of-file watch.
-- `launcher` leaves `pending-gates.properties` only when the out-of-process consumer of F exists and passes; `consumer-adapters` stays until the JUnit adapter and a scenario through the packaged artifacts exist.
+- `launcher` leaves `pending-gates.properties` only when the out-of-process consumer of F exists and passes; `consumer-adapters` stayed until the JUnit adapter and a scenario through the packaged artifacts existed, and left in #99.
 
 ## Open questions
 

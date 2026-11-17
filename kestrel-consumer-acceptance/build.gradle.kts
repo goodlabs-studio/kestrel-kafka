@@ -46,8 +46,10 @@ val platform: String = run {
 }
 
 dependencies {
-    // What a consumer declares: the core, the backend, and the sidecar of their platform.
+    // What a consumer declares: the core, the backend, and the sidecar of their platform; and, to run a scenario
+    // from a test, the optional JUnit adapter.
     implementation("studio.goodlabs.kafka.kestrel:kestrel-core:$kestrelVersion")
+    testImplementation("studio.goodlabs.kafka.kestrel:kestrel-junit5:$kestrelVersion")
     implementation("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake:$kestrelVersion")
     runtimeOnly("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake-sidecar:$kestrelVersion:$platform")
 
@@ -83,4 +85,37 @@ tasks.test {
     }
     // Opening a cluster launches a process and runs a client against it.
     systemProperty("kestrel.acceptance.version", kestrelVersion)
+
+    // The launcher keeps the extracted sidecar in a cache under the temporary directory. This run gets a
+    // temporary directory of its own, emptied first, so the sidecar can only come from the staged artifact and
+    // never from an earlier run, and so what is left behind afterwards is exactly this run's.
+    val temporary = layout.buildDirectory.dir("acceptance-tmp").get().asFile
+    systemProperty("java.io.tmpdir", temporary.absolutePath)
+    doFirst {
+        temporary.deleteRecursively()
+        temporary.mkdirs()
+    }
+    doLast {
+        // The cache was filled from the artifact (the default location, which no test configured)...
+        val extracted = temporary.walkTopDown().filter { it.isFile && it.name.startsWith("kestrel-kfake") }.toList()
+        if (extracted.isEmpty()) {
+            throw GradleException("no sidecar was extracted into the temporary directory of this run: the default cache was not used")
+        }
+        // ...and no sidecar that was started from it is still running.
+        val under = temporary.absolutePath
+        val alive = ProcessHandle.allProcesses()
+            .filter { it.isAlive && it.info().command().map { c -> c.startsWith(under) }.orElse(false) }
+            .map { "${it.pid()} ${it.info().command().orElse("?")}" }
+            .toList()
+        if (alive.isNotEmpty()) {
+            throw GradleException("the run left a sidecar process behind: $alive")
+        }
+        // The cache is kept on purpose (it is what makes the next launch cheap and is verified before every use);
+        // nothing else of ours may be left in the temporary directory.
+        val leftovers = (temporary.listFiles() ?: emptyArray()).map { it.name }
+            .filter { (it.startsWith("kestrel") || it.startsWith("junit")) && !it.startsWith("kestrel-sidecar-cache-") }
+        if (leftovers.isNotEmpty()) {
+            throw GradleException("the run left files behind in its temporary directory: $leftovers")
+        }
+    }
 }

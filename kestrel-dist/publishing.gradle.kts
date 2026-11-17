@@ -1,4 +1,4 @@
-// Shared by the three published artifacts (ADR-0008, #31): POM metadata, signing, the staging
+// Shared by the four published artifacts (ADR-0008, #31): POM metadata, signing, the staging
 // repository, and the rules that keep every archive reproducible and carrying its version and licence.
 // A child sets `kestrelDescription` and applies this file.
 apply(plugin = "maven-publish")

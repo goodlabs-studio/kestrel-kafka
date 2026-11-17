@@ -4,15 +4,16 @@ This is the procedure and the failure handling for [ADR-0008](adr/0008-consumer-
 
 ## What a release is
 
-One release version (`kestrel.version` in `gradle.properties`) names three Maven artifacts, published together, and a set of native executables:
+One release version (`kestrel.version` in `gradle.properties`) names four Maven artifacts, published together, and a set of native executables:
 
 | Artifact (`studio.goodlabs.kafka.kestrel`) | Contents |
 | --- | --- |
 | `kestrel-core` | the domain, application, composition root and compatibility registry, merged into one jar; no gRPC |
 | `kestrel-backend-kfake` | the gRPC adapter, the generated control-protocol classes and the SHA-256 of every packaged executable |
 | `kestrel-backend-kfake-sidecar` | the sidecar executable, one classified jar per platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
+| `kestrel-junit5` | the optional JUnit 5 adapter (`@Kestrel`, `Scenarios`); it brings `kestrel-core` and JUnit's API and chooses no backend |
 
-Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release. `kestrel-junit5` and `kestrel-scenarios` do not exist yet, so they are not published; the pending gates below say so.
+Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release. `kestrel-scenarios` does not exist yet, so it is not published.
 
 ## Rehearse it (no credentials, nothing published)
 
@@ -25,12 +26,12 @@ Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central req
 `verifyDistribution` needs Go (it cross-compiles the sidecar) and checks:
 
 - every artifact has its jar, sources, Javadoc and POM, the four checksums, and (with `-Pkestrel.requireSignatures` and `KESTREL_SIGNING_KEY`) a signature;
-- every POM has name, description, URL, licence, SCM and developer, the right group, artifact and version, and no dependency on an internal module (`kestrel-core` has no dependency at all);
-- `kestrel-core` has only core packages and no transport; `kestrel-backend-kfake` only the gRPC adapter; every jar carries the licence and `Implementation-Version` equal to the release version;
+- every POM has name, description, URL, licence, SCM and developer, the right group, artifact and version, and no dependency on an internal module (`kestrel-core` has no dependency at all; `kestrel-junit5` depends on `kestrel-core` and `junit-jupiter-api`, and on no backend or transport);
+- `kestrel-core` has only core packages and no transport; `kestrel-backend-kfake` only the gRPC adapter; `kestrel-junit5` only the adapter package; no class needs a newer Java than the declared minimum (`kestrel.javaRelease`); every jar carries the licence and `Implementation-Version` equal to the release version;
 - each sidecar jar holds exactly one executable, a real binary of its platform, whose SHA-256 is the one `kestrel-backend-kfake` embeds, and the executable of the machine running the check reports `kestrel-kfake <version>`;
 - the sidecar is reproducible (the linux-amd64 build is made twice and must be identical) and its import graph does not include the feasibility spike (#12);
 - a release tag, if given (`-Pkestrel.release.tag=v<version>`), equals `v` plus the version;
-- the **consumer acceptance** (`:kestrel-dist:acceptConsumer`, the project `kestrel-consumer-acceptance`, ADR-0014 F): a separate Gradle project that resolves KESTREL only from the staging repository, with no Go on its PATH, opens a cluster through `BackendRegistry` and the public API (the sidecar is the packaged one, verified and launched by the registry), runs an unmodified Kafka producer and consumer in another process, adds a broker and removes another under it, and reads the log independently.
+- the **consumer acceptance** (`:kestrel-dist:acceptConsumer`, the project `kestrel-consumer-acceptance`, ADR-0014 F): a separate Gradle project that resolves KESTREL only from the staging repository, with no Go on its PATH, opens a cluster through `BackendRegistry` and the public API (the sidecar is the packaged one, verified and launched by the registry), runs an unmodified Kafka producer and consumer in another process, adds a broker and removes another under it, and reads the log independently; and, through `kestrel-junit5`, runs a deterministic scenario with an unmodified producer (the pass, a client that does not recover, an unsupported scenario that fails, an explicit abort, a mis-defined scenario, a missing executable and an absent sidecar, a tampered cached executable that is replaced by the verified one), four scenarios at a time on one registry. Its test task has a temporary directory of its own, emptied first, so the launcher's default cache can only come from the staged artifact; afterwards the build fails if nothing was extracted, a sidecar is still running or anything of ours but the cache is left behind. Run it alone with `./gradlew :kestrel-dist:acceptConsumer`; CI runs it as part of `verifyDistribution` in the `dist` job, and so does the release workflow.
 
 The release workflow's **dry run** does the same on a CI runner, with a throwaway signing key, and verifies every signature. Run it from the Actions tab: *release* → *Run workflow* → version, *Dry run* ticked (the default).
 
@@ -47,10 +48,14 @@ The release workflow publishes only after these.
 
 Pending gates are of two kinds:
 
-- **Mandatory**: `consumer-adapters` (the JUnit 5 adapter and a scenario through it, #99), `packaged-smoke-test` and `external-consumer-acceptance` (#32). The launcher and the programmatic cluster API are met: `kestrel-consumer-acceptance` proves them from the staged artifacts (ADR-0014 F), and that project is what #32 extends into the packaged smoke test and the first-alpha acceptance. They are the minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts). **They can never be accepted or waived**: while one is pending, no public release, a first alpha included, can be published. Publish mode refuses, and so does the workflow.
+- **Mandatory**: none is pending. The minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts, with the result reported through the JUnit adapter) is met by `kestrel-consumer-acceptance` (ADR-0014 F, #99, #32), and it runs in every `verifyDistribution`, so it cannot silently stop being met. A mandatory gate **can never be accepted or waived**: if one is added again and is pending, publish mode refuses and so does the workflow.
 - **Waivable**: `real-kafka-conformance` (#26). A **pre-release** (`-alpha`, `-beta`, `-rc`) may accept it explicitly (`accept_pending_gates` in the workflow, or `-Pkestrel.release.acceptPending=<ids>`), and the acceptance is listed in the release notes. A **stable** release can accept none.
 
-So, today, the workflow's dry run works and a real release cannot proceed: that is the intended state until the JUnit adapter, the scenario acceptance and the packaged smoke test exist. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
+So, today, the dry run works, and a **pre-release** can proceed once it explicitly accepts `real-kafka-conformance`: no outcome has been compared against real Kafka, and the release notes will say so. A stable release cannot, so none is possible until #26 delivers. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
+
+### What is verified on which platform
+
+One sidecar is built for each of the five platforms, and every executable is checksummed and shipped, but **only `linux-amd64` is exercised by CI**: the `dist` job runs the acceptance on a Linux runner (the sidecar of the machine running the check is the one that is run). The other platforms are built, packaged and checksummed, and the maintainers have run the acceptance on `windows-amd64` by hand; nothing else has been run, so those are labelled experimental in the release notes and no support is claimed for them. On a platform with no packaged sidecar the launcher fails before anything starts and says which platform it is and which ones are packaged (pinned by `SidecarExecutablesTest`).
 
 ## Procedure for a real release
 
@@ -58,7 +63,7 @@ So, today, the workflow's dry run works and a real release cannot proceed: that 
 2. Run the workflow as a **dry run** on that commit and read the result: the gates table, the platform table (a platform that was built but not exercised is labelled experimental), the artifacts.
 3. Run it again with *Dry run* unticked and the pending gates you accept, if any. The `verify` job repeats the dry run in strict mode (publish mode: the tag, signatures and gates are enforced). The `publish` job then waits for **approval** in the protected `release` environment.
 4. After approval, `publish` rebuilds with the real signing key, checks that the executables are byte-identical to the verified ones (the executables only: the Maven artifacts are signed there with the real key and are not compared digest by digest with the verify job), and uploads the artifacts to the **OSSRH Staging API** of Maven Central.
-5. It then **hands the staging repository over to the Central Portal** (`POST /manual/upload/defaultRepository/<namespace>?publishing_type=user_managed`, from the same job and so the same IP as the upload, which Sonatype requires) and waits until the Portal reports the deployment `VALIDATED`. It fails closed: it refuses an ambiguous deployment (more than one for the namespace) or one that is not exactly the three artifacts of this version, and it fails if validation fails or does not finish. See `.github/scripts/central-handoff.sh`; its decisions are tested against a local mock in CI (`test-central-handoff.sh`).
+5. It then **hands the staging repository over to the Central Portal** (`POST /manual/upload/defaultRepository/<namespace>?publishing_type=user_managed`, from the same job and so the same IP as the upload, which Sonatype requires) and waits until the Portal reports the deployment `VALIDATED`. It fails closed: it refuses an ambiguous deployment (more than one for the namespace) or one that is not exactly the four artifacts of this version, and it fails if validation fails or does not finish. See `.github/scripts/central-handoff.sh`; its decisions are tested against a local mock in CI (`test-central-handoff.sh`).
 6. Only then does it attest build provenance for the executables and create the GitHub Release and its immutable tag `v<version>` on the verified commit, so **a version that Central would reject is never reserved by a tag**.
 7. **Nothing is released to Maven Central automatically** (the deployment is user managed). In the Central Portal, check the validated deployment (names, versions, signatures), then release it, or drop it.
 
