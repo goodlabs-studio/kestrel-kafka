@@ -10,6 +10,7 @@ import com.tngtech.archunit.core.domain.JavaMember;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.JavaType;
+import com.tngtech.archunit.core.domain.JavaTypeVariable;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
@@ -22,23 +23,31 @@ import java.util.Set;
 /**
  * ADR-0008: a type a caller can reach never exposes an implementation type. The designated public API
  * packages are checked; classes in them that no caller can reach, and everything outside them, are free to use
- * {@code ..internal..} and {@code ..wire..} types.
+ * implementation types. A class that is itself in an internal package is implementation, however its package
+ * is selected, and is not checked; what exposes it is.
  *
  * <p>"Exposes" means appearing in what a caller can compile against: a field type, a method's return,
- * parameter or thrown types, a constructor's parameters, a supertype, and any generic argument, wildcard bound
- * or array component of those. Inherited members count: a public class that extends a class with a public
+ * parameter or thrown types, a constructor's parameters, a supertype, the bounds of a declared type parameter
+ * (of the class, a method or a constructor), and any generic argument, wildcard bound or array component of
+ * those. Inherited members count: a public class that extends a class with a public
  * method returning an internal type exposes it too.
  */
 final class PublicApiBoundary {
 
-    /** Packages whose types are implementation, whatever module they are in. */
-    private static final String[] INTERNAL = {"..internal..", "..wire.."};
+    /**
+     * Packages whose types are implementation, whatever module they are in (ADR-0008): anything named
+     * {@code internal}, generated wire types, and the service implementations and runner internals of the
+     * application.
+     */
+    private static final String[] INTERNAL = {"..internal..", "..wire..", "..application.service.."};
 
     private PublicApiBoundary() {}
 
     static ArchRule rule(String... publicApiPackages) {
         return classes()
                 .that(residesIn(publicApiPackages))
+                .and(DescribedPredicate.not(JavaClass.Predicates.resideInAnyPackage(INTERNAL)
+                        .as("are implementation")))
                 .and(accessibleToCallers())
                 .should(exposeNoInternalType())
                 .because("ADR-0008: public types never expose types of internal or wire packages");
@@ -94,6 +103,7 @@ final class PublicApiBoundary {
         for (JavaType implemented : type.getInterfaces()) {
             collect(found, type.getName() + " implements", implemented);
         }
+        collectBounds(found, type.getName(), type.getTypeParameters());
         for (JavaField field : type.getAllFields()) {
             if (usable(field, type)) {
                 collect(found, label(type, field) + " has the type", field.getType());
@@ -101,6 +111,7 @@ final class PublicApiBoundary {
         }
         for (JavaConstructor constructor : type.getConstructors()) {
             if (usable(constructor, type)) {
+                collectBounds(found, label(type, constructor), constructor.getTypeParameters());
                 for (JavaType parameter : constructor.getParameterTypes()) {
                     collect(found, label(type, constructor) + " takes", parameter);
                 }
@@ -108,6 +119,7 @@ final class PublicApiBoundary {
         }
         for (JavaMethod method : type.getAllMethods()) {
             if (usable(method, type)) {
+                collectBounds(found, label(type, method), method.getTypeParameters());
                 collect(found, label(type, method) + " returns", method.getReturnType());
                 for (JavaType parameter : method.getParameterTypes()) {
                     collect(found, label(type, method) + " takes", parameter);
@@ -125,6 +137,14 @@ final class PublicApiBoundary {
                 ? through.getName()
                 : through.getName() + " (inherited from " + member.getOwner().getName() + ")";
         return owner + "." + member.getName();
+    }
+
+    private static void collectBounds(List<String> found, String owner, List<? extends JavaTypeVariable<?>> parameters) {
+        for (JavaTypeVariable<?> parameter : parameters) {
+            for (JavaType bound : parameter.getUpperBounds()) {
+                collect(found, owner + " declares " + parameter.getName() + " bounded by", bound);
+            }
+        }
     }
 
     private static void collect(List<String> found, String what, JavaType type) {

@@ -57,6 +57,19 @@ class PublicApiBoundaryTest {
     }
 
     @Test
+    void aServiceImplementationTypeIsInternalToo() {
+        assertDetected(leaky(), "TakesAService.run takes", "leaky.application.service.Runner");
+    }
+
+    @Test
+    void boundsOfDeclaredTypeParametersAreDetectedEvenWhenNothingElseUsesThem() {
+        List<String> violations = leaky();
+        assertDetected(violations, "BoundedLeaks declares T bounded by", "leaky.internal.Hidden");
+        assertDetected(violations, "BoundedLeaks.operation declares U bounded by", "leaky.internal.Hidden");
+        assertDetected(violations, "BoundedLeaks.<init> declares V bounded by", "leaky.internal.Hidden");
+    }
+
+    @Test
     void inheritedPublicApiCounts() {
         List<String> violations = leaky();
         assertDetected(violations, "Leaks (inherited from " + LEAKY + ".support.PlainBase).inherited returns",
@@ -76,8 +89,9 @@ class PublicApiBoundaryTest {
 
     @Test
     void internalTypesWhereNoCallerCanSeeThemAreNotViolations() {
-        assertThat(violationsIn(CLEAN, CLEAN + ".api"))
-                .as("a private, package-private, final-class-protected or inaccessible use")
+        assertThat(violationsIn(CLEAN, CLEAN + ".api.."))
+                .as("a private, package-private, final-class-protected or inaccessible use, or an implementation class"
+                        + " in an internal subpackage that the selector also picks up")
                 .isEmpty();
     }
 

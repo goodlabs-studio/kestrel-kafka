@@ -47,10 +47,7 @@ class BackendRegistryTest {
     void wiringConnectsTheApplicationToTheChosenBackend() {
         // The stub advertises nothing, so a scenario that requires a capability is unsupported end to end.
         ExecuteScenario execute = KestrelBootstrap.executeScenarioOn(
-                BackendRegistry.discover(),
-                "inmemory-stub",
-                Map.of(),
-                (scenario, session) -> new ScenarioOutcome.Passed(List.of()));
+                BackendRegistry.discover(), "inmemory-stub", Map.of());
 
         Scenario needsFaults = new Scenario(
                 "needs-faults",
