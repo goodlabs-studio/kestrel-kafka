@@ -24,7 +24,8 @@ public abstract sealed class BackendError extends RuntimeException
                 BackendError.Timeout,
                 BackendError.Cancelled,
                 BackendError.TransportFailure,
-                BackendError.ObservationLost {
+                BackendError.ObservationLost,
+                BackendError.Closed {
 
     private static final long serialVersionUID = 1L;
 
@@ -94,6 +95,15 @@ public abstract sealed class BackendError extends RuntimeException
 
         public long oldestRetained() {
             return oldestRetained;
+        }
+    }
+
+    /** The session or the owner it belongs to is closed, so the operation cannot be done. */
+    public static final class Closed extends BackendError {
+        private static final long serialVersionUID = 1L;
+
+        public Closed(String message) {
+            super(message, null);
         }
     }
 }
