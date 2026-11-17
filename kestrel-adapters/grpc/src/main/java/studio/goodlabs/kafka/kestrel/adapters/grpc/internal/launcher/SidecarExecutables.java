@@ -2,6 +2,7 @@ package studio.goodlabs.kafka.kestrel.adapters.grpc.internal.launcher;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -28,6 +29,9 @@ final class SidecarExecutables {
 
     static final String CHECKSUMS = "META-INF/kestrel/sidecar-checksums.properties";
     private static final String EXECUTABLES = "META-INF/kestrel/sidecar/";
+
+    /** One extraction at a time per executable within this JVM. */
+    private static final java.util.concurrent.ConcurrentHashMap<Path, Object> LOCKS = new java.util.concurrent.ConcurrentHashMap<>();
 
     private SidecarExecutables() {}
 
@@ -73,39 +77,64 @@ final class SidecarExecutables {
         Path directory = cache.resolve(expected);
         Path target = directory.resolve(name);
 
-        // A symbolic link is never followed: what is verified and run must be the file itself.
-        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && expected.equals(sha256(target))
-                && (target.toFile().canExecute() || target.toFile().setExecutable(true, false))) {
+        if (usable(target, expected)) {
             return target;
         }
-        // Created owner-only whatever the umask is, so a permissive umask cannot make our own cache untrusted.
-        requirePrivateCache(directory);
-        Path partial = Files.createTempFile(directory, name, ".partial");
-        try {
-            try (InputStream in = loader.getResourceAsStream(resource)) {
-                if (in == null) {
-                    throw new IOException("the sidecar artifact for " + platform + " is not on the classpath: " + resource
-                            + " is missing (add kestrel-backend-kfake-sidecar with the classifier " + platform + ")");
+        // Launchers of one JVM extract one at a time; another process may still win the race, which
+        // is handled where the file is put in place.
+        synchronized (LOCKS.computeIfAbsent(target.toAbsolutePath().normalize(), key -> new Object())) {
+            if (usable(target, expected)) {
+                return target;
+            }
+            // Created owner-only whatever the umask is, so a permissive umask cannot make our own cache untrusted.
+            requirePrivateCache(directory);
+            Path partial = Files.createTempFile(directory, name, ".partial");
+            try {
+                try (InputStream in = loader.getResourceAsStream(resource)) {
+                    if (in == null) {
+                        throw new IOException("the sidecar artifact for " + platform + " is not on the classpath: "
+                                + resource + " is missing (add kestrel-backend-kfake-sidecar with the classifier "
+                                + platform + ")");
+                    }
+                    Files.copy(in, partial, StandardCopyOption.REPLACE_EXISTING);
                 }
-                Files.copy(in, partial, StandardCopyOption.REPLACE_EXISTING);
+                String actual = sha256(partial);
+                if (!expected.equals(actual)) {
+                    throw new IOException("the sidecar for " + platform + " failed its integrity check: its SHA-256 is "
+                            + actual + ", but kestrel-backend-kfake embeds " + expected + "; it was not run");
+                }
+                if (!partial.toFile().setExecutable(true, false)) {
+                    throw new IOException("could not make the sidecar executable: " + partial);
+                }
+                try {
+                    Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    // Another process put its own copy in place first, or has the file open, so it
+                    // cannot be replaced. That is fine, but only if what is there is the verified file.
+                    if (!usable(target, expected)) {
+                        throw e;
+                    }
+                }
+            } finally {
+                Files.deleteIfExists(partial);
             }
-            String actual = sha256(partial);
-            if (!expected.equals(actual)) {
-                throw new IOException("the sidecar for " + platform + " failed its integrity check: its SHA-256 is "
-                        + actual + ", but kestrel-backend-kfake embeds " + expected + "; it was not run");
-            }
-            if (!partial.toFile().setExecutable(true, false)) {
-                throw new IOException("could not make the sidecar executable: " + partial);
-            }
-            Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(partial);
         }
-        // What is launched is the file that was just put in place, checked once more at the last moment.
-        if (!expected.equals(sha256(target))) {
+        // What is launched is the file in place, checked once more at the last moment.
+        if (!usable(target, expected)) {
             throw new IOException("the sidecar for " + platform + " changed after it was verified: " + target);
         }
         return target;
+    }
+
+    /**
+     * Whether {@code target} is the verified executable: a real file (a symbolic link is never
+     * followed, because what is verified and run must be the file itself), with the expected checksum,
+     * that can be run, its permission restored if it had been removed.
+     */
+    private static boolean usable(Path target, String expected) throws IOException {
+        return Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+                && expected.equals(sha256(target))
+                && (target.toFile().canExecute() || target.toFile().setExecutable(true, false));
     }
 
     /**
@@ -120,10 +149,16 @@ final class SidecarExecutables {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            if (posix(directory)) {
-                Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-            } else {
-                Files.createDirectory(directory);
+            try {
+                if (posix(directory)) {
+                    Files.createDirectory(
+                            directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+                } else {
+                    Files.createDirectory(directory);
+                }
+            } catch (FileAlreadyExistsException e) {
+                // Another launcher created it between the check and here. That is fine, but what
+                // exists is whatever they made, so it is held to the same checks as any other cache.
             }
         }
         if (Files.isSymbolicLink(directory)) {

@@ -128,6 +128,59 @@ class SidecarExecutablesTest {
                 .hasMessageContaining("no sidecar is packaged");
     }
 
+    @Test
+    void twoLaunchersCreatingTheSameAbsentCacheDirectoryAtTheSameInstantBothSucceed() throws Exception {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 1000; round++) {
+                Path fresh = cache.resolve("dir-" + round).resolve("checksum");
+                java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+                java.util.concurrent.Callable<Void> create = () -> {
+                    together.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    SidecarExecutables.requirePrivateCache(fresh);
+                    return null;
+                };
+                java.util.concurrent.Future<Void> first = pool.submit(create);
+                java.util.concurrent.Future<Void> second = pool.submit(create);
+
+                first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+                assertThat(fresh).isDirectory();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void twoLaunchersStartingTogetherOnAnAbsentCacheBothGetTheSameVerifiedExecutable() throws Exception {
+        String sum = sha256(EXECUTABLE);
+        ClassLoader loader = classpath("linux-amd64", EXECUTABLE, sum);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 300; round++) {
+                // A cache that does not exist yet, so both create the directory and its checksum subdirectory.
+                Path fresh = cache.resolve("round-" + round);
+                java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+                java.util.concurrent.Callable<Path> launch = () -> {
+                    together.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    return SidecarExecutables.resolve(loader, "linux-amd64", fresh);
+                };
+                java.util.concurrent.Future<Path> first = pool.submit(launch);
+                java.util.concurrent.Future<Path> second = pool.submit(launch);
+
+                Path a = first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                Path b = second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+                assertThat(a).isEqualTo(b);
+                assertThat(Files.readAllBytes(a)).isEqualTo(EXECUTABLE);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     // --- the cache holds code that will be run, so it must be private to its owner (POSIX file systems) ---
 
     private static boolean posix() {
