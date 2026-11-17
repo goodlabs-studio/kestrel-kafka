@@ -13,4 +13,13 @@ public interface BackendProvider {
     String name();
 
     ClusterBackend create(Map<String, String> config);
+
+    /**
+     * As {@link #create(Map)}, for a provider that starts something which outlives a session (a
+     * process, say): it hands that to the {@code scope}, whose owner closes it on shutdown. A
+     * provider with nothing of the kind need not override this.
+     */
+    default ClusterBackend create(Map<String, String> config, ResourceScope scope) {
+        return create(config);
+    }
 }

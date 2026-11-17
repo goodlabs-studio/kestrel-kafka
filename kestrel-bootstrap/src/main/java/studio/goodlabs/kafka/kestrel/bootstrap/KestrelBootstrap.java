@@ -38,7 +38,7 @@ public final class KestrelBootstrap {
 
     private static ExecuteScenario wire(
             BackendRegistry registry, String backendName, Map<String, String> config, StepScenarioRunner runner) {
-        return new ScenarioExecutionService(
-                registry.create(backendName, config), runner, new VerifiedCompatibilityRegistry());
+        return registry.track(new ScenarioExecutionService(
+                registry.create(backendName, config), runner, new VerifiedCompatibilityRegistry()));
     }
 }
