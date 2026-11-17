@@ -110,18 +110,24 @@ class WorkflowSecurityTest {
         }
     }
 
-    @Test
-    void theReleaseWorkflowIsOnlyStartedByHand() throws IOException {
-        Map<String, Object> release = load(workflows().resolve("release.yml"));
+    private static final List<String> RELEASE_WORKFLOWS = List.of("release.yml", "release-finalize.yml");
 
-        assertThat(triggers(release).keySet()).containsExactly("workflow_dispatch");
+    @Test
+    void theReleaseWorkflowsAreOnlyStartedByHand() throws IOException {
+        for (String file : RELEASE_WORKFLOWS) {
+            Map<String, Object> workflow = load(workflows().resolve(file));
+
+            assertThat(triggers(workflow).keySet()).as(file).containsExactly("workflow_dispatch");
+        }
     }
 
     @Test
     void secretsAndWritePermissionsExistOnlyInTheProtectedPublishJob() throws IOException {
         Map<String, Object> release = load(workflows().resolve("release.yml"));
+        Map<String, Object> finalize = load(workflows().resolve("release-finalize.yml"));
 
         assertThat(release.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
+        assertThat(finalize.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
         jobs(release).forEach((name, job) -> {
             Object permissions = job.get("permissions");
             assertThat(permissions).as("release job " + name + " declares its permissions").isInstanceOf(Map.class);
@@ -138,17 +144,84 @@ class WorkflowSecurityTest {
             }
         });
         assertThat(jobs(release)).containsKey("publish");
+
+        assertThat(jobs(finalize)).as("the finalization is one job").containsOnlyKeys("finalize");
+        Map<String, Object> job = jobs(finalize).get("finalize");
+        assertThat(job.get("environment")).as("the finalization runs in the protected environment").isEqualTo("release");
+        assertThat(job.get("permissions")).as("and may write only the contents (the tag and the release), and read the record")
+                .isEqualTo(Map.of("contents", "write", "actions", "read"));
+    }
+
+    /**
+     * Running the finalization again must never put a version up twice, so it can only read Central and
+     * publish the draft: it holds no upload, no handoff and no build.
+     */
+    @Test
+    void theFinalizationUploadsNothingAndCreatesNoRelease() throws IOException {
+        String text = Files.readString(workflows().resolve("release-finalize.yml"));
+
+        assertThat(text)
+                .doesNotContain("publishAllPublications")
+                .doesNotContain("central-handoff")
+                .doesNotContain("gradlew")
+                .doesNotContain("upload-artifact")
+                .doesNotContain("gh release create")
+                .contains("central-published.sh")
+                .contains("verify-draft.sh")
+                .contains("verify-record.sh")
+                .contains("tag-absent.sh")
+                .contains("tag-commit.sh");
+    }
+
+    /** The GitHub Release is made a draft, so nothing is public and no tag exists until Central has published. */
+    @Test
+    void theReleaseWorkflowOnlyEverCreatesADraft() throws IOException {
+        String text = Files.readString(workflows().resolve("release.yml"));
+
+        assertThat(text).contains("gh release create");
+        assertThat(text.lines().filter(line -> line.contains("gh release create")).count()).isEqualTo(1);
+        int start = text.indexOf("gh release create");
+        String command = text.substring(start, text.indexOf("echo", start));
+        assertThat(command).as("the draft flag is on the creation command").contains("--draft");
+        assertThat(text).doesNotContain("draft=false");
+    }
+
+    /**
+     * An unauthenticated {@code git ls-remote} cannot tell "no such tag" from "could not ask" once its exit
+     * code is read as a yes or no (#115), so the tag is looked up through the authenticated API scripts, which
+     * accept only a 404 as absence.
+     */
+    @Test
+    void theTagIsNeverLookedUpWithAnUnauthenticatedGitCall() throws IOException {
+        for (String file : RELEASE_WORKFLOWS) {
+            String text = Files.readString(workflows().resolve(file));
+
+            assertThat(text).as(file).doesNotContain("ls-remote").contains("tag-absent.sh");
+        }
+    }
+
+    /** The draft is compared with a record nobody can edit, which exists before the draft does. */
+    @Test
+    void thePreparationRecordIsKeptBeforeTheDraftIsCreated() throws IOException {
+        String text = Files.readString(workflows().resolve("release.yml"));
+
+        int record = text.indexOf("name: preparation-");
+        int draft = text.indexOf("gh release create");
+        assertThat(record).as("the record is uploaded").isPositive();
+        assertThat(record).as("before the draft is created").isLessThan(draft);
     }
 
     @Test
-    void everyActionOfTheReleaseWorkflowIsPinnedToACommit() throws IOException {
-        Map<String, Object> release = load(workflows().resolve("release.yml"));
+    void everyActionOfTheReleaseWorkflowsIsPinnedToACommit() throws IOException {
+        for (String file : RELEASE_WORKFLOWS) {
+            Map<String, Object> workflow = load(workflows().resolve(file));
 
-        jobs(release).forEach((name, job) -> {
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> steps = (List<Map<String, Object>>) job.get("steps");
-            steps.stream().map(step -> step.get("uses")).filter(java.util.Objects::nonNull).forEach(uses ->
-                    assertThat(String.valueOf(uses)).as(name + " step uses a pinned action").matches(PINNED));
-        });
+            jobs(workflow).forEach((name, job) -> {
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> steps = (List<Map<String, Object>>) job.get("steps");
+                steps.stream().map(step -> step.get("uses")).filter(java.util.Objects::nonNull).forEach(uses ->
+                        assertThat(String.valueOf(uses)).as(file + "/" + name + " step uses a pinned action").matches(PINNED));
+            });
+        }
     }
 }

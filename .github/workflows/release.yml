@@ -6,7 +6,10 @@ name: release
 #
 # Publishing (dry_run = false) happens only in the `publish` job, which runs in the protected
 # `release` environment (required reviewers; the only place the signing key and the Central
-# credentials exist). See docs/RELEASING.md, including recovery from a partial publication.
+# credentials exist). It PREPARES the release: it uploads to Central, waits for VALIDATED and creates a
+# DRAFT GitHub Release (no tag, nothing public). A person then publishes the deployment in the Central
+# Portal, and release-finalize.yml publishes the GitHub Release (the tag) only once Central reports that
+# very deployment PUBLISHED. See docs/RELEASING.md, including recovery from a partial publication.
 #
 # Every action is pinned to a commit, because this workflow can publish.
 on:
@@ -143,13 +146,17 @@ jobs:
           name: release-candidate
           path: verified
 
-      - name: The tag does not exist yet
+      - name: Neither the tag nor a release of it exists yet
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if git ls-remote --exit-code --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$VERSION" >/dev/null; then
-            echo "::error::tag v$VERSION already exists: a release tag is immutable, so publish a new version instead"
+          # Only a 404 from the authenticated API means the tag is free: a lookup that failed stops the release.
+          bash .github/scripts/tag-absent.sh
+          # A draft has no tag, so it is looked for by name: a second draft would make the finalization ambiguous.
+          existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq ".[] | select(.tag_name == \"v$VERSION\") | .id")"
+          if [ -n "$existing" ]; then
+            echo "::error::a release (or draft) of v$VERSION already exists (id $existing): delete the stale draft, or publish a new version"
             exit 1
           fi
 
@@ -186,6 +193,7 @@ jobs:
       # this release, and this runs BEFORE the step that creates the immutable tag, so a version Central
       # would reject is never reserved.
       - name: Hand the deployment over to the Central Portal and wait for validation
+        id: handoff
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
@@ -200,8 +208,43 @@ jobs:
         with:
           subject-path: build/release/assets/kestrel-kfake-*
 
-      # Last, because it creates the immutable tag. The tag points at the commit that was verified.
-      - name: Create the GitHub Release
+      # What was prepared, so that the finalization can check it is still what it publishes: the version, the
+      # commit the assets were built from, the Central deployment that was validated and the digests of the
+      # checksums and the notes. It is part of the draft, next to the assets.
+      - name: Record what was prepared
+        env:
+          VERSION: ${{ inputs.version }}
+          DEPLOYMENT: ${{ steps.handoff.outputs.deployment }}
+        run: |
+          test -n "$DEPLOYMENT"
+          {
+            echo "version=$VERSION"
+            echo "commit=$GITHUB_SHA"
+            echo "deployment=$DEPLOYMENT"
+            echo "sha256sums=$(sha256sum build/release/assets/SHA256SUMS | cut -d' ' -f1)"
+            echo "notes=$(sha256sum build/release/assets/RELEASE_NOTES.md | cut -d' ' -f1)"
+          } > build/release/assets/release-manifest.properties
+
+      # The PREPARATION RECORD: the manifest, the checksums and the notes as this protected job produced them,
+      # kept as an Actions artifact, which nobody can edit afterwards (the draft release can be edited, so it
+      # cannot vouch for itself). The finalization compares the draft with this record, and checks which run
+      # and commit made it. Uploaded before the draft exists, so there is never a draft without a record. The
+      # artifact lives for the longest retention there is; after that the release cannot be finalized and is
+      # prepared again.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: preparation-${{ inputs.version }}
+          if-no-files-found: error
+          retention-days: 90
+          path: |
+            build/release/assets/release-manifest.properties
+            build/release/assets/SHA256SUMS
+            build/release/assets/RELEASE_NOTES.md
+
+      # A DRAFT: not public and it has no tag (the tag is created when the draft is published). Publishing it
+      # is the last, irreversible action of a release and is done by release-finalize.yml, after a person has
+      # published the deployment in the Central Portal and Central reports it PUBLISHED.
+      - name: Create the draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -209,5 +252,6 @@ jobs:
           flags=()
           case "$VERSION" in *-alpha*|*-beta*|*-rc*) flags+=(--prerelease) ;; esac
           gh release create "v$VERSION" build/release/assets/* \
-            --target "$GITHUB_SHA" --title "KESTREL $VERSION" \
+            --draft --target "$GITHUB_SHA" --title "KESTREL $VERSION" \
             --notes-file build/release/RELEASE_NOTES.md "${flags[@]}"
+          echo "Draft v$VERSION is ready. Publish deployment ${{ steps.handoff.outputs.deployment }} in the Central Portal, then run release-finalize." >> "$GITHUB_STEP_SUMMARY"
