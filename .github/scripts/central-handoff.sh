@@ -4,7 +4,7 @@
 # checks it in the Central Portal and releases it, or drops it.
 #
 # It fails closed. It refuses to guess which deployment is ours (more than one candidate, or one that
-# does not hold exactly this version of the three artifacts), and a deployment that does not reach
+# does not hold exactly this version of the four artifacts), and a deployment that does not reach
 # VALIDATED makes it fail, so the release workflow never reaches the step that creates the immutable
 # tag for a version Central would not accept.
 #
@@ -25,7 +25,7 @@ portal_api="${PORTAL_API:-https://central.sonatype.com}"
 wait_seconds="${WAIT_SECONDS:-1800}"
 poll_seconds="${POLL_SECONDS:-10}"
 group="studio.goodlabs.kafka.kestrel"
-artifacts=(kestrel-core kestrel-backend-kfake kestrel-backend-kfake-sidecar)
+artifacts=(kestrel-core kestrel-backend-kfake kestrel-backend-kfake-sidecar kestrel-junit5)
 
 token="$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 | tr -d '\n')"
 echo "::add-mask::$token"

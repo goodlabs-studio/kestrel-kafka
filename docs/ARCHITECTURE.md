@@ -1,7 +1,7 @@
 # KESTREL architecture
 
 **Project:** [kestrel-kafka](../README.md)
-**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub), the control protocol (version 1) with its Java gRPC adapter ([ADR-0010](adr/0010-control-protocol.md)), the production kfake backend ([ADR-0011](adr/0011-kfake-backend.md)), the scenario runner ([ADR-0012](adr/0012-scenario-runner.md)) and the transport view ([ADR-0013](adr/0013-kfake-transport-view.md)). The JUnit 5 adapter exists as a module ([ADR-0008](adr/0008-consumer-api-distribution-release.md), #99); there is no scenario catalog, scenario file format, CLI or published artifact yet. Each ADR has a decision status and an implementation status: see the [ADR index](adr/README.md).
+**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub), the control protocol (version 1) with its Java gRPC adapter ([ADR-0010](adr/0010-control-protocol.md)), the production kfake backend ([ADR-0011](adr/0011-kfake-backend.md)), the scenario runner ([ADR-0012](adr/0012-scenario-runner.md)) and the transport view ([ADR-0013](adr/0013-kfake-transport-view.md)). The JUnit 5 adapter exists ([ADR-0008](adr/0008-consumer-api-distribution-release.md), #99) and is accepted from the staged artifacts; there is no scenario catalog, scenario file format or CLI, and nothing is published. Each ADR has a decision status and an implementation status: see the [ADR index](adr/README.md).
 
 The decisions are recorded as ADRs and are authoritative where this overview is shorter:
 

@@ -12,6 +12,7 @@ include(
     ":kestrel-adapters:scenario-yaml",
     ":kestrel-dist:kestrel-core",
     ":kestrel-dist:kestrel-backend-kfake",
+    ":kestrel-dist:kestrel-junit5",
     ":kestrel-dist:kestrel-backend-kfake-sidecar",
     ":kestrel-backends:inmemory-stub",
     ":kestrel-backends:kfake",

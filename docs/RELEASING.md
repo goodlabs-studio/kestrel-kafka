@@ -4,15 +4,16 @@ This is the procedure and the failure handling for [ADR-0008](adr/0008-consumer-
 
 ## What a release is
 
-One release version (`kestrel.version` in `gradle.properties`) names three Maven artifacts, published together, and a set of native executables:
+One release version (`kestrel.version` in `gradle.properties`) names four Maven artifacts, published together, and a set of native executables:
 
 | Artifact (`studio.goodlabs.kafka.kestrel`) | Contents |
 | --- | --- |
 | `kestrel-core` | the domain, application, composition root and compatibility registry, merged into one jar; no gRPC |
 | `kestrel-backend-kfake` | the gRPC adapter, the generated control-protocol classes and the SHA-256 of every packaged executable |
 | `kestrel-backend-kfake-sidecar` | the sidecar executable, one classified jar per platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
+| `kestrel-junit5` | the optional JUnit 5 adapter (`@Kestrel`, `Scenarios`); it brings `kestrel-core` and JUnit's API and chooses no backend |
 
-Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release. `kestrel-junit5` and `kestrel-scenarios` do not exist yet, so they are not published; the pending gates below say so.
+Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release. `kestrel-scenarios` does not exist yet, so it is not published.
 
 ## Rehearse it (no credentials, nothing published)
 
@@ -47,10 +48,10 @@ The release workflow publishes only after these.
 
 Pending gates are of two kinds:
 
-- **Mandatory**: `consumer-adapters` (the JUnit 5 adapter and a scenario through it, #99), `packaged-smoke-test` and `external-consumer-acceptance` (#32). The launcher and the programmatic cluster API are met: `kestrel-consumer-acceptance` proves them from the staged artifacts (ADR-0014 F), and that project is what #32 extends into the packaged smoke test and the first-alpha acceptance. They are the minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts). **They can never be accepted or waived**: while one is pending, no public release, a first alpha included, can be published. Publish mode refuses, and so does the workflow.
+- **Mandatory**: `packaged-smoke-test` and `external-consumer-acceptance` (#32). The launcher, the programmatic cluster API and the JUnit 5 adapter are met: `kestrel-consumer-acceptance` proves them from the staged artifacts (ADR-0014 F; #99: a deterministic scenario run through `@Kestrel` by an unmodified Kafka client against the packaged sidecar, with the pass, the failed recovery, the unsupported scenario and the explicit abort), and that project is what #32 extends into the packaged smoke test and the first-alpha acceptance. They are the minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts). **They can never be accepted or waived**: while one is pending, no public release, a first alpha included, can be published. Publish mode refuses, and so does the workflow.
 - **Waivable**: `real-kafka-conformance` (#26). A **pre-release** (`-alpha`, `-beta`, `-rc`) may accept it explicitly (`accept_pending_gates` in the workflow, or `-Pkestrel.release.acceptPending=<ids>`), and the acceptance is listed in the release notes. A **stable** release can accept none.
 
-So, today, the workflow's dry run works and a real release cannot proceed: that is the intended state until the JUnit adapter, the scenario acceptance and the packaged smoke test exist. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
+So, today, the workflow's dry run works and a real release cannot proceed: that is the intended state until the packaged smoke test and the first-alpha acceptance of #32 are accepted as gates. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
 
 ## Procedure for a real release
 
@@ -58,7 +59,7 @@ So, today, the workflow's dry run works and a real release cannot proceed: that 
 2. Run the workflow as a **dry run** on that commit and read the result: the gates table, the platform table (a platform that was built but not exercised is labelled experimental), the artifacts.
 3. Run it again with *Dry run* unticked and the pending gates you accept, if any. The `verify` job repeats the dry run in strict mode (publish mode: the tag, signatures and gates are enforced). The `publish` job then waits for **approval** in the protected `release` environment.
 4. After approval, `publish` rebuilds with the real signing key, checks that the executables are byte-identical to the verified ones (the executables only: the Maven artifacts are signed there with the real key and are not compared digest by digest with the verify job), and uploads the artifacts to the **OSSRH Staging API** of Maven Central.
-5. It then **hands the staging repository over to the Central Portal** (`POST /manual/upload/defaultRepository/<namespace>?publishing_type=user_managed`, from the same job and so the same IP as the upload, which Sonatype requires) and waits until the Portal reports the deployment `VALIDATED`. It fails closed: it refuses an ambiguous deployment (more than one for the namespace) or one that is not exactly the three artifacts of this version, and it fails if validation fails or does not finish. See `.github/scripts/central-handoff.sh`; its decisions are tested against a local mock in CI (`test-central-handoff.sh`).
+5. It then **hands the staging repository over to the Central Portal** (`POST /manual/upload/defaultRepository/<namespace>?publishing_type=user_managed`, from the same job and so the same IP as the upload, which Sonatype requires) and waits until the Portal reports the deployment `VALIDATED`. It fails closed: it refuses an ambiguous deployment (more than one for the namespace) or one that is not exactly the four artifacts of this version, and it fails if validation fails or does not finish. See `.github/scripts/central-handoff.sh`; its decisions are tested against a local mock in CI (`test-central-handoff.sh`).
 6. Only then does it attest build provenance for the executables and create the GitHub Release and its immutable tag `v<version>` on the verified commit, so **a version that Central would reject is never reserved by a tag**.
 7. **Nothing is released to Maven Central automatically** (the deployment is user managed). In the Central Portal, check the validated deployment (names, versions, signatures), then release it, or drop it.
 

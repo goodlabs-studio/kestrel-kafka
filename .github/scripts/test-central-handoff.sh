@@ -15,7 +15,7 @@ scenario = os.environ["SCENARIO"]
 version = os.environ["VERSION"]
 log = open(os.environ["REQUEST_LOG"], "a")
 group = "studio.goodlabs.kafka.kestrel"
-all_purls = ["pkg:maven/%s/%s@%s" % (group, a, version) for a in ("kestrel-core", "kestrel-backend-kfake", "kestrel-backend-kfake-sidecar")]
+all_purls = ["pkg:maven/%s/%s@%s" % (group, a, version) for a in ("kestrel-core", "kestrel-backend-kfake", "kestrel-backend-kfake-sidecar", "kestrel-junit5")]
 
 class H(BaseHTTPRequestHandler):
     polls = 0
@@ -95,5 +95,5 @@ run no-deployment 1 "expected exactly one Portal deployment"
 run ambiguous 1 "expected exactly one Portal deployment"
 run wrong-version 1 "is not this release"
 run missing-artifact 1 "is not this release"
-run extra-component 1 "expected exactly 3"
+run extra-component 1 "expected exactly 4"
 exit "$fail"

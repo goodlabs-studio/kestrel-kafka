@@ -1,4 +1,4 @@
-// Distribution checks (ADR-0008, #31). The three published artifacts are built by the modules under
+// Distribution checks (ADR-0008, #31). The four published artifacts are built by the modules under
 // this one; this file publishes them to a LOCAL staging repository, never anywhere else, and inspects
 // what was produced. Nothing here deploys: `verifyDistribution` is the dry run the release workflow
 // and CI both run, with or without signing credentials.
@@ -31,9 +31,10 @@ val releaseDir = rootProject.layout.buildDirectory.dir("release")
 val core = "kestrel-core"
 val backend = "kestrel-backend-kfake"
 val sidecar = "kestrel-backend-kfake-sidecar"
-val artifactIds = listOf(core, backend, sidecar)
+val junit = "kestrel-junit5"
+val artifactIds = listOf(core, backend, sidecar, junit)
 val platforms = listOf("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64")
-val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc")
+val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5")
 
 val publishTasks = artifactIds.map { ":kestrel-dist:$it:publishAllPublicationsToStagingRepository" }
 
@@ -42,7 +43,7 @@ val cleanStagingRepo by tasks.registering(Delete::class) {
 }
 
 val publishToStaging by tasks.registering {
-    description = "Publishes the three artifacts to the local staging repository, the only place this build publishes to."
+    description = "Publishes the four artifacts to the local staging repository, the only place this build publishes to."
     dependsOn(cleanStagingRepo, publishTasks)
 }
 // The repository is emptied before ANY publication task writes to it, not only before the aggregate one:
@@ -169,6 +170,11 @@ val verifyStagedRepository by tasks.registering {
         if (coreDeps.isNotEmpty()) problems += "$core must depend on nothing (it is transport-free and JDK-only), but depends on $coreDeps"
         val backendDeps = (1..50).map { i -> xpath(pom(backend), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
         if (core !in backendDeps) problems += "$backend must depend on $core, its dependencies are $backendDeps"
+        // The JUnit adapter is optional and backend-independent: it needs the core and JUnit, and chooses no backend.
+        val junitDeps = (1..50).map { i -> xpath(pom(junit), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (core !in junitDeps) problems += "$junit must depend on $core, its dependencies are $junitDeps"
+        if (junitDeps.any { it == backend || it == sidecar || it.contains("grpc") }) problems += "$junit must not choose a backend or transport, its dependencies are $junitDeps"
+        if (junitDeps.none { it == "junit-jupiter-api" }) problems += "$junit must depend on junit-jupiter-api, its dependencies are $junitDeps"
         fail(problems, "the staged repository is not a valid distribution")
     }
 }
@@ -198,6 +204,14 @@ val verifyArtifactContents by tasks.registering {
             .forEach { problems += "$backend contains a class outside the gRPC adapter: $it" }
         if (backendEntries.none { it.startsWith(base + "adapters/grpc/") }) problems += "$backend has no adapter classes"
         if (backendEntries.none { it.contains("/wire/") }) problems += "$backend has no generated control-protocol classes"
+
+        // kestrel-junit5: the adapter's own package only, and neither the core nor a transport inside it.
+        val junitEntries = entries(primaryJar(junit))
+        junitEntries.filter { it.endsWith(".class") && !it.startsWith(base + "adapters/junit5/") }
+            .forEach { problems += "$junit contains a class outside the JUnit adapter: $it" }
+        if (junitEntries.none { it.startsWith(base + "adapters/junit5/") }) problems += "$junit has no adapter classes"
+        if (junitEntries.none { it.endsWith("KestrelExtension.class") }) problems += "$junit has no KestrelExtension"
+        junitEntries.filter { it.contains("grpc") || it.contains("protobuf") }.forEach { problems += "$junit must be transport-free, but contains $it" }
 
         // Every jar says it is this release and carries the licence.
         for (id in artifactIds) {
