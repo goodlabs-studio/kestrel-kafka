@@ -5,8 +5,9 @@
 #
 # It fails closed. It refuses to guess which deployment is ours (more than one candidate, or one that
 # does not hold exactly this version of the four artifacts), and a deployment that does not reach
-# VALIDATED makes it fail, so the release workflow never reaches the step that creates the immutable
-# tag for a version Central would not accept.
+# VALIDATED makes it fail, so the release workflow never reaches the step that creates the draft
+# GitHub Release for a version Central would not accept. It also records the deployment id (the step
+# output `deployment`), which the finalization checks for PUBLISHED: it never searches by version.
 #
 # Run from the publish job, in the same job (and so from the same IP) as the upload: the handoff of a
 # default repository must come from the address that uploaded the files.
@@ -48,6 +49,7 @@ if [ "${#ids[@]}" -ne 1 ]; then
 fi
 deployment="${ids[0]}"
 echo "Portal deployment: $deployment"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "deployment=$deployment" >> "$GITHUB_OUTPUT"; fi
 
 # 3. Wait for validation, and require that the deployment holds exactly this release.
 deadline=$((SECONDS + wait_seconds))
@@ -89,6 +91,6 @@ if [ "${#purls[@]}" -ne "${#artifacts[@]}" ]; then
   exit 1
 fi
 
-summary="Central deployment $deployment is VALIDATED and waits in the Portal: check it, then release it or drop it at https://central.sonatype.com/publishing/deployments"
+summary="Central deployment $deployment is VALIDATED and waits in the Portal: check it, then publish it or drop it at https://central.sonatype.com/publishing/deployments, then run the release-finalize workflow"
 echo "$summary"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
