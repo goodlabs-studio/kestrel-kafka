@@ -8,11 +8,15 @@ name: release-finalize
 # run, can never put a version up twice. It refuses unless:
 #
 #   - there is exactly one release of this version and it is still a draft;
-#   - the draft is what the release workflow prepared (the commit it targets, the notes, the executables and
+#   - the tag is known not to exist (an authenticated 404; a lookup that fails stops it), see
+#     .github/scripts/tag-absent.sh;
+#   - the PREPARATION RECORD, an Actions artifact of a successful manual run of release.yml that built the
+#     recorded commit, is there and unexpired, see .github/scripts/verify-record.sh. The draft release can be
+#     edited, so it is never trusted on its own word: it is compared with the record;
+#   - the draft is what the record says (the commit it targets, its body, the notes, the executables and
 #     their checksums), see .github/scripts/verify-draft.sh;
-#   - the tag does not exist yet;
-#   - the Central deployment named in the draft's manifest, not any deployment of this version, is PUBLISHED
-#     and holds exactly the four artifacts of this version, see .github/scripts/central-published.sh.
+#   - the Central deployment named in the record, not any deployment of this version, is PUBLISHED and holds
+#     exactly the four artifacts of this version, see .github/scripts/central-published.sh.
 #
 # Publishing the draft is the last action, so nothing irreversible happens before every check has passed.
 # It runs in the protected `release` environment, the only place the Central credentials exist. See
@@ -40,19 +44,40 @@ jobs:
     environment: release
     permissions:
       contents: write # publishing the draft creates the tag
+      actions: read # the preparation record is an artifact of an earlier run
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - name: The tag does not exist yet
+      - name: The tag is known not to exist
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/tag-absent.sh
+
+      - name: Fetch the preparation record
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git ls-remote --exit-code --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$VERSION" >/dev/null; then
-            echo "::error::tag v$VERSION already exists: it was published already, or the tag was created by hand. A release tag is immutable"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=preparation-$VERSION&per_page=100" \
+            --jq '.artifacts[] | select(.expired == false)' | jq -s . > records.json
+          count="$(jq length records.json)"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one unexpired preparation record for $VERSION, found $count: run the release workflow, or delete the stale records of earlier attempts"
             exit 1
           fi
+          jq '.[0]' records.json > artifact.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$(jq -r '.workflow_run.id' artifact.json)" > run.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$(jq -r '.id' artifact.json)/zip" > record.zip
+          mkdir record
+          unzip -q record.zip -d record
+
+      - name: The preparation record is the one the release workflow made
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/verify-record.sh artifact.json run.json record "$VERSION"
 
       - name: Find the draft and download what it holds
         id: draft
@@ -73,10 +98,10 @@ jobs:
           done
           echo "release_id=$(jq -r '.id' draft.json)" >> "$GITHUB_OUTPUT"
 
-      - name: The draft is what the release workflow prepared
+      - name: The draft is what the preparation record says
         env:
           VERSION: ${{ inputs.version }}
-        run: bash .github/scripts/verify-draft.sh draft.json verified "$VERSION"
+        run: bash .github/scripts/verify-draft.sh draft.json verified record "$VERSION"
 
       - name: Central reports the recorded deployment PUBLISHED
         env:
@@ -84,7 +109,7 @@ jobs:
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           VERSION: ${{ inputs.version }}
         run: |
-          DEPLOYMENT_ID="$(sed -n 's/^deployment=//p' verified/release-manifest.properties | tr -d '\r')" \
+          DEPLOYMENT_ID="$(sed -n 's/^deployment=//p' record/release-manifest.properties | tr -d '\r')" \
             bash .github/scripts/central-published.sh
 
       # Last, because it creates the immutable tag, on the commit the draft targets (and that was verified).
@@ -98,9 +123,10 @@ jobs:
       - name: The tag is on the verified commit
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          expected="$(sed -n 's/^commit=//p' verified/release-manifest.properties | tr -d '\r')"
-          actual="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$VERSION^{}" "refs/tags/v$VERSION" | awk '{print $1}' | tail -n 1)"
+          expected="$(sed -n 's/^commit=//p' record/release-manifest.properties | tr -d '\r')"
+          actual="$(bash .github/scripts/tag-commit.sh)"
           if [ "$actual" != "$expected" ]; then
             echo "::error::tag v$VERSION is on $actual, not on the verified commit $expected"
             exit 1

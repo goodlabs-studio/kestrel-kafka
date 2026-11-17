@@ -148,8 +148,8 @@ class WorkflowSecurityTest {
         assertThat(jobs(finalize)).as("the finalization is one job").containsOnlyKeys("finalize");
         Map<String, Object> job = jobs(finalize).get("finalize");
         assertThat(job.get("environment")).as("the finalization runs in the protected environment").isEqualTo("release");
-        assertThat(job.get("permissions")).as("and may write only the contents (the tag and the release)")
-                .isEqualTo(Map.of("contents", "write"));
+        assertThat(job.get("permissions")).as("and may write only the contents (the tag and the release), and read the record")
+                .isEqualTo(Map.of("contents", "write", "actions", "read"));
     }
 
     /**
@@ -167,7 +167,10 @@ class WorkflowSecurityTest {
                 .doesNotContain("upload-artifact")
                 .doesNotContain("gh release create")
                 .contains("central-published.sh")
-                .contains("verify-draft.sh");
+                .contains("verify-draft.sh")
+                .contains("verify-record.sh")
+                .contains("tag-absent.sh")
+                .contains("tag-commit.sh");
     }
 
     /** The GitHub Release is made a draft, so nothing is public and no tag exists until Central has published. */
@@ -181,6 +184,31 @@ class WorkflowSecurityTest {
         String command = text.substring(start, text.indexOf("echo", start));
         assertThat(command).as("the draft flag is on the creation command").contains("--draft");
         assertThat(text).doesNotContain("draft=false");
+    }
+
+    /**
+     * An unauthenticated {@code git ls-remote} cannot tell "no such tag" from "could not ask" once its exit
+     * code is read as a yes or no (#115), so the tag is looked up through the authenticated API scripts, which
+     * accept only a 404 as absence.
+     */
+    @Test
+    void theTagIsNeverLookedUpWithAnUnauthenticatedGitCall() throws IOException {
+        for (String file : RELEASE_WORKFLOWS) {
+            String text = Files.readString(workflows().resolve(file));
+
+            assertThat(text).as(file).doesNotContain("ls-remote").contains("tag-absent.sh");
+        }
+    }
+
+    /** The draft is compared with a record nobody can edit, which exists before the draft does. */
+    @Test
+    void thePreparationRecordIsKeptBeforeTheDraftIsCreated() throws IOException {
+        String text = Files.readString(workflows().resolve("release.yml"));
+
+        int record = text.indexOf("name: preparation-");
+        int draft = text.indexOf("gh release create");
+        assertThat(record).as("the record is uploaded").isPositive();
+        assertThat(record).as("before the draft is created").isLessThan(draft);
     }
 
     @Test
