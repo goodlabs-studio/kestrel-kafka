@@ -44,6 +44,14 @@ subprojects {
 
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
+        // A failure in CI shows its message and cause, not only the exception type and line: an
+        // assertion that fails once in a while is worthless to diagnose without what it asserted.
+        testLogging {
+            events("failed")
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            showCauses = true
+            showStackTraces = false
+        }
     }
 
     dependencies {
