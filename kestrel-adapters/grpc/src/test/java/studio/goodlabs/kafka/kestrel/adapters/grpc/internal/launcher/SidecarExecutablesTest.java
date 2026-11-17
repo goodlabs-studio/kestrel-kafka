@@ -128,6 +128,80 @@ class SidecarExecutablesTest {
                 .hasMessageContaining("no sidecar is packaged");
     }
 
+    // --- the cache holds code that will be run, so it must be private to its owner (POSIX file systems) ---
+
+    private static boolean posix() {
+        return java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+    }
+
+    @Test
+    void aCachedCopyWhoseExecutablePermissionWasRemovedIsMadeRunnableAgain() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(posix());
+        String sum = sha256(EXECUTABLE);
+        ClassLoader loader = classpath("linux-amd64", EXECUTABLE, sum);
+        Path cached = SidecarExecutables.resolve(loader, "linux-amd64", cache);
+        Files.setPosixFilePermissions(cached, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+        assertThat(cached.toFile().canExecute()).isFalse();
+
+        Path again = SidecarExecutables.resolve(loader, "linux-amd64", cache);
+
+        assertThat(again.toFile().canExecute()).isTrue();
+        assertThat(Files.readAllBytes(again)).isEqualTo(EXECUTABLE);
+    }
+
+    @Test
+    void aNewCacheIsCreatedReadableAndWritableByItsOwnerOnly() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(posix());
+        Path fresh = cache.resolve("new-cache");
+
+        SidecarExecutables.resolve(classpath("linux-amd64", EXECUTABLE, sha256(EXECUTABLE)), "linux-amd64", fresh);
+
+        assertThat(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(fresh)))
+                .isEqualTo("rwx------");
+    }
+
+    @Test
+    void aCacheThatOthersCanWriteIsRefusedAndNothingIsRunFromIt() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(posix());
+        Path shared = Files.createDirectory(cache.resolve("shared"));
+        Files.setPosixFilePermissions(shared, java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        ClassLoader loader = classpath("linux-amd64", EXECUTABLE, sha256(EXECUTABLE));
+
+        assertThatThrownBy(() -> SidecarExecutables.resolve(loader, "linux-amd64", shared))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("can be written by others");
+        assertThat(files(shared)).isZero();
+    }
+
+    @Test
+    void aCacheThatIsASymbolicLinkIsRefused() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(posix());
+        Path real = Files.createDirectory(cache.resolve("real"));
+        Path link = cache.resolve("link");
+        Files.createSymbolicLink(link, real);
+        ClassLoader loader = classpath("linux-amd64", EXECUTABLE, sha256(EXECUTABLE));
+
+        assertThatThrownBy(() -> SidecarExecutables.resolve(loader, "linux-amd64", link))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("symbolic link");
+    }
+
+    @Test
+    void aCachedExecutableThatIsASymbolicLinkIsNeverFollowed() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(posix());
+        String sum = sha256(EXECUTABLE);
+        ClassLoader loader = classpath("linux-amd64", EXECUTABLE, sum);
+        Path cached = SidecarExecutables.resolve(loader, "linux-amd64", cache);
+        Path elsewhere = Files.write(cache.resolve("elsewhere"), EXECUTABLE);
+        Files.delete(cached);
+        Files.createSymbolicLink(cached, elsewhere);
+
+        Path again = SidecarExecutables.resolve(loader, "linux-amd64", cache);
+
+        assertThat(Files.isSymbolicLink(again)).as("replaced by a real file, not trusted through the link").isFalse();
+        assertThat(Files.readAllBytes(again)).isEqualTo(EXECUTABLE);
+    }
+
     @Test
     void windowsExecutablesCarryTheirExtension() throws Exception {
         String sum = sha256(EXECUTABLE);

@@ -295,7 +295,7 @@ class KfakeLauncherTest {
 
         assertThatThrownBy(() -> registry.create("kfake", Map.of("address", "10.0.0.7:5000")))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("not loopback");
+                .hasMessageContaining("not a loopback address");
     }
 
     @Test

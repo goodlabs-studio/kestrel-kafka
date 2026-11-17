@@ -3,12 +3,16 @@ package studio.goodlabs.kafka.kestrel.adapters.grpc.internal.launcher;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -65,13 +69,17 @@ final class SidecarExecutables {
         }
         String name = platform.startsWith("windows") ? "kestrel-kfake.exe" : "kestrel-kfake";
         String resource = EXECUTABLES + platform + "/" + name;
+        requirePrivateCache(cache);
         Path directory = cache.resolve(expected);
         Path target = directory.resolve(name);
 
-        if (Files.isRegularFile(target) && expected.equals(sha256(target))) {
+        // A symbolic link is never followed: what is verified and run must be the file itself.
+        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && expected.equals(sha256(target))
+                && (target.toFile().canExecute() || target.toFile().setExecutable(true, false))) {
             return target;
         }
-        Files.createDirectories(directory);
+        // Created owner-only whatever the umask is, so a permissive umask cannot make our own cache untrusted.
+        requirePrivateCache(directory);
         Path partial = Files.createTempFile(directory, name, ".partial");
         try {
             try (InputStream in = loader.getResourceAsStream(resource)) {
@@ -98,6 +106,52 @@ final class SidecarExecutables {
             throw new IOException("the sidecar for " + platform + " changed after it was verified: " + target);
         }
         return target;
+    }
+
+    /**
+     * The cache is where code that will be run is kept, so only its owner may be able to change it:
+     * on a POSIX file system it is created readable and writable by its owner alone, and a cache that
+     * is a symbolic link, belongs to someone else or can be written by its group or by others is
+     * refused rather than trusted. Another file system has no such permissions to check.
+     */
+    static void requirePrivateCache(Path directory) throws IOException {
+        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            Path parent = directory.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            if (posix(directory)) {
+                Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            } else {
+                Files.createDirectory(directory);
+            }
+        }
+        if (Files.isSymbolicLink(directory)) {
+            throw new IOException("the sidecar cache " + directory + " is a symbolic link, so it is not trusted; "
+                    + "choose a cache-dir that is a real directory of yours");
+        }
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("the sidecar cache " + directory + " is not a directory");
+        }
+        if (!posix(directory)) {
+            return;
+        }
+        String owner = Files.getOwner(directory, LinkOption.NOFOLLOW_LINKS).getName();
+        String me = System.getProperty("user.name");
+        if (!owner.equals(me)) {
+            throw new IOException("the sidecar cache " + directory + " belongs to " + owner + ", not to " + me
+                    + ", so it is not trusted; choose a cache-dir of your own");
+        }
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(directory, LinkOption.NOFOLLOW_LINKS);
+        if (permissions.contains(PosixFilePermission.GROUP_WRITE) || permissions.contains(PosixFilePermission.OTHERS_WRITE)) {
+            throw new IOException("the sidecar cache " + directory + " can be written by others ("
+                    + PosixFilePermissions.toString(permissions) + "), so it is not trusted; remove that permission "
+                    + "or choose a cache-dir of your own");
+        }
+    }
+
+    private static boolean posix(Path path) {
+        return path.getFileSystem().supportedFileAttributeViews().contains("posix");
     }
 
     static String sha256(Path file) throws IOException {

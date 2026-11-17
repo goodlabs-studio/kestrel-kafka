@@ -97,10 +97,12 @@ public final class KfakeSidecar implements ControlLink {
         ManagedProcess process = ManagedProcess.start(command, "listening ", startupTimeout, bounds);
         try {
             String address = process.readyValue();
-            HostPort controlPlane = HostPort.parse(address);
-            if (!controlPlane.isLoopback()) {
-                throw new IOException("the sidecar reported a control address that is not loopback (" + address
-                        + "); the control plane has no authentication or TLS, so it was stopped");
+            HostPort controlPlane;
+            try {
+                controlPlane = HostPort.parse(address).verifiedLoopback();
+            } catch (IOException e) {
+                throw new IOException("the sidecar reported a control address that cannot be trusted (" + address
+                        + "): " + e.getMessage() + "; the control plane has no authentication or TLS, so it was stopped", e);
             }
             ManagedChannel channel = channelTo(controlPlane);
             try {
@@ -151,8 +153,14 @@ public final class KfakeSidecar implements ControlLink {
         closed = true;
     }
 
-    /** A plaintext channel to a loopback control plane; the transport is a runtime dependency of the artifact. */
+    /**
+     * A plaintext channel to a control plane, which must already be {@link HostPort#verifiedLoopback()}:
+     * it connects to that numeric address, so a name is never resolved a second time into somewhere else.
+     */
     static ManagedChannel channelTo(HostPort target) throws IOException {
+        if (!target.isLoopbackLiteral()) {
+            throw new IOException("refusing to open a plaintext control channel to " + target.host() + ": it is not a verified loopback address");
+        }
         try {
             return ManagedChannelBuilder.forAddress(target.host(), target.port()).usePlaintext().build();
         } catch (io.grpc.ManagedChannelProvider.ProviderNotFoundException e) {
@@ -189,13 +197,13 @@ public final class KfakeSidecar implements ControlLink {
             }
         }
 
-        /** Only a literal loopback address or {@code localhost}: a name is never resolved to decide this. */
-        public boolean isLoopback() {
-            if (host.equals("localhost")) {
-                return true;
-            }
-            boolean literal = host.matches("[0-9.]+") || host.contains(":");
-            if (!literal) {
+        private static boolean isLiteral(String host) {
+            return host.matches("[0-9.]+") || host.contains(":");
+        }
+
+        /** True only for a numeric loopback address; a name is never trusted by its spelling. */
+        public boolean isLoopbackLiteral() {
+            if (!isLiteral(host)) {
                 return false;
             }
             try {
@@ -203,6 +211,49 @@ public final class KfakeSidecar implements ControlLink {
             } catch (IOException e) {
                 return false;
             }
+        }
+
+        /**
+         * This address as a numeric loopback address, or an error. A numeric address must itself be
+         * loopback. {@code localhost} is resolved once, here, and accepted only if <em>every</em>
+         * address it resolves to is loopback; the connection then uses the numeric address, so
+         * whatever the name means later cannot redirect it. Any other name is refused.
+         */
+        public HostPort verifiedLoopback() throws IOException {
+            return verifiedLoopback(InetAddress::getAllByName);
+        }
+
+        /** As {@link #verifiedLoopback()}, with the resolution given, so it can be tested. */
+        public HostPort verifiedLoopback(Resolver resolver) throws IOException {
+            if (isLiteral(host)) {
+                if (!isLoopbackLiteral()) {
+                    throw new IOException(host + " is not a loopback address");
+                }
+                return this;
+            }
+            if (!host.equals("localhost")) {
+                throw new IOException(host + " is not a loopback address (only a numeric loopback address or localhost is accepted)");
+            }
+            InetAddress[] resolved = resolver.resolve(host);
+            InetAddress chosen = null;
+            for (InetAddress candidate : resolved) {
+                if (!candidate.isLoopbackAddress()) {
+                    throw new IOException("localhost resolves to " + candidate.getHostAddress() + ", which is not a loopback address");
+                }
+                if (chosen == null || candidate instanceof java.net.Inet4Address) {
+                    chosen = chosen instanceof java.net.Inet4Address ? chosen : candidate;
+                }
+            }
+            if (chosen == null) {
+                throw new IOException("localhost does not resolve to any address");
+            }
+            return new HostPort(chosen.getHostAddress(), port);
+        }
+
+        /** Name resolution, replaceable in a test. */
+        @FunctionalInterface
+        public interface Resolver {
+            InetAddress[] resolve(String host) throws IOException;
         }
     }
 }

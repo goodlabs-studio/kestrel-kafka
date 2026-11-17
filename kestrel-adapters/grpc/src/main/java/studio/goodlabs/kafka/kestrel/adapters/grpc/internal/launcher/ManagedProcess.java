@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.adapters.grpc.internal.launcher;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -102,25 +103,52 @@ final class ManagedProcess implements AutoCloseable {
         return failure;
     }
 
+    /**
+     * Reads the output as a stream, never a line at a time: a child that prints an enormous line
+     * with no newline must cost no more memory than a short one, so at most {@code MAX_LINE_LENGTH}
+     * characters of any line are held and the rest is consumed and dropped as it arrives.
+     */
     private void drain(String readyPrefix) {
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = in.readLine()) != null) {
-                String kept = line.length() > MAX_LINE_LENGTH ? line.substring(0, MAX_LINE_LENGTH) + "..." : line;
-                synchronized (tail) {
-                    if (tail.size() == MAX_LINES) {
-                        tail.removeFirst();
+        try (Reader in = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            StringBuilder line = new StringBuilder();
+            boolean cut = false;
+            char[] buffer = new char[8192];
+            for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
+                for (int i = 0; i < n; i++) {
+                    char c = buffer[i];
+                    if (c == '\n') {
+                        finishLine(line, cut, readyPrefix);
+                        line.setLength(0);
+                        cut = false;
+                    } else if (c != '\r') {
+                        if (line.length() < MAX_LINE_LENGTH) {
+                            line.append(c);
+                        } else {
+                            cut = true;
+                        }
                     }
-                    tail.addLast(kept);
                 }
-                if (!ready.isDone() && line.startsWith(readyPrefix)) {
-                    ready.complete(line.substring(readyPrefix.length()).trim());
-                }
+            }
+            if (line.length() > 0) {
+                finishLine(line, cut, readyPrefix);
             }
         } catch (IOException e) {
             ready.completeExceptionally(e);
         } finally {
             ready.completeExceptionally(new IOException("the process closed its output"));
+        }
+    }
+
+    private void finishLine(StringBuilder line, boolean cut, String readyPrefix) {
+        String kept = cut ? line + "..." : line.toString();
+        synchronized (tail) {
+            if (tail.size() == MAX_LINES) {
+                tail.removeFirst();
+            }
+            tail.addLast(kept);
+        }
+        if (!ready.isDone() && kept.startsWith(readyPrefix)) {
+            ready.complete(kept.substring(readyPrefix.length()).trim());
         }
     }
 

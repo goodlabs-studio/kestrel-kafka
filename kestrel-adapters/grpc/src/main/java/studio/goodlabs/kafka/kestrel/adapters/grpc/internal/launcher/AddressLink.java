@@ -20,10 +20,12 @@ public final class AddressLink implements ControlLink {
 
     /** @throws IOException if the address is not host:port or not loopback */
     public static AddressLink to(String address) throws IOException {
-        KfakeSidecar.HostPort target = KfakeSidecar.HostPort.parse(address);
-        if (!target.isLoopback()) {
-            throw new IOException("the control address " + address + " is not loopback; the control plane has no "
-                    + "authentication or TLS, so only a loopback address is accepted");
+        KfakeSidecar.HostPort target;
+        try {
+            target = KfakeSidecar.HostPort.parse(address).verifiedLoopback();
+        } catch (IOException e) {
+            throw new IOException("the control address " + address + " is not accepted: " + e.getMessage()
+                    + "; the control plane has no authentication or TLS, so only a loopback address is accepted", e);
         }
         return new AddressLink(KfakeSidecar.channelTo(target));
     }

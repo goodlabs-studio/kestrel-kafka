@@ -110,12 +110,11 @@ public final class KfakeBackendProvider implements BackendProvider {
                             + "with the options that decide how a sidecar is launched");
                 }
                 try {
-                    if (!KfakeSidecar.HostPort.parse(address.get()).isLoopback()) {
-                        throw new IllegalArgumentException("the control address " + address.get() + " is not loopback; "
-                                + "the control plane has no authentication or TLS, so only a loopback address is accepted");
-                    }
+                    KfakeSidecar.HostPort.parse(address.get()).verifiedLoopback();
                 } catch (IOException e) {
-                    throw new IllegalArgumentException(e.getMessage(), e);
+                    throw new IllegalArgumentException("the control address " + address.get() + " is not accepted: "
+                            + e.getMessage() + "; the control plane has no authentication or TLS, so only a loopback "
+                            + "address is accepted", e);
                 }
             }
             OptionalInt retention = OptionalInt.empty();
@@ -139,7 +138,9 @@ public final class KfakeBackendProvider implements BackendProvider {
             }
             Duration startup = config.containsKey("startup-timeout") ? duration(config, "startup-timeout") : Duration.ofSeconds(30);
             Path cache = Optional.ofNullable(config.get("cache-dir")).map(Path::of)
-                    .orElseGet(() -> Path.of(System.getProperty("java.io.tmpdir"), "kestrel-sidecar-cache"));
+                    .orElseGet(() -> Path.of(
+                            System.getProperty("java.io.tmpdir"),
+                            "kestrel-sidecar-cache-" + System.getProperty("user.name", "user").replaceAll("[^A-Za-z0-9_.-]", "_")));
             return new Config(address, executable, retention, startup, cache, options);
         }
 

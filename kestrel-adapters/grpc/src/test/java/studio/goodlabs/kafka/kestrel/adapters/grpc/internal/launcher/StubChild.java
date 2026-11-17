@@ -45,6 +45,18 @@ public final class StubChild {
                 flood(out, 3_000_000);
                 waitForEndOfInput();
             }
+            case "longline-before" -> {
+                unbrokenLine(out, 200_000_000);
+                out.println("listening 127.0.0.1:1");
+                out.flush();
+                waitForEndOfInput();
+            }
+            case "longline-after" -> {
+                out.println("listening 127.0.0.1:1");
+                out.flush();
+                unbrokenLine(out, 200_000_000);
+                waitForEndOfInput();
+            }
             case "silent" -> {
                 while (true) {
                     Thread.sleep(1000);
@@ -62,6 +74,16 @@ public final class StubChild {
             }
             default -> throw new IllegalArgumentException("unknown mode " + args[0]);
         }
+    }
+
+    /** One line of this many characters with no newline until the end: a reader that waits for the line holds all of it. */
+    private static void unbrokenLine(PrintStream out, int characters) {
+        String chunk = "y".repeat(1_000_000);
+        for (int written = 0; written < characters; written += chunk.length()) {
+            out.print(chunk);
+        }
+        out.println();
+        out.flush();
     }
 
     /** Output written without anybody reading it fills the pipe and blocks the writer. */

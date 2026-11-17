@@ -86,6 +86,26 @@ class ManagedProcessTest {
     }
 
     @Test
+    void aHugeUnbrokenLineBeforeReadinessCostsNoMoreMemoryThanAShortOne() throws Exception {
+        // 200 MB with no newline: a reader that waits for the line holds it all, and this test JVM cannot.
+        try (ManagedProcess process = start("longline-before")) {
+            assertThat(process.readyValue()).isEqualTo("127.0.0.1:1");
+            assertThat(process.diagnostics().lines().allMatch(line -> line.length() <= 1003)).isTrue();
+            assertThat(process.diagnostics()).contains("yyyy...");
+        }
+    }
+
+    @Test
+    void aHugeUnbrokenLineAfterReadinessIsDrainedAndTheProcessStillLeavesOnItsOwn() throws Exception {
+        ManagedProcess process = start("longline-after");
+
+        process.close();
+
+        assertThat(process.terminatedForcibly()).isFalse();
+        assertThat(process.diagnostics().lines().allMatch(line -> line.length() <= 1003)).isTrue();
+    }
+
+    @Test
     void aProcessThatExitsBeforeItIsReadyFailsTheStartAndTheMessageCarriesItsOutput() {
         assertThatThrownBy(() -> start("crash"))
                 .isInstanceOf(IOException.class)
