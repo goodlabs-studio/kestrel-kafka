@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.in.OpenCluster;
@@ -74,7 +73,7 @@ public final class ClusterOpeningService implements OpenCluster {
             if (opening instanceof ClusterGate.Opening.Stopped stopped) {
                 return unopened(stopped.outcome());
             }
-            return new ClusterOpening.Opened(new OpenHandle(((ClusterGate.Opening.Ready) opening).session()));
+            return new ClusterOpening.Opened(OpenHandle.of(((ClusterGate.Opening.Ready) opening).session()));
         } catch (BackendError e) {
             return unopened(ClusterGate.failed(e, ClusterGate.Stage.PREFLIGHT));
         }
@@ -98,41 +97,66 @@ public final class ClusterOpeningService implements OpenCluster {
                 "opening a cluster ended in " + outcome.getClass().getSimpleName() + ", which is not a way to end it: " + outcome);
     }
 
-    /** The caller's view of a started session: its ports and what was fixed at open, nothing more. */
+    /**
+     * The caller's view of a started session: its ports, and what was fixed when it opened,
+     * captured then because a backend's session need not answer once it is closed.
+     */
     private static final class OpenHandle implements ClusterHandle {
 
         private final ClusterSession session;
-        private final AtomicBoolean closed = new AtomicBoolean();
+        private final ClusterSessionId id;
+        private final BootstrapEndpoints endpoints;
+        private final BackendCapabilities capabilities;
+        private final Optional<ClusterCompatibility> compatibility;
+        private volatile boolean closed;
 
-        OpenHandle(ClusterSession session) {
+        private OpenHandle(ClusterSession session) {
             this.session = session;
+            this.id = session.id();
+            this.endpoints = session.bootstrapEndpoints();
+            this.capabilities = session.runtimeCapabilities();
+            this.compatibility = session.effectiveCompatibility();
+        }
+
+        /** A session that cannot be read as it opens is released, never left with nobody to close it. */
+        static OpenHandle of(ClusterSession session) {
+            try {
+                return new OpenHandle(session);
+            } catch (RuntimeException | Error e) {
+                try {
+                    session.close();
+                } catch (RuntimeException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
+            }
         }
 
         private ClusterSession open() {
-            if (closed.get()) {
-                throw new BackendError.Closed("the cluster " + session.id() + " is closed");
+            if (closed) {
+                throw new BackendError.Closed("the cluster " + id + " is closed");
             }
             return session;
         }
 
         @Override
         public ClusterSessionId id() {
-            return session.id();
+            return id;
         }
 
         @Override
         public BootstrapEndpoints bootstrapEndpoints() {
-            return session.bootstrapEndpoints();
+            return endpoints;
         }
 
         @Override
         public BackendCapabilities capabilities() {
-            return session.runtimeCapabilities();
+            return capabilities;
         }
 
         @Override
         public Optional<ClusterCompatibility> compatibility() {
-            return session.effectiveCompatibility();
+            return compatibility;
         }
 
         @Override
@@ -150,11 +174,18 @@ public final class ClusterOpeningService implements OpenCluster {
             return open().observations();
         }
 
+        /**
+         * Closed only once the backend confirmed the release: a close that fails (a timeout, a lost
+         * connection) leaves the session possibly alive, so the caller must be able to try again.
+         * Concurrent closes are serialised, so one session is never released by two callers at once.
+         */
         @Override
-        public void close() {
-            if (closed.compareAndSet(false, true)) {
-                session.close();
+        public synchronized void close() {
+            if (closed) {
+                return;
             }
+            session.close();
+            closed = true;
         }
     }
 }

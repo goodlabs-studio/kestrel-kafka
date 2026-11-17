@@ -50,6 +50,13 @@ final class RecordingBackend implements ClusterBackend {
     final AtomicInteger armCalls = new AtomicInteger();
     final AtomicInteger sessionsClosed = new AtomicInteger();
 
+    /** How many closes fail with a timeout before one succeeds; a failed close releases nothing. */
+    final AtomicInteger closeFailures = new AtomicInteger();
+    /** A session that, like some backends', cannot be asked about itself once it is closed. */
+    boolean accessorsFailAfterClose;
+    /** Thrown when the session is asked where it listens, to model a session that is unreadable as it opens. */
+    BackendError endpointsFailure;
+
     @Override
     public BackendCapabilities capabilities() {
         return sessionCapabilities;
@@ -85,23 +92,38 @@ final class RecordingBackend implements ClusterBackend {
 
     private final class Session implements ClusterSession {
 
+        private volatile boolean closed;
+
+        private void readable() {
+            if (closed && accessorsFailAfterClose) {
+                throw new IllegalStateException("the session is closed and cannot be read");
+            }
+        }
+
         @Override
         public ClusterSessionId id() {
+            readable();
             return new ClusterSessionId("recording-session");
         }
 
         @Override
         public BootstrapEndpoints bootstrapEndpoints() {
+            readable();
+            if (endpointsFailure != null) {
+                throw endpointsFailure;
+            }
             return new BootstrapEndpoints(List.of("localhost:0"));
         }
 
         @Override
         public BackendCapabilities runtimeCapabilities() {
+            readable();
             return sessionCapabilities;
         }
 
         @Override
         public Optional<ClusterCompatibility> effectiveCompatibility() {
+            readable();
             return effectiveCompatibility;
         }
 
@@ -136,6 +158,10 @@ final class RecordingBackend implements ClusterBackend {
 
         @Override
         public void close() {
+            if (closeFailures.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+                throw new BackendError.Timeout("the backend did not confirm the close");
+            }
+            closed = true;
             sessionsClosed.incrementAndGet();
         }
     }

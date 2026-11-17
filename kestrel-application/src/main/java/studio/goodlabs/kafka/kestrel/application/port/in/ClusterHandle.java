@@ -44,7 +44,11 @@ public interface ClusterHandle extends AutoCloseable {
 
     ClusterObservationPort observations();
 
-    /** Releases the cluster. Idempotent. */
+    /**
+     * Releases the cluster. Idempotent once it has succeeded. A close that fails (a timeout, a lost
+     * connection) throws and leaves the handle open, because the backend may still hold the
+     * session: the caller can call it again.
+     */
     @Override
     void close();
 }

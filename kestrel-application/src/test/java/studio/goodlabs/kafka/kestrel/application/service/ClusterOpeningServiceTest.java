@@ -323,6 +323,73 @@ class ClusterOpeningServiceTest {
     }
 
     @Test
+    void aCloseThatFailsLeavesTheHandleOpenSoTheCallerCanReleaseTheSessionByTryingAgain() {
+        ClusterHandle handle = opened();
+        backend.closeFailures.set(1);
+
+        assertThatThrownBy(handle::close).isInstanceOf(BackendError.Timeout.class);
+        assertThat(backend.sessionsClosed).hasValue(0);
+        // The backend may still hold the session, so the handle has not become unusable.
+        assertThat(handle.faults()).isNotNull();
+
+        handle.close();
+        assertThat(backend.sessionsClosed).hasValue(1);
+
+        handle.close();
+        assertThat(backend.sessionsClosed).hasValue(1);
+        assertThatThrownBy(handle::faults).isInstanceOf(BackendError.Closed.class);
+    }
+
+    @Test
+    void concurrentClosesReleaseTheSessionOnce() throws Exception {
+        ClusterHandle handle = opened();
+        int callers = 8;
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(callers);
+        try {
+            List<java.util.concurrent.Future<?>> closes = new java.util.ArrayList<>();
+            for (int i = 0; i < callers; i++) {
+                closes.add(pool.submit(() -> {
+                    go.await();
+                    handle.close();
+                    return null;
+                }));
+            }
+            go.countDown();
+            for (java.util.concurrent.Future<?> close : closes) {
+                close.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(backend.sessionsClosed).hasValue(1);
+    }
+
+    @Test
+    void whatWasFixedAtOpenStaysReadableEvenWhenTheSessionCannotBeReadOnceClosed() {
+        backend.accessorsFailAfterClose = true;
+        ClusterHandle handle = opened();
+        handle.close();
+
+        assertThat(handle.id().value()).isEqualTo("recording-session");
+        assertThat(handle.bootstrapEndpoints().addresses()).containsExactly("localhost:0");
+        assertThat(handle.capabilities().supports(CoreCapabilities.FAULT_ARMING)).isTrue();
+        assertThat(handle.compatibility()).isEmpty();
+    }
+
+    @Test
+    void aSessionThatCannotBeReadAsItOpensIsReleasedAndTheOpeningFails() {
+        backend.endpointsFailure = new BackendError.TransportFailure("cannot say where it listens", null);
+
+        ClusterOpening opening = opener.open(ClusterRequest.of(plain()));
+
+        assertThat(opening).isInstanceOfSatisfying(ClusterOpening.InfrastructureError.class, error ->
+                assertThat(error.detail()).contains("cannot say where it listens"));
+        assertThat(backend.sessionsClosed).hasValue(1);
+    }
+
+    @Test
     void twoOpeningsAreTwoClusters() {
         backend.sessionCapabilities = BackendCapabilities.none();
         ClusterHandle first = opener.open(ClusterRequest.of(plain())).opened().orElseThrow();
