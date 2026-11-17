@@ -287,10 +287,26 @@ val verifyVersionCoherence by tasks.registering {
     }
 }
 
+// ADR-0014, F: a project that is not part of this build and sees only what was staged opens a cluster
+// through the public API, runs an unmodified Kafka client in another process and changes the cluster
+// under it, with no Go on its PATH. It is the proof that the packaged artifacts are usable, not only
+// the repository's own fixtures.
+val acceptConsumer by tasks.registering(GradleBuild::class) {
+    description = "Runs the consumer acceptance project against the staged artifacts."
+    group = "verification"
+    dependsOn(verifyStagedRepository)
+    dir = rootProject.file("kestrel-consumer-acceptance")
+    this.tasks = listOf("cleanTest", "test")
+    startParameter.projectProperties = mapOf(
+        "kestrel.version" to releaseVersion,
+        "kestrel.staging" to stagingRepo.get().asFile.absolutePath,
+    )
+}
+
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifyVersionCoherence, verifySidecarImportGraph, verifyReproducibleSidecar)
+    dependsOn(verifyVersionCoherence, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
 }
 
 // ---- release gates -------------------------------------------------------------------------------------

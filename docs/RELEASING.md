@@ -12,7 +12,7 @@ One release version (`kestrel.version` in `gradle.properties`) names three Maven
 | `kestrel-backend-kfake` | the gRPC adapter, the generated control-protocol classes and the SHA-256 of every packaged executable |
 | `kestrel-backend-kfake-sidecar` | the sidecar executable, one classified jar per platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
 
-Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release. `kestrel-junit5`, `kestrel-scenarios` and the launcher do not exist yet, so they are not published; the pending gates below say so.
+Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release. `kestrel-junit5` and `kestrel-scenarios` do not exist yet, so they are not published; the pending gates below say so.
 
 ## Rehearse it (no credentials, nothing published)
 
@@ -29,7 +29,8 @@ Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central req
 - `kestrel-core` has only core packages and no transport; `kestrel-backend-kfake` only the gRPC adapter; every jar carries the licence and `Implementation-Version` equal to the release version;
 - each sidecar jar holds exactly one executable, a real binary of its platform, whose SHA-256 is the one `kestrel-backend-kfake` embeds, and the executable of the machine running the check reports `kestrel-kfake <version>`;
 - the sidecar is reproducible (the linux-amd64 build is made twice and must be identical) and its import graph does not include the feasibility spike (#12);
-- a release tag, if given (`-Pkestrel.release.tag=v<version>`), equals `v` plus the version.
+- a release tag, if given (`-Pkestrel.release.tag=v<version>`), equals `v` plus the version;
+- the **consumer acceptance** (`:kestrel-dist:acceptConsumer`, the project `kestrel-consumer-acceptance`, ADR-0014 F): a separate Gradle project that resolves KESTREL only from the staging repository, with no Go on its PATH, opens a cluster through `BackendRegistry` and the public API (the sidecar is the packaged one, verified and launched by the registry), runs an unmodified Kafka producer and consumer in another process, adds a broker and removes another under it, and reads the log independently.
 
 The release workflow's **dry run** does the same on a CI runner, with a throwaway signing key, and verifies every signature. Run it from the Actions tab: *release* → *Run workflow* → version, *Dry run* ticked (the default).
 
@@ -46,10 +47,10 @@ The release workflow publishes only after these.
 
 Pending gates are of two kinds:
 
-- **Mandatory**: `launcher` (the launcher and the programmatic and JUnit API of ADR-0008), `packaged-smoke-test` and `external-consumer-acceptance` (#32). They are the minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts). **They can never be accepted or waived**: while one is pending, no public release, a first alpha included, can be published. Publish mode refuses, and so does the workflow.
+- **Mandatory**: `consumer-adapters` (the JUnit 5 adapter and a scenario through it, #99), `packaged-smoke-test` and `external-consumer-acceptance` (#32). The launcher and the programmatic cluster API are met: `kestrel-consumer-acceptance` proves them from the staged artifacts (ADR-0014 F), and that project is what #32 extends into the packaged smoke test and the first-alpha acceptance. They are the minimum contract of any public release (ADR-0008, E: an unmodified Kafka client completing a deterministic scenario against the packaged backend, from a project with only the published artifacts). **They can never be accepted or waived**: while one is pending, no public release, a first alpha included, can be published. Publish mode refuses, and so does the workflow.
 - **Waivable**: `real-kafka-conformance` (#26). A **pre-release** (`-alpha`, `-beta`, `-rc`) may accept it explicitly (`accept_pending_gates` in the workflow, or `-Pkestrel.release.acceptPending=<ids>`), and the acceptance is listed in the release notes. A **stable** release can accept none.
 
-So, today, the workflow's dry run works and a real release cannot proceed: that is the intended state until the launcher and the consumer acceptance exist. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
+So, today, the workflow's dry run works and a real release cannot proceed: that is the intended state until the JUnit adapter, the scenario acceptance and the packaged smoke test exist. A distribution that makes no claim of usability would need its own designation and its own decision; it is not offered here.
 
 ## Procedure for a real release
 
