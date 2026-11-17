@@ -319,11 +319,16 @@ public interface ObservationContract extends ObservationFixture {
                 }
                 probe.error().ifPresent(error -> assertThat(error).isInstanceOf(BackendError.ObservationLost.class));
                 if (probe.error().isEmpty()) {
-                    assertThat(probe.lastSequence()).as("a subscription that did not fail received everything").isEqualTo(last);
+                    // At least everything recorded when the producer finished. Events can follow it (a client closing
+                    // a connection is recorded when the close is noticed, after the request returned), so what was
+                    // recorded after that moment is not part of the comparison: a stream is judged up to `last`.
+                    assertThat(probe.lastSequence()).as("a subscription that did not fail received everything")
+                            .isGreaterThanOrEqualTo(last);
                     if (witnessCurrent && !seen.isEmpty()) {
                         long first = seen.get(0).sequence();
-                        assertThat(seen).as("a live subscription misses nothing after its first event")
-                                .isEqualTo(recorded.stream().filter(e -> e.sequence() >= first).toList());
+                        assertThat(seen.stream().filter(e -> e.sequence() <= last).toList())
+                                .as("a live subscription misses nothing after its first event")
+                                .isEqualTo(recorded.stream().filter(e -> e.sequence() >= first && e.sequence() <= last).toList());
                     }
                 }
             }
