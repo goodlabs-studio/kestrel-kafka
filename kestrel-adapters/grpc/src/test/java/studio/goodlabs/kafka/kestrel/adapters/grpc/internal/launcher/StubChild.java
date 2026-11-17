@@ -43,6 +43,8 @@ public final class StubChild {
                 out.println("listening 127.0.0.1:1");
                 out.flush();
                 flood(out, 3_000_000);
+                out.println("flooded");
+                out.flush();
                 waitForEndOfInput();
             }
             case "longline-before" -> {
@@ -55,6 +57,8 @@ public final class StubChild {
                 out.println("listening 127.0.0.1:1");
                 out.flush();
                 unbrokenLine(out, 200_000_000);
+                out.println("flooded");
+                out.flush();
                 waitForEndOfInput();
             }
             case "silent" -> {

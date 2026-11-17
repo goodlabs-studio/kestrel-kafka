@@ -18,8 +18,23 @@ class ManagedProcessTest {
     private static final ManagedProcess.Bounds QUICK =
             new ManagedProcess.Bounds(Duration.ofMillis(500), Duration.ofSeconds(3), Duration.ofSeconds(10));
 
+    /** For children that are meant to leave on their own: a slow machine must not turn that into a forced stop. */
+    private static final ManagedProcess.Bounds PATIENT =
+            new ManagedProcess.Bounds(Duration.ofSeconds(30), Duration.ofSeconds(5), Duration.ofSeconds(10));
+
     private static ManagedProcess start(String mode) throws IOException {
-        return ManagedProcess.start(StubChild.command(mode), "listening ", STARTUP, QUICK);
+        return ManagedProcess.start(StubChild.command(mode), "listening ", STARTUP, PATIENT);
+    }
+
+    /** The child has finished writing, so what follows is only its reaction to its owner letting go. */
+    private static void awaitFlooded(ManagedProcess process) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(120).toNanos();
+        while (!process.diagnostics().contains("flooded")) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the child never finished writing; its output: " + process.diagnostics());
+            }
+            Thread.sleep(50);
+        }
     }
 
     @Test
@@ -53,7 +68,7 @@ class ManagedProcessTest {
 
     @Test
     void aProcessThatIgnoresItsOwnerLettingGoIsTerminatedWithinTheBoundsAndItIsReported() throws Exception {
-        ManagedProcess process = start("deaf");
+        ManagedProcess process = ManagedProcess.start(StubChild.command("deaf"), "listening ", STARTUP, QUICK);
         long started = System.nanoTime();
 
         process.close();
@@ -77,6 +92,7 @@ class ManagedProcessTest {
     @Test
     void outputAfterReadinessIsDrainedToo() throws Exception {
         ManagedProcess process = start("flood-after");
+        awaitFlooded(process);
 
         process.close();
 
@@ -98,6 +114,7 @@ class ManagedProcessTest {
     @Test
     void aHugeUnbrokenLineAfterReadinessIsDrainedAndTheProcessStillLeavesOnItsOwn() throws Exception {
         ManagedProcess process = start("longline-after");
+        awaitFlooded(process);
 
         process.close();
 
