@@ -8,7 +8,7 @@ It aims to make **Kafka failure-recovery testing precise, repeatable, and verifi
 
 The goal is not simply to make Kafka tests faster. It is to make complex failure scenarios easier to reproduce, recovery behavior easier to verify, and resilience testing a routine part of development.
 
-> **Project status: experimental.** The core scenario orchestration, capability negotiation, observation model and the first backend (kfake) are implemented and tested. The public consumer API, a reusable scenario catalog and real-Kafka conformance testing are still in development, and nothing has been released or published. See the [ADR index](docs/adr/README.md) for what is decided and how completely it is implemented, and the GitHub issues for planned work.
+> **Project status: experimental.** The core scenario orchestration, capability negotiation, observation model and the first backend (kfake) are implemented and tested. A programmatic API and a JUnit 5 adapter for running a scenario or opening a cluster exist and are checked from the packaged artifacts. A reusable scenario catalog, scenario files, a CLI and real-Kafka conformance testing are still in development, and nothing has been released or published. See the [ADR index](docs/adr/README.md) for what is decided and how completely it is implemented, and the GitHub issues for planned work.
 
 ## Why KESTREL?
 
@@ -79,7 +79,7 @@ The scenario engine coordinates scenario execution, backend lifecycle, capabilit
 The system under test communicates directly with Kafka protocol endpoints, independently of KESTREL's control plane.
 
 ```text
-JUnit / CLI / scenario files (planned)
+JUnit 5 | CLI and scenario files (planned)
                 |
                 v
            Application
