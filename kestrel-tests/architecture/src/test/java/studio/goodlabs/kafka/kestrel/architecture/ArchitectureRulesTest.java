@@ -15,6 +15,8 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import com.tngtech.archunit.library.dependencies.SliceAssignment;
+import com.tngtech.archunit.library.dependencies.SliceIdentifier;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -114,7 +116,37 @@ class ArchitectureRulesTest {
             "studio.goodlabs.kafka.kestrel.application.port..",
             "studio.goodlabs.kafka.kestrel.bootstrap",
             "studio.goodlabs.kafka.kestrel.adapters.compatibility",
-            "studio.goodlabs.kafka.kestrel.adapters.grpc");
+            "studio.goodlabs.kafka.kestrel.adapters.grpc",
+            "studio.goodlabs.kafka.kestrel.adapters.junit5");
+
+    /** The JUnit adapter is optional (ADR-0008): neither the core nor the composition root may depend on it or on JUnit. */
+    @ArchTest
+    static final ArchRule core_and_wiring_never_depend_on_junit_or_its_adapter = noClasses()
+            .that()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.domain..",
+                    "studio.goodlabs.kafka.kestrel.application..",
+                    "studio.goodlabs.kafka.kestrel.scenarios..",
+                    "studio.goodlabs.kafka.kestrel.bootstrap..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAnyPackage("org.junit..", "org.opentest4j..", "studio.goodlabs.kafka.kestrel.adapters.junit5..");
+
+    /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */
+    @ArchTest
+    static final ArchRule the_junit_adapter_drives_through_ports_and_the_composition_root = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.adapters.junit5..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.adapters.junit5..",
+                    "studio.goodlabs.kafka.kestrel.domain..",
+                    "studio.goodlabs.kafka.kestrel.application.port..",
+                    "studio.goodlabs.kafka.kestrel.bootstrap",
+                    "org.junit..",
+                    "org.opentest4j..",
+                    "java..");
 
     @ArchTest
     static final ArchRule scenarios_use_only_domain_and_inbound_ports = classes()
@@ -157,9 +189,33 @@ class ArchitectureRulesTest {
             .resideInAnyPackage("studio.goodlabs.kafka.kestrel.bootstrap..", "studio.goodlabs.kafka.kestrel.adapters..")
             .allowEmptyShould(true);
 
+    /**
+     * The top-level packages, with each adapter as a slice of its own: a driving adapter (JUnit, ADR-0008) sits
+     * above the composition root and a driven one (the compatibility registry) below it, so "adapters" as a single
+     * slice would be a cycle through {@code bootstrap} that is not one.
+     */
+    private static final SliceAssignment TOP_LEVEL_WITH_EACH_ADAPTER_SEPARATE = new SliceAssignment() {
+        private static final String ROOT = "studio.goodlabs.kafka.kestrel.";
+
+        @Override
+        public String getDescription() {
+            return "top-level package, adapters one by one";
+        }
+
+        @Override
+        public SliceIdentifier getIdentifierOf(JavaClass javaClass) {
+            String name = javaClass.getPackageName();
+            if (!name.startsWith(ROOT)) {
+                return SliceIdentifier.ignore();
+            }
+            String[] parts = name.substring(ROOT.length()).split("[.]");
+            return SliceIdentifier.of(parts[0].equals("adapters") && parts.length > 1 ? "adapters." + parts[1] : parts[0]);
+        }
+    };
+
     @ArchTest
     static final ArchRule top_level_packages_are_free_of_cycles = slices()
-            .matching("studio.goodlabs.kafka.kestrel.(*)..")
+            .assignedFrom(TOP_LEVEL_WITH_EACH_ADAPTER_SEPARATE)
             .should()
             .beFreeOfCycles();
 
