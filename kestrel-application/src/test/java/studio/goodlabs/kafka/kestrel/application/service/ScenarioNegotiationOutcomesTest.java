@@ -85,6 +85,9 @@ class ScenarioNegotiationOutcomesTest {
     void aSpecificationOnDefaultEndpointsWithPlainTopicsAsksForNoClusterCapability() {
         service.execute(on(plain()));
 
+        // Preflight must really have run: lastRequired starts empty, so emptiness alone proves nothing.
+        assertThat(backend.preflightCalls).hasValue(1);
+        assertThat(runnerCalls).hasValue(1);
         assertThat(asked()).isEmpty();
     }
 
@@ -107,6 +110,20 @@ class ScenarioNegotiationOutcomesTest {
         service.execute(on(plain().withAutoCreation(TopicAutoCreation.enabled(3))));
 
         assertThat(asked()).containsExactly(CoreCapabilities.TOPIC_AUTO_CREATE);
+    }
+
+    @Test
+    void everyRequirementTheSpecificationDerivesIsAskedAtOnce() {
+        service.execute(on(plain()
+                .withEndpoints(BrokerEndpoints.advertising("0.0.0.0", "kafka.test"))
+                .withTopics(List.of(ORDERS.withConfig("retention.ms", "1000")))
+                .withAutoCreation(TopicAutoCreation.enabled(1))));
+
+        assertThat(asked())
+                .containsExactlyInAnyOrder(
+                        CoreCapabilities.CLUSTER_ENDPOINTS,
+                        CoreCapabilities.TOPIC_CONFIG,
+                        CoreCapabilities.TOPIC_AUTO_CREATE);
     }
 
     @Test
