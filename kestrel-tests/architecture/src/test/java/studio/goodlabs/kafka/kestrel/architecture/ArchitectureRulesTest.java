@@ -103,6 +103,19 @@ class ArchitectureRulesTest {
             .allowEmptyShould(true)
             .because("callers of the adapter see only the application ports, never the wire types");
 
+    /**
+     * The packages whose types are stable public API (ADR-0008): the domain, the ports, the composition entry
+     * and the two adapters' own packages. Not {@code application.service}, the in-memory double or anything
+     * in an {@code internal} package, which are implementation.
+     */
+    @ArchTest
+    static final ArchRule public_api_exposes_no_internal_or_wire_type = PublicApiBoundary.rule(
+            "studio.goodlabs.kafka.kestrel.domain..",
+            "studio.goodlabs.kafka.kestrel.application.port..",
+            "studio.goodlabs.kafka.kestrel.bootstrap",
+            "studio.goodlabs.kafka.kestrel.adapters.compatibility",
+            "studio.goodlabs.kafka.kestrel.adapters.grpc");
+
     @ArchTest
     static final ArchRule scenarios_use_only_domain_and_inbound_ports = classes()
             .that()

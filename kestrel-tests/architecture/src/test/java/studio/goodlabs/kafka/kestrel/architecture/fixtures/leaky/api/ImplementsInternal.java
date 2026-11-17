@@ -1,0 +1,11 @@
+package studio.goodlabs.kafka.kestrel.architecture.fixtures.leaky.api;
+
+import studio.goodlabs.kafka.kestrel.architecture.fixtures.leaky.internal.Port;
+
+/** Implementing an internal interface. */
+public class ImplementsInternal implements Port<String> {
+    @Override
+    public String port() {
+        return "";
+    }
+}
