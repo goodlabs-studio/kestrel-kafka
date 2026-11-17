@@ -3,6 +3,7 @@
 // and to what an unmodified Kafka client sees. Needs Go on the PATH (the build says so if not).
 dependencies {
     testImplementation(project(":kestrel-adapters:grpc"))
+    testImplementation(project(":kestrel-bootstrap"))
     testImplementation(project(":kestrel-tests:backend-contract"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
     testImplementation(libs.grpc.netty.shaded)
