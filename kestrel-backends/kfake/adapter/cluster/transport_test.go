@@ -827,3 +827,55 @@ func TestTheCapacityForRequestsInFlightOnClosedConnectionsIsReportedNotSilentlyE
 		t.Fatalf("the frames within the capacity were all kept: %v", d.all())
 	}
 }
+
+// The frame of a request kfake may still handle is in the live connections or in the orphans at every instant
+// of a close, never in neither: that is what makes a request staged at any moment attributable. The invariant
+// is read under the transport's lock, as stage reads it, while a monitor competes with the close for it.
+func TestTheFrameOfAClosingConnectionIsNeverInNeitherRegistry(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		tr := newTransport()
+		tr.Observe(&defects{})
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("racing-%d", i)))
+		frame := c.queue[0]
+
+		stop := make(chan struct{})
+		violated := make(chan string, 1)
+		monitored := make(chan struct{})
+		running := make(chan struct{})
+		go func() {
+			defer close(monitored)
+			close(running)
+			for {
+				tr.mu.Lock()
+				_, live := tr.conns[c]
+				orphaned := false
+				for _, f := range tr.orphans {
+					orphaned = orphaned || f == frame
+				}
+				tr.mu.Unlock()
+				if !live && !orphaned {
+					select {
+					case violated <- "the frame is in neither the live connections nor the orphans":
+					default:
+					}
+					return
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+		<-running
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+		close(stop)
+		<-monitored
+		select {
+		case why := <-violated:
+			t.Fatalf("iteration %d: %s", i, why)
+		default:
+		}
+	}
+}

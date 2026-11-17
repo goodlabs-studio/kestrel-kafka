@@ -442,11 +442,17 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	err := c.Conn.Close()
 
 	c.t.mu.Lock()
+	// Leaving the live connections and entering the orphans is one step: a request kfake starts handling
+	// at any moment finds its frame in one or the other.
 	delete(c.t.conns, c)
+	overflow := c.t.addOrphansLocked(inFlight)
 	shutdown := c.t.shutdown
 	obs := c.t.obs
+	limit := c.t.orphanLimit
 	c.t.mu.Unlock()
-	c.t.addOrphans(inFlight)
+	if overflow && obs != nil {
+		obs.Defect(overflowDefect(limit))
+	}
 
 	if obs != nil && c.observed {
 		switch {
@@ -566,13 +572,14 @@ func (t *Transport) stage(r kmsg.Request) {
 // policy: far above what one cluster's connections can have in flight, and reaching it is a defect.
 const defaultOrphanLimit = 4096
 
-// addOrphans keeps the unclaimed frames of a connection that closed, so that the requests kfake already read
-// from it stay attributable. Past the limit nothing is evicted and the session fails, saying why.
-func (t *Transport) addOrphans(frames []*frame) {
-	if len(frames) == 0 {
-		return
-	}
-	t.mu.Lock()
+func overflowDefect(limit int) error {
+	return fmt.Errorf("transport: more than %d requests are in flight on closed connections, so some cannot be attributed", limit)
+}
+
+// addOrphansLocked keeps the unclaimed frames of a connection that closed, so that the requests kfake already
+// read from it stay attributable. Past the limit nothing is evicted; it reports that the limit was exceeded,
+// and the caller fails the session once it has released the lock. Call with t.mu held.
+func (t *Transport) addOrphansLocked(frames []*frame) (overflow bool) {
 	room := t.orphanLimit - len(t.orphans)
 	if room < 0 {
 		room = 0
@@ -582,10 +589,22 @@ func (t *Transport) addOrphans(frames []*frame) {
 		kept = room
 	}
 	t.orphans = append(t.orphans, frames[:kept]...)
+	return kept < len(frames)
+}
+
+// addOrphans is addOrphansLocked for a frame collected after its connection had already closed, which was
+// never among the live connections' frames.
+func (t *Transport) addOrphans(frames []*frame) {
+	if len(frames) == 0 {
+		return
+	}
+	t.mu.Lock()
+	overflow := t.addOrphansLocked(frames)
 	obs := t.obs
+	limit := t.orphanLimit
 	t.mu.Unlock()
-	if kept < len(frames) && obs != nil {
-		obs.Defect(fmt.Errorf("transport: more than %d requests are in flight on closed connections, so some cannot be attributed", t.orphanLimit))
+	if overflow && obs != nil {
+		obs.Defect(overflowDefect(limit))
 	}
 }
 
