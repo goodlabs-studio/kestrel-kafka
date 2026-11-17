@@ -382,14 +382,53 @@ func TestATransportFaultForATolerantlyAmbiguousRequestFailsClosed(t *testing.T) 
 	}
 }
 
-// The tolerance is for ApiVersions only: the same collision on any other API keeps failing closed.
+// The tolerance is for ApiVersions and Metadata only: the same collision on any other API keeps failing closed.
 func TestTheToleranceIsNarrowAndEveryOtherApiStillFailsClosed(t *testing.T) {
-	if !tolerableAmbiguity(int16(kmsg.ApiVersions)) {
-		t.Fatal("ApiVersions is the one API that is tolerated")
-	}
+	tolerated := map[int16]bool{int16(kmsg.ApiVersions): true, int16(kmsg.Metadata): true}
 	for key := int16(0); key <= 100; key++ {
-		if key != int16(kmsg.ApiVersions) && tolerableAmbiguity(key) {
-			t.Errorf("API %d must keep failing closed", key)
+		if tolerableAmbiguity(key) != tolerated[key] {
+			t.Errorf("API %d: tolerated is %v, want %v", key, tolerableAmbiguity(key), tolerated[key])
+		}
+	}
+}
+
+// A producer and a consumer that refresh the same topics together send byte-identical Metadata. That is
+// tolerated like ApiVersions: nothing is claimed, the request is recorded as unattributed, no defect.
+func TestTwoIdenticalMetadataRequestsAreToleratedAndMarkedUnattributed(t *testing.T) {
+	tr := newTransport()
+	obs := &recordingObserver{}
+	tr.Observe(obs)
+	a, b := observedConn(t, tr), observedConn(t, tr)
+	req := kmsg.NewPtrMetadataRequest()
+	req.SetVersion(12)
+	topic := kmsg.NewMetadataRequestTopic()
+	name := "recovery-topic"
+	topic.Topic = &name
+	req.Topics = append(req.Topics, topic)
+	frame := func(corr int32) []byte {
+		header := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
+		header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
+		header = binary.BigEndian.AppendUint32(header, uint32(corr))
+		header = binary.BigEndian.AppendUint16(header, 0xffff)
+		header = append(header, 0) // tagged fields
+		body := req.AppendTo(nil)
+		return append(binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body))), append(header, body...)...)
+	}
+	a.collect(frame(1))
+	b.collect(frame(1))
+
+	tr.stage(req)
+	if !tr.CurrentRequestAmbiguous() {
+		t.Fatal("the request must be reported as unattributed to the engine")
+	}
+	tr.bind("req-1")
+
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("a tolerated ambiguity is not a defect: %v", got)
+	}
+	for _, c := range []*tconn{a, b} {
+		if c.queue[0].claimed || c.queue[0].requestID != "" {
+			t.Fatal("neither connection may be claimed when the request could be either")
 		}
 	}
 }
@@ -688,5 +727,219 @@ func TestAWriteOnAnUnobservedConnectionIsNotWaitedFor(t *testing.T) {
 	case <-shutdownReturns(tr):
 	case <-time.After(2 * time.Second):
 		t.Fatal("shutdown waited for a write nothing would record")
+	}
+}
+
+// A connection can close between kfake reading a request off it and the loop handling that request: a
+// broker is removed (or a client leaves) with a request in flight. The request is still handled, so it is
+// attributed to its closed connection's frame, its response finds the connection gone, and nothing fails.
+func TestARequestInFlightWhenItsConnectionClosesIsAttributedAndItsResponseIsNotADefect(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(5, "in-flight"))
+
+	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	tr.stage(produceRequest("in-flight"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("a request that was read before its connection closed is attributable: %v", got)
+	}
+	if _, err := c.Write(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 4), 5)); err == nil {
+		t.Fatal("the response was written to a closed connection")
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("the response to a request on a closed connection is not an unattributable response: %v", got)
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.byRequest) != 0 {
+		t.Fatal("a request on a closed connection can no longer be acted on, and nothing would ever remove its entry")
+	}
+}
+
+// Byte-identical requests, one on a connection that closed and one on a live connection, cannot be told apart:
+// choosing the live one could pin the request, or a fault for it, on a client that did not send it.
+func TestAClosedConnectionsFrameAndALiveConnectionsIdenticalOneAreAmbiguousNotResolvedInFavourOfTheLiveOne(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	gone, live := observedConn(t, tr), observedConn(t, tr)
+	gone.collect(produceFrame(1, "same"))
+	live.collect(produceFrame(1, "same"))
+	_ = gone.Close()
+
+	tr.stage(produceRequest("same"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "2 connections hold identical") {
+		t.Fatalf("the request could be either connection's, and that must fail closed: %v", got)
+	}
+	if live.queue[0].claimed || live.queue[0].requestID != "" {
+		t.Fatal("the live connection must not be claimed when the request could be the closed one's")
+	}
+}
+
+// A frame that is live and orphaned at once (its connection closed while a request was being staged) is one
+// candidate, not two.
+func TestAFrameThatIsBothLiveAndOrphanedIsOneCandidate(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(1, "once"))
+	tr.mu.Lock()
+	tr.orphans = append(tr.orphans, c.queue[0])
+	tr.mu.Unlock()
+
+	tr.stage(produceRequest("once"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("one frame is one candidate: %v", got)
+	}
+	if !c.queue[0].claimed || c.queue[0].requestID != "req-1" {
+		t.Fatal("the request belongs to that frame")
+	}
+}
+
+func TestAFrameOfAClosedConnectionIsAttributedToOneRequestOnly(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(1, "once"))
+	_ = c.Close()
+
+	tr.stage(produceRequest("once"))
+	tr.bind("req-1")
+	tr.stage(produceRequest("once"))
+	tr.bind("req-2")
+
+	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "no connection holds the request") {
+		t.Fatalf("the second request has no frame at all, and that must still fail closed: %v", got)
+	}
+}
+
+// Read returns the bytes to kfake and collects them in two steps, so a connection can close between them:
+// the request is then handled although the connection was already closed when its frame was collected.
+func TestARequestWhoseBytesWereReadBeforeTheCloseButCollectedAfterItIsStillAttributed(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+
+	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved}) // the removal, with nothing collected yet
+	c.collect(produceFrame(3, "late"))                          // Read's second step, after the close
+
+	tr.stage(produceRequest("late"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("a request handed to kfake by a read that preceded the close is attributable: %v", got)
+	}
+	if _, err := c.Write(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 4), 3)); err == nil {
+		t.Fatal("the response was written to a closed connection")
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("its response is not an unattributable response: %v", got)
+	}
+}
+
+// Every closed connection can have one request in flight, however many connections a cluster has.
+func TestEveryClosedConnectionKeepsItsInFlightRequestWhateverTheirNumber(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	const connections = 200
+	for i := 0; i < connections; i++ {
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("request-%d", i)))
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
+	for i := 0; i < connections; i++ {
+		tr.stage(produceRequest(fmt.Sprintf("request-%d", i)))
+		tr.bind(fmt.Sprintf("req-%d", i))
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("each of %d in-flight requests has its own frame: %d defects, first %v", connections, len(got), got[0])
+	}
+}
+
+// The capacity is explicit: past it nothing is evicted, and the session is told why.
+func TestTheCapacityForRequestsInFlightOnClosedConnectionsIsReportedNotSilentlyExceeded(t *testing.T) {
+	tr := newTransport()
+	tr.orphanLimit = 3
+	d := &defects{}
+	tr.Observe(d)
+	for i := 0; i < 5; i++ {
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("request-%d", i)))
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
+	got := d.all()
+	if len(got) != 2 || !strings.Contains(got[0].Error(), "more than 3 requests are in flight on closed connections") {
+		t.Fatalf("the two frames beyond the capacity must be reported: %v", got)
+	}
+	for i := 0; i < 3; i++ {
+		tr.stage(produceRequest(fmt.Sprintf("request-%d", i)))
+		tr.bind(fmt.Sprintf("req-%d", i))
+	}
+	if len(d.all()) != 2 {
+		t.Fatalf("the frames within the capacity were all kept: %v", d.all())
+	}
+}
+
+// The frame of a request kfake may still handle is in the live connections or in the orphans at every instant
+// of a close, never in neither: that is what makes a request staged at any moment attributable. The invariant
+// is read under the transport's lock, as stage reads it, while a monitor competes with the close for it.
+func TestTheFrameOfAClosingConnectionIsNeverInNeitherRegistry(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		tr := newTransport()
+		tr.Observe(&defects{})
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("racing-%d", i)))
+		frame := c.queue[0]
+
+		stop := make(chan struct{})
+		violated := make(chan string, 1)
+		monitored := make(chan struct{})
+		running := make(chan struct{})
+		go func() {
+			defer close(monitored)
+			close(running)
+			for {
+				tr.mu.Lock()
+				_, live := tr.conns[c]
+				orphaned := false
+				for _, f := range tr.orphans {
+					orphaned = orphaned || f == frame
+				}
+				tr.mu.Unlock()
+				if !live && !orphaned {
+					select {
+					case violated <- "the frame is in neither the live connections nor the orphans":
+					default:
+					}
+					return
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+		<-running
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+		close(stop)
+		<-monitored
+		select {
+		case why := <-violated:
+			t.Fatalf("iteration %d: %s", i, why)
+		default:
+		}
 	}
 }

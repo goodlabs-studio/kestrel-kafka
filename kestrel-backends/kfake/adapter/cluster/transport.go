@@ -80,6 +80,17 @@ type Transport struct {
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
 
+	// orphans are the unclaimed frames of connections that closed. kfake reads a request off a connection
+	// before the loop handles it, so a connection that closes between the two (a client that leaves, a broker
+	// that is removed) leaves a request in flight that no live connection holds, whether the frame was
+	// collected before the close or just after it (Read returns the bytes to kfake and collects them in two
+	// steps). It is still a request the loop handles, and nothing can be done to its closed connection, so
+	// it is attributed to that frame rather than failing the session. A frame is dropped when it is
+	// attributed to a request. Nothing is ever evicted to make room: the set is bounded by orphanLimit, and
+	// exceeding it is reported as a defect, never a silent loss.
+	orphans     []*frame
+	orphanLimit int
+
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
 	currentAmbiguous bool
@@ -111,6 +122,8 @@ func newTransport() *Transport {
 		conns:     make(map[*tconn]struct{}),
 		byRequest: make(map[string]*frame),
 		ambiguous: make(map[string][]*frame),
+
+		orphanLimit: defaultOrphanLimit,
 	}
 	t.writeCond = sync.NewCond(&t.writeMu)
 	return t
@@ -149,14 +162,18 @@ func (t *Transport) drainWrites() int {
 }
 
 // tolerableAmbiguity says whether a request that several connections hold at once, byte for byte, may
-// go on without being attributed to one of them. Only ApiVersions qualifies: it is answered by the
-// broker itself, no fault is ever armed against it (the transport can withhold and close only for
-// Produce), and which of two identical ApiVersions is called which changes nothing an observer can say
-// about either. It is not ignored: the request is recorded as one whose responses and closes could not
-// be tied to it (RequestObserved.responseAttributionUnknown), so a trace never reads the absence of a
-// response as proof that there was none. Every other API keeps failing closed until its ambiguity is
-// deliberately supported.
-func tolerableAmbiguity(api int16) bool { return api == int16(kmsg.ApiVersions) }
+// go on without being attributed to one of them. Only ApiVersions and Metadata qualify: the broker answers
+// them itself from what it knows, no fault is ever armed against them (the transport can withhold and close
+// only for Produce), and which of two identical ones is called which changes nothing an observer can say
+// about either. Two clients of one cluster send identical ones all the time: every KIP-848 consumer
+// connection opens with ApiVersions (#71), and a producer and a consumer that refresh the metadata of the
+// same topics together send the same Metadata (#94). It is not ignored: the request is recorded as one
+// whose responses and closes could not be tied to it (RequestObserved.responseAttributionUnknown), so a
+// trace never reads the absence of a response as proof that there was none. Every other API keeps failing
+// closed until its ambiguity is deliberately supported.
+func tolerableAmbiguity(api int16) bool {
+	return api == int16(kmsg.ApiVersions) || api == int16(kmsg.Metadata)
+}
 
 // frame is one request frame the transport has read from a connection.
 type frame struct {
@@ -176,6 +193,9 @@ type frame struct {
 	// Both are guarded by the transport's lock.
 	forgotten    bool
 	ambiguousFor []string
+	// orphanTaken is set (under the transport's lock) once the frame of a closed connection has been
+	// attributed to a request, so that it is attributed to one only.
+	orphanTaken bool
 
 	claimed       bool
 	requestID     string
@@ -277,18 +297,26 @@ func (c *tconn) Read(p []byte) (int, error) {
 // collect reassembles request frames from the byte stream, the way kfake does.
 func (c *tconn) collect(b []byte) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var late []*frame
 	c.buf = append(c.buf, b...)
 	for len(c.buf) >= 4 {
 		size := int(binary.BigEndian.Uint32(c.buf))
 		if len(c.buf) < 4+size {
-			return
+			break
 		}
 		if f := c.parse(c.buf[4 : 4+size]); f != nil {
 			c.queue = append(c.queue, f)
+			if c.closed {
+				// The connection closed after the bytes were read and before they were collected, and
+				// kfake is handed them regardless: the frame is an orphan from the start.
+				c.t.forget(f)
+				late = append(late, f)
+			}
 		}
 		c.buf = c.buf[4+size:]
 	}
+	c.mu.Unlock()
+	c.t.addOrphans(late)
 }
 
 func (c *tconn) parse(raw []byte) *frame {
@@ -404,19 +432,31 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	cause = c.cause
 	gone := c.peerGone
+	var inFlight []*frame
 	for _, f := range c.queue {
 		c.t.forget(f)
+		if !f.claimed {
+			inFlight = append(inFlight, f)
+		}
 	}
-	c.queue = nil
+	// The queue stays: a request kfake already read is still being handled, and its response (which will
+	// find the connection closed) must still find its frame.
 	c.mu.Unlock()
 
 	err := c.Conn.Close()
 
 	c.t.mu.Lock()
+	// Leaving the live connections and entering the orphans is one step: a request kfake starts handling
+	// at any moment finds its frame in one or the other.
 	delete(c.t.conns, c)
+	overflow := c.t.addOrphansLocked(inFlight)
 	shutdown := c.t.shutdown
 	obs := c.t.obs
+	limit := c.t.orphanLimit
 	c.t.mu.Unlock()
+	if overflow && obs != nil {
+		obs.Defect(overflowDefect(limit))
+	}
 
 	if obs != nil && c.observed {
 		switch {
@@ -479,6 +519,18 @@ func (t *Transport) stage(r kmsg.Request) {
 		}
 		c.mu.Unlock()
 	}
+	// The frames of closed connections are candidates too, never only a fallback: a live connection that
+	// holds the same bytes must not make the request look like its own when it may be one whose connection
+	// has closed. A frame that is both (its connection closed while this was running) counts once.
+	for _, f := range t.takeOrphanCandidates(r, digest) {
+		duplicate := false
+		for _, existing := range candidates {
+			duplicate = duplicate || existing == f
+		}
+		if !duplicate {
+			candidates = append(candidates, f)
+		}
+	}
 	// Exactly one connection holds this request, or attribution fails closed: with several
 	// byte-identical candidates, choosing one could pin the request, its response, or an after-apply
 	// fault on another client's connection, and every conclusion drawn from the events would be
@@ -506,6 +558,9 @@ func (t *Transport) stage(r kmsg.Request) {
 		}
 	}
 	t.mu.Lock()
+	if best != nil {
+		best.orphanTaken = true
+	}
 	t.current = best
 	t.currentAmbiguous = tolerated
 	t.currentCandidates = nil
@@ -524,6 +579,66 @@ func (t *Transport) stage(r kmsg.Request) {
 			obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
 		}
 	}
+}
+
+// defaultOrphanLimit is the most frames of closed connections held at once. It is a capacity, not a
+// policy: far above what one cluster's connections can have in flight, and reaching it is a defect.
+const defaultOrphanLimit = 4096
+
+func overflowDefect(limit int) error {
+	return fmt.Errorf("transport: more than %d requests are in flight on closed connections, so some cannot be attributed", limit)
+}
+
+// addOrphansLocked keeps the unclaimed frames of a connection that closed, so that the requests kfake already
+// read from it stay attributable. Past the limit nothing is evicted; it reports that the limit was exceeded,
+// and the caller fails the session once it has released the lock. Call with t.mu held.
+func (t *Transport) addOrphansLocked(frames []*frame) (overflow bool) {
+	room := t.orphanLimit - len(t.orphans)
+	if room < 0 {
+		room = 0
+	}
+	kept := len(frames)
+	if kept > room {
+		kept = room
+	}
+	t.orphans = append(t.orphans, frames[:kept]...)
+	return kept < len(frames)
+}
+
+// addOrphans is addOrphansLocked for a frame collected after its connection had already closed, which was
+// never among the live connections' frames.
+func (t *Transport) addOrphans(frames []*frame) {
+	if len(frames) == 0 {
+		return
+	}
+	t.mu.Lock()
+	overflow := t.addOrphansLocked(frames)
+	obs := t.obs
+	limit := t.orphanLimit
+	t.mu.Unlock()
+	if overflow && obs != nil {
+		obs.Defect(overflowDefect(limit))
+	}
+}
+
+// takeOrphanCandidates are the frames of closed connections that the request being handled could be, next to
+// those of live connections. A frame already attributed is no longer one.
+func (t *Transport) takeOrphanCandidates(r kmsg.Request, digest [32]byte) []*frame {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var matches []*frame
+	live := t.orphans[:0:0]
+	for _, f := range t.orphans {
+		if f.orphanTaken {
+			continue
+		}
+		live = append(live, f)
+		if f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
+			matches = append(matches, f)
+		}
+	}
+	t.orphans = live
+	return matches
 }
 
 // bind names the frame staged for the request now being handled.
@@ -552,7 +667,10 @@ func (t *Transport) bind(requestID string) {
 		return
 	}
 	f.requestID = requestID
-	t.byRequest[requestID] = f
+	if !f.forgotten {
+		// A frame of a connection that has closed cannot be acted on, and nothing would ever remove it.
+		t.byRequest[requestID] = f
+	}
 }
 
 // Withhold makes the response to requestID be discarded and its connection closed when kfake
