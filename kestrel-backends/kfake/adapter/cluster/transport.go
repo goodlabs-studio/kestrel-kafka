@@ -80,6 +80,14 @@ type Transport struct {
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
 
+	// orphans are the oldest unclaimed frames of connections that closed. kfake reads a request off a
+	// connection before the loop handles it, so a connection that closes between the two (a client that
+	// leaves, a broker that is removed) leaves a request in flight that no live connection holds. It is
+	// still the request the loop handles next, and nothing can be done to its closed connection, so it is
+	// attributed to that frame rather than failing the session. At most one per closed connection, and
+	// bounded: kfake handles one request per connection at a time.
+	orphans []*frame
+
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
 	currentAmbiguous bool
@@ -176,6 +184,9 @@ type frame struct {
 	// Both are guarded by the transport's lock.
 	forgotten    bool
 	ambiguousFor []string
+	// orphanTaken is set (under the transport's lock) once the frame of a closed connection has been
+	// attributed to a request, so that it is attributed to one only.
+	orphanTaken bool
 
 	claimed       bool
 	requestID     string
@@ -404,16 +415,27 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	cause = c.cause
 	gone := c.peerGone
+	var inFlight *frame
 	for _, f := range c.queue {
 		c.t.forget(f)
 	}
-	c.queue = nil
+	// The queue stays: a request kfake already read is still being handled, and its response (which will
+	// find the connection closed) must still find its frame.
+	if len(c.queue) > 0 && !c.queue[0].claimed {
+		inFlight = c.queue[0]
+	}
 	c.mu.Unlock()
 
 	err := c.Conn.Close()
 
 	c.t.mu.Lock()
 	delete(c.t.conns, c)
+	if inFlight != nil {
+		c.t.orphans = append(c.t.orphans, inFlight)
+		if len(c.t.orphans) > maxOrphans {
+			c.t.orphans = c.t.orphans[len(c.t.orphans)-maxOrphans:]
+		}
+	}
 	shutdown := c.t.shutdown
 	obs := c.t.obs
 	c.t.mu.Unlock()
@@ -479,6 +501,9 @@ func (t *Transport) stage(r kmsg.Request) {
 		}
 		c.mu.Unlock()
 	}
+	if len(candidates) == 0 {
+		candidates = t.takeOrphanCandidates(r, digest)
+	}
 	// Exactly one connection holds this request, or attribution fails closed: with several
 	// byte-identical candidates, choosing one could pin the request, its response, or an after-apply
 	// fault on another client's connection, and every conclusion drawn from the events would be
@@ -506,6 +531,9 @@ func (t *Transport) stage(r kmsg.Request) {
 		}
 	}
 	t.mu.Lock()
+	if best != nil {
+		best.orphanTaken = true
+	}
 	t.current = best
 	t.currentAmbiguous = tolerated
 	t.currentCandidates = nil
@@ -524,6 +552,29 @@ func (t *Transport) stage(r kmsg.Request) {
 			obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
 		}
 	}
+}
+
+// maxOrphans bounds the frames kept for requests in flight on connections that closed.
+const maxOrphans = 64
+
+// takeOrphanCandidates are the frames of closed connections that the request being handled could be. They
+// are used only when no live connection holds it, and a frame already attributed is no longer one.
+func (t *Transport) takeOrphanCandidates(r kmsg.Request, digest [32]byte) []*frame {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var matches []*frame
+	live := t.orphans[:0:0]
+	for _, f := range t.orphans {
+		if f.orphanTaken {
+			continue
+		}
+		live = append(live, f)
+		if f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
+			matches = append(matches, f)
+		}
+	}
+	t.orphans = live
+	return matches
 }
 
 // bind names the frame staged for the request now being handled.
@@ -552,7 +603,10 @@ func (t *Transport) bind(requestID string) {
 		return
 	}
 	f.requestID = requestID
-	t.byRequest[requestID] = f
+	if !f.forgotten {
+		// A frame of a connection that has closed cannot be acted on, and nothing would ever remove it.
+		t.byRequest[requestID] = f
+	}
 }
 
 // Withhold makes the response to requestID be discarded and its connection closed when kfake

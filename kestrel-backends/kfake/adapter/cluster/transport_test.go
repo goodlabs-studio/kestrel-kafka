@@ -690,3 +690,71 @@ func TestAWriteOnAnUnobservedConnectionIsNotWaitedFor(t *testing.T) {
 		t.Fatal("shutdown waited for a write nothing would record")
 	}
 }
+
+// A connection can close between kfake reading a request off it and the loop handling that request: a
+// broker is removed (or a client leaves) with a request in flight. The request is still handled, so it is
+// attributed to its closed connection's frame, its response finds the connection gone, and nothing fails.
+func TestARequestInFlightWhenItsConnectionClosesIsAttributedAndItsResponseIsNotADefect(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(5, "in-flight"))
+
+	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	tr.stage(produceRequest("in-flight"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("a request that was read before its connection closed is attributable: %v", got)
+	}
+	if _, err := c.Write(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 4), 5)); err == nil {
+		t.Fatal("the response was written to a closed connection")
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("the response to a request on a closed connection is not an unattributable response: %v", got)
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.byRequest) != 0 {
+		t.Fatal("a request on a closed connection can no longer be acted on, and nothing would ever remove its entry")
+	}
+}
+
+func TestAClosedConnectionsFrameNeverTakesARequestALiveConnectionHolds(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	gone, live := observedConn(t, tr), observedConn(t, tr)
+	gone.collect(produceFrame(1, "same"))
+	live.collect(produceFrame(1, "same"))
+	_ = gone.Close()
+
+	tr.stage(produceRequest("same"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("the live connection is the only live holder: %v", got)
+	}
+	if !live.queue[0].claimed || live.queue[0].requestID != "req-1" {
+		t.Fatal("the request belongs to the connection that is still open")
+	}
+}
+
+func TestAFrameOfAClosedConnectionIsAttributedToOneRequestOnly(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(1, "once"))
+	_ = c.Close()
+
+	tr.stage(produceRequest("once"))
+	tr.bind("req-1")
+	tr.stage(produceRequest("once"))
+	tr.bind("req-2")
+
+	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "no connection holds the request") {
+		t.Fatalf("the second request has no frame at all, and that must still fail closed: %v", got)
+	}
+}
