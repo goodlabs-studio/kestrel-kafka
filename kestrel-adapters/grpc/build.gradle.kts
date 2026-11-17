@@ -64,5 +64,7 @@ dependencies {
     testImplementation(testFixtures(project(":kestrel-tests:backend-contract")))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
     testImplementation(libs.grpc.inprocess)
+    // The launcher opens a real channel to a process it starts; a consumer gets this from kestrel-backend-kfake.
+    testRuntimeOnly(libs.grpc.netty.shaded)
     testImplementation(libs.grpc.testing)
 }

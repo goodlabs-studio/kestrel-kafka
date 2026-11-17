@@ -1,8 +1,12 @@
 package studio.goodlabs.kafka.kestrel.domain.cluster;
 
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * What a scenario needs from a cluster: broker count, topics, the Kafka it intends to run against and
@@ -51,5 +55,25 @@ public record ClusterSpecification(
 
     public ClusterSpecification withAutoCreation(TopicAutoCreation autoCreation) {
         return new ClusterSpecification(brokers, topics, target, endpoints, autoCreation);
+    }
+
+    /**
+     * What the specification itself asks of a backend, whoever opens the cluster: a scenario or a
+     * caller that wants the cluster directly. A cluster off default loopback endpoints needs a
+     * backend that can honour them, topic configurations need to be applied, and auto-creation
+     * needs the backend to create topics on request.
+     */
+    public Set<CapabilityRequirement> derivedRequirements() {
+        Set<CapabilityRequirement> derived = new LinkedHashSet<>();
+        if (!endpoints.isDefault()) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_ENDPOINTS));
+        }
+        if (topics.stream().anyMatch(topic -> !topic.configs().isEmpty())) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_CONFIG));
+        }
+        if (autoCreation.enabled()) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_AUTO_CREATE));
+        }
+        return Set.copyOf(derived);
     }
 }

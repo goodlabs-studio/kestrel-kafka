@@ -78,6 +78,11 @@ final class SidecarProcess implements AutoCloseable {
         channel = ManagedChannelBuilder.forAddress(hostPort[0], Integer.parseInt(hostPort[1])).usePlaintext().build();
     }
 
+    /** Where its control plane listens: a sidecar this fixture started, to be used by address. */
+    String address() {
+        return controlAddress;
+    }
+
     ManagedChannel channel() {
         return channel;
     }

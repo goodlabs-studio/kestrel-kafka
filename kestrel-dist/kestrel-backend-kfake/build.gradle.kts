@@ -17,6 +17,8 @@ dependencies {
     implementation(libs.grpc.stub)
     implementation(libs.grpc.protobuf)
     implementation(libs.protobuf.java)
+    // The channel transport the launcher needs to reach the sidecar it starts, so a consumer adds nothing.
+    runtimeOnly(libs.grpc.netty.shaded)
     // Only to compile the Javadoc of the merged sources; never a dependency of the published artifact.
     compileOnly(project(":kestrel-adapters:grpc"))
     compileOnly(libs.annotations.api)

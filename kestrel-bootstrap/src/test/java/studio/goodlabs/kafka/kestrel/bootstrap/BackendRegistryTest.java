@@ -3,9 +3,12 @@ package studio.goodlabs.kafka.kestrel.bootstrap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
+import studio.goodlabs.kafka.kestrel.application.port.in.OpenCluster;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -58,6 +61,26 @@ class BackendRegistryTest {
                 Duration.ofSeconds(5));
 
         assertThat(execute.execute(needsFaults).status()).isEqualTo(ReportStatus.UNSUPPORTED);
+    }
+
+    @Test
+    void openingAClusterThroughTheRegistryNegotiatesAgainstTheChosenBackend() {
+        // The stub advertises nothing, so a cluster that needs a capability is refused before it is provisioned.
+        OpenCluster open = KestrelBootstrap.openCluster(BackendRegistry.discover(), "inmemory-stub", Map.of());
+
+        ClusterOpening opening = open.open(ClusterRequest.of(
+                        new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)))
+                .requiring(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.FAULT_ARMING));
+
+        assertThat(opening).isInstanceOf(ClusterOpening.Unsupported.class);
+        assertThat(opening.opened()).isEmpty();
+    }
+
+    @Test
+    void openingAClusterOnAnUnknownBackendFailsWhereTheRegistryIsAsked() {
+        assertThatThrownBy(() -> KestrelBootstrap.openCluster(BackendRegistry.discover(), "nope", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nope");
     }
 
     private static BackendProvider provider(String name) {

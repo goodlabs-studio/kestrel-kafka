@@ -11,8 +11,6 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
-import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
-import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
@@ -54,15 +52,10 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
  */
 public final class ScenarioExecutionService implements ExecuteScenario {
 
-    private enum Stage {
-        PREFLIGHT,
-        START,
-        RUN
-    }
-
     private final ClusterBackend backend;
     private final ScenarioRunner runner;
     private final CompatibilityGate compatibility;
+    private final ClusterGate cluster = new ClusterGate();
 
     /** A service whose registry knows nothing: compatibility requirements it cannot settle stay unknown. */
     public ScenarioExecutionService(ClusterBackend backend, ScenarioRunner runner) {
@@ -91,7 +84,7 @@ public final class ScenarioExecutionService implements ExecuteScenario {
     }
 
     private ScenarioOutcome execute(Scenario scenario, AtomicReference<VariantSelection> selected) {
-        Stage stage = Stage.PREFLIGHT;
+        ClusterGate.Stage stage = ClusterGate.Stage.PREFLIGHT;
         try {
             CompatibilityGate.Negotiation negotiation = compatibility.negotiate(backend, scenario);
             negotiation.selection().ifPresent(selected::set);
@@ -112,30 +105,16 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                 }
             }
 
-            PreflightResult preflight = backend.preflight(resolved.cluster(), required);
-            if (preflight instanceof PreflightResult.Unsupported unsupported) {
-                return new ScenarioOutcome.Unsupported(
-                        unsupported.missing(), UnsupportedStage.PREFLIGHT, unsupported.reason());
+            Optional<ClusterCompatibility> promised = negotiation.promised();
+            ClusterGate.Opening opening = cluster.open(backend, resolved.cluster(), required, session ->
+                    promised.isPresent() ? compatibility.verify(resolved, session, promised.get()) : Optional.empty());
+            if (opening instanceof ClusterGate.Opening.Stopped stopped) {
+                return stopped.outcome();
             }
 
-            stage = Stage.START;
-            try (ClusterSession session = backend.start(resolved.cluster())) {
-                Set<CapabilityId> missing = session.runtimeCapabilities().missing(required);
-                if (!missing.isEmpty()) {
-                    return new ScenarioOutcome.Unsupported(
-                            missing, UnsupportedStage.RUNTIME, "session does not support " + missing);
-                }
-
-                Optional<ClusterCompatibility> promised = negotiation.promised();
-                if (promised.isPresent()) {
-                    Optional<ScenarioOutcome> broken = compatibility.verify(resolved, session, promised.get());
-                    if (broken.isPresent()) {
-                        return broken.get();
-                    }
-                }
-
-                // Negotiation succeeded. From here the backend has promised every required capability.
-                stage = Stage.RUN;
+            // Negotiation succeeded. From here the backend has promised every required capability.
+            stage = ClusterGate.Stage.RUN;
+            try (ClusterSession session = ((ClusterGate.Opening.Ready) opening).session()) {
                 ScenarioOutcome outcome = runner.run(resolved, session);
                 Optional<ScenarioOutcome> rejected = rejectNegotiationOutcome(outcome);
                 if (rejected.isPresent()) {
@@ -143,12 +122,8 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                 }
                 return outcome;
             }
-        } catch (BackendError.CapabilityMissing e) {
-            return capabilityMissing(e, stage);
-        } catch (BackendError.Cancelled e) {
-            return new ScenarioOutcome.Cancelled(e.getMessage());
         } catch (BackendError e) {
-            return new ScenarioOutcome.InfrastructureError(e.getClass().getSimpleName() + ": " + e.getMessage());
+            return ClusterGate.failed(e, stage);
         }
     }
 
@@ -168,20 +143,5 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                     + "are settled before the runner is called, so this is a runner or negotiation defect: " + outcome));
         }
         return Optional.empty();
-    }
-
-    private static ScenarioOutcome capabilityMissing(BackendError.CapabilityMissing e, Stage stage) {
-        if (stage == Stage.PREFLIGHT) {
-            return new ScenarioOutcome.Unsupported(e.missing(), UnsupportedStage.PREFLIGHT, e.getMessage());
-        }
-        if (stage == Stage.START) {
-            return new ScenarioOutcome.Unsupported(e.missing(), UnsupportedStage.RUNTIME, e.getMessage());
-        }
-        // Rejected while running, after negotiation succeeded. Whichever capability it names, the
-        // scenario should not have got this far: either the backend broke a promise, or the
-        // operation needed something the scenario did not require. Neither is a skippable result.
-        return new ScenarioOutcome.InfrastructureError("capability rejected after negotiation succeeded "
-                + "(a backend contract violation, or an operation the scenario did not require): "
-                + e.missing() + ": " + e.getMessage());
     }
 }

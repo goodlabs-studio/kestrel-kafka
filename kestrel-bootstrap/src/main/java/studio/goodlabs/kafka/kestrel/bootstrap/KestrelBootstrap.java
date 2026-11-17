@@ -2,6 +2,8 @@ package studio.goodlabs.kafka.kestrel.bootstrap;
 
 import studio.goodlabs.kafka.kestrel.adapters.compatibility.VerifiedCompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
+import studio.goodlabs.kafka.kestrel.application.port.in.OpenCluster;
+import studio.goodlabs.kafka.kestrel.application.service.ClusterOpeningService;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioExecutionService;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
@@ -26,9 +28,17 @@ public final class KestrelBootstrap {
         return wire(registry, backendName, config, StepScenarioRunner.withWorkload(workload));
     }
 
+    /**
+     * For a caller that runs its own system under test against a cluster it controls, without a
+     * scenario (ADR-0014). The cluster is negotiated exactly as a scenario's is.
+     */
+    public static OpenCluster openCluster(BackendRegistry registry, String backendName, Map<String, String> config) {
+        return new ClusterOpeningService(registry.create(backendName, config), new VerifiedCompatibilityRegistry());
+    }
+
     private static ExecuteScenario wire(
             BackendRegistry registry, String backendName, Map<String, String> config, StepScenarioRunner runner) {
-        return new ScenarioExecutionService(
-                registry.create(backendName, config), runner, new VerifiedCompatibilityRegistry());
+        return registry.track(new ScenarioExecutionService(
+                registry.create(backendName, config), runner, new VerifiedCompatibilityRegistry()));
     }
 }
