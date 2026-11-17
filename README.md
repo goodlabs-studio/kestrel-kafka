@@ -1,3 +1,11 @@
+<p align="center">
+  <img
+    src="docs/assets/kestrel-logo.svg"
+    alt="KESTREL logo"
+    width="180"
+  />
+</p>
+
 # KESTREL
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
