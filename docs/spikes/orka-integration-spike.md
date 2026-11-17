@@ -3,9 +3,15 @@
 Status: **spike findings, first pass** (phases 1 to 3 run; the findings below say what was measured and what is inferred).
 Date: 2026-11-17. Tracking epic: #53. Not a supported interface (that is #54) and not production code.
 
+## What the spike does and does not show
+
+The architecture demonstrated is **Option A**: the existing Go harness (Docker, Consul, the ORKA proxy, test clients and ORKA-specific assertions) stays Go, and a small, temporary Java fixture operates KESTREL through its public API. Kafka traffic takes a separate path: Go client, ORKA proxy, KESTREL-managed kfake broker. There is **one** Kafka simulator (KESTREL), no rewrite of ORKA in Java and no second implementation of KESTREL.
+
+The intended long-term architecture is **Option B** (#54): the fixture's ad-hoc stdio protocol is replaced by a supported, versioned interface through which a test in any language controls Java-hosted KESTREL. This spike shows the language and process boundary is feasible; it has **not** established that production-ready integration.
+
 ## What was built
 
-All spike code lives in the ORKA repository (`goodlabs-studio/orka-lite-protocol-tests`, branch `spike/kestrel-118-integration`, local, not pushed), as decided in #118. KESTREL production code was **not changed**.
+All spike code lives in the ORKA repository (`goodlabs-studio/orka-lite-protocol-tests`, branch `spike/kestrel-118-integration`, draft PR goodlabs-studio/orka-lite-protocol-tests#34), as decided in #118. KESTREL production code was **not changed**.
 
 | Piece | Where | Role |
 |---|---|---|
