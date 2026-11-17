@@ -18,6 +18,8 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.Kestrel;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioFailedError;
@@ -64,6 +66,9 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  */
 @Timeout(300)
 @Kestrel(backend = "kfake")
+// The four tests run at the same time, on the one registry and the one sidecar process the extension shares: every
+// scenario gets a cluster of its own, so none can see another's faults or traffic.
+@Execution(ExecutionMode.CONCURRENT)
 class PackagedScenarioTest {
 
     private static final ClusterSpecification SPEC =

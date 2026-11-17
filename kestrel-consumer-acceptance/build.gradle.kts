@@ -110,5 +110,12 @@ tasks.test {
         if (alive.isNotEmpty()) {
             throw GradleException("the run left a sidecar process behind: $alive")
         }
+        // The cache is kept on purpose (it is what makes the next launch cheap and is verified before every use);
+        // nothing else of ours may be left in the temporary directory.
+        val leftovers = (temporary.listFiles() ?: emptyArray()).map { it.name }
+            .filter { (it.startsWith("kestrel") || it.startsWith("junit")) && !it.startsWith("kestrel-sidecar-cache-") }
+        if (leftovers.isNotEmpty()) {
+            throw GradleException("the run left files behind in its temporary directory: $leftovers")
+        }
     }
 }

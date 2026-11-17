@@ -213,6 +213,19 @@ val verifyArtifactContents by tasks.registering {
         if (junitEntries.none { it.endsWith("KestrelExtension.class") }) problems += "$junit has no KestrelExtension"
         junitEntries.filter { it.contains("grpc") || it.contains("protobuf") }.forEach { problems += "$junit must be transport-free, but contains $it" }
 
+        // The classes need no newer Java than the declared minimum (kestrel.javaRelease): a consumer on that Java loads them.
+        val maxMajor = providers.gradleProperty("kestrel.javaRelease").get().toInt() + 44
+        for (id in listOf(core, backend, junit)) {
+            val jar = primaryJar(id)
+            java.util.zip.ZipFile(jar).use { z ->
+                z.entries().asSequence().filter { it.name.endsWith(".class") && !it.name.startsWith("META-INF/versions/") }.forEach { e ->
+                    val head = z.getInputStream(e).use { it.readNBytes(8) }
+                    val major = ((head[6].toInt() and 0xff) shl 8) or (head[7].toInt() and 0xff)
+                    if (major > maxMajor) problems += "${jar.name}: ${e.name} is class file version $major, newer than Java ${maxMajor - 44}"
+                }
+            }
+        }
+
         // Every jar says it is this release and carries the licence.
         for (id in artifactIds) {
             for (s in staged(id).filter { it.type == "jar" && it.suffix == "" }) {
@@ -409,7 +422,7 @@ val releaseNotes by tasks.registering {
         for (p in platforms) {
             val f = File(sidecarDir, "$p/" + if (p.startsWith("windows")) "kestrel-kfake.exe" else "kestrel-kfake")
             val sum = if (f.isFile) sha256(f) else "(not built)"
-            val status = if (p == exercised) "built and exercised by the contract suite on the build machine" else "built, not exercised in CI: experimental"
+            val status = if (p == exercised) "built and exercised by the contract suite and the consumer acceptance on the build machine" else "built, not exercised in CI: experimental"
             matrix.append("| $p | `$sum` | $status |\n")
         }
         File(out, "RELEASE_NOTES.md").writeText(

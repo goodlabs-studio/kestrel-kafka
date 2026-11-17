@@ -17,6 +17,6 @@ class RecoveryTest {
 - **Outcomes** (ADR-0008): `Passed` returns. `Failed` throws `ScenarioFailedError` (an `AssertionFailedError`). `Invalid` throws `ScenarioNotVerifiedError` and is never skippable. `InfrastructureError` and `Cancelled` throw `ScenarioInfrastructureException` and `ScenarioCancelledException`, which are not assertion failures. `Unsupported` and `Inapplicable` fail the test with `ScenarioNotVerifiedError` by default.
 - **Skipping is explicit.** `@Kestrel(unsupported = SuitePolicy.UNSUPPORTED_IS_SKIP)` and `@Kestrel(inapplicable = InapplicablePolicy.INAPPLICABLE_IS_SKIP)` make the test *aborted* (`TestAbortedException`), which JUnit reports apart from passed and from a disabled test. The KESTREL outcome is unchanged; only the JUnit status differs. Nothing is read from the environment or defaulted per backend. A method's annotation overrides the class's.
 - **Options.** `@Kestrel(options = {"name=value"})` passes backend options through; unknown ones are the backend's to reject.
-- **Parallel execution** has not been verified: the registry is shared by every test of the run, and no test runs the extension in parallel yet.
+- **Parallel execution** is supported: the registry is shared by every test of the run and each scenario gets a cluster of its own. `kestrel-consumer-acceptance` runs four scenario tests at once on one registry and one sidecar process, from the staged artifacts.
 
 The outcome mapping is `OutcomeMapping`, tested for every outcome under every combination of policies, and the extension is tested through the JUnit engine.
