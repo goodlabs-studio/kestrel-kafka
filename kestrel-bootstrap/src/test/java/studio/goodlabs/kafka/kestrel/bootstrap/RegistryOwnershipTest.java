@@ -71,6 +71,8 @@ class RegistryOwnershipTest {
         final AtomicInteger closeFailures = new AtomicInteger();
         volatile CountDownLatch startReached;
         volatile CountDownLatch startRelease;
+        volatile CountDownLatch closeReached;
+        volatile CountDownLatch closeRelease;
 
         @Override
         public BackendCapabilities capabilities() {
@@ -147,6 +149,11 @@ class RegistryOwnershipTest {
 
             @Override
             public void close() {
+                CountDownLatch reached = closeReached;
+                if (reached != null) {
+                    reached.countDown();
+                    await(closeRelease);
+                }
                 if (closeFailures.getAndUpdate(f -> f > 0 ? f - 1 : 0) > 0) {
                     throw new BackendError.Timeout("close of " + name + " not confirmed");
                 }
@@ -313,7 +320,7 @@ class RegistryOwnershipTest {
         assertThatThrownBy(shortBound::close)
                 .isInstanceOf(RegistryShutdownException.class)
                 .hasSuppressedException(new IllegalStateException(
-                        "1 start(s) and 0 scenario run(s) did not finish within PT0.2S"));
+                        "1 start(s), 0 creation(s) and 0 scenario run(s) did not finish within PT0.2S"));
 
         backend.startRelease.countDown();
         assertThat(opening.get(30, TimeUnit.SECONDS)).isInstanceOf(ClusterOpening.InfrastructureError.class);
@@ -399,6 +406,181 @@ class RegistryOwnershipTest {
         }
 
         assertThat(backend.closes).hasValue(1);
+    }
+
+    // --- a start that comes back after shutdown began is part of the shutdown ---
+
+    @Test
+    void shutdownCannotCompleteWhileARefusedLateSessionIsStillBeingClosed() throws Exception {
+        backend.startReached = new CountDownLatch(1);
+        backend.startRelease = new CountDownLatch(1);
+        Future<ClusterOpening> opening = threads.submit(() -> open.open(ClusterRequest.of(SPEC)));
+        await(backend.startReached);
+        Future<?> shutdown = threads.submit(registry::close);
+        awaitUntil(registry::isClosed);
+        backend.closeReached = new CountDownLatch(1);
+        backend.closeRelease = new CountDownLatch(1);
+
+        backend.startRelease.countDown();
+        await(backend.closeReached);
+        Thread.sleep(200);
+
+        assertThat(shutdown.isDone()).as("the late session is still owned and being released").isFalse();
+        backend.closeRelease.countDown();
+        shutdown.get(30, TimeUnit.SECONDS);
+        assertThat(opening.get(30, TimeUnit.SECONDS)).isInstanceOf(ClusterOpening.InfrastructureError.class);
+        assertThat(backend.closes).hasValue(1);
+        assertThat(registry.isClosed()).isTrue();
+    }
+
+    @Test
+    void aLateSessionThatCouldNotBeClosedOnArrivalIsRetriedByShutdown() throws Exception {
+        backend.startReached = new CountDownLatch(1);
+        backend.startRelease = new CountDownLatch(1);
+        Future<ClusterOpening> opening = threads.submit(() -> open.open(ClusterRequest.of(SPEC)));
+        await(backend.startReached);
+        Future<?> shutdown = threads.submit(registry::close);
+        awaitUntil(registry::isClosed);
+        backend.closeFailures.set(1);
+
+        backend.startRelease.countDown();
+
+        assertThat(opening.get(30, TimeUnit.SECONDS)).isInstanceOf(ClusterOpening.InfrastructureError.class);
+        shutdown.get(30, TimeUnit.SECONDS);
+        assertThat(backend.closes).hasValue(1);
+    }
+
+    @Test
+    void aLateSessionThatCannotBeClosedAtAllMakesShutdownFailAndStaysOwned() throws Exception {
+        backend.startReached = new CountDownLatch(1);
+        backend.startRelease = new CountDownLatch(1);
+        Future<ClusterOpening> opening = threads.submit(() -> open.open(ClusterRequest.of(SPEC)));
+        await(backend.startReached);
+        Future<?> shutdown = threads.submit(registry::close);
+        awaitUntil(registry::isClosed);
+        backend.closeFailures.set(2);
+
+        backend.startRelease.countDown();
+        opening.get(30, TimeUnit.SECONDS);
+
+        assertThatThrownBy(() -> shutdown.get(30, TimeUnit.SECONDS))
+                .hasRootCauseInstanceOf(RegistryShutdownException.class);
+        assertThat(backend.closes).hasValue(0);
+
+        registry.close();
+        assertThat(backend.closes).hasValue(1);
+    }
+
+    @Test
+    void shutdownThatLeavesSomethingOwnedAlwaysSaysSo() {
+        opened(open);
+        backend.closeFailures.set(1);
+
+        assertThatThrownBy(registry::close).isInstanceOf(RegistryShutdownException.class);
+        assertThat(registry.isClosed()).isTrue();
+        // The failure is not swallowed on the next call either: it retries, and only then is it done.
+        registry.close();
+        assertThat(backend.closes).hasValue(1);
+    }
+
+    // --- what a provider owns is not released while a session may still depend on it ---
+
+    @Test
+    void aProvidersResourceIsKeptWhileASessionCouldNotBeClosedAndReleasedAfterItOnTheRetry() {
+        Resource process = new Resource("process", backend.events);
+        BackendRegistry owning = registryOwning(process);
+        opened(KestrelBootstrap.openCluster(owning, "owning", Map.of()));
+        backend.closeFailures.set(1);
+
+        assertThatThrownBy(owning::close).isInstanceOf(RegistryShutdownException.class);
+        assertThat(backend.events).as("the resource outlives a session still to be released").isEmpty();
+
+        owning.close();
+
+        assertThat(backend.events).containsExactly("closed session-1", "stopped process");
+    }
+
+    // --- a provider that is mid-creation when shutdown begins ---
+
+    private BackendProvider slowCreating(CountDownLatch reached, CountDownLatch proceed, Resource resource) {
+        return new BackendProvider() {
+            @Override
+            public String name() {
+                return "slow";
+            }
+
+            @Override
+            public ClusterBackend create(Map<String, String> config) {
+                return backend;
+            }
+
+            @Override
+            public ClusterBackend create(Map<String, String> config, ResourceScope scope) {
+                reached.countDown();
+                await(proceed);
+                scope.own(resource);
+                return backend;
+            }
+        };
+    }
+
+    @Test
+    void aResourceHandedOverAfterShutdownBeganThatCannotBeClosedStaysOwnedAndShutdownRetriesIt() throws Exception {
+        CountDownLatch reached = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        Resource process = new Resource("process", backend.events);
+        process.failures.set(1);
+        BackendRegistry slow =
+                BackendRegistry.of(List.of(slowCreating(reached, proceed, process)), Duration.ofSeconds(5));
+        Future<?> creation = threads.submit(() -> slow.create("slow", Map.of()));
+        await(reached);
+        Future<?> shutdown = threads.submit(slow::close);
+        awaitUntil(slow::isClosed);
+        assertThat(shutdown.isDone()).as("shutdown waits for the creation in flight").isFalse();
+
+        proceed.countDown();
+
+        assertThatThrownBy(() -> creation.get(30, TimeUnit.SECONDS)).hasRootCauseInstanceOf(BackendError.Closed.class);
+        shutdown.get(30, TimeUnit.SECONDS);
+        assertThat(backend.events).containsExactly("stopped process");
+    }
+
+    @Test
+    void aResourceThatCannotBeClosedEvenOnRetryMakesShutdownFailAndIsReleasedByALaterClose() throws Exception {
+        CountDownLatch reached = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        Resource process = new Resource("process", backend.events);
+        process.failures.set(2);
+        BackendRegistry slow =
+                BackendRegistry.of(List.of(slowCreating(reached, proceed, process)), Duration.ofSeconds(5));
+        Future<?> creation = threads.submit(() -> slow.create("slow", Map.of()));
+        await(reached);
+        Future<?> shutdown = threads.submit(slow::close);
+        awaitUntil(slow::isClosed);
+        proceed.countDown();
+        assertThatThrownBy(() -> creation.get(30, TimeUnit.SECONDS)).hasRootCauseInstanceOf(BackendError.Closed.class);
+
+        assertThatThrownBy(() -> shutdown.get(30, TimeUnit.SECONDS))
+                .hasRootCauseInstanceOf(RegistryShutdownException.class);
+        assertThat(backend.events).isEmpty();
+
+        slow.close();
+        assertThat(backend.events).containsExactly("stopped process");
+    }
+
+    @Test
+    void aRegistryHasOneScopeForItsLifeAndTwoRegistriesNeverShareOne() {
+        ResourceScopeProbe sharedProvider = new ResourceScopeProbe();
+        BackendRegistry first = BackendRegistry.of(List.of(sharedProvider), Duration.ofSeconds(5));
+        first.create("probe", Map.of());
+        ResourceScope firstScope = sharedProvider.scope;
+        first.create("probe", Map.of());
+        assertThat(sharedProvider.scope).isSameAs(firstScope);
+
+        BackendRegistry second = BackendRegistry.of(List.of(sharedProvider), Duration.ofSeconds(5));
+        second.create("probe", Map.of());
+
+        assertThat(sharedProvider.scope).isNotSameAs(firstScope);
     }
 
     // --- registries own nothing in common ---

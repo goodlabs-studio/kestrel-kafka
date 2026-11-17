@@ -63,9 +63,12 @@ public final class BackendRegistry implements AutoCloseable {
     private State state = State.OPEN;
     private Thread closer;
     private int starting;
+    private int creating;
     private int running;
     private final Set<OwnedSession> sessions = new LinkedHashSet<>();
     private final Deque<AutoCloseable> resources = new ArrayDeque<>();
+    /** One scope for the registry's life, so a provider can tell which registry is asking. */
+    private final ResourceScope scope = new Scope();
 
     private BackendRegistry(Map<String, BackendProvider> providers, Duration shutdownBound) {
         this.providers = providers;
@@ -113,8 +116,26 @@ public final class BackendRegistry implements AutoCloseable {
         if (provider == null) {
             throw new IllegalArgumentException("no backend named '" + name + "'; available: " + names());
         }
-        requireOpen("create the backend '" + name + "'");
-        return new OwnedBackend(this, provider.create(config, new Scope()));
+        lock.lock();
+        try {
+            if (state != State.OPEN) {
+                throw new BackendError.Closed("the registry is closed, so it cannot create the backend '" + name + "'");
+            }
+            creating++;
+        } finally {
+            lock.unlock();
+        }
+        try {
+            return new OwnedBackend(this, provider.create(config, scope));
+        } finally {
+            lock.lock();
+            try {
+                creating--;
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+        }
     }
 
     /** True once {@link #close()} has begun: nothing new can start, and nothing running can pass. */
@@ -141,25 +162,22 @@ public final class BackendRegistry implements AutoCloseable {
             } finally {
                 lock.unlock();
             }
+            // Handed over once shutdown began: released at once and refused. One that cannot be
+            // released stays owned, so shutdown retries it and reports it instead of losing it.
             BackendError.Closed refused =
                     new BackendError.Closed("the registry is closed, so it cannot take ownership of " + resource);
             try {
                 resource.close();
             } catch (Exception e) {
                 refused.addSuppressed(e);
+                lock.lock();
+                try {
+                    resources.push(resource);
+                } finally {
+                    lock.unlock();
+                }
             }
             throw refused;
-        }
-    }
-
-    private void requireOpen(String what) {
-        lock.lock();
-        try {
-            if (state != State.OPEN) {
-                throw new BackendError.Closed("the registry is closed, so it cannot " + what);
-            }
-        } finally {
-            lock.unlock();
         }
     }
 
@@ -189,22 +207,20 @@ public final class BackendRegistry implements AutoCloseable {
     /**
      * A session came back from its backend. It is owned from here on, unless shutdown began while
      * it was being started: then the registry releases it and the start fails, so it cannot escape.
-     * One that cannot be released stays owned, for the next close to retry.
+     * The start stays counted as in flight until that release is over, so shutdown cannot finish
+     * around it, and a session that cannot be released stays owned for shutdown to retry.
      */
     OwnedSession admit(OwnedSession session) {
-        boolean open;
         lock.lock();
         try {
-            starting--;
-            open = state == State.OPEN;
-            // Owned even when refused below, so a release that fails is retried by a later close.
             sessions.add(session);
-            changed.signalAll();
+            if (state == State.OPEN) {
+                starting--;
+                changed.signalAll();
+                return session;
+            }
         } finally {
             lock.unlock();
-        }
-        if (open) {
-            return session;
         }
         BackendError.Closed refused =
                 new BackendError.Closed("the registry began closing while the cluster was being started");
@@ -212,6 +228,14 @@ public final class BackendRegistry implements AutoCloseable {
             session.close();
         } catch (RuntimeException e) {
             refused.addSuppressed(e);
+        } finally {
+            lock.lock();
+            try {
+                starting--;
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
         }
         throw refused;
     }
@@ -286,7 +310,7 @@ public final class BackendRegistry implements AutoCloseable {
         lock.lock();
         try {
             while (true) {
-                if (state == State.CLOSED) {
+                if (state == State.CLOSED && sessions.isEmpty() && resources.isEmpty()) {
                     return;
                 }
                 if (closer == null) {
@@ -314,22 +338,40 @@ public final class BackendRegistry implements AutoCloseable {
         List<Throwable> problems = new ArrayList<>();
         try {
             for (OwnedSession session : toClose) {
-                try {
-                    session.close();
-                } catch (RuntimeException e) {
-                    problems.add(e);
-                }
+                closeInto(session, problems);
             }
             drain(deadline, problems);
-            closeResources(problems);
+            // Sessions admitted after the snapshot, whose own release did not complete.
+            List<OwnedSession> late;
+            lock.lock();
+            try {
+                late = new ArrayList<>(sessions);
+            } finally {
+                lock.unlock();
+            }
+            late.removeAll(toClose);
+            for (OwnedSession session : late) {
+                closeInto(session, problems);
+            }
+            // What a provider owns may be what a session runs on: it is released only when nothing
+            // is left that depends on it, and otherwise kept for the next close.
+            if (problems.isEmpty() && nothingInFlightOrOwnedBySessions()) {
+                closeResources(problems);
+            }
         } finally {
             lock.lock();
             try {
                 boolean clean = problems.isEmpty()
                         && sessions.isEmpty()
                         && starting == 0
+                        && creating == 0
                         && running == 0
                         && resources.isEmpty();
+                if (!clean && problems.isEmpty()) {
+                    problems.add(new IllegalStateException("still owned: " + sessions.size() + " session(s), "
+                            + resources.size() + " resource(s); " + starting + " start(s), " + creating
+                            + " creation(s) and " + running + " run(s) in flight"));
+                }
                 if (clean) {
                     state = State.CLOSED;
                 }
@@ -348,15 +390,32 @@ public final class BackendRegistry implements AutoCloseable {
         }
     }
 
-    /** Waits, bounded, for starts and runs that were in flight when shutdown began. */
+    private static void closeInto(OwnedSession session, List<Throwable> problems) {
+        try {
+            session.close();
+        } catch (RuntimeException e) {
+            problems.add(e);
+        }
+    }
+
+    private boolean nothingInFlightOrOwnedBySessions() {
+        lock.lock();
+        try {
+            return sessions.isEmpty() && starting == 0 && creating == 0 && running == 0;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Waits, bounded, for starts, creations and runs that were in flight when shutdown began. */
     private void drain(long deadline, List<Throwable> problems) {
         lock.lock();
         try {
-            while (starting > 0 || running > 0) {
+            while (starting > 0 || creating > 0 || running > 0) {
                 long left = deadline - System.nanoTime();
                 if (left <= 0) {
-                    problems.add(new IllegalStateException(starting + " start(s) and " + running
-                            + " scenario run(s) did not finish within " + shutdownBound));
+                    problems.add(new IllegalStateException(starting + " start(s), " + creating + " creation(s) and "
+                            + running + " scenario run(s) did not finish within " + shutdownBound));
                     return;
                 }
                 try {
