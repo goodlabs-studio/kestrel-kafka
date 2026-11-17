@@ -212,7 +212,7 @@ public interface BrokerLifecycleContract extends ObservationFixture {
     }
 
     @Test
-    default void theClosedConnectionsOfARemovedBrokerAreRecordedAsItsRemovalAndNothingElse() throws IOException {
+    default void theConnectionsOfARemovedBrokerAreClosedAndRecordedAsItsRemoval() throws IOException {
         assumeAdvertised(REMOVE_BROKER);
         assumeAdvertised(ObservationCapabilities.CONNECTION_CLOSED);
         requireObservation();
@@ -233,11 +233,13 @@ public interface BrokerLifecycleContract extends ObservationFixture {
                 probe.awaitFirst(ScenarioEvent.ConnectionClosed.class,
                                 closed -> closed.reason() == ConnectionCloseReason.BROKER_REMOVED, observationTimeout())
                         .orElseThrow(() -> new AssertionError("the removal of a broker closed a connection that was not recorded as such"));
+                assertThat(closedByTheOtherSide(connected))
+                        .as("the connection that was being served when the broker was removed is closed")
+                        .isTrue();
             }
-            assertThat(probe.events()).filteredOn(ScenarioEvent.ConnectionClosed.class::isInstance)
-                    .map(ScenarioEvent.ConnectionClosed.class::cast)
-                    .as("a connection ended by the removal is never recorded as the client's or a fault's")
-                    .allMatch(closed -> closed.reason() == ConnectionCloseReason.BROKER_REMOVED);
+            // Only what the removal must have produced: other closes in the stream (a client closing its own
+            // connection, say) are not this test's to judge, because a close names no connection.
+            RemovalEvidence.assertRecorded(probe.events());
         }
     }
 
@@ -269,6 +271,21 @@ public interface BrokerLifecycleContract extends ObservationFixture {
     }
 
     /** An ApiVersions (v0) exchange: the broker has accepted the connection and is serving it. */
+    /** True once the other side has closed the connection: end of stream or a reset; a silent socket is not closed. */
+    private static boolean closedByTheOtherSide(Socket connected) {
+        try {
+            int read;
+            do {
+                read = connected.getInputStream().read();
+            } while (read >= 0);
+            return true;
+        } catch (SocketTimeoutException silent) {
+            return false;
+        } catch (IOException reset) {
+            return true;
+        }
+    }
+
     private static void servesAKafkaRequest(Socket connected) throws IOException {
         java.io.DataOutputStream out = new java.io.DataOutputStream(connected.getOutputStream());
         out.writeInt(10); // api key, version, correlation id, and a null client id
