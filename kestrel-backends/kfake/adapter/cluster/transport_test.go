@@ -382,14 +382,53 @@ func TestATransportFaultForATolerantlyAmbiguousRequestFailsClosed(t *testing.T) 
 	}
 }
 
-// The tolerance is for ApiVersions only: the same collision on any other API keeps failing closed.
+// The tolerance is for ApiVersions and Metadata only: the same collision on any other API keeps failing closed.
 func TestTheToleranceIsNarrowAndEveryOtherApiStillFailsClosed(t *testing.T) {
-	if !tolerableAmbiguity(int16(kmsg.ApiVersions)) {
-		t.Fatal("ApiVersions is the one API that is tolerated")
-	}
+	tolerated := map[int16]bool{int16(kmsg.ApiVersions): true, int16(kmsg.Metadata): true}
 	for key := int16(0); key <= 100; key++ {
-		if key != int16(kmsg.ApiVersions) && tolerableAmbiguity(key) {
-			t.Errorf("API %d must keep failing closed", key)
+		if tolerableAmbiguity(key) != tolerated[key] {
+			t.Errorf("API %d: tolerated is %v, want %v", key, tolerableAmbiguity(key), tolerated[key])
+		}
+	}
+}
+
+// A producer and a consumer that refresh the same topics together send byte-identical Metadata. That is
+// tolerated like ApiVersions: nothing is claimed, the request is recorded as unattributed, no defect.
+func TestTwoIdenticalMetadataRequestsAreToleratedAndMarkedUnattributed(t *testing.T) {
+	tr := newTransport()
+	obs := &recordingObserver{}
+	tr.Observe(obs)
+	a, b := observedConn(t, tr), observedConn(t, tr)
+	req := kmsg.NewPtrMetadataRequest()
+	req.SetVersion(12)
+	topic := kmsg.NewMetadataRequestTopic()
+	name := "recovery-topic"
+	topic.Topic = &name
+	req.Topics = append(req.Topics, topic)
+	frame := func(corr int32) []byte {
+		header := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
+		header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
+		header = binary.BigEndian.AppendUint32(header, uint32(corr))
+		header = binary.BigEndian.AppendUint16(header, 0xffff)
+		header = append(header, 0) // tagged fields
+		body := req.AppendTo(nil)
+		return append(binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body))), append(header, body...)...)
+	}
+	a.collect(frame(1))
+	b.collect(frame(1))
+
+	tr.stage(req)
+	if !tr.CurrentRequestAmbiguous() {
+		t.Fatal("the request must be reported as unattributed to the engine")
+	}
+	tr.bind("req-1")
+
+	if got := obs.all(); len(got) != 0 {
+		t.Fatalf("a tolerated ambiguity is not a defect: %v", got)
+	}
+	for _, c := range []*tconn{a, b} {
+		if c.queue[0].claimed || c.queue[0].requestID != "" {
+			t.Fatal("neither connection may be claimed when the request could be either")
 		}
 	}
 }
@@ -721,7 +760,9 @@ func TestARequestInFlightWhenItsConnectionClosesIsAttributedAndItsResponseIsNotA
 	}
 }
 
-func TestAClosedConnectionsFrameNeverTakesARequestALiveConnectionHolds(t *testing.T) {
+// Byte-identical requests, one on a connection that closed and one on a live connection, cannot be told apart:
+// choosing the live one could pin the request, or a fault for it, on a client that did not send it.
+func TestAClosedConnectionsFrameAndALiveConnectionsIdenticalOneAreAmbiguousNotResolvedInFavourOfTheLiveOne(t *testing.T) {
 	tr := newTransport()
 	d := &defects{}
 	tr.Observe(d)
@@ -733,11 +774,34 @@ func TestAClosedConnectionsFrameNeverTakesARequestALiveConnectionHolds(t *testin
 	tr.stage(produceRequest("same"))
 	tr.bind("req-1")
 
-	if got := d.all(); len(got) != 0 {
-		t.Fatalf("the live connection is the only live holder: %v", got)
+	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "2 connections hold identical") {
+		t.Fatalf("the request could be either connection's, and that must fail closed: %v", got)
 	}
-	if !live.queue[0].claimed || live.queue[0].requestID != "req-1" {
-		t.Fatal("the request belongs to the connection that is still open")
+	if live.queue[0].claimed || live.queue[0].requestID != "" {
+		t.Fatal("the live connection must not be claimed when the request could be the closed one's")
+	}
+}
+
+// A frame that is live and orphaned at once (its connection closed while a request was being staged) is one
+// candidate, not two.
+func TestAFrameThatIsBothLiveAndOrphanedIsOneCandidate(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(1, "once"))
+	tr.mu.Lock()
+	tr.orphans = append(tr.orphans, c.queue[0])
+	tr.mu.Unlock()
+
+	tr.stage(produceRequest("once"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("one frame is one candidate: %v", got)
+	}
+	if !c.queue[0].claimed || c.queue[0].requestID != "req-1" {
+		t.Fatal("the request belongs to that frame")
 	}
 }
 

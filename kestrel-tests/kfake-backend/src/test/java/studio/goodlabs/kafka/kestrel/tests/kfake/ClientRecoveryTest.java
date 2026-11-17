@@ -208,6 +208,7 @@ class ClientRecoveryTest {
                     if (!inFlight.tryAcquire(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                         continue;
                     }
+                    Thread.sleep(1); // a steady load, not a flood of events
                     long sequence = nextSequence.getAndIncrement();
                     byte[] value = ByteBuffer.allocate(Long.BYTES).putLong(sequence).array();
                     producer.send(new ProducerRecord<>(TOPIC, (int) (sequence % PARTITIONS), null, value), (metadata, error) -> {

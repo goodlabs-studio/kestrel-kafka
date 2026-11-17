@@ -162,14 +162,18 @@ func (t *Transport) drainWrites() int {
 }
 
 // tolerableAmbiguity says whether a request that several connections hold at once, byte for byte, may
-// go on without being attributed to one of them. Only ApiVersions qualifies: it is answered by the
-// broker itself, no fault is ever armed against it (the transport can withhold and close only for
-// Produce), and which of two identical ApiVersions is called which changes nothing an observer can say
-// about either. It is not ignored: the request is recorded as one whose responses and closes could not
-// be tied to it (RequestObserved.responseAttributionUnknown), so a trace never reads the absence of a
-// response as proof that there was none. Every other API keeps failing closed until its ambiguity is
-// deliberately supported.
-func tolerableAmbiguity(api int16) bool { return api == int16(kmsg.ApiVersions) }
+// go on without being attributed to one of them. Only ApiVersions and Metadata qualify: the broker answers
+// them itself from what it knows, no fault is ever armed against them (the transport can withhold and close
+// only for Produce), and which of two identical ones is called which changes nothing an observer can say
+// about either. Two clients of one cluster send identical ones all the time: every KIP-848 consumer
+// connection opens with ApiVersions (#71), and a producer and a consumer that refresh the metadata of the
+// same topics together send the same Metadata (#94). It is not ignored: the request is recorded as one
+// whose responses and closes could not be tied to it (RequestObserved.responseAttributionUnknown), so a
+// trace never reads the absence of a response as proof that there was none. Every other API keeps failing
+// closed until its ambiguity is deliberately supported.
+func tolerableAmbiguity(api int16) bool {
+	return api == int16(kmsg.ApiVersions) || api == int16(kmsg.Metadata)
+}
 
 // frame is one request frame the transport has read from a connection.
 type frame struct {
@@ -515,8 +519,17 @@ func (t *Transport) stage(r kmsg.Request) {
 		}
 		c.mu.Unlock()
 	}
-	if len(candidates) == 0 {
-		candidates = t.takeOrphanCandidates(r, digest)
+	// The frames of closed connections are candidates too, never only a fallback: a live connection that
+	// holds the same bytes must not make the request look like its own when it may be one whose connection
+	// has closed. A frame that is both (its connection closed while this was running) counts once.
+	for _, f := range t.takeOrphanCandidates(r, digest) {
+		duplicate := false
+		for _, existing := range candidates {
+			duplicate = duplicate || existing == f
+		}
+		if !duplicate {
+			candidates = append(candidates, f)
+		}
 	}
 	// Exactly one connection holds this request, or attribution fails closed: with several
 	// byte-identical candidates, choosing one could pin the request, its response, or an after-apply
@@ -608,8 +621,8 @@ func (t *Transport) addOrphans(frames []*frame) {
 	}
 }
 
-// takeOrphanCandidates are the frames of closed connections that the request being handled could be. They
-// are used only when no live connection holds it, and a frame already attributed is no longer one.
+// takeOrphanCandidates are the frames of closed connections that the request being handled could be, next to
+// those of live connections. A frame already attributed is no longer one.
 func (t *Transport) takeOrphanCandidates(r kmsg.Request, digest [32]byte) []*frame {
 	t.mu.Lock()
 	defer t.mu.Unlock()

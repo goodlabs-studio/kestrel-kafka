@@ -109,6 +109,7 @@ func (w *recoveryWork) produce() {
 		case <-time.After(100 * time.Millisecond):
 			continue
 		}
+		time.Sleep(time.Millisecond) // a steady load, not a flood of events
 		n := w.next.Add(1) - 1
 		record := &kgo.Record{Topic: recoveryTopic, Partition: int32(n % recoveryPartitions), Value: sequenceValue(n)}
 		w.producer.Produce(context.Background(), record, func(_ *kgo.Record, err error) {
@@ -336,6 +337,36 @@ func (w *recoveryWork) close() {
 	w.consumer.Close()
 }
 
+// aNonControllerLeader is a broker, other than the controller, that leads a partition of the topic.
+func aNonControllerLeader(t *testing.T, c *Cluster) int32 {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(c.Addrs()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), recoveryBound)
+	defer cancel()
+	req := kmsg.NewPtrMetadataRequest()
+	topic := kmsg.NewMetadataRequestTopic()
+	name := recoveryTopic
+	topic.Topic = &name
+	req.Topics = append(req.Topics, topic)
+	resp, err := req.RequestWith(ctx, cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tp := range resp.Topics {
+		for _, p := range tp.Partitions {
+			if p.Leader != c.Controller() {
+				return p.Leader
+			}
+		}
+	}
+	t.Fatal("no partition has a leader other than the controller")
+	return -1
+}
+
 func startRecoveryCluster(t *testing.T) *Cluster {
 	t.Helper()
 	c, err := Start(Spec{
@@ -380,18 +411,9 @@ func TestAFranzGoProducerAndConsumerKeepWorkingWhenABrokerTheyAreConnectedToIsRe
 	w := startRecovery(t, c)
 	w.awaitProgress("before the broker was removed")
 
-	// Any broker but the controller, which kfake cannot replace (ADR-0011). The topic has more partitions
-	// than brokers and the producer writes to all of them, so the clients are using it.
-	removed := int32(-1)
-	for _, id := range c.sortedIDs() {
-		if id != c.Controller() {
-			removed = id
-			break
-		}
-	}
-	if removed < 0 {
-		t.Fatal("no broker but the controller")
-	}
+	// A broker that leads a partition the producer writes to, so the clients hold a connection to it and
+	// are using it; never the controller, which kfake cannot replace (ADR-0011).
+	removed := aNonControllerLeader(t, c)
 	if err := c.RemoveBroker(removed); err != nil {
 		t.Fatal(err)
 	}
