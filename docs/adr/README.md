@@ -27,6 +27,7 @@ When a change moves an implementation forward or contradicts an ADR, update its 
 | [0012](0012-scenario-runner.md) The scenario runner | Accepted | Verified | `kestrel-application` | `StepScenarioRunnerTest`, `FirstVerticalSliceTest` |
 | [0013](0013-kfake-transport-view.md) The transport view of the kfake backend | Accepted | Implemented, experimental: stays so until a second Kafka client passes the same contracts | `kestrel-backends/kfake/adapter/cluster` | `LostAcknowledgmentRecoveryTest`, the transport contracts |
 | [0014](0014-cluster-handle.md) The cluster handle for externally orchestrated tests | Accepted | Implemented (#97) | `kestrel-application`, `kestrel-bootstrap`, `kestrel-backends/kfake` launcher | `ScenarioNegotiationOutcomesTest`, `ClusterSpecificationTest`, `ClusterGateTest`, `ClusterOpeningServiceTest`, `RegistryOwnershipTest`, `ManagedProcessTest`, `SidecarExecutablesTest`, `KfakeLauncherTest`, `kestrel-consumer-acceptance` (`PackagedClusterTest`, from the staged artifacts) |
+| [0015](0015-fault-model.md) The fault model | Proposed | Planned: nothing beyond the faults of ADR-0011 and ADR-0013 is implemented | `kestrel-domain`, `kestrel-application`, `kestrel-tests/backend-contract`, `kestrel-backends/kfake` | none yet (design only, #119) |
 
 ## Known gaps between decision and proof
 

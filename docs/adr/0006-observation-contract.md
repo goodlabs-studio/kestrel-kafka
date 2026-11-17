@@ -4,6 +4,8 @@
 
 **Implementation:** Verified for the kfake backend: six event types and six typed fields (#61), each advertised behind a contract that runs against the real sidecar. The typed fields and event types not yet recorded are listed under [Implementation status](#implementation-status).
 
+> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+
 ## Context
 
 Scenarios have to see what a backend did, for two reasons: assertions are evaluated over an event trace, and a step such as `WaitFor` blocks until a request occurrence has been observed. Both need an event stream that is correct, replayable and honest about what it can substantiate.

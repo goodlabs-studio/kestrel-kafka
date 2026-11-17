@@ -4,6 +4,8 @@
 
 **Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`), including `EndpointsContract` for `cluster.endpoints` (#83) and `TopicsContract` for topic administration (#84). `BrokerLifecycleContract` proves adding and removing a broker (#85); the client-recovery witness (#94) shows an unmodified Java producer and consumer, and franz-go, working through an add and a removal; what kfake cannot model stays out (#91). Not done from #55: expanding the partitions of a topic, which kfake cannot do outside the request path (#90).
 
+> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+
 ## Context
 
 Until #36 there was no process that started a kfake cluster, served the control protocol, armed rules, applied faults or reported what a cluster presents. The spike showed what kfake can do through its public API; the Java side had a gRPC adapter checked only against a Java host of the protocol. This ADR records what the Go sidecar is, what it advertises and why, and the decisions that were not obvious.

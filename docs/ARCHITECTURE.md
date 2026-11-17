@@ -19,6 +19,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0012](adr/0012-scenario-runner.md): The scenario runner
 - [ADR-0013](adr/0013-kfake-transport-view.md): The transport view of the kfake backend
 - [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test (accepted; the shared gate, `OpenCluster` and `ClusterHandle` exist, the registry owns and shuts down what it starts, and the kfake provider launches and stops the sidecar; accepted from the staged artifacts by a separate consumer project)
+- [ADR-0015](adr/0015-fault-model.md): The fault model (proposed, design only: the four dimensions, phase guarantees, one withholding family, synthetic versus state-induced faults, the evidence each record may prove; #119)
 
 ## Context
 

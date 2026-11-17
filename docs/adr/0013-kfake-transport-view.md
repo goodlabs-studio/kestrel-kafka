@@ -4,6 +4,8 @@
 
 **Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused.
 
+> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+
 ## Context
 
 kfake gives a request loop and a view of requests, not of connections. It cannot apply a request and then lose its acknowledgment, cannot say that a response was written, and cannot say that a connection closed or why. KESTREL's original goal, client recovery under realistic failures, needs exactly these: the defining Kafka failure is a Produce that **was applied** and whose acknowledgment never arrives, after which the client retries.
