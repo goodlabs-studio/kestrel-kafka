@@ -1,8 +1,8 @@
 # ADR-0014: The cluster handle, for tests that orchestrate their own system under test
 
-**Status:** Proposed (#97), revised after review. It builds on ADR-0001 (dependency rule), ADR-0003 (the ports), ADR-0004 (capabilities and the no-silent-pass rule), ADR-0006 (observation), ADR-0007 (compatibility), ADR-0008 (consumer API, distribution and the launcher) and ADR-0010 (the control protocol), and resolves ADR-0008's open question on orphan prevention. It adds no scenario semantics.
+**Status:** Accepted (#97), after review. It builds on ADR-0001 (dependency rule), ADR-0003 (the ports), ADR-0004 (capabilities and the no-silent-pass rule), ADR-0006 (observation), ADR-0007 (compatibility), ADR-0008 (consumer API, distribution and the launcher) and ADR-0010 (the control protocol), and resolves ADR-0008's open question on orphan prevention. It adds no scenario semantics.
 
-**Implementation:** Planned. Nothing here exists yet; #97 implements it.
+**Implementation:** Partial. Stages 1 and 2 of #97 exist: the scenario path's negotiation outcomes are pinned by tests, and the capability and preflight gate is a shared `ClusterGate` whose specification-derived requirements are `ClusterSpecification.derivedRequirements()`. The public `OpenCluster` port, `ClusterHandle`, registry ownership, the launcher and the out-of-process consumer are not implemented yet.
 
 ## Context
 

@@ -178,17 +178,8 @@ public record Scenario(
         for (Assertion assertion : assertions) {
             derived.addAll(assertion.requires());
         }
-        // A cluster that is not on default loopback endpoints needs a backend that can honour them.
-        if (!cluster.endpoints().isDefault()) {
-            derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_ENDPOINTS));
-        }
-        // Topic configurations and auto-creation are asked for in the cluster specification.
-        if (cluster.topics().stream().anyMatch(topic -> !topic.configs().isEmpty())) {
-            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_CONFIG));
-        }
-        if (cluster.autoCreation().enabled()) {
-            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_AUTO_CREATE));
-        }
+        // What the cluster specification itself asks for is the same whoever opens the cluster.
+        derived.addAll(cluster.derivedRequirements());
         // Checking a premise reads the observed requests, so it needs observation like any step that does.
         if (!premises.isEmpty()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.OBSERVATION));
