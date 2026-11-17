@@ -1,5 +1,6 @@
 package studio.goodlabs.kafka.kestrel.application.service;
 
+import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -45,6 +46,8 @@ final class ClusterGate {
     }
 
     /**
+     * @param required what the caller needs; the gate adds what the specification itself derives, so
+     *     no caller can under-negotiate a cluster by forgetting it
      * @param afterStart a check that needs the started session (the effective compatibility, for
      *     the scenario path); an outcome ends the attempt and closes the session
      */
@@ -55,6 +58,9 @@ final class ClusterGate {
             Function<ClusterSession, Optional<ScenarioOutcome>> afterStart) {
         Stage stage = Stage.PREFLIGHT;
         try {
+            Set<CapabilityRequirement> all = new LinkedHashSet<>(required);
+            all.addAll(cluster.derivedRequirements());
+            required = Set.copyOf(all);
             PreflightResult preflight = backend.preflight(cluster, required);
             if (preflight instanceof PreflightResult.Unsupported unsupported) {
                 return new Opening.Stopped(new ScenarioOutcome.Unsupported(
