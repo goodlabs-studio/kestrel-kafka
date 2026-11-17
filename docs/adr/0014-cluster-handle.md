@@ -1,6 +1,6 @@
 # ADR-0014: The cluster handle, for tests that orchestrate their own system under test
 
-**Status:** Proposed (#97). It builds on ADR-0001 (dependency rule), ADR-0003 (the ports), ADR-0004 (capabilities and the no-silent-pass rule), ADR-0006 (observation), ADR-0007 (compatibility), ADR-0008 (consumer API, distribution and the launcher) and ADR-0010 (the control protocol), and resolves ADR-0008's open question on orphan prevention. It adds no scenario semantics.
+**Status:** Proposed (#97), revised after review. It builds on ADR-0001 (dependency rule), ADR-0003 (the ports), ADR-0004 (capabilities and the no-silent-pass rule), ADR-0006 (observation), ADR-0007 (compatibility), ADR-0008 (consumer API, distribution and the launcher) and ADR-0010 (the control protocol), and resolves ADR-0008's open question on orphan prevention. It adds no scenario semantics.
 
 **Implementation:** Planned. Nothing here exists yet; #97 implements it.
 
@@ -20,7 +20,9 @@ executeScenarioOn ──► ExecuteScenario ──┐
 openCluster ───────► OpenCluster ───────┘
 ```
 
-A new inbound port, `OpenCluster`, opens a cluster and returns a **`ClusterHandle`**. The handle is what the issue calls a session; it is not named so, because `ClusterSession` is already the backend's outbound port. Both entry points go through the **same gate**: the compatibility negotiation of ADR-0007, the capability preflight before anything is provisioned, and the runtime check after start. They share the code, not a copy of it, so the two can never disagree about what a backend supports. The gate's input is today a `Scenario`; it becomes a small domain value that says what a user of a cluster needs (the cluster specification, the required capabilities, the compatibility requirements and the client profile), which a `Scenario` supplies for itself and an opener supplies directly. Scenarios, steps, the runner and `executeScenarioOn` are unchanged and stay.
+A new inbound port, `OpenCluster`, opens a cluster and returns a **`ClusterHandle`**. The handle is what the issue calls a session; it is not named so, because `ClusterSession` is already the backend's outbound port. Both entry points go through the **same gate**: the compatibility negotiation of ADR-0007, the capability preflight before anything is provisioned, and the runtime check after start. They share the code, not a copy of it, so the two can never disagree about what a backend supports. The gate's input is today a `Scenario`; it becomes a small domain value that says what a user of a cluster needs (the cluster specification, the declared capabilities, the compatibility requirements and the client profile), which a `Scenario` supplies for itself and an opener supplies directly. Scenarios, steps, the runner and `executeScenarioOn` are unchanged and stay.
+
+**What is required is derived, not only declared.** `Scenario.requiredCapabilities()` is more than the declared set: it adds what the cluster specification itself asks for (a non-default `BrokerEndpoints` needs `cluster.endpoints`, topic configurations need `cluster.topic.config`, enabled auto-creation needs `cluster.topic.auto-create`), and what steps, assertions and premises ask for. An opener that checked only the capabilities it declared would accept a cluster that an equivalent scenario is refused before provisioning. So the **specification-derived requirements are one piece of shared logic** (in the domain, next to `ClusterSpecification`), and both paths take the union of them and of what the caller declared. Step-, assertion- and premise-derived requirements stay with the scenario and its runner: an opener has none. The shared gate also keeps the **order of ADR-0007**: variants are selected first and capabilities are derived from the variant that was selected, never from the unresolved scenario (`requiredCapabilities()` rejects one for that reason). Both invariants are pinned before the refactor and checked after it (see Consequences).
 
 The handle **adds no semantics**. It exposes the ports a session already has, and the rule that holds for them holds here:
 
@@ -32,9 +34,11 @@ The handle **adds no semantics**. It exposes the ports a session already has, an
 | `capabilities()` | what this session supports (`runtimeCapabilities()`), and the compatibility it presents (ADR-0007) |
 | `close()` | releases the session; idempotent, valid in any state, and the id is never reused (ADR-0011) |
 
-**Opening can fail, and says why.** What the caller needs is declared at open: the required capabilities and compatibility. An opening returns a sealed result with the kinds of `ScenarioOutcome` that can happen before anything runs: opened, `Unsupported` (naming the missing ids and the stage), `Inapplicable`, or an infrastructure error. None of them is a pass or a skip, and an unsupported platform or a handshake mismatch is an infrastructure error, not `Unsupported` (ADR-0008 C). A declared requirement is what makes absence visible **before** provisioning; it does not restrict the handle, which still throws on anything the session cannot do.
+**Opening can fail, and says why.** What the caller needs is declared at open: the required capabilities and compatibility. An opening returns a sealed result with the kinds of `ScenarioOutcome` that can happen before anything runs: opened, `Unsupported` (naming the missing ids and the stage), `Inapplicable`, `Cancelled` (kept apart from an infrastructure error, as `ScenarioExecutionService` keeps it, during negotiation and start alike), or an infrastructure error. None of them is a pass, a failure or a skip, and an unsupported platform or a handshake mismatch is an infrastructure error, not `Unsupported` (ADR-0008 C). A caller's invalid arguments are rejected where the request is built, with `IllegalArgumentException`, and the contract says so; they are not an opening outcome. A declared requirement is what makes absence visible **before** provisioning; it does not restrict the handle, which still throws on anything the session cannot do.
 
-**What the handle does not do.** It runs no steps, evaluates no assertions and classifies no outcome: the caller's own test decides what passed. It does not wait for or complete a trace: a trace read through it is a live prefix (ADR-0006), and only a closed session gives a complete one, so "never happened" is not something a caller can conclude from an open handle. Documentation says so.
+**What the handle does not do.** It runs no steps, evaluates no assertions and classifies no outcome: the caller's own test decides what passed. It does not wait for or complete a trace: a trace read through it is a live prefix (ADR-0006), so "never happened" is not something a caller can conclude from an open handle.
+
+**`close()` only releases.** It returns nothing and is idempotent. Closing does not by itself give the caller a complete observation stream: completeness is what `ObservedTrace` already requires (a subscription that completes normally, with continuous sequence numbers and no loss), and a caller who wants to assert that something never happened must **subscribe early, keep what it receives, drain after closing and check that the stream completed** before any negative assertion. The handle's documentation says exactly that. A later `finish()` that closes and returns a terminal result is a convenience and not part of #97; if it is added, it must distinguish a complete trace from observation loss, cancellation and an infrastructure failure, and can never build a completed trace from the mere fact that the session was closed.
 
 ### B. Public boundary
 
@@ -48,13 +52,25 @@ ADR-0008 already fixes what the launcher does (a cache keyed by version and chec
 - The launcher is an implementation detail of the provider: not in the core, not in the ports, not in any signature of B. Replacing the backend replaces it.
 - A new production module is **discovered by the architecture rules** from the Gradle project graph (#76) and its public package is added to the designated list.
 
+### C2. Who owns the shared process, and how it is shared
+
+The sidecar is one process per JVM shared by many handles (ADR-0008 C), so it needs an owner that is reachable through the public API without a launcher type appearing in it.
+
+- **The owner is the `BackendRegistry`** that created the backend. The registry becomes the public lifecycle owner (`AutoCloseable`, in `bootstrap`); `registry.close()` is the **normal, explicit shutdown**. A registry obtained from `discover()` and held for the life of a test run is the common case; a JVM shutdown hook is a backstop, never the mechanism a test relies on.
+- **Closing the last handle does not stop the process.** It stays reusable until the owner shuts down, because starting one is the slow part and sessions already isolate tests from each other. Only the owner's shutdown stops it.
+- **Sharing is decided by what makes a process different**: the resolved executable (its version and checksum, or the explicit path) and the options that change how it runs. A request whose settings differ **does not reuse** a process started with others; it gets its own, and two settings that cannot both be honoured are an infrastructure error rather than a silent reuse of the wrong process. An address the caller supplied is never launched or stopped (ADR-0008 C) and never shared with a launched one.
+- **Concurrency.** Opens, closes and shutdown are serialised against the process's state: two concurrent first opens start one process, not two; an open that races a shutdown either completes before it or fails; nothing is opened on a process that is stopping.
+- **When shutdown begins with handles outstanding**, the owner first closes their sessions (ADR-0011: valid in any state), then stops the process. A handle used afterwards throws a typed "closed" error, and an observation in progress ends without any promise that its trace is complete (above). Shutdown is idempotent and bounded (D).
+
 ### D. Lifecycle, and orphan prevention (resolving ADR-0008's open question)
 
 The three lifetimes of ADR-0008 C stay: a **handle** (a session) ends when it is closed or its control connection is lost; the **process** belongs to the launcher that started it and is stopped on an explicit shutdown, never by a lost connection; a process the launcher did **not** start is never stopped by KESTREL.
 
-For an owner that dies without cleaning up, a locally launched sidecar **watches its standard input and exits when it reaches end of file**. The launcher starts the process with a pipe it never closes and never writes to; the operating system closes it when the owning JVM dies, however it dies, on every platform Go and Java both run on. This needs no heartbeat, no clock and no platform-specific parent or job-object handling, and is not inferred from a lost control connection. It is enabled by a flag only the launcher passes, so a sidecar someone starts by hand, or one attached to a terminal, is unaffected. On end of file the sidecar closes its sessions, closes its listeners and exits, so a dead owner leaves no process, no listener and no port.
+For an owner that dies without cleaning up, a locally launched sidecar **watches its standard input and exits when it reaches end of file**. The launcher starts the process with a pipe whose writing end it keeps **for as long as it owns the process** and never writes to or closes while any session could be active; end of file is when every writer of the pipe is gone, which the operating system arranges when the owning JVM terminates, normally or not. This needs no heartbeat, no clock and no platform-specific parent or job-object handling, and is not inferred from a lost control connection. It is enabled by a flag only the launcher passes, so a sidecar someone starts by hand, or one attached to a terminal, is unaffected.
 
-Cleanup is bounded: an explicit shutdown waits a documented time for the process to exit and then terminates it, and reports that it had to.
+What this does **not** cover, stated rather than hidden: a JVM that is alive but hung never closes the pipe, and a writer handle inherited by another process keeps it open. Neither justifies a heartbeat or per-platform supervision now; they are limits of the signal, and the launcher takes care not to leak the handle to children it starts.
+
+On end of file the sidecar **closes its sessions and its listeners and exits, in bounded time even if a graceful close cannot finish**, so that a dead owner leaves no process, no listener and no port. The launcher also **drains the child's standard output and error** for the whole life of the process (into a bounded buffer kept for diagnostics): an output pipe nobody reads fills, blocks the sidecar and would stop it from ever noticing end of file or shutting down. An explicit shutdown waits a documented time for the process to exit and then terminates it, and reports that it had to.
 
 ### E. Control-plane security is part of the contract, not a detail
 
@@ -66,7 +82,9 @@ A regression test that a non-loopback data-plane bind leaves the control plane o
 
 ### F. A real out-of-process consumer is the acceptance
 
-An API that works only from inside this repository's test fixtures would look usable and not be. The acceptance of #97 is therefore a **separate project that depends only on the artifacts `:kestrel-dist:verifyDistribution` stages**: it opens a cluster through the public API, runs an unmodified Kafka client **in another process**, adds and removes a broker under it, and reads the log independently, as `ClientRecoveryTest` does. That fixture is the one #32 reuses for the packaged smoke test and the release acceptance, so the two do not diverge, and it is what lets the `launcher` gate be removed from `pending-gates.properties`.
+An API that works only from inside this repository's test fixtures would look usable and not be. The acceptance of #97 is therefore a **separate project that depends only on the artifacts `:kestrel-dist:verifyDistribution` stages**: it opens a cluster through the public API, runs an unmodified Kafka client **in another process**, adds and removes a broker under it, and reads the log independently, as `ClientRecoveryTest` does. That fixture is the one #32 reuses for the packaged smoke test and the release acceptance, so the two do not diverge.
+
+**The release gate is split, not weakened.** The `launcher` gate today also says the JUnit API is missing, and ADR-0008's alpha criterion is a deterministic **scenario** run by an unmodified client. A cluster handle proves neither the JUnit adapter nor a scenario through the packaged artifacts. So `launcher` (#97) is narrowed to the sidecar launcher and the programmatic cluster API, which this issue satisfies and which is removed when the fixture of F passes; a separate mandatory gate, `consumer-adapters`, keeps the JUnit 5 adapter and a scenario through it, and stays until they exist. The #32 gates keep their own obligations (a smoke test from a clean project without Go; the first-alpha acceptance) and consume the same fixture.
 
 ## Alternatives considered
 
@@ -79,14 +97,15 @@ An API that works only from inside this repository's test fixtures would look us
 ## Consequences
 
 - A system under test that is run independently can be tested against a KESTREL cluster using only the published artifacts, and the same capability and compatibility gate protects it as protects a scenario.
-- Two entry points share one gate, so that gate's input changes from a `Scenario` to a smaller value; `ScenarioExecutionService` is refactored onto it, behind its own tests, without a change of behaviour.
-- A caller can read a live prefix of the trace and conclude something false from it. The handle's documentation says so, and a convenience that closes the handle and returns the complete trace is a likely addition rather than something to leave to callers.
-- The sidecar gains a flag, and an end-of-file watch that must be proven on each platform the release builds (a test kills the owner and finds no process and no listener).
-- `launcher` leaves `pending-gates.properties` only when the out-of-process consumer of F exists and passes.
+- Two entry points share one gate, so that gate's input changes from a `Scenario` to a smaller value; `ScenarioExecutionService` is refactored onto it without a change of behaviour. **Before the refactor**, tests pin the negotiation outcomes of the existing scenario path (unsupported at preflight and at runtime, inapplicable, cancelled, an infrastructure error, a variant selected before capabilities are derived, a cluster specification that derives `cluster.endpoints`, `cluster.topic.config` and `cluster.topic.auto-create`); **after** it they must give identical results, and the same specification must be refused identically by `openCluster`.
+- A caller can read a live prefix of the trace and conclude something false from it. The handle's documentation says so and says what a negative assertion needs (A); the terminal-result convenience is deferred.
+- The sidecar gains a flag, and an end-of-file watch that must be proven on each platform the release builds (a test kills the owner and finds no process and no listener), including that a full output pipe does not stop shutdown.
+- `BackendRegistry` becomes closeable and owns the shared process (C2); a registry that is never closed relies on the backstop and the end-of-file watch.
+- `launcher` leaves `pending-gates.properties` only when the out-of-process consumer of F exists and passes; `consumer-adapters` stays until the JUnit adapter and a scenario through the packaged artifacts exist.
 
 ## Open questions
 
 - The exact names and signatures; this ADR fixes the boundaries, not them.
-- Whether `ClusterHandle` should offer the complete trace on close, or leave it to `ClusterSession.close()` and the observation port.
-- Whether the handle needs a way to be handed to another thread of control with a defined owner (the session ports are not documented as thread-safe for concurrent arming and mutation).
+- A terminal `finish()` that returns a complete trace or says why it cannot (deferred; see A).
+- Whether the session ports are safe for concurrent arming, mutation and observation from several threads of the caller's, which a test with its own application threads will do; if not, the handle documents or enforces it.
 - How a consumer on Windows and macOS runners is covered before the release builds for them, given that the first release is gated on the platforms it builds (ADR-0008).
