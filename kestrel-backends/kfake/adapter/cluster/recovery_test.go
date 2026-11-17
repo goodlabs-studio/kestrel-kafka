@@ -41,6 +41,7 @@ type recoveryWork struct {
 	next            atomic.Int64
 	firstAfter      atomic.Int64
 	producing       atomic.Bool
+	producerStopped chan struct{}
 	stopConsumer    context.CancelFunc
 	consumerStopped chan struct{}
 
@@ -80,6 +81,7 @@ func startRecovery(t *testing.T, c *Cluster) *recoveryWork {
 	w := &recoveryWork{
 		t: t, producer: producer, consumer: consumer, stopConsumer: cancel,
 		consumerStopped: make(chan struct{}),
+		producerStopped: make(chan struct{}),
 		acknowledged:    map[int64]bool{}, read: map[int64]bool{},
 	}
 	w.firstAfter.Store(-1)
@@ -99,6 +101,7 @@ func (w *recoveryWork) fail(err error) {
 func sequenceValue(n int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(n)) }
 
 func (w *recoveryWork) produce() {
+	defer close(w.producerStopped)
 	inFlight := make(chan struct{}, 50)
 	for w.producing.Load() {
 		select {
@@ -209,6 +212,7 @@ func (w *recoveryWork) awaitProgressSinceTheChange(when string) {
 func (w *recoveryWork) finish(c *Cluster) {
 	w.t.Helper()
 	w.producing.Store(false)
+	<-w.producerStopped // nothing is sent from here on, so what is flushed and counted is all of it
 	flush, cancel := context.WithTimeout(context.Background(), recoveryBound)
 	defer cancel()
 	if err := w.producer.Flush(flush); err != nil {
@@ -325,6 +329,7 @@ func (w *recoveryWork) readLog(c *Cluster) map[int64]int {
 
 func (w *recoveryWork) close() {
 	w.producing.Store(false)
+	<-w.producerStopped
 	w.stopConsumer()
 	<-w.consumerStopped
 	w.producer.Close()

@@ -758,3 +758,72 @@ func TestAFrameOfAClosedConnectionIsAttributedToOneRequestOnly(t *testing.T) {
 		t.Fatalf("the second request has no frame at all, and that must still fail closed: %v", got)
 	}
 }
+
+// Read returns the bytes to kfake and collects them in two steps, so a connection can close between them:
+// the request is then handled although the connection was already closed when its frame was collected.
+func TestARequestWhoseBytesWereReadBeforeTheCloseButCollectedAfterItIsStillAttributed(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+
+	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved}) // the removal, with nothing collected yet
+	c.collect(produceFrame(3, "late"))                          // Read's second step, after the close
+
+	tr.stage(produceRequest("late"))
+	tr.bind("req-1")
+
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("a request handed to kfake by a read that preceded the close is attributable: %v", got)
+	}
+	if _, err := c.Write(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 4), 3)); err == nil {
+		t.Fatal("the response was written to a closed connection")
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("its response is not an unattributable response: %v", got)
+	}
+}
+
+// Every closed connection can have one request in flight, however many connections a cluster has.
+func TestEveryClosedConnectionKeepsItsInFlightRequestWhateverTheirNumber(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	const connections = 200
+	for i := 0; i < connections; i++ {
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("request-%d", i)))
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
+	for i := 0; i < connections; i++ {
+		tr.stage(produceRequest(fmt.Sprintf("request-%d", i)))
+		tr.bind(fmt.Sprintf("req-%d", i))
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("each of %d in-flight requests has its own frame: %d defects, first %v", connections, len(got), got[0])
+	}
+}
+
+// The capacity is explicit: past it nothing is evicted, and the session is told why.
+func TestTheCapacityForRequestsInFlightOnClosedConnectionsIsReportedNotSilentlyExceeded(t *testing.T) {
+	tr := newTransport()
+	tr.orphanLimit = 3
+	d := &defects{}
+	tr.Observe(d)
+	for i := 0; i < 5; i++ {
+		c := observedConn(t, tr)
+		c.collect(produceFrame(1, fmt.Sprintf("request-%d", i)))
+		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
+	got := d.all()
+	if len(got) != 2 || !strings.Contains(got[0].Error(), "more than 3 requests are in flight on closed connections") {
+		t.Fatalf("the two frames beyond the capacity must be reported: %v", got)
+	}
+	for i := 0; i < 3; i++ {
+		tr.stage(produceRequest(fmt.Sprintf("request-%d", i)))
+		tr.bind(fmt.Sprintf("req-%d", i))
+	}
+	if len(d.all()) != 2 {
+		t.Fatalf("the frames within the capacity were all kept: %v", d.all())
+	}
+}

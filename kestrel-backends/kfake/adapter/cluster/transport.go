@@ -80,13 +80,16 @@ type Transport struct {
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
 
-	// orphans are the oldest unclaimed frames of connections that closed. kfake reads a request off a
-	// connection before the loop handles it, so a connection that closes between the two (a client that
-	// leaves, a broker that is removed) leaves a request in flight that no live connection holds. It is
-	// still the request the loop handles next, and nothing can be done to its closed connection, so it is
-	// attributed to that frame rather than failing the session. At most one per closed connection, and
-	// bounded: kfake handles one request per connection at a time.
-	orphans []*frame
+	// orphans are the unclaimed frames of connections that closed. kfake reads a request off a connection
+	// before the loop handles it, so a connection that closes between the two (a client that leaves, a broker
+	// that is removed) leaves a request in flight that no live connection holds, whether the frame was
+	// collected before the close or just after it (Read returns the bytes to kfake and collects them in two
+	// steps). It is still a request the loop handles, and nothing can be done to its closed connection, so
+	// it is attributed to that frame rather than failing the session. A frame is dropped when it is
+	// attributed to a request. Nothing is ever evicted to make room: the set is bounded by orphanLimit, and
+	// exceeding it is reported as a defect, never a silent loss.
+	orphans     []*frame
+	orphanLimit int
 
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
@@ -119,6 +122,8 @@ func newTransport() *Transport {
 		conns:     make(map[*tconn]struct{}),
 		byRequest: make(map[string]*frame),
 		ambiguous: make(map[string][]*frame),
+
+		orphanLimit: defaultOrphanLimit,
 	}
 	t.writeCond = sync.NewCond(&t.writeMu)
 	return t
@@ -288,18 +293,26 @@ func (c *tconn) Read(p []byte) (int, error) {
 // collect reassembles request frames from the byte stream, the way kfake does.
 func (c *tconn) collect(b []byte) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var late []*frame
 	c.buf = append(c.buf, b...)
 	for len(c.buf) >= 4 {
 		size := int(binary.BigEndian.Uint32(c.buf))
 		if len(c.buf) < 4+size {
-			return
+			break
 		}
 		if f := c.parse(c.buf[4 : 4+size]); f != nil {
 			c.queue = append(c.queue, f)
+			if c.closed {
+				// The connection closed after the bytes were read and before they were collected, and
+				// kfake is handed them regardless: the frame is an orphan from the start.
+				c.t.forget(f)
+				late = append(late, f)
+			}
 		}
 		c.buf = c.buf[4+size:]
 	}
+	c.mu.Unlock()
+	c.t.addOrphans(late)
 }
 
 func (c *tconn) parse(raw []byte) *frame {
@@ -415,30 +428,25 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	cause = c.cause
 	gone := c.peerGone
-	var inFlight *frame
+	var inFlight []*frame
 	for _, f := range c.queue {
 		c.t.forget(f)
+		if !f.claimed {
+			inFlight = append(inFlight, f)
+		}
 	}
 	// The queue stays: a request kfake already read is still being handled, and its response (which will
 	// find the connection closed) must still find its frame.
-	if len(c.queue) > 0 && !c.queue[0].claimed {
-		inFlight = c.queue[0]
-	}
 	c.mu.Unlock()
 
 	err := c.Conn.Close()
 
 	c.t.mu.Lock()
 	delete(c.t.conns, c)
-	if inFlight != nil {
-		c.t.orphans = append(c.t.orphans, inFlight)
-		if len(c.t.orphans) > maxOrphans {
-			c.t.orphans = c.t.orphans[len(c.t.orphans)-maxOrphans:]
-		}
-	}
 	shutdown := c.t.shutdown
 	obs := c.t.obs
 	c.t.mu.Unlock()
+	c.t.addOrphans(inFlight)
 
 	if obs != nil && c.observed {
 		switch {
@@ -554,8 +562,32 @@ func (t *Transport) stage(r kmsg.Request) {
 	}
 }
 
-// maxOrphans bounds the frames kept for requests in flight on connections that closed.
-const maxOrphans = 64
+// defaultOrphanLimit is the most frames of closed connections held at once. It is a capacity, not a
+// policy: far above what one cluster's connections can have in flight, and reaching it is a defect.
+const defaultOrphanLimit = 4096
+
+// addOrphans keeps the unclaimed frames of a connection that closed, so that the requests kfake already read
+// from it stay attributable. Past the limit nothing is evicted and the session fails, saying why.
+func (t *Transport) addOrphans(frames []*frame) {
+	if len(frames) == 0 {
+		return
+	}
+	t.mu.Lock()
+	room := t.orphanLimit - len(t.orphans)
+	if room < 0 {
+		room = 0
+	}
+	kept := len(frames)
+	if kept > room {
+		kept = room
+	}
+	t.orphans = append(t.orphans, frames[:kept]...)
+	obs := t.obs
+	t.mu.Unlock()
+	if kept < len(frames) && obs != nil {
+		obs.Defect(fmt.Errorf("transport: more than %d requests are in flight on closed connections, so some cannot be attributed", t.orphanLimit))
+	}
+}
 
 // takeOrphanCandidates are the frames of closed connections that the request being handled could be. They
 // are used only when no live connection holds it, and a frame already attributed is no longer one.

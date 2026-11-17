@@ -291,7 +291,8 @@ class ClientRecoveryTest {
          */
         void finish(ClusterSession session) throws Exception {
             producerRunning.set(false);
-            producing.join(10_000);
+            producing.join(BOUND.toMillis());
+            assertThat(producing.isAlive()).as("the producer thread stopped, so nothing is sent from here on").isFalse();
             producer.flush();
             long sent = nextSequence.get();
             await(() -> acknowledged.size() + failures.size() >= sent,
