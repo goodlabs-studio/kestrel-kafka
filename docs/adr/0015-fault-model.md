@@ -32,11 +32,11 @@ The names stay. What changes is that each has a stated guarantee, which a backen
 | Point | Guarantee | The client's view while the rule acts |
 |---|---|---|
 | `BEFORE_APPLY` | The request has had **no effect** on broker state. | Whatever the action decides; a later phase for the same request never runs if the action answers or closes. |
-| `AFTER_APPLY_BEFORE_RESPONSE` | Request processing has completed and its broker-state effects have occurred. **No response has been written to the client.** A genuine response **may already exist** (kfake has built it); the phase promises no access to its content. | An action may answer with a synthetic reply, or suppress the response (drop) and close. |
+| `AFTER_APPLY_BEFORE_RESPONSE` | Request processing has completed (any broker-state effects of the operation have occurred; that it took effect is the evidence of section 6, not implied by the phase). **No response has been written to the client.** A genuine response **may already exist** (kfake has built it); the phase promises no access to its content. | An action may answer with a synthetic reply, or suppress the response (drop) and close. |
 | `BEFORE_SEND` | The request has been applied, a genuine response exists **and the backend has a supported interception point** at which its content can be inspected, held, replaced or patched before it is written. | An action may withhold, delay, replace or patch that response. |
 | *Delivery* (not a fault phase) | The response frame was completely written (`ResponseWritten`), which does **not** mean the client received it (ADR-0006). | Faults after this point are **connection faults** (close after a delivered response, half-open, truncation): #60, keyed on connection events and needing connection identity (#120). |
 
-`BEFORE_SEND` and `AFTER_APPLY_BEFORE_RESPONSE` are indistinguishable to a client for a plain synthetic error answer on a state-changing request (the state changed in both and the client sees the error). They differ not in whether a genuine response exists but in whether the backend gives **supported access to its content** (suppressing a response is not manipulating it), which matters for holding, replacing and patching: **freezing a response before a state transition** (ORKA's "stale response") is `BEFORE_SEND`, because the content was fixed when the response was generated; deferring the request itself (`BEFORE_APPLY` hold) defers the **state change and so the content**. The existing after-apply fault is the suppression case: kfake processes the request and builds the response, and the transport wrapper discards it at write time and closes the connection (ADR-0013; `adapter/cluster/transport.go`, `tconn.Write`). That needs no access to the content, so it is an `AFTER_APPLY_BEFORE_RESPONSE` capability. A backend without a supported interception point for response content (kfake today) advertises no `BEFORE_SEND` cell and **refuses** it: a limitation of the backend, not of the phase. It never maps `BEFORE_SEND` onto another phase.
+`BEFORE_SEND` and `AFTER_APPLY_BEFORE_RESPONSE` are indistinguishable to a client for a plain synthetic error answer on a state-changing request (the state changed in both and the client sees the error). They differ not in whether a genuine response exists but in whether the backend gives **supported access to its content** (suppressing a response is not manipulating it), which matters for holding, replacing and patching: **freezing a response before a state transition** (ORKA's "stale response") is `BEFORE_SEND`, because the content was fixed when the response was generated; deferring the request itself (`BEFORE_APPLY` hold) defers the **state change and so the content**. The existing after-apply fault is the suppression case: kfake processes the request and builds the response, and the transport wrapper discards it at write time and closes the connection (ADR-0013; `adapter/cluster/transport.go`, `tconn.Write`). That needs no access to the content, so it is an `AFTER_APPLY_BEFORE_RESPONSE` capability. `tconn.Write` does receive the encoded response bytes (and already decodes response errors), so access to the bytes is not what is missing. What kfake lacks today is a **contract-backed mechanism to retain, release, replace or patch** a response safely (ordering, lifetime, correlation, failure paths). Until a backend has one, it advertises no `BEFORE_SEND` cell and **refuses** it: a limitation of the backend, not of the phase. Whether a transport-wrapper extension is sufficient for some cells is for #121 to establish. It never maps `BEFORE_SEND` onto another phase.
 
 The three-valued phase enumeration is kept. Further phases are added only when a scenario needs a distinction a backend can substantiate.
 
@@ -62,25 +62,39 @@ The three-valued phase enumeration is kept. Further phases are added only when a
 
 `RequestSelector` may grow typed predicates (API version range, group id, member id, transactional id, topic id, connection (#120), and a small set of request fields), **never** closures. A backend advertises each predicate **per API** (`fault.match.<api>.<predicate>`, built from numeric ids as in ADR-0004). A selector whose predicate the backend cannot evaluate for that API is refused at arm time, as ADR-0005 already does for topic and per-partition rules on an API without an extractor. Overlapping rules: see section 8.
 
-### 5. Synthetic versus state-induced faults
+### 5. Fault mechanism versus error origin
 
-A fault is exactly one of two kinds, and the model keeps them apart:
+Two questions are kept apart, because one classification cannot answer both.
 
-- **Synthetic**: the backend fabricates the reply (`ReturnError`, `PatchResponse`, `WithholdResponse`). The broker's own state is untouched by the action. Capability ids: `fault.<phase>.error.<api>.<error>` and the withholding and patch families. Documented as synthetic wherever the issue or the contract names them (#56).
-- **State-induced**: the backend changes its **state** (a cluster mutation) so that the broker itself produces the failure on the next request. Capability ids: `fault.<phase>.mutation.<api>.<kind>`, where `<kind>` names the state change (for example `expire-producer-state`), and the mutation is a `ClusterMutation` (modelled once, triggered by `ApplyMutation`). The error the client sees comes from the broker's own logic, so its `ResponseWritten` is caused by the request, **not** by a `FaultApplied` that fabricated it; the `FaultApplied` records the mutation.
+**Mechanism: how the fault is introduced.** Every action has exactly one:
 
-Returning error code 59 (`UNKNOWN_PRODUCER_ID`) is therefore **not** equivalent to producing the state that causes it, and is never advertised as such: `fault.before-apply.error.api-0.code-59` is synthetic; the genuine fault needs a mutation kind that a backend can honour and is owned by #63. A backend that can do only the synthetic one **refuses** the genuine one; a scenario that asks for the genuine one is `Unsupported`, never run with the synthetic substitute.
+| Mechanism | Meaning | Actions |
+|---|---|---|
+| Response injection | The backend fabricates or modifies a Kafka response. | `ReturnError`, `PatchResponse` |
+| Transport interference | Delivery is suppressed, delayed or interrupted; the response, if any, is the broker's own. | `WithholdResponse`, `DisconnectConnection` |
+| Request scheduling | Processing of a request is held or delayed. | `HoldRequest` |
+| Broker-state mutation | A cluster mutation changes broker state so that later processing behaves differently. | `ApplyMutation` |
+
+The existing after-apply Produce fault is transport interference: KESTREL suppresses a **genuine** response and closes the connection; it fabricates nothing. `Observe` introduces no fault.
+
+**Error origin: where a Kafka error response came from, where there is one.** *Synthetic* (the backend fabricated it: `ReturnError`, or a patch that sets an error) or *broker* (the broker's own logic produced it, for instance after a state mutation). It is absent when the fault yields no error response (a drop, a hold, a disconnect). `FaultApplied` records the **mechanism** always and the **error origin** only where an error response is involved; neither is a two-valued flag over all actions.
+
+Capability ids keep their families: `fault.<phase>.error.<api>.<error>` (response injection, synthetic origin; labelled synthetic wherever the issue or contract names it, #56), the withholding and patch families, and `fault.<phase>.mutation.<api>.<kind>`, where `<kind>` names the state change (for example `expire-producer-state`). For a mutation the client's error comes from the broker's own logic, so its `ResponseWritten` is caused by the request, **not** by a `FaultApplied` that fabricated it; the `FaultApplied` records the mutation.
+
+Returning error code 59 (`UNKNOWN_PRODUCER_ID`) is therefore **not** equivalent to producing the state that causes it, and is never advertised as such: `fault.before-apply.error.api-0.code-59` is response injection with synthetic origin; the genuine fault needs a mutation kind that a backend can honour and is owned by #63. A backend that can do only the synthetic one **refuses** the genuine one; a scenario that asks for the genuine one is `Unsupported`, never run with the synthetic substitute.
 
 ### 6. Evidence: what each record is allowed to prove
 
-ADR-0006's events stay as they are. The model fixes **what each may be used to prove**, and adds the records the response-phase actions and applied evidence need. New records are proposed; they are listed under "Changes it needs".
+ADR-0006's events stay as they are. The model fixes **what each may be used to prove**, separating *processing completed*, *operation applied* and *state witness* (whether the first two are separate event types or one record with a field is decided in #62), and adds the records the response-phase actions and applied evidence need. New records are proposed; they are listed under "Changes it needs".
 
 | Record | Proves | Does not prove |
 |---|---|---|
 | `RequestObserved` | The request reached the backend's request loop and got its identity. | That it was processed. |
 | `RuleMatched` | The Nth occurrence was reached for a scope key. | That an action ran. |
-| `FaultApplied` | The rule's action **executed at its phase**, by kind and (new) by origin, synthetic or state-induced. | That the request's effect on state was a particular one. |
-| *proposed* `OperationApplied` | The backend's handler **applied the request's effects** (recorded at its apply boundary, or, where the backend has none, when a response generated from the applied effects exists). It states which of the two. | A particular **log or state result**, durability, or what the log holds now. |
+| `FaultApplied` | The rule's action **executed at its phase**, by kind and (new) by mechanism, and by error origin where an error response is involved (section 5). | That the request's effect on state was a particular one. |
+| *proposed* processing completed | The backend **finished handling** the request, whatever the outcome (it may have answered with an error and changed nothing). | That the operation took effect. |
+| *proposed* `OperationApplied` | The backend can **substantiate that the specified operation took effect**, under an explicit, API-specific evidence contract (for Produce: the log-backed contract that already substantiates the after-apply fault). It states what that evidence is. A response having been generated is **never** sufficient by itself. | A particular log or state result beyond the contract, durability, or what the log holds now. |
+| State witness | Independent evidence of the resulting broker state (#62). | |
 | *proposed* `ResponseWithheld` / `ResponseReleased` | A withheld response and, for hold or delay, its release. Positive evidence of suppression, so a live trace need not infer it from an absent `ResponseWritten`. | That the client noticed. |
 | `ResponseWritten` | A complete frame was written (not received). | |
 | `ConnectionClosed` | A connection closed, and why; names the faulted request when a fault closed it. | |
@@ -126,14 +140,14 @@ Status is for the kfake backend today. "Refused" means the ids are not advertise
 | `Observe` on any observed API | Implemented | none |
 | `AFTER_APPLY_BEFORE_RESPONSE` `ReturnError` (synthetic) | Refused; semantics settled here | #56 |
 | `BEFORE_SEND` `ReturnError` (replace the genuine response) | Refused; semantics settled here | #58 |
-| `BEFORE_SEND` `WithholdResponse` (hold on signal, delay, drop) | Refused (needs a response-content interception point kfake does not offer) | #58 (with #68 for the handle) |
+| `BEFORE_SEND` `WithholdResponse` (hold on signal, delay, drop) | Refused (needs a contract-backed retain/release/replace mechanism; the wrapper sees the bytes but has none, #121) | #58 (with #68 for the handle) |
 | `BEFORE_APPLY` `HoldRequest` (hold on signal, delay) | Refused | #58 (with #68), open question 4 |
 | `BEFORE_SEND` `PatchResponse` | Refused | #59 |
 | `ApplyMutation` at `BEFORE_APPLY` / after apply | Refused | #57 |
-| State-induced faults (`mutation.<api>.<kind>`, e.g. `expire-producer-state`) | Refused | #63 |
+| Broker-state-mutation faults (`mutation.<api>.<kind>`, e.g. `expire-producer-state`) | Refused | #63 |
 | Matching predicates beyond API, topic, partition (group, member, transactional id, version, connection) | Refused | #56; connection: #120 |
 | Connection faults after delivery (close after response, half-open, truncation) | Refused | #60 |
-| `OperationApplied`, `ResponseWithheld`, `ResponseReleased`, state witnesses | Not recorded / not advertised | #62 |
+| processing completed, `OperationApplied`, `ResponseWithheld`, `ResponseReleased`, state witnesses | Not recorded / not advertised | #62 |
 | Bounded fault-fired / event wait; hold release handle | Not offered | #68 |
 
 ### 11. Worked examples
@@ -142,13 +156,13 @@ Status is for the kfake backend today. "Refused" means the ids are not advertise
 2. **Error 59, synthetic versus genuine.** *Synthetic:* `BEFORE_APPLY`, `ReturnError(59)` on Produce: capability `fault.before-apply.error.api-0.code-59`; the broker's producer state is intact, so the client sees 59 for a producer the broker still knows. *Genuine:* `ApplyMutation(expire-producer-state)` at `BEFORE_APPLY` of the Nth Produce (or as a standalone mutation before it): capability `fault.before-apply.mutation.api-0.expire-producer-state`; the broker's own logic answers 59 and a later `InitProducerId` yields a new identity; `ResponseWritten.error = 59` is caused by the request, not by a fabricating `FaultApplied`. A backend with only the first refuses the second.
 3. **`OffsetCommit` failure.** `BEFORE_APPLY` `ReturnError(COORDINATOR_NOT_AVAILABLE)` on api-8 selected by group id (`fault.match.api-8.group-id`, `fault.before-apply.error.api-8.code-15`): the offset is **not** committed. The ambiguous variant, `AFTER_APPLY_BEFORE_RESPONSE` `ReturnError` on api-8, commits the offset and tells the client it failed (synthetic reply after a real application); a witness of the group's committed offset shows which happened. Both are refused until api-8 has a request extractor (ADR-0005 consequence) and the cells exist.
 4. **Held or delayed response.** `BEFORE_SEND` `WithholdResponse(on signal)` on a Fetch: the genuine response is generated and its **content frozen**; a second connection's request overtakes it; the consumer releases the handle (or, for a delay, a bound expires); `ResponseWithheld` then `ResponseReleased`, then `ResponseWritten`. Holding the **request** at `BEFORE_APPLY` (`HoldRequest`) is a different operation: it defers processing, hence the state change and so the content: a different scenario with a different cell and action. Both stated limits apply (same-connection ordering; timed release asserts bounds only).
-5. **Request-conditioned leader movement.** `ApplyMutation(move-leader)` at `BEFORE_APPLY` of the Nth Produce on `t/0`: the request then finds the new leader, and the **broker** answers `NOT_LEADER_OR_FOLLOWER`; state-induced, so `FaultApplied` records the mutation and the error is organic. Needs atomic execution in the request loop (section 7): verified by #57, otherwise refused. The unconditional form is the existing `cluster.mutation.move-leader`.
+5. **Request-conditioned leader movement.** `ApplyMutation(move-leader)` at `BEFORE_APPLY` of the Nth Produce on `t/0`: the request then finds the new leader, and the **broker** answers `NOT_LEADER_OR_FOLLOWER`; broker-state mutation with broker error origin, so `FaultApplied` records the mutation and the error is organic. Needs atomic execution in the request loop (section 7): verified by #57, otherwise refused. The unconditional form is the existing `cluster.mutation.move-leader`.
 
 ## Changes it needs
 
 None are made by this ADR.
 
-**Domain** (`kestrel-domain`): the `WithholdResponse` and `PatchResponse` actions and their release and patch types; typed selector predicates; an origin (synthetic or state-induced) on `FaultApplied`; the `OperationApplied`, `ResponseWithheld` and `ResponseReleased` events; capability id families `fault.match.*` and the response-phase cells in `FaultCapabilities`; a typed release handle and bounded wait on the arming result (#68). Each addition is additive.
+**Domain** (`kestrel-domain`): the `WithholdResponse` and `PatchResponse` actions and their release and patch types; typed selector predicates; a mechanism (response injection, transport interference, request scheduling, broker-state mutation) and, where an error response is involved, an error origin (synthetic or broker) on `FaultApplied`; processing-completed and `OperationApplied` evidence (representation decided in #62); the `ResponseWithheld` and `ResponseReleased` events; capability id families `fault.match.*` and the response-phase cells in `FaultCapabilities`; a typed release handle and bounded wait on the arming result (#68). Each addition is additive.
 
 **Contracts and enforcement:** the `HonestyCheck` rule in section 6; contracts for each new cell, per ADR-0004; negative contracts (an unsupported API, version, predicate, phase or evidence is refused and never degraded); the control protocol (ADR-0010) carries the new actions and events, with absent staying absent for a non-JVM consumer (#54).
 
@@ -165,19 +179,19 @@ None are made by this ADR.
 | #60 | Owns **connection** faults after delivery (not request phases) and connection selectors; needs #120 for the connection-scoped part. |
 | #61 | None (done); its typed fields are the matching and evidence baseline. |
 | #62 | Owns `OperationApplied` semantics, `acks`, and the state witnesses with provenance; confirms events and witnesses are separate evidence. |
-| #63 | Owns the **state-induced** `UNKNOWN_PRODUCER_ID` and the mutation kinds behind it. |
+| #63 | Owns the **broker-state-mutation** (broker error origin) `UNKNOWN_PRODUCER_ID` and the mutation kinds behind it. |
 | #68 | Owns the typed release handle and the bounded, race-safe fault-fired / event wait. |
 
 These are recorded here and as comments on the issues; their bodies change when the ADR is accepted, and follow-up issues are created then, not before.
 
 ## Open questions
 
-1. **`OperationApplied` on kfake.** kfake has no after-apply hook, so the event can only be recorded when a response generated from the applied effects exists (ADR-0013's "a request is applied before its response is written"). Is that sufficient, or does it need an upstream hook (#121)? The event records which of the two grounds it rests on, so a consumer is never told more than the backend knows.
-2. **Timed release.** Keep it (bounded assertions only), or leave delay to a signalled release plus the consumer's own timer? Recommendation: keep it, with the stated limit, because a transport test needs a delay the consumer cannot sequence itself.
-3. **Acting-rule conflicts.** The earliest-armed rule wins (current behaviour). Whether to refuse statically overlapping rules at arm time, where that is decidable, is open.
-4. **Names.** `WithholdResponse` versus separate hold and drop actions, and whether `HoldRequest` is its own action or a separate issue; the capability id spelling of the response-phase cells.
+1. **`OperationApplied` on kfake.** Response generation is not evidence of application (a broker can answer with an error without applying). Recommendation: record it only where there is an application hook or API-specific evidence strong enough (Produce has the log-backed contract); otherwise refuse the evidence and say so. Whether that needs an upstream hook is #121.
+2. **Timed release.** Keep it (bounded assertions only), or leave delay to a signalled release plus the consumer's own timer? Recommendation: keep it, with the stated limit, because a transport test needs a delay the consumer cannot sequence itself; it requires bounded resource use and cancellation and cleanup.
+3. **Acting-rule conflicts.** The earliest-armed rule wins (current behaviour). Whether to refuse statically overlapping rules at arm time, where that is decidable, is open. Recommendation: keep earliest-armed-wins by default; an optional strict mode may reject provably conflicting rules, with no change to default semantics.
+4. **Names.** `WithholdResponse` versus separate hold and drop actions, `HoldRequest` stays a distinct proposed action whose implementation is a separate, capability-gated issue (not #58), and holding one request must not block unrelated request processing, else the backend refuses the capability; the capability id spelling of the response-phase cells.
 5. **Predicate set.** Which request fields beyond API, topic, partition and the listed identifiers are worth a typed predicate; each is added by a scenario that needs it, not speculatively.
-6. **Same-connection hold.** Surface the limit as a capability detail, or as a documented property of the backend only.
+6. **Same-connection hold.** Recommendation: a capability characteristic whenever it affects scenario correctness, not documentation only.
 7. **kfake routes (#121)** per cell: which refused cells are reachable by upstream contribution, a maintained fork, a wrapper (as ADR-0013) or a capability boundary.
 
 ## Consequences
