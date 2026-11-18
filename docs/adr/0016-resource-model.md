@@ -41,7 +41,8 @@ Classifying a concept does not require a corresponding public class or remote re
 | observation subscription | resource |
 | event, trace | evidence |
 | state witness | evidence |
-| operation record | view or evidence; **no create or delete lifecycle of its own** |
+| operation record | evidence of a command's admission, execution and established result; **no create or delete lifecycle of its own**, so not a consumer-managed resource |
+| operation status | view over the operation record and current control state |
 | capability declaration, outcome | value |
 | status (rule, execution, session) | view, which states whether it is authoritative control state or reconstructed from observations |
 
