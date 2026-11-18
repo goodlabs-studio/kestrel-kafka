@@ -1,10 +1,10 @@
 # KESTREL public API: audit and design principles (#54)
 
-**Status:** working draft for review. Design only; no interfaces are settled here and nothing is implemented. This is step 1 of the API design review recorded on #54: the audit, the proposed principles and the decision register. Concrete Java and control-API interfaces follow after these are reviewed.
+**Status:** working draft for review. It is an audit baseline and a set of provisional design principles, **not** an accepted API and **not** a change to any ADR; it does not accept ADR-0015 as a side effect. Design only; no interfaces are settled here and nothing is implemented. This is step 1 of the API design review recorded on #54: the audit, the proposed principles and the decision register. Concrete Java and control-API interfaces follow after these are reviewed.
 
 **Snapshot:** `origin/main` at `2b34629` (ADR-0015 merged as **Proposed / Planned**; #119 still open; #125 opened).
 
-**How it was produced:** three read-only audits (Java public API; control protocol and Go sidecar; ADRs, issues and the #118 spike), each citing files. Claims the author re-checked directly are marked **[verified]**; the rest are the audits' findings with their references and have not been independently re-read. Treat file references as starting points.
+**How it was produced:** three read-only audits (Java public API; control protocol and Go sidecar; ADRs, issues and the #118 spike), each citing files. Reviewers noted that the three underlying audits were not independently reproduced either. Claims the author re-checked directly are marked **[verified]**; the rest are the audits' findings with their references and have not been independently re-read. Treat file references as starting points.
 
 ## 1. Audit deliverables
 
@@ -22,13 +22,14 @@ The audit is complete when each of these exists and has been reviewed.
 | A8 | Consumer workflows (BDD) that exercise the whole surface, including failure and concurrency | next step | **not started** |
 | A9 | Proposed Java interfaces and control-API design, with examples | after A8 | **not started** |
 
-## 2. Reading the surface: three things that are easy to confuse
+## 2. Reading the surface: four surfaces that are easy to confuse
 
-1. **The consumer API** (what a test author uses): `KestrelBootstrap`, `BackendRegistry`, `ClusterHandle`, scenarios, outcomes, the JUnit adapter. Public by the ArchUnit boundary.
-2. **The backend SPI** (what a simulator implements): `ClusterBackend`, `ClusterSession`, the `port.out` ports. Also "public" by package, but for backend authors.
-3. **The backend wire** (control protocol v1): an infrastructure contract between the Java gRPC adapter and the Go sidecar. #54 says explicitly: do not freeze it as the consumer contract. It mirrors the SPI and the Java evaluator model, including Java-specific shapes (credit-based flow control, the `Preflight`/`ResolveCompatibility` split, `ControlError` kinds that mirror `BackendError`).
+1. **The Java consumer API** (what a JVM test author uses): `KestrelBootstrap`, `BackendRegistry`, `ClusterHandle`, scenarios, outcomes, the JUnit adapter. Public by the ArchUnit boundary.
+2. **The remote consumer API** (what a non-JVM test author uses; #54): does not exist yet. It must express the *semantics* of surface 1 and is not a re-export of it.
+3. **The backend SPI** (what a simulator implements): `ClusterBackend`, `ClusterSession`, the `port.out` ports. "Public" by package, but for backend authors.
+4. **The backend wire** (control protocol v1): an infrastructure contract between the Java gRPC adapter and the Go sidecar. #54 says explicitly: do not freeze it as the consumer contract. It mirrors the SPI and the Java evaluator model, including Java-specific shapes (credit-based flow control, the `Preflight`/`ResolveCompatibility` split, `ControlError` kinds that mirror `BackendError`).
 
-The supported external control API (#54) is a **fourth** surface. It must express the semantics of surface 1, reusing ideas from 3 where they are genuinely consumer-facing, and must not leak 2 or 3.
+Surfaces 2 and 1 share semantics; neither may leak 3 or 4. Reusing genuinely consumer-facing ideas from 4 is allowed.
 
 ## 3. Audit results by area
 
@@ -58,18 +59,18 @@ None of these is fixed or ticketed by this document. Each has a suggested owner.
 
 | # | Finding | Evidence | Suggested owner |
 |---|---|---|---|
-| D1 | Authorization: only `StartSession` checks which control connection owns a session; `ArmRule`, `DisarmRule`, `ExecuteMutation`, `Observe`, `CloseSession` rely on knowing the id. Undocumented as a rule. | audit of `server.go`, `registry.go` [`open` uses `Lookup` only: verified] | #54 design |
+| D1 | Design/hardening input, **not a vulnerability claim**: on the backend wire only `StartSession` checks which control connection owns a session; the other RPCs rely on knowing the id. The control plane is deliberately loopback-only and unauthenticated (ADR-0010, ADR-0014). Matters for the remote API, whose ownership and authorisation model must be designed separately (E2). | audit of `server.go`, `registry.go` [`open` uses `Lookup` only: verified] | #54 design |
 | D2 | Error taxonomy too coarse for a remote consumer (see area 8). | audit of `ControlErrors` | #54 design |
 | D3 | ADR-0010 still lists releasing sessions of a dead connection as open; ADR-0011 and the code implement it. ADR-0010 also describes per-demand relay, since replaced by credit. | ADR text | doc fix |
 | D4 | `ConnectionCloseReason.BROKER_REMOVED` exists but ADR-0006 and ADR-0013 list three reasons. | ADRs vs code | doc fix |
 | D5 | ADR-0003's per-request order still names `ResponseDelivered` (superseded by `ResponseWritten`). | ADR text | doc fix |
 | D6 | `ArmRuleResponse.replay_cursor` is documented as optional; the sidecar always sets it. The `Preflight` comment says only some RPCs are session-scoped but also exempts `Preflight` and `ResolveCompatibility`. | proto vs server | doc fix |
 | D7 | `ResetCluster` is a public-package stub with no implementation and no accepted semantics, while a session close is final and ids are never reused. | [verified] | #68 (decide: implement or remove) |
-| D8 | ADR-0008 says adding a variant to a sealed hierarchy is breaking after 1.0; ADR-0015 calls new `RuleAction`/event variants "additive". True only pre-1.0. | ADR-0008 vs 0015 | API design (decision E10) |
+| D8 | A tension, not a present contradiction: ADR-0015 can call a new `RuleAction`/event variant additive *before* stable release, while ADR-0008 classes the same change as breaking after 1.0. The version context must be explicit. | ADR-0008 vs 0015 | API design (decision E10) |
 | D9 | Handle `CapabilityMissing` versus scenario-path `InfrastructureError` for the same condition. | ADR-0004 vs 0014 | API design |
 | D10 | `FaultApplied.action_kind` is an untyped string in an otherwise typed event set; for `acks=0` it records "disconnect" (to change under ADR-0015 section 8, #56). | proto, `session.go` | #56 / API design |
 | D11 | Thread-safety and callback-executor of the handle ports are unstated. | audit of javadoc | API design |
-| D12 | JUnit `Inapplicable` default (fails) differs from `SuitePolicy.failsBuild` default (skips); recorded as open in ADR-0008. | ADR-0008 | API design |
+| D12 | **Accepted inconsistency with an open alignment question** (not a new defect): JUnit `Inapplicable` fails by default while `SuitePolicy.failsBuild` skips; ADR-0008 records and preserves this. | ADR-0008 | API design |
 
 ## 5. Contract inventory
 
@@ -96,62 +97,66 @@ From #54, #55, #62, #68, #118 and the spike: external workload readiness and bar
 
 ## 6. Proposed design principles
 
-Proposed for review; each ties to evidence above.
+Proposed for review; each ties to evidence above. Principle wording was tightened after the first review (changes noted).
 
-1. **One semantic model, two projections.** The Java API is the canonical statement of semantics (ADR-0002: Java owns orchestration). The control API is a *projection* of the same model for out-of-process consumers: same concepts, identities, outcomes and evidence rules; not every Java class is exposed, and the wire is not the Java object graph. A shared conformance suite, not shared code, keeps them consistent.
-2. **Three surfaces kept apart.** Consumer API, backend SPI and backend wire do not leak into each other. The backend wire (v1) is not the consumer contract.
-3. **Every resource has an owner, a lifetime and a bounded release.** Clusters, sessions, processes, subscriptions, rules and holds each state who owns them, what ends them (explicit close, owner exit, connection loss, deadline) and what a late call receives. Cleanup is automatic on failure, cancellation and deadline.
-4. **Fail closed, with typed, distinguishable failures.** Failure kinds survive every projection: unsupported, inapplicable, invalid, not found, already exists, closed, timeout, cancelled, lost evidence, infrastructure. No collapsing into a generic error; no silent substitution of weaker behaviour.
-5. **Evidence over inference.** Events say what the backend observed; state witnesses say what is now true; neither substitutes for the other. Every answer states what it rests on. Absent stays absent; negative claims ("never happened") require a completed trace; lost evidence is reported, never hidden.
-6. **Declarative, self-describing control; synchronisation by position, not by polling.** Rules are data armed ahead of traffic (ADR-0003). Waiting means "from this position, until this condition, within this bound", succeeds if the condition already held, and times out with a typed result.
-7. **Capability-gated and honest.** Everything beyond the core is a negotiated capability with a contract. Negotiation happens before provisioning; the vocabulary grows by new ids, not new schema.
-8. **Identity with a defined scope.** Every identifier states who assigns it, its scope (session, cluster, process), whether it is reused, and how it round-trips.
-9. **Concurrency and resource bounds are part of the contract.** Thread-safety, callback executors, ordering, backpressure, retention and subscription limits are stated, not discovered.
-10. **Explicit evolution.** Additive by default; the break policy for sealed hierarchies is stated per surface; the remote consumer's treatment of unknown values is specified; the four versions (library, protocol, capabilities, Kafka compatibility) stay separate.
-11. **Backend-independent and consumer-neutral.** No kfake, Go, ORKA or Docker concepts in the model. ORKA-specific notions (BoundaryResidue, trace adapter, Docker reachability probes) stay in ORKA.
-12. **Common tasks are short.** Tracing, awaiting a fault, collecting a completed trace, resubscribing after loss are part of the API rather than patterns each consumer re-implements.
-13. **Design whole, build in slices.** Each capability family names which API areas it extends and adds no public abstraction that is not in the reviewed design.
+1. **One semantic contract, two consumer projections.** KESTREL's *behaviour* is canonical, stated as an independently testable semantic specification (identities, lifecycle, outcomes, evidence rules). Java is the primary implementation and orchestration language (ADR-0002), but incidental Java object structures are not normative for remote consumers. The remote API projects the same semantics; not every Java class is exposed. A shared conformance suite, not shared code, keeps both consistent.
+2. **Four surfaces kept apart.** Java consumer API, remote consumer API, backend SPI and backend wire do not leak into each other (section 2).
+3. **Every resource has an owner, a lifetime and a bounded release.** Clusters, sessions, processes, subscriptions, rules and holds each state who owns them, what ends them and what a late call receives. Distinguish *local process death*, *remote client disconnection*, *session expiry* and *lease expiry*: they need not terminate the same resources. Cleanup is automatic on failure, cancellation and deadline.
+4. **Fail closed, with typed, distinguishable failures.** Failure kinds survive every projection and no weaker behaviour is silently substituted. Distinguish **command-level failures** (an operation could not be performed: invalid, not found, already exists, closed, timeout, cancelled, lost evidence, infrastructure) from **terminal scenario outcomes** (`Passed`, `Failed`, `Unsupported`, `Inapplicable`, `Invalid`, `Cancelled`, `InfrastructureError`). `Inapplicable` is an outcome, not necessarily an operational error.
+5. **Evidence over inference.** Events say what the backend observed; state witnesses say what is now true; neither substitutes for the other. Every answer states what it rests on. Absent stays absent. A completed trace supports a negative claim ("never happened") only **within its defined observation scope and coverage guarantees**; lost evidence is reported, never hidden.
+6. **Declarative, self-describing control; synchronisation by position, not by polling.** Rules are data armed ahead of traffic (ADR-0003). Waiting means "from this position, until this condition, within this bound" and times out with a typed result. Two things stay separate: **replay of historical events** (a late subscriber can see an existing match) and **prospective rule matching** (arming a new rule never retroactively matches requests already handled).
+7. **Capability-gated and honest.** Optional or parameterised behaviour is a negotiated capability with a contract, decided before provisioning; the vocabulary grows by ids, not schema. **Baseline semantics are mandatory and versioned**; capabilities do not substitute for versioned API contracts.
+8. **Identity with a defined scope.** Every identifier states who assigns it, its scope (session, cluster, process), whether it is reused and how it round-trips. For the remote API this includes **operation identity** (see principle 14).
+9. **Concurrency and resource bounds are part of the contract.** Beyond thread-safety: define the **linearisation point** of each operation and the outcomes of races between operations (for example cancellation versus hold release, close versus arm). State callback executors, ordering, backpressure, retention and subscription limits.
+10. **Explicit evolution.** Additive by default; the four versions (library, protocol, capabilities, Kafka compatibility) stay separate. ADR-0008's rule stands unless explicitly amended: after 1.0, adding a variant to a sealed Java hierarchy is breaking. Remote compatibility (unknown events or actions) is designed separately.
+11. **Backend-independent and consumer-neutral.** No kfake, Go, ORKA or Docker concepts in the semantic model. Transport-specific endpoint configuration may exist at the adapter boundary without entering the model. ORKA notions (BoundaryResidue, trace adapter, Docker probes) stay in ORKA.
+12. **Common tasks are short.** Tracing, awaiting a fault, collecting a completed trace and resubscribing are part of the API. **Resubscription never silently repairs lost evidence**: a historical gap can be irrecoverable and must be reported as such.
+13. **Design whole, build in slices.** Each capability family names the API areas it extends and adds no public abstraction outside the reviewed design. Each implementation slice carries its BDD acceptance contracts.
+14. **Retry-safe remote operations** (new). Every mutating remote operation defines idempotency, correlation and **ambiguous-outcome** semantics. A client that times out or disconnects while arming a rule must have a safe way to learn whether the rule was installed, rather than risk installing it twice.
 
 ## 7. Decision register
 
 ### 7.1 Normative: settled, constrain the design
 
-See 5.1. Changing any of these requires a new ADR that supersedes or amends the accepted one.
+See 5.1. Changing any of these requires a new ADR that supersedes or amends the accepted one. Two qualifications: (a) **ADR-0012 closes the session before the trace completes and assertions run**, so live broker-state assertions (E6) would change that sequencing and need an explicit ADR amendment or a distinct execution contract; (b) **ADR-0008 already fixes the break policy for sealed Java types after 1.0**, so E10 asks whether to change it and how to define remote compatibility, not whether a policy exists.
 
 ### 7.2 Proposed, awaiting acceptance (assumed unless the review says otherwise)
 
 | ID | Proposal | Source | Needed by |
 |---|---|---|---|
-| P1 | ADR-0015 accepted as written | #119 | fault-control API |
+| P1 | ADR-0015 used as a **provisional semantic baseline, pending acceptance** (acceptance stays an explicit, separate decision) | #119 | fault-control API |
 | P2 | Mechanism / error-origin classification on `FaultApplied` | ADR-0015 section 5 | events on both surfaces |
 | P3 | Processing-completed / `OperationApplied` / witness distinction | ADR-0015 section 6 | observations, state |
-| P4 | One acting rule per request regardless of phase | ADR-0015 section 8 | fault control |
-| P5 | `ReturnError` on `acks=0` is refused or fails the run, not a disconnect | ADR-0015 section 8, #56 | outcomes, errors |
+| P4 | Existing single acting-fault behaviour is established (ADR-0011); the cross-phase selection and earliest-armed precedence are ADR-0015 proposals | ADR-0011, ADR-0015 section 8 | fault control |
+| P5 | `ReturnError` on `acks=0`: refuse at arming when invalidity is known; otherwise a runtime infrastructure failure when discovered at match. Never a disconnect | ADR-0015 section 8, #56 | outcomes, errors |
 | P6 | `HoldRequest` distinct from `WithholdResponse` | ADR-0015 section 3, #125 | fault control |
 
 ### 7.3 Exploratory: open, to be resolved by the design review
 
-| ID | Question | Why it matters | How to resolve |
+All remain open. "Binding constraint" is what accepted contracts already fix; the workflows (A8) are meant to force the distinctions, not to be pre-empted by speculation.
+
+| ID | Question | Binding constraint or guidance | How to resolve |
 |---|---|---|---|
-| E1 | Transport and host of the control API: what process hosts it, and what protocol (gRPC, HTTP/JSON, stdio)? Streaming of events? | Defines the whole remote contract; JRE prerequisite (#122) | Compare against workflows A8; prototype nothing until chosen |
-| E2 | Ownership by connection versus by token or lease; authorization beyond "knowing the id" (D1); multiple clients per session | Security and cleanup of a shared host | Workflows with two clients and a crash |
-| E3 | Scenario definition for non-JVM callers: declarative, by reference, or remote step calls | #54 acceptance | Workflows plus comparison with `kestrel-adapters/scenario-yaml` |
-| E4 | Rule handle/lease model: states (`armed`, `matched`, `effected`, `restored`, ...), auto-restoration, status queries | #68 | Workflows; align with evidence rules (principle 5) |
-| E5 | Await primitives on the handle and over the wire (filters, cursor semantics, typed timeout) | spike, #68 | Workflows; shared definition for Java and remote |
-| E6 | State model and when assertions may read state; ADR-0012 currently closes the session first | #62 | Workflows with state assertions |
-| E7 | Reset: implement, remove, or replace by "new session"? What is scoped per scenario? | D7, #68 | Workflows with repeated scenarios |
-| E8 | Endpoint model for more than one vantage point | spike finding 1, #83 | Workflows with a Docker-hosted and a host-side client |
-| E9 | Error taxonomy extension and its mapping to outcomes on both surfaces | D2, D9 | Enumerate failure cases across workflows |
-| E10 | Forward-compatibility: break policy for sealed types after 1.0; how a remote consumer treats unknown events or actions | D8 | Versioning rules and a compatibility test plan |
-| E11 | Topology and coordinator queries on KESTREL versus the data-plane admin client | area 2 | Workflows needing leaders and coordinators |
-| E12 | Thread-safety, callback executors and cancellation tokens (D11) | principle 9 | Review against implementations |
-| E13 | JUnit adapter: handle injection and lifecycle | area 1 | After the Java API is settled |
-| E14 | Distribution of the control-API host and version coupling to the library | ADR-0008 | With E1 |
+| E1 | Host and transport of the remote API (process, protocol, event streaming) | Java owns orchestration; the backend wire is not the consumer protocol; JRE prerequisite (#122) | Workflows; no prototype until chosen |
+| E2 | Ownership and authorization (D1); multiple clients | The connection-ownership model belongs to the *backend wire*; it does not automatically apply to the remote API | Workflows separating concurrent authorised clients from an unauthorised caller that knows an id |
+| E3 | Remote scenario definition: declarative, by reference, or remote step calls | Java closures cannot be a supported remote contract | Workflows; compare `kestrel-adapters/scenario-yaml` |
+| E4 | Rule handle/lease model, states, auto-restoration, status | Observable fault evidence must stay independent of resource status | Workflows; principle 5 |
+| E5 | Await primitives (filters, cursor, typed timeout) | ADR-0006 replay and loss semantics | Workflows; principle 6 |
+| E6 | State model; when assertions may read state | ADR-0012 sequencing (see 7.1) | Workflows with state assertions |
+| E7 | Isolation and repeatability across executions: new session, reset or reusable cluster | No accepted reset contract; do not presume reset must exist | Specify the desired isolation in workflows, then compare models |
+| E8 | Endpoint model for more than one vantage point | Preserve bootstrap and session identity semantics | Workflows with a Docker-hosted and a host-side client |
+| E9 | Error taxonomy and mapping to outcomes on both surfaces | Existing outcome taxonomy stays; operation errors are distinct from outcomes (principle 4) | Enumerate failures across workflows |
+| E10 | Remote forward-compatibility (unknown events/actions) | ADR-0008 sealed-type break policy is binding unless amended | Versioning rules and a compatibility test plan |
+| E11 | Topology and coordinator queries | Backend inspection stays distinct from what a Kafka client observes | Workflows needing leaders and coordinators |
+| E12 | Linearisation points, race outcomes, callback executors, cancellation tokens | Registry ownership and shutdown serialisation fixed by ADR-0014 | Review against implementations |
+| E13 | JUnit adapter: handle injection and ownership | Outcome mappings are accepted; handle injection is not | After the Java API is settled |
+| E14 | Distribution of the remote host and version coupling | ADR-0008 distribution and version coordination | With E1 |
+| E15 | Remote operation identity and ambiguous completion: idempotency keys, reconnects, retries, status lookup, whether a failed request may already have changed state | Principle 14 | Workflow where the acknowledgment of a successful command is lost |
 
 ## 8. Next steps
 
 1. Review this document: principles first, then the decision register (confirm what is normative, what is assumed, what is open).
-2. Write the BDD consumer workflows (A8), each tagged with the areas and decisions it exercises. Minimum set: single-fault Produce loss; multi-broker coordinator change with a held response; await-then-act with a late subscriber; observation loss and resubscribe; two clients and a crashing owner; unsupported capability at open; cancellation and deadline; repeated scenarios with reset; Docker-hosted plus host-side client.
+2. Write the BDD consumer workflows (A8), each tagged with the areas and decisions it exercises. Minimum set: single-fault Produce loss; multi-broker coordinator change with a held response; await-then-act with a late subscriber; observation loss and resubscribe (loss reported, not repaired); a negative assertion over an incomplete history; two clients versus an unauthorised caller that knows an id, and a crashing owner; unsupported capability at open; cancellation and deadline; concurrent cancellation and hold release; a remote command that succeeds server-side while its acknowledgment is lost; repeated executions against a persistent cluster (specify the desired isolation and repeatability, then compare new-session, reset and reusable-cluster models; do not assume `reset()`); Docker-hosted plus host-side client.
 3. Propose Java interfaces and the control API against those workflows (A9), including an explicit compatibility-consequence list for every change to existing public types.
 4. Gap analysis against that proposal, tradeoffs, unresolved decisions and the staged implementation plan.
 
