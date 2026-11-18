@@ -1,6 +1,6 @@
 # KESTREL API: validation, gap analysis and staged plan (A9, step 4)
 
-**Status:** working draft for review (#54). Design only. This closes the A9 design loop: provisional resolution of J1-J6, two adversarial interaction sketches for the areas the journeys did not exercise, the formal W1-W19 expressibility assessment, the gap analysis against existing Java types and ADRs, the tradeoffs and unresolved decisions, and a staged implementation plan. **No signature or endpoint is settled.** ADR-0015 remains a provisional baseline pending acceptance.
+**Status:** working draft for review (#54), accepted in direction as a **provisional A9 baseline** and corrected after review (section 4.1 compatibility classifications, J6 mechanism, post-close recovery authority, stage refinements). Design only. This closes the A9 design loop: provisional resolution of J1-J6, two adversarial interaction sketches for the areas the journeys did not exercise, the formal W1-W19 expressibility assessment, the gap analysis against existing Java types and ADRs, the tradeoffs and unresolved decisions, and a staged implementation plan. **No signature or endpoint is settled.** ADR-0015 remains a provisional baseline pending acceptance.
 
 Companion documents: `api-audit-and-principles.md` (audit, principles, decision register), `api-workflows.md` (W1-W19, R1-R19), `api-resource-model.md` (resource model, E3/E4/E6/E15), `api-journeys.md` (illustrative journeys, J1-J6).
 
@@ -12,10 +12,10 @@ Chosen as **design directions**; final representations wait for consolidation.
 |---|---|---|
 | **J1** await predicates | A **bounded, typed, composable event-query vocabulary**: closed and versioned operators over event type, rule, request, hold and field comparisons, with boolean composition | Serialisable and capability-checked. Java may add arbitrary *local* predicates over observed events, but those are not portable scenario definitions. No arbitrary executable predicates on the host; bound query complexity, result size and evaluation time. An await over existing events never retroactively matches requests against newly installed rules |
 | **J2** attachment rights | **Explicit permissions** with owner / operator / observer as convenience roles | Permissions include: observe events, read witnesses, change topology, manage rules, release holds, coordinate workloads, cancel executions, manage attachments. **Only the owner delegates or revokes**; delegation never exceeds the delegator's authority. Reporting workload observations is an **execution-scoped** permission (it affects the verdict; it must not imply topology rights). Revocation has a **linearisation point**: operations committed before it stay effective, later ones are refused, active subscriptions end with a typed `revoked` event |
-| **J3** terminal record | **Host-scoped**, indexed by session identity | The session id is never authorisation. Closing a session revokes its attachments, so recovery needs a **bounded recovery authorisation** (a read-only recovery capability issued at close, or a retained grant of an authenticated principal). Explicit expiry; after it the host distinguishes *unavailable history* from *confirmed failure* |
+| **J3** terminal record | **Host-scoped**, indexed by session identity | The session id is never authorisation. Closing a session revokes its attachments, so recovery needs **recovery authority established *before* closure and independent of the close acknowledgment**: a read-only recovery capability issued at session creation, a client-supplied recovery verifier (the client chooses the secret and sends only a verifier, so nothing needs to survive a lost response), or a retained grant of an authenticated principal. It survives ordinary attachment revocation for a bounded period and permits **no mutation**. The **terminal record's retention and the recovery authority's expiry are coordinated**, so the host never retains a result no client can legitimately retrieve. After expiry the host distinguishes *unavailable history* from *confirmed failure* |
 | **J4** workload assertions | **Host evaluates declarative assertions** over typed, provenance-labelled workload observations, combined with trace assertions, premises and the ADR-0012 precedence | A client-reported observation is **client evidence**, not an authoritative broker witness, and keeps that provenance. A portable assertion subset is defined; more expressive Java-only `ApplicationAssertion`s are extensions and do not serialise automatically. A consumer-supplied verdict would need its own trust and evidence semantics: out of scope |
 | **J5** missing report | ADR-0012 precedence: a missing report at the deadline is `Failed(DEADLINE_EXCEEDED)` unless cancellation already won; an explicit completion with required observations missing is an `InfrastructureError`; a consumer disconnect alone is **not** a workload failure; an unrecoverable host failure gives the remote consumer an **indeterminate** answer, not an outcome | Coordination has defined ordering and retry: `ready`, `start` (authorisation), acknowledgment, `finished`. The **start signal is replayable** after reconnection, and a repeated notification never starts a second workload |
-| **J6** operation ids | **Mandatory on every remote state-changing command**, including naturally idempotent ones | A resource id identifies the *resource*; an operation id identifies one *attempt*. Uniform tracing, authorisation and audit. Combined with the **operation sequence and low-water mark** of the resource model, so that a retry whose deduplication record may have been evicted is refused as `retry-unsafe` instead of re-executed. Session and execution creation use host scope per principal |
+| **J6** operation ids | **Mandatory on every remote state-changing command**, including naturally idempotent ones | A resource id identifies the *resource*; an operation id identifies one *attempt*. Uniform tracing, authorisation and audit. Session and execution creation use host scope per principal. **Normative requirement (the only part fixed now):** *a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe; deduplication guarantees are explicitly scoped and bounded; once they are unavailable the host refuses the retry or reports an indeterminate result.* **The mechanism is open** (see 5, E15-M): a sequenced command stream with epoch and fencing, server-issued admission windows, or another bounded strategy |
 
 ## 2. Two adversarial interaction sketches
 
@@ -38,7 +38,7 @@ owner revokes a-2 at linearisation point L (host sequence 118)
    a-2's event subscription                  → final event {type:"revoked", at:118}, then closed
 
 client reconnects after the session closed (owner attachment revoked by the close):
-→ GET /terminal/sessions/s-7f   (recovery capability issued at close)  → 200 {final:"closed", operations:[...]}
+→ GET /terminal/sessions/s-7f   (recovery authority established at session creation, not at close)  → 200 {final:"closed", operations:[...]}
    (recovery capability expired)                                       → 404 {error:"history-unavailable"}   # not "failed"
 → GET /terminal/sessions/s-7f   (only the session id)                  → 401/403
 ```
@@ -94,6 +94,8 @@ Legend: **J** = Java projection, **R** = remote projection, both judged on wheth
 | W18 synthetic vs broker | EVID (mechanism, origin) | same | distinct mechanisms: yes | none |
 | W19 attribution | EVID (attribution) | same | `unknown attribution` explicit: yes | none |
 
+**Conclusion, stated carefully.** The shared primitives *appear sufficient* for W1-W19 as an architectural coverage analysis; the correctness of the operation compositions and their **concurrency and temporal guarantees remain subject to executable contract tests** (notably the cancellation race, deduplication eviction, and the workload start/reconnect protocol). The illustrative exchanges cannot prove them.
+
 **Verdict on special-purpose operations.** The five additions (TOPO, cancel, ISO, revoke, HELLO) are not special-purpose operations for a single workflow: each is an instance of an existing primitive (a source-labelled query, a command with operation id and linearisation, a request parameter with a guarantee level, a command on an attachment, connection setup). No workflow needed an operation that is awkward to compose from the shared primitives. Conversely, **no primitive moves deterministic execution or validation back onto the consumer**: the host owns variant selection, premises, assertion evaluation, outcome precedence and drain.
 
 ### 3.2 Ownership, evidence, portability and compatibility
@@ -124,20 +126,23 @@ Legend: **J** = Java projection, **R** = remote projection, both judged on wheth
 
 ### 4.1 Java
 
-| Item | Change | Compatibility |
-|---|---|---|
-| `ClusterHandle` | add: event await/subscribe, state witnesses, holds, trace finisher; thread-safety and callback contract stated | additive (ADR-0014); `state()` exposes an SPI port that already exists |
-| `ArmedRule` | richer result (position, hold access, status with source) | additive or a successor type; existing `(id, replayCursor)` stays |
-| `RuleAction` | `WithholdResponse`, `HoldRequest`, `PatchResponse` | sealed: additive **before 1.0**, **breaking after 1.0** (ADR-0008) |
-| `ScenarioEvent` | hold events, processing-completed, witness record, mechanism/origin, connection id, attribution | sealed: same rule |
-| `Step` | witness step | sealed: same rule |
-| `BackendError` | typed kinds: not-found, already-exists, invalid-argument, resource-exhausted, retry-unsafe | sealed: additive pre-1.0; breaking post-1.0 |
-| `ClusterMutationPort.execute` | returns the effect | source-incompatible for SPI implementers; additive for callers |
-| `EventTrace` | declared scope and attribution | additive |
-| `ResetCluster` | remove or replace by isolation requests | public-package stub with no implementer: removal is low-risk |
-| `StateInspectionPort`, `StateQuery`, `StateSnapshot` | become real (typed queries, witness kinds, consistency) | marker types: additive content |
-| JUnit adapter | handle injection and ownership | additive |
-| `BackendRegistry` | none required | n/a |
+A change being *conceptually additive* does not establish Java **source** or **binary** compatibility. Source breaks affect code that is recompiled; binary breaks affect already-compiled consumers or implementers (linkage errors). "Implementers" means backend and SPI authors; "callers" means consumers of the API.
+
+| Item | Change | Source | Binary | Notes and options |
+|---|---|---|---|---|
+| `ClusterHandle` | new abstract methods (await, state, holds, trace finisher) | breaks **implementers**; callers unaffected | an implementer not recompiled throws `AbstractMethodError` when a new method is called; callers unaffected | Mitigate with `default` methods that throw `CapabilityMissing` (consistent with ADR-0014: never a no-op), or a separate interface. Handle implementations are internal today, which limits the practical impact |
+| `ArmedRule` | richer result | preserved if the record's components and constructor stay | same | Prefer a **successor type** (for example `RuleInstallation`) over changing the record's shape; keep `ArmedRule` available |
+| `RuleAction` (sealed) | new variants | **before 1.0**: allowed, listed in release notes; **after 1.0**: breaking (ADR-0008) for exhaustive consumers | same | |
+| `ScenarioEvent` (sealed records) | new variants **and** new fields | new variants: as above. **Changing an existing record's components breaks its canonical constructor and compiled consumers** | constructors change descriptor: binary break | Add fields through new variants, or keep the existing canonical constructor and add a new one and accessors |
+| `Step` (sealed) | witness variant | as `RuleAction` | same | |
+| `BackendError` (sealed) | new kinds | as `RuleAction`; exhaustive consumers can break | same | Also needs the wire taxonomy (4.2): Java cannot deliver distinct errors while the adapter collapses them to `TransportFailure` |
+| `ClusterMutationPort.execute` | return the effect instead of `void` | breaks **implementers**; callers that ignore the result recompile | **a different JVM method descriptor: binary-breaking for callers and implementers** (`NoSuchMethodError` / `AbstractMethodError`) | **Deliberate SPI-breaking change**, justified only before 1.0 and recorded in release notes; or **preserve `execute`** and add a separately named result-returning operation with a default that delegates. The register must describe it as breaking either way |
+| `EventTrace` | declared scope and attribution | additive if the existing factories and construction contracts are intact | same | |
+| `ResetCluster` | remove | a **breaking public API removal** | same | No implementer found, so practical impact is probably low; still listed in release notes before 1.0 |
+| `StateQuery`, `StateSnapshot` | become real | additive only if existing implementers are not forced to satisfy new abstract members or constructors (none exist today) | same | Introduce concrete query/snapshot types as new subinterfaces |
+| `BootstrapEndpoints` | per-vantage-point endpoints | adding a **method** is additive; **adding record components is not** | constructor descriptor changes | Add methods or a successor type |
+| JUnit adapter | handle injection | additive if existing extension behaviour is preserved | same | |
+| `BackendRegistry` | none required | n/a | n/a | |
 
 ### 4.2 Wire and SPI
 
@@ -176,6 +181,7 @@ Legend: **J** = Java projection, **R** = remote projection, both judged on wheth
 | E2 (mechanism) | Bearer attachment credentials vs authenticated principals with grants | same ADR |
 | E7 | Isolation models beyond "session per execution" | consolidation; isolation request is in scope, mechanism is not |
 | E10 | Remote forward-compatibility rules; break policy after 1.0 | ADR-0008 decision |
+| **E15-M** | Admission mechanism that upholds the retry-safety invariant: sequenced command stream with epoch/fencing, server-issued admission windows, or another bounded strategy. Concerns to test adversarially: concurrent clients sharing a principal, out-of-order arrival, eviction and watermark invariants under quotas, epochs after reconnect | separate design issue and adversarial BDD contract; belongs in the remote-control ADR, **not** the resource-model ADR |
 | E14 | Host distribution and version coupling | with E1 |
 | New | Borrowed-session execution: supported or not (first slice: not) | after the first host slice |
 | New | Portable assertion vocabulary and observation format (#69) | scenario-definition design with #54 |
@@ -188,11 +194,11 @@ Each stage ends with its acceptance contracts (BDD, per AGENTS.md) as failing te
 
 | Stage | Scope | Acceptance contracts | Gates |
 |---|---|---|---|
-| **0. Decide and document** | Accept ADR-0015 (explicit decision); accept resource-model ADR; fix ADR doc drift D3-D6; record `acks=0` amendment path; create tracked issues for stage items | none (documents) | review of A9 |
-| **1. Java consumer API, additive** | `ClusterHandle` additions (await by position with a typed query, trace finisher, thread-safety contract), mutation effects, typed `BackendError` kinds, `EventTrace` scope, JUnit handle injection, remove or replace `ResetCluster` | W1 (events only), W4, W5, W6 (cases 1-3), W7, W17 (effects) | ADR-0014 extension; sealed-type policy noted |
+| **0. Decide and document** | Accept ADR-0015 (explicit decision); accept resource-model ADR (narrow normative scope); prepare the remote-control ADR comparison, the E15-M design issue and the compatibility register; fix ADR doc drift D3-D6; record `acks=0` amendment path; create tracked issues for stage items | none (documents) | review of A9 |
+| **1. Java API alignment and compatibility** | Contains **intentional breaking changes** (notably `ClusterMutationPort.execute` and removal of `ResetCluster`). `ClusterHandle` additions (await by position with a typed query, trace finisher, thread-safety contract), mutation effects, typed `BackendError` kinds **together with the backend-wire error taxonomy** (typed `ControlError` kinds and the adapter mapping, so distinct errors reach Java), `EventTrace` scope, JUnit handle injection | W1 (events only), W4, W5, W6 (cases 1-3), W7, W17 (effects) | ADR-0014 extension; sealed-type and binary/source compatibility register accurate; release notes |
 | **2. Fault-engine slices (ADR-0015)** | #56 (matching, `acks=0`), #57, #58, #125, #63, #59, #60 in order of backend feasibility; each advertises only with its contract and evidence | W2, W3, W16, W18, W19 (per slice) | #121 route per cell; ADR-0015 accepted |
 | **3. State witnesses** | #62: typed witness kinds, consistency guarantees, witness step and record | W1 (witness), W3 (witness), W6 | ADR-0012 and ADR-0006 amendments |
-| **4. Remote host** | new ADR; host with sessions, attachments, operation admission, executions with retained results, declarative scenarios and workload coordination; Go client for ORKA | W8, W9, W10, W11, W12, W13, W14, W15 (remote) | E1, E2 decisions; stage 1 complete |
+| **4. Remote host** | new ADR; split into two independently testable slices, both within #54. **4a, remote control foundation:** hosting, session ownership, attachments and authorisation, operation admission and reconciliation, versioning, events and resource lifecycle. **4b, remote scenario execution:** declarative definitions, variant selection, external workload coordination, assertions and retained outcomes. Neither needs every fault capability | 4a: W10, W11, W12, W13. 4b: W8, W9, W14, W15 (remote) | E1, E2 decisions; stage 1 complete; E15-M mechanism settled by adversarial contracts before 4a admission is implemented |
 | **5. Hardening and migration** | quotas, retention tuning, security mechanism hardening, platform coverage, ORKA migration slices (#53) | repeatability, orphan and crash cases, second client | stage 4 |
 
 Dependencies: 1 before 4's Java semantics; 2 and 3 provide the capabilities the remote surface will expose; 4 does not require every capability (honest refusal covers absent ones).
