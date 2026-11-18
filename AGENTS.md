@@ -92,6 +92,8 @@ Only the kfake backend may import kfake or franz-go, and within it only `adapter
 - **Test at boundaries:** Prefer public APIs; verify advertised capabilities through backend contracts and consumer acceptance tests.
 - **Fail closed:** Never substitute weaker behaviour or infer evidence that the backend cannot substantiate.
 - **Preserve contracts:** Resolve conflicts with accepted ADRs before implementation.
+- **API-first:** Design public Java and remote API surfaces coherently before implementation; preserve accepted contracts and implement in BDD-verified slices.
+- **Agent work:** Prefer complete, independently verifiable behavioural objectives spanning the necessary modules. Issues track work; assignments and PRs need not map 1:1 to issues. Keep detailed guidance in `docs/`; the policy is `docs/development/ai-workflow.md`.
 - **Done:** All acceptance scenarios pass, relevant regressions pass, and limitations are documented.
 
 Use existing JUnit 5 and KESTREL test infrastructure. Cucumber/Gherkin tooling is not required. Apply proportionately to changes affecting observable behaviour.
