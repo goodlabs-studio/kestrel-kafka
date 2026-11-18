@@ -157,7 +157,7 @@ Executable Given/When/Then contracts for the host. Each can falsify the design; 
 | ID | Given / When / Then |
 |---|---|
 | AC-01 | Given a mutation (add a broker) whose acknowledgment is lost, when the client repeats it with the **same key and request**, then it receives the recorded result and **exactly one broker was added**. **Also:** (a) two concurrent copies of the same key yield one execution; (b) the client cancels the RPC or its deadline expires mid-execution, and a repeat returns the operation, which still completes |
-| AC-02 | when the same key arrives with a **different request**, then it is refused `key-reused-with-different-request` and nothing executes |
+| AC-02 | when the same key arrives with a **different request**, then it is refused `key-reused-with-different-request` and nothing executes. **Lifecycle commands (close, cancel) are included:** a close or cancel reusing the key of an ordinary mutation is refused and does not terminate anything, and a mutation reusing a close's key is refused |
 | AC-03 | when a late duplicate of a long-completed operation arrives, then the recorded result is returned and the operation is **never re-executed** |
 | AC-04 | Given two clients mutating **the same resource** with different keys and different requests, then one is admitted and the other is refused `busy`, explicitly and without a record; mutations on **independent resources** proceed together; no global total order is promised |
 | AC-05 | when the backend returns an **uncertain** error, then the operation is `unresolved`, its resource stays locked, a conflicting command is refused `unresolved-conflict`, status by key says `unresolved`, and it is never reported as success; after resolution by inspection the resource is free |
@@ -201,7 +201,7 @@ The three suites derive their **behavioural expectations from the same Given/Whe
 
 ### 8A.1 The keyed model: the public contract (this revision)
 
-Models idempotency keys, retained records with a per-session cap, atomic reservation, boundary locks over independent identity, request and boundary sets, uncertain effects, a lifecycle close that draws on a reserved slot, session end and host crash. Exhaustive space: 3 keys, 4 requests (two commands on one resource, one on another, one on both), cap of 2, one host crash, plus close commands: **121,528 states, no violation**; with **caps of 1 and 2** (the acceptance suite's small caps): **3,172** and **121,528** states, no violation, and the evicting host is caught at each; 1,000 seeded random schedules (8 keys, cap 5, 3 crashes, 120 steps): no violation. (An earlier run without the close command explored 22,096 states.)
+Models idempotency keys, retained records with a per-session cap, atomic reservation, boundary locks over independent identity, request and boundary sets, uncertain effects, a lifecycle close that draws on a reserved slot, session end and host crash. Exhaustive space: 3 keys, 4 requests (two commands on one resource, one on another, one on both), cap of 2, one host crash, plus close commands: **160,241 states, no violation**; with **caps of 1 and 2** (the acceptance suite's small caps): **5,872** and **160,241** states, no violation, and the evicting host is caught at each; 1,000 seeded random schedules (8 keys, cap 5, 3 crashes, 120 steps): no violation. Lifecycle commands (close) take part in request-identity validation: the explorer also delivers a close under the key of an ordinary mutation, and a mutation under a close's key. (An earlier run without the close command explored 22,096 states; a review found that an earlier version of the model let a close reuse an ordinary mutation's key and be answered with that mutation's record without closing the session, which this version refuses and tests.)
 
 | ID | Property |
 |---|---|
@@ -211,18 +211,21 @@ Models idempotency keys, retained records with a per-session cap, atomic reserva
 | K4 | a refused command changes nothing |
 | K5 | an uncertain or unapplied outcome is never reported as success |
 | K6 | an unsettled operation holds every lock and every true boundary it needs |
-| K7 | a key is answered only with the record of the same request |
+| K7 | a key is answered only with the record of the same request, **lifecycle commands included** (a close and an ordinary mutation never share a record) |
+| K11 | a close is reported as success only if the session actually ended |
 | K8 | nothing executes after the session ended or for a previous host instance |
 | K9 | mutation records never exceed the cap |
 | K10 | **termination is never refused for capacity**: a session at its cap can still be closed, and earlier operations stay reconcilable |
 
-**Teeth.** Eleven deliberately flawed hosts are each caught: evict-oldest-at-cap (K3, the unsafe retry window), key reuse treated as a retry (K7), releasing the boundary on an uncertain error (K6), non-atomic admission (caught as K8; **not** shown as a direct duplicate execution, K1), executing after session end (K8), a refusal that changes state (K4), a partial multi-resource lock (K6), locks keyed by request instead of resource (K2), an unresolved outcome reported as success (K5), ignoring the host instance (K8), and **termination that needs a regular slot, so a session at its cap cannot be closed (K10)**.
+**Teeth.** Twelve deliberately flawed hosts are each caught: evict-oldest-at-cap (K3, the unsafe retry window), key reuse treated as a retry (K7), releasing the boundary on an uncertain error (K6), non-atomic admission (caught as K8; **not** shown as a direct duplicate execution, K1), executing after session end (K8), a refusal that changes state (K4), a partial multi-resource lock (K6), locks keyed by request instead of resource (K2), an unresolved outcome reported as success (K5), ignoring the host instance (K8), **termination that needs a regular slot, so a session at its cap cannot be closed (K10)**, and **a close that reuses an ordinary mutation's key and is answered with that mutation's record (K7)**.
 
 ### 8A.2 The stream model: the earlier, internal alternative
 
 The stream/sequence/epoch rule set (host-issued never-recycled streams, a settled-predecessor rule, epochs, retiring streams) was validated first and remains consistent: **49,951 states** (admission) and **6,169** (crash) exhaustive, 1,000 random schedules, thirteen flawed hosts caught, invariants I1-I10. It is **not** the public API (section 6.2).
 
-### 8A.3 Limits, stated plainly
+### 8A.3 Status of the models, and limits
+
+**The models are experimental design spikes, not part of KESTREL's runtime architecture and not a parallel implementation of the protocol.** They were written in Go for the standalone exercise; there is no architectural requirement for that language, and KESTREL's control plane is Java. Their purpose was to find protocol flaws before implementation, which they did. When the Java host is implemented, their **invariants and adversarial scenarios are translated into Java contract tests against the real admission implementation**; the models are not to be ported wholesale or to create an ongoing Go dependency for the Java control plane, unless their exhaustive exploration proves valuable beyond the design phase. The three uses of Go are distinct: the **kfake backend** (permanent), these **models** (not necessarily permanent), and the **Go gRPC conformance tests** (permanent, as tests).
 
 Both models are bounded and small; they cover admission, retry recognition and conflict boundaries only. They do **not** model gRPC, clocks, quotas beyond the cap, lease timers, credential handling, event streams, session-owned effects beyond the crash rule or real backend behaviour. Passing shows the rules are consistent under every interleaving they can express, not that the real host implements them: that is the job of AC-01 to AC-20 and the direct-usability contracts. The models sit outside CI as experimental spikes; which bounded checks become mandatory before the implementation is accepted is decided at the implementation's acceptance.
 

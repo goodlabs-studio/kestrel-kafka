@@ -23,7 +23,7 @@ func TestKeyedCorrectHostIsSafeOverTheWholeBoundedSpace(t *testing.T) {
 
 func TestKeyedEveryMutantIsCaught(t *testing.T) {
 	for _, m := range []KMutant{KEvictOnCap, KKeyReuseAccepted, KReleaseOnUncertain, KNonAtomic, KExecuteAfterEnd,
-		KRefusalSideEffect, KPartialLock, KLockPerIntent, KReportUncertainAsSuccess, KNoInstanceCheck, KCloseCountsAgainstCap} {
+		KRefusalSideEffect, KPartialLock, KLockPerIntent, KReportUncertainAsSuccess, KNoInstanceCheck, KCloseCountsAgainstCap, KCloseKeyReuse} {
 		t.Run(m.String(), func(t *testing.T) {
 			v, sched, n := ExploreK(m, kbounds, maxStates)
 			if v == "" {
@@ -132,5 +132,29 @@ func TestKeyedSmallCapsNeverEvictOrExecuteRefusedOperations(t *testing.T) {
 		if v, _, _ := ExploreK(KEvictOnCap, b, maxStates); v == "" {
 			t.Fatalf("cap %d: the evicting host was not caught", c)
 		}
+	}
+}
+
+// The reproduction from the review: a close that reuses the key of a completed ordinary mutation must be
+// refused, must not be answered with the mutation's record, and must not end the session; a mutation
+// that reuses a close's key is refused too.
+func TestKeyedCloseCannotReuseAnOrdinaryMutationsKey(t *testing.T) {
+	w := NewKWorld(KCorrect, kbounds)
+	w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0})
+	w.Complete(0, OutOK)
+	x := w.Deliver(KMsg{Instance: 1, Key: 1, Close: true})
+	if !x.Refused || x.Reason != "key-reused-with-different-request" {
+		t.Fatalf("a close reusing a mutation's key must be refused: %+v", x)
+	}
+	if w.Ended {
+		t.Fatalf("a refused close must not end the session")
+	}
+	// the session is still open, and a genuine close under its own key works
+	if c := w.Deliver(KMsg{Instance: 1, Key: 101, Close: true}); !c.Admitted || !w.Ended {
+		t.Fatalf("a close under its own key must end the session: %+v", c)
+	}
+	// a mutation reusing the close's key is refused
+	if m := w.Deliver(KMsg{Instance: 1, Key: 101, Intent: 0}); !m.Refused {
+		t.Fatalf("a mutation reusing a close's key must be refused: %+v", m)
 	}
 }

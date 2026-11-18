@@ -59,12 +59,13 @@ const (
 	KReportUncertainAsSuccess         // an unresolved outcome is reported as success
 	KNoInstanceCheck                  // a command for a previous host instance is processed
 	KCloseCountsAgainstCap            // termination needs a regular record slot, so a session at its cap cannot be closed
+	KCloseKeyReuse                    // a close may reuse the key of an ordinary mutation and is answered with that mutation's record
 )
 
 func (m KMutant) String() string {
 	return [...]string{"KCorrect", "KEvictOnCap", "KKeyReuseAccepted", "KReleaseOnUncertain", "KNonAtomic",
 		"KExecuteAfterEnd", "KRefusalSideEffect", "KPartialLock", "KLockPerIntent", "KReportUncertainAsSuccess",
-		"KNoInstanceCheck", "KCloseCountsAgainstCap"}[m]
+		"KNoInstanceCheck", "KCloseCountsAgainstCap", "KCloseKeyReuse"}[m]
 }
 
 // KBounds limit the explored space.
@@ -206,6 +207,11 @@ func (w *KWorld) mutationRecords() int {
 // so a session at its cap can still be closed and every earlier operation stays reconcilable.
 func (w *KWorld) deliverClose(m KMsg) KReply {
 	if r, ok := w.Recs[m.Key]; ok {
+		// Lifecycle commands take part in request-identity validation like every other command: a key
+		// that recorded an ordinary mutation cannot be reused for a close.
+		if r.Intent >= 0 && w.Mut != KCloseKeyReuse {
+			return w.refuseK(m, "key-reused-with-different-request")
+		}
 		return KReply{Msg: m, Rec: r, Success: w.successK(r)}
 	}
 	if w.Ended {
@@ -342,6 +348,15 @@ func (w *KWorld) Check(last *KReply) string {
 	if last != nil && last.Msg.Close && last.Refused && last.Reason == "resource-exhausted" {
 		return "K10: termination was refused for capacity"
 	}
+	if last != nil && last.Rec != nil && !last.Admitted {
+		// K7: a key is answered only with the record of the same request, lifecycle commands included.
+		if last.Msg.Close != (last.Rec.Intent < 0) {
+			return "K7: a close and an ordinary mutation were answered with each other's record"
+		}
+	}
+	if last != nil && last.Msg.Close && last.Success && !w.Ended {
+		return "K11: a close was reported as success but the session did not end"
+	}
 	if last != nil && last.Rec != nil && !last.Msg.Close {
 		if last.Success && (!last.Rec.Applied || last.Rec.State.unsettled()) {
 			return "K5: an uncertain or unapplied outcome was reported as success"
@@ -431,7 +446,11 @@ func (w *KWorld) Actions() []KAction {
 		}
 	}
 	for inst := 1; inst <= w.Instance; inst++ {
-		for _, ck := range []int{101, 102} {
+		closeKeys := []int{101, 102}
+		for k := 1; k <= w.B.Keys; k++ {
+			closeKeys = append(closeKeys, k) // a close that collides with an ordinary mutation's key
+		}
+		for _, ck := range closeKeys {
 			m := KMsg{Instance: inst, Key: ck, Close: true}
 			out = append(out, KAction{fmt.Sprintf("close%+v", m), func(x *KWorld) *KReply { r := x.Deliver(m); return &r }})
 		}
