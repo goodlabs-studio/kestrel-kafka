@@ -4,7 +4,7 @@
 
 **Implementation:** Verified. The sidecar advertises only what a contract proves, and the contract suite runs against it end to end (`KfakeBackendContractTest`), including `EndpointsContract` for `cluster.endpoints` (#83) and `TopicsContract` for topic administration (#84). `BrokerLifecycleContract` proves adding and removing a broker (#85); the client-recovery witness (#94) shows an unmodified Java producer and consumer, and franz-go, working through an add and a removal; what kfake cannot model stays out (#91). Not done from #55: expanding the partitions of a topic, which kfake cannot do outside the request path (#90).
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively, with one proposed exception: `ReturnError` on an `acks=0` Produce would no longer be executed as a disconnect (ADR-0015 section 8). That change is not in effect: this ADR remains authoritative until #56 implements it and amends this ADR.
 
 ## Context
 

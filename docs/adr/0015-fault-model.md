@@ -190,11 +190,11 @@ These are recorded here and as comments on the issues; their bodies change when 
 ## Open questions
 
 1. **`OperationApplied` on kfake.** Response generation is not evidence of application (a broker can answer with an error without applying). Recommendation: record it only where there is an application hook or API-specific evidence strong enough (Produce has the log-backed contract); otherwise refuse the evidence and say so. Whether that needs an upstream hook is #121.
-2. **Timed release.** Keep it (bounded assertions only), or leave delay to a signalled release plus the consumer's own timer? Recommendation: keep it, with the stated limit, because a transport test needs a delay the consumer cannot sequence itself; it requires bounded resource use and cancellation and cleanup.
+2. **Timed release (settled).** Kept as a `WithholdResponse` release kind (section 3): bounds-only assertions, bounded resource use, cancellation and cleanup. Implementation details: #58.
 3. **Acting-rule conflicts.** The earliest-armed rule wins (current behaviour). Whether to refuse statically overlapping rules at arm time, where that is decidable, is open. Recommendation: keep earliest-armed-wins by default; an optional strict mode may reject provably conflicting rules, with no change to default semantics.
 4. **Capability-id spelling** of the response-phase cells and of `HoldRequest`. (Settled in section 3, not open: `WithholdResponse` is one family for drop, signalled release and timed release; `HoldRequest` is a distinct action, implemented under #125 (capability-gated), which must not block unrelated request processing, or the backend refuses the capability.)
 5. **Predicate set.** Which request fields beyond API, topic, partition and the listed identifiers are worth a typed predicate; each is added by a scenario that needs it, not speculatively.
-6. **Same-connection hold.** Recommendation: a capability characteristic whenever it affects scenario correctness, not documentation only.
+6. **Same-connection hold (settled).** A capability characteristic wherever it affects scenario correctness (sections 3 and 10), not documentation only. How it is surfaced: #58 (response holds) and #125 (request holds).
 7. **kfake routes (#121)** per cell: which refused cells are reachable by upstream contribution, a maintained fork, a wrapper (as ADR-0013) or a capability boundary.
 
 ## Consequences
