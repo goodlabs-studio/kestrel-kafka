@@ -2,7 +2,9 @@
 
 **Status:** Proposed (#130, #131). It builds on ADR-0002 (Java core, Go sidecar), ADR-0008 (public surface and distribution), ADR-0010 (the backend control protocol, which this ADR does **not** reuse), ADR-0011 and ADR-0014 (session ownership, the registry, orphan prevention) and the proposed ADR-0016 (the resource model), which supplies the semantics it relies on and is itself not accepted. It changes no accepted contract; the amendments it needs are listed under "Changes it needs" and are not applied here.
 
-**Implementation:** Planned. Nothing in this ADR is implemented. The design record and its reasoning are in `docs/design/remote-control-foundation.md`; this ADR keeps the decisions and states which of them are settled in principle and which still await adversarial validation.
+**Implementation:** Planned. Nothing in this ADR is implemented. The design record and its reasoning are in `docs/design/remote-control-foundation.md`; this ADR keeps the decisions and states which of them are settled in principle and which still await design review.
+
+**Acceptance versus verification.** The decision status and the implementation status are kept apart, as for every ADR here. Accepting the **design** (its invariants, state transitions and concurrency semantics) is a review decision and does not wait for an implementation; **verification** is the later point at which a host and a Go client satisfy the accepted contract and AC-01 to AC-21 pass against them. An ADR may be Accepted / Planned before any implementation exists; requiring the implementation to pass first would make the contract and its implementation depend on each other.
 
 ## Context
 
@@ -26,22 +28,24 @@ A thin **Go client in the KESTREL repository** (`kestrel-clients/go`), a transpo
 
 ### 4. Authorisation
 
-**Attachment-based** rights (ADR-0016): authority belongs to an attachment with an explicit permission set, expiry, revocation with a linearisation point, and owner-only delegation, never to knowledge of an identifier. The credential mechanism is a **client-generated high-entropy secret** whose **verifier** is stored by the host; every authenticated call presents the secret (or a MAC keyed with it), and a registration is pending until a call proves possession, so knowing the verifier alone is never sufficient. Recovery authority for terminal records is registered **before** closure and permits no mutation. The control listener binds loopback by default and **refuses a non-loopback address unless TLS is configured**; a loopback listener is not private from other local processes, so the credential still applies. Bearer credentials are the initial mechanism; authenticated principals with grants may implement the same semantic model later.
+**Attachment-based** rights (ADR-0016): authority belongs to an attachment with an explicit permission set, expiry, revocation with a linearisation point, and owner-only delegation, never to knowledge of an identifier. The credential mechanism is a **client-generated high-entropy secret** whose **verifier** is stored by the host; **in v1 every authenticated call presents the secret itself as a bearer credential**, which the host hashes and compares with the stored verifier; a registration is pending until a call presents the secret, so knowing the verifier alone is never sufficient. A secret-keyed MAC is not used (it cannot be verified from a hash-only store); a verifier-based proof protocol is a possible later mechanism, not part of v1. Recovery authority for terminal records is registered **before** closure and permits no mutation. The control listener binds loopback by default and **refuses a non-loopback address unless TLS is configured**; a loopback listener is not private from other local processes, so the credential still applies. Bearer credentials are the initial mechanism; authenticated principals with grants may implement the same semantic model later.
 
-## Proposed contract, pending adversarial validation
+## Admission contract (validated against a reference model; design review pending)
 
 ### 5. Operation admission and retry safety
 
-Upholds the ADR-0016 invariant: a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe. **This contract is not normative until the adversarial contracts AC-01 to AC-21 in the design record pass against the host.** In outline:
+Upholds the ADR-0016 invariant: a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe. The rule set below was **validated against an executable reference model** (`kestrel-spikes/admission-model`, summarised in the design record, section 8A), which falsified the first draft and now finds no violation in the bounded space; each deliberately flawed variant of it is caught. The contract still awaits design review and, after that, host-level verification against AC-01 to AC-21. In outline:
 
-- A mutation carries `{streamId, epoch, sequence, operationId, hostInstanceId}` and an intent fingerprint. A client owns one or more **streams**; each stream has **one mutation in flight** (stop-and-wait, no pipelining initially), and concurrency uses more streams.
-- The host holds O(1) state per stream: the epoch, the highest sequence and the last operation record.
-- Admission is one **atomic** step. A new sequence is **reserved as pending before the backend is called**; duplicates observe the pending operation; a client deadline or RPC cancellation never resets it.
-- Sequence *n+1* implicitly acknowledges *n*. A retry of the unacknowledged operation returns its recorded result; a conflicting intent, an acknowledged sequence, a gap, a stale epoch and an ended stream are each **refused**, never re-executed.
-- **Fencing protects admission, not running effects.** Re-registration preserves a pending operation; the new epoch may not admit another mutation on that stream until its disposition is established.
-- Streams have an explicit expiry and a terminal state; later submissions on their identity are refused without re-executing history.
-- A command for a previous `hostInstanceId` is refused. The host distinguishes **loss of KESTREL-owned state** from **unknown external effects** and never infers that an earlier operation did not happen.
-- Ordering is linearised at the relevant resource or conflict boundary; no global total order is promised. Responses name the **ordering domain** of any position they carry (host command revision, backend observation frontier, witness frontier); they never claim an unnamed "position of effect".
+- **Identities.** The host issues stream identities `(hostInstanceId, counter)` with a never-recycled counter; an identifier it did not issue never becomes a stream because a client names it, and unknown versus ended streams are told apart by arithmetic, so no tombstone storage is needed.
+- A mutation carries `{streamId, epoch, sequence, operationId, hostInstanceId}` and an intent fingerprint. Each stream has **one mutation in flight** (stop-and-wait, no pipelining initially); concurrency uses more streams. The host holds O(1) state per stream (epoch, retiring flag, last operation record) and one conflict-boundary lock per resource boundary with an unsettled operation.
+- **Settled** means the effect is definitively known. An RPC timeout, a reconciliation answer that reports the operation pending, and an *unresolved* (uncertain) outcome are **not** settlement.
+- Admission is one **atomic** step: a new sequence is **reserved as pending, and the boundary locked, before the backend is called**. Duplicates observe the pending operation; a client deadline or RPC cancellation never resets it.
+- **A successor sequence is admitted only after the predecessor has settled**, in any epoch. An **uncertain** backend outcome leaves the operation unresolved and the **boundary locked** until authoritative inspection resolves it or the owning session ends.
+- Sequence *n+1* implicitly acknowledges *n*. A retry of the unacknowledged operation returns its recorded state; a conflicting intent, an acknowledged sequence, a gap, a stale epoch, an ended or unknown stream and a previous host instance are each **refused**, never re-executed.
+- **Fencing protects admission, not running effects.** Re-registration preserves a pending operation. A stream with an unsettled operation **retires only after it settles**; an expired attachment cannot erase it.
+- The host distinguishes **loss of KESTREL-owned state** from **unknown external effects** and never infers that an earlier operation did not happen.
+- Ordering is linearised at the relevant resource or conflict boundary; no global total order is promised. Responses name the **ordering domain** of any position they carry (host command revision, backend observation frontier, witness frontier).
+- A close is recovered through the **read-only recovery authority registered before closure**, not by retrying with the owner attachment that the close revoked.
 - No durable exactly-once guarantee is made; durable operation storage is a non-goal.
 
 ## Not decided here
@@ -60,7 +64,7 @@ None are made by this ADR.
 ## Consequences
 
 - Java and Go consumers share one semantic contract, tested once against the host, with a client that does not reimplement retry and reconciliation logic.
-- The admission contract is simple enough to verify exhaustively (O(1) per stream, no eviction of unacknowledged results) and is judged by tests that can falsify it.
+- The admission contract is simple enough to check exhaustively over a bounded model (O(1) per stream, no eviction of unsettled results), and it has been: the model found a real flaw in the first draft. It is then judged by host-level tests that can falsify it.
 - Concurrency across clients needs no coordination; concurrency within a client uses more streams.
 - A host crash loses all KESTREL-owned state by design; the API says so and does not pretend otherwise.
-- The ADR stays Proposed: acceptance of the settled decisions can precede acceptance of section 5.
+- The ADR stays Proposed: acceptance of the settled decisions can precede acceptance of section 5, and neither waits for an implementation.
