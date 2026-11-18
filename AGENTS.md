@@ -92,6 +92,7 @@ Only the kfake backend may import kfake or franz-go, and within it only `adapter
 - **Test at boundaries:** Prefer public APIs; verify advertised capabilities through backend contracts and consumer acceptance tests.
 - **Fail closed:** Never substitute weaker behaviour or infer evidence that the backend cannot substantiate.
 - **Preserve contracts:** Resolve conflicts with accepted ADRs before implementation.
+- **API-first:** Design the complete intended public API and consumer workflows before implementing new capability families. Keep Java and external interfaces semantically consistent. Implement incrementally without introducing ad hoc public abstractions.
 - **Done:** All acceptance scenarios pass, relevant regressions pass, and limitations are documented.
 
 Use existing JUnit 5 and KESTREL test infrastructure. Cucumber/Gherkin tooling is not required. Apply proportionately to changes affecting observable behaviour.
