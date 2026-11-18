@@ -160,4 +160,6 @@ All remain open. "Binding constraint" is what accepted contracts already fix; th
 3. Propose Java interfaces and the control API against those workflows (A9), including an explicit compatibility-consequence list for every change to existing public types.
 4. Gap analysis against that proposal, tradeoffs, unresolved decisions and the staged implementation plan.
 
-Nothing here changes code, accepted ADRs or issue state.
+Follow-up design work is tracked in #130 (operation admission), #131 (remote-control ADR comparison), #132 (Java and SPI compatibility), #133 (ADR-0012 and ADR-0006 amendment drafts) and #134 (backend-wire error taxonomy); the proposed resource-model ADR-0016 is draft PR #129. All design directions in these documents are **provisional**; merging them does not accept any ADR, settle any signature or endpoint, or authorise implementation.
+
+Nothing here changes code or accepted ADRs.
