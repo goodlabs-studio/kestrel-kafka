@@ -113,6 +113,7 @@ Proposed for review; each ties to evidence above. Principle wording was tightene
 12. **Common tasks are short.** Tracing, awaiting a fault, collecting a completed trace and resubscribing are part of the API. **Resubscription never silently repairs lost evidence**: a historical gap can be irrecoverable and must be reported as such.
 13. **Design whole, build in slices.** Each capability family names the API areas it extends and adds no public abstraction outside the reviewed design. Each implementation slice carries its BDD acceptance contracts.
 14. **Retry-safe remote operations** (new). Every mutating remote operation defines idempotency, correlation and **ambiguous-outcome** semantics. A client that times out or disconnects while arming a rule must have a safe way to learn whether the rule was installed, rather than risk installing it twice.
+15. **Direct usability** (added after the remote-control review). The external control API is safe and practical to consume **directly through standard generated gRPC bindings**, in any language. Client libraries may improve ergonomics but must not be required to implement correctness-critical protocol machinery; internal concurrency control (admission, fencing, conflict locks) stays on the server and is not the public protocol. Tested with plain bindings in at least two languages (ADR-0017).
 
 ## 7. Decision register
 

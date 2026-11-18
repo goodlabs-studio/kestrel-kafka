@@ -1,0 +1,94 @@
+package admission
+
+import (
+	"math/rand"
+	"testing"
+)
+
+// The keyed (public) contract: three idempotency keys, four requests (two different commands on one
+// resource, one on another, one on both), a cap of two records per session (so the cap is reached and
+// refusal-not-eviction is exercised), a session end and one host crash.
+var kbounds = KBounds{Keys: 3, Intents: 4, Cap: 2, MaxCrashes: 1}
+
+func TestKeyedCorrectHostIsSafeOverTheWholeBoundedSpace(t *testing.T) {
+	v, sched, n := ExploreK(KCorrect, kbounds, maxStates)
+	t.Logf("explored %d states", n)
+	if v != "" {
+		t.Fatalf("violation: %s\nschedule: %v", v, sched)
+	}
+	if n >= maxStates {
+		t.Fatalf("state bound reached (%d): not exhaustive", n)
+	}
+}
+
+func TestKeyedEveryMutantIsCaught(t *testing.T) {
+	for _, m := range []KMutant{KEvictOnCap, KKeyReuseAccepted, KReleaseOnUncertain, KNonAtomic, KExecuteAfterEnd,
+		KRefusalSideEffect, KPartialLock, KLockPerIntent, KReportUncertainAsSuccess, KNoInstanceCheck} {
+		t.Run(m.String(), func(t *testing.T) {
+			v, sched, n := ExploreK(m, kbounds, maxStates)
+			if v == "" {
+				t.Fatalf("%s was not caught after %d states", m, n)
+			}
+			t.Logf("%s caught: %s (schedule length %d)", m, v, len(sched))
+		})
+	}
+}
+
+func TestKeyedCorrectHostIsSafeUnderLongRandomSchedules(t *testing.T) {
+	big := KBounds{Keys: 8, Intents: 4, Cap: 5, MaxCrashes: 3}
+	for seed := int64(1); seed <= 1000; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		w := NewKWorld(KCorrect, big)
+		var trace []string
+		for step := 0; step < 120; step++ {
+			acts := w.Actions()
+			a := acts[rng.Intn(len(acts))]
+			trace = append(trace, a.Name)
+			if v := w.Step(a); v != "" {
+				t.Fatalf("seed %d: %s\nschedule: %v", seed, v, trace)
+			}
+		}
+	}
+}
+
+// What a consumer experiences, with no streams, sequences or epochs: retry with the same key and
+// request and get the same answer; reuse a key for something else and be refused; never be told an
+// uncertain effect succeeded; at the cap be refused, not silently re-executable.
+func TestKeyedConsumerExperience(t *testing.T) {
+	w := NewKWorld(KCorrect, kbounds)
+	r := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0})
+	if !r.Admitted {
+		t.Fatalf("first use of a key is admitted: %+v", r)
+	}
+	// duplicate (a retry after a lost acknowledgment, or a late duplicate): the same record, no second execution
+	d := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0})
+	if d.Refused || d.Admitted || d.Rec != r.Rec {
+		t.Fatalf("a retry must return the recorded operation: %+v", d)
+	}
+	// key reuse with a different request is refused
+	if x := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 1}); !x.Refused || x.Reason != "key-reused-with-different-request" {
+		t.Fatalf("key reuse must be refused: %+v", x)
+	}
+	// another command on the same resource is busy while the first is unsettled; an uncertain outcome keeps it so
+	if x := w.Deliver(KMsg{Instance: 1, Key: 2, Intent: 1}); !x.Refused || x.Reason != "busy" {
+		t.Fatalf("a conflicting command must be refused busy: %+v", x)
+	}
+	w.Complete(0, OutUncertainApplied)
+	if x := w.Deliver(KMsg{Instance: 1, Key: 2, Intent: 1}); !x.Refused || x.Reason != "busy" {
+		t.Fatalf("an unresolved operation keeps its resource locked: %+v", x)
+	}
+	if st := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0}); st.Success {
+		t.Fatalf("an unresolved operation must not be reported as success: %+v", st)
+	}
+	w.Resolve(0)
+	if x := w.Deliver(KMsg{Instance: 1, Key: 2, Intent: 1}); !x.Admitted {
+		t.Fatalf("after resolution the resource is free: %+v", x)
+	}
+	// the cap is reached (two records): a third key is refused, and the first key is still recognised
+	if x := w.Deliver(KMsg{Instance: 1, Key: 3, Intent: 2}); !x.Refused || x.Reason != "resource-exhausted" {
+		t.Fatalf("at the cap a new key is refused, never admitted by evicting: %+v", x)
+	}
+	if x := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0}); x.Refused || x.Admitted {
+		t.Fatalf("the first key's record is still there: %+v", x)
+	}
+}

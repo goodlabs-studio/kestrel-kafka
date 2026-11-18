@@ -1,4 +1,4 @@
-# Admission reference model (#130)
+# Admission reference models (#130)
 
 An executable model of the remote-control admission protocol in `docs/design/remote-control-foundation.md`
 (section 6.3), used to validate the design **before** any host exists. It is experimental and disposable:
@@ -14,3 +14,11 @@ cd kestrel-spikes/admission-model && go vet ./... && go test ./...      # about 
   seeded long random schedules, and the scripted race from the design review.
 
 Limits: bounded; admission and conflict boundaries only; no gRPC, clocks, quotas or credential proof.
+
+Two models live here:
+
+- **keyed** (`keyed.go`, `keyed_test.go`): the **public** retry-safety contract of ADR-0017, idempotency keys with
+  retained records, a per-session cap that refuses rather than evicts, boundary locks, uncertain effects, session end
+  and host crash; invariants K1 to K9; ten flawed hosts, all caught.
+- **stream** (`model.go`, `model_test.go`): the earlier stream, sequence and epoch protocol, kept as an internal
+  alternative; invariants I1 to I10; thirteen flawed hosts, all caught.

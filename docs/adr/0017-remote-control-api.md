@@ -4,69 +4,76 @@
 
 **Implementation:** Planned. Nothing in this ADR is implemented. The design record and its reasoning are in `docs/design/remote-control-foundation.md`; this ADR keeps the decisions and states which of them are settled in principle and which still await design review.
 
-**Acceptance versus verification.** The decision status and the implementation status are kept apart, as for every ADR here. Accepting the **design** (its invariants, state transitions and concurrency semantics) is a review decision and does not wait for an implementation; **verification** is the later point at which a host and a Go client satisfy the accepted contract and AC-01 to AC-21 pass against them. An ADR may be Accepted / Planned before any implementation exists; requiring the implementation to pass first would make the contract and its implementation depend on each other.
+**Acceptance versus verification.** The decision status and the implementation status are kept apart, as for every ADR here. Accepting the **design** (its invariants, state transitions and concurrency semantics) is a review decision and does not wait for an implementation; **verification** is the later point at which a host satisfies the accepted contract and AC-01 to AC-20 and the direct-usability contracts AC-DU1 to AC-DU3 pass against it. An ADR may be Accepted / Planned before any implementation exists; requiring the implementation to pass first would make the contract and its implementation depend on each other.
 
 ## Context
 
-The out-of-process consumer API (#54) lets a test written in another language, first ORKA's Go harness, use the Java scenario engine and cluster handle. The backend wire (ADR-0010) is an infrastructure contract between the Java gRPC adapter and the Go sidecar; #54 forbids freezing it as the consumer contract. A consumer surface needs hosting, a transport, an authorisation model and a way to retry a mutation after a lost acknowledgment without applying it twice.
+The out-of-process consumer API (#54) lets a test written in another language, first ORKA's Go harness, use the Java scenario engine and cluster handle. ORKA is the first consumer, not the shape of the API: the aim is **one Java-owned semantic engine, one versioned remote API and many independent consumers**. The backend wire (ADR-0010) is an infrastructure contract between the Java gRPC adapter and the Go sidecar; #54 forbids freezing it as the consumer contract. A consumer surface needs hosting, a transport, an authorisation model and a way to retry a mutation after a lost acknowledgment without applying it twice.
+
+A first revision of this ADR made every consumer implement the host's admission machinery (streams, sequence numbers, epochs, stop-and-wait, reconciliation) and relied on a KESTREL-maintained Go client to hide it. That was a design error: if a Python, Rust or C# application needs a custom SDK to use KESTREL safely, the control API exposes too much internal machinery. The machinery is now **server-side**.
 
 ## Decisions settled in principle (reviewed)
 
-### 1. Hosting
+### 1. Direct usability is a first-class criterion
 
-A Java host process, `kestrel-host`, owns a `BackendRegistry` (ADR-0014) and serves the remote API. Two modes: **child mode** (default), where the consumer launches the host and the host exits when its owner's standard input ends, within a bounded grace, as the sidecar already does (ADR-0011); and **shared mode**, a host run by an operator, to which clients attach by address and credential. Each start has a `hostInstanceId`. A JRE is a stated prerequisite. Descriptor inheritance and shutdown are verified on every supported platform.
+**KESTREL's external control API must be safe and practical to consume directly through standard generated gRPC bindings, independently of the consumer's programming language. Client libraries may improve ergonomics but must not be required to implement correctness-critical protocol machinery.** The criterion is tested, not asserted: a consumer using only generated bindings, in at least two languages, creates a session, arms a rule, awaits an event, reconciles a lost acknowledgment and closes its resources without writing a miniature transaction manager (AC-DU1 to AC-DU3).
 
-### 2. Transport
+### 2. Hosting
 
-**gRPC**, with a new protocol in its own versioned namespace, **separate from `kestrel.control.v1`**. The protobuf schema is the authoritative wire specification. Commands are unary, events and execution progress are server streams, failures use the standard error model with typed details. No HTTP gateway is built; resources and errors are kept gateway-ready so one could be added without changing domain semantics.
+A Java host process, `kestrel-host`, owns a `BackendRegistry` (ADR-0014) and serves the remote API. Two modes: **child mode** (default), where the consumer launches the host and the host exits when its owner's standard input ends, within a bounded grace, as the sidecar already does (ADR-0011); and **shared mode**, run by an operator, to which clients attach by address and credential. Each start has a `hostInstanceId`. A JRE is a stated prerequisite. Descriptor inheritance and shutdown are verified on every supported platform.
 
-A successful handshake establishes a **negotiated context that every later RPC presents and the host enforces**; an RPC outside a valid context is refused.
+### 3. Transport
 
-### 3. Client
+**gRPC**, a new protocol in its own versioned namespace, **separate from `kestrel.control.v1`**. The protobuf schema is the authoritative wire specification, with standard protobuf evolution (additions are optional fields, new oneof members and enum values; numbers are never reused). Commands are unary, events and execution progress are server streams, failures use the standard error model with typed details, and credentials travel in the standard `authorization` metadata. An unsupported *requested* action is refused before any change; an unknown *received* event is ignorable. No HTTP gateway is built; resources and errors are kept gateway-ready.
 
-A thin **Go client in the KESTREL repository** (`kestrel-clients/go`), a transport adapter for authentication, operation sequences, retries, reconciliation and event resumption. The Go module is consumable with no Gradle, Java or protobuf generation in a normal Go build, so its generated stubs are committed (a documented exception to the rule for the sidecar's `internal/wire`) with a check that they are current. A KESTREL release defines how host artifact, protocol version and Go module version are coordinated; a nested Go module uses subdirectory-prefixed tags and the release automation needs explicit support for it. **Protocol conformance is verified independently of the client**: against the Java host through a raw or generated stub, and separately for the Go client.
+### 4. Bindings, not a required client
 
-### 4. Authorisation
+KESTREL publishes **generated bindings** from the authoritative schema. For Go, the module carries **committed generated stubs** so a normal Go build needs no Gradle, Java or protobuf generation (a documented exception to the rule for the sidecar's `internal/wire`), with a check that they are current; a KESTREL release defines how host artifact, protocol version and bindings are coordinated, and a nested Go module uses subdirectory-prefixed tags that the release automation must support explicitly. Convenience libraries may follow but **none may carry correctness-critical machinery**. Conformance is tested against the Java host with plain generated bindings, independent of any helper, in at least two languages.
 
-**Attachment-based** rights (ADR-0016): authority belongs to an attachment with an explicit permission set, expiry, revocation with a linearisation point, and owner-only delegation, never to knowledge of an identifier. The credential mechanism is a **client-generated high-entropy secret** whose **verifier** is stored by the host; **in v1 every authenticated call presents the secret itself as a bearer credential**, which the host hashes and compares with the stored verifier; a registration is pending until a call presents the secret, so knowing the verifier alone is never sufficient. A secret-keyed MAC is not used (it cannot be verified from a hash-only store); a verifier-based proof protocol is a possible later mechanism, not part of v1. Recovery authority for terminal records is registered **before** closure and permits no mutation. The control listener binds loopback by default and **refuses a non-loopback address unless TLS is configured**; a loopback listener is not private from other local processes, so the credential still applies. Bearer credentials are the initial mechanism; authenticated principals with grants may implement the same semantic model later.
+### 5. Authorisation
 
-## Admission contract (validated against a reference model; design review pending)
+**Attachment-based** rights (ADR-0016): authority belongs to an attachment with an explicit permission set, expiry, revocation with a linearisation point and owner-only delegation, never to knowledge of an identifier. The v1 credential is an **opaque bearer secret presented in standard gRPC metadata**. The client chooses a high-entropy secret and sends only its **verifier** when it creates a session or attachment, so a lost response loses nothing; the host stores verifiers, hashes the presented secret and compares, and the verifier alone is never sufficient. A secret-keyed MAC is not used (it cannot be verified from a hash-only store); a verifier-based proof protocol is a possible later mechanism, not v1. A **read-only recovery secret** registered at creation lets a client read the terminal record after closure, independent of the close acknowledgment. The listener binds loopback by default and **refuses a non-loopback address unless TLS is configured**; a loopback listener is not private from other local users, so the credential still applies. Authenticated principals with grants may implement the same semantic model later.
 
-### 5. Operation admission and retry safety
+## Retry-safety contract (validated against reference models; design review pending)
 
-Upholds the ADR-0016 invariant: a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe. The rule set below was **validated against an executable reference model** (`kestrel-spikes/admission-model`, summarised in the design record, section 8A), which falsified the first draft and, after the model was refined to treat operation identity, intent and conflict boundaries independently, finds no violation in the bounded space; each of thirteen deliberately flawed variants is caught. The contract still awaits design review and, after that, host-level verification against AC-01 to AC-21. In outline:
+### 6. The public contract: an idempotency key and an operation status
 
-- **Identities.** The host issues stream identities `(hostInstanceId, counter)` with a never-recycled counter; an identifier it did not issue never becomes a stream because a client names it, and unknown versus ended streams are told apart by arithmetic, so no tombstone storage is needed.
-- A mutation carries `{streamId, epoch, sequence, operationId, hostInstanceId}` and an intent fingerprint. Each stream has **one mutation in flight** (stop-and-wait, no pipelining initially); concurrency uses more streams. The host holds O(1) state per stream (epoch, retiring flag, last operation record) and one conflict-boundary lock per resource boundary with an unsettled operation.
-- **Operation identity, intent fingerprint and conflict boundary are distinct.** Commands with different arguments and identities may conflict on one resource; a command touching several resources takes all its boundary locks atomically (or a coarser boundary). A retry is recognised by identity **and** intent together.
-- **Settled** means the effect is definitively known. An RPC timeout, a reconciliation answer that reports the operation pending, and an *unresolved* (uncertain) outcome are **not** settlement.
-- Admission is one **atomic** step: a new sequence is **reserved as pending, and the boundary locked, before the backend is called**. Duplicates observe the pending operation; a client deadline or RPC cancellation never resets it.
-- **A successor sequence is admitted only after the predecessor has settled**, in any epoch. An **uncertain** backend outcome leaves the operation unresolved and the **boundary locked** until authoritative inspection resolves it or the owning session ends.
-- **Retry safety depends on preserving the original stream and sequence**: the host deduplicates by `(stream, sequence)` and checks operation identity and intent; it does not enforce global uniqueness of operation identities, and resubmitting an operation through a new stream, sequence or identity is a new command. A `reconcile` answer of `pending` or `unresolved` is not settlement.
-- Sequence *n+1* implicitly acknowledges *n*. A retry of the unacknowledged operation returns its recorded state; a conflicting intent, an acknowledged sequence, a gap, a stale epoch, an ended or unknown stream and a previous host instance are each **refused**, never re-executed.
-- **Fencing protects admission, not running effects.** Re-registration preserves a pending operation. A stream with an unsettled operation **retires only after it settles**; an expired attachment cannot erase it.
-- The host distinguishes **loss of KESTREL-owned state** from **unknown external effects** and never infers that an earlier operation did not happen.
-- Ordering is linearised at the relevant resource or conflict boundary; no global total order is promised. Responses name the **ordering domain** of any position they carry (host command revision, backend observation frontier, witness frontier).
-- A close is recovered through the **read-only recovery authority registered before closure**, not by retrying with the owner attachment that the close revoked.
-- No durable exactly-once guarantee is made; durable operation storage is a non-goal.
+Upholds the ADR-0016 invariant: a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe.
+
+- A mutation is `(session, idempotencyKey, request)`. The key identifies the **logical operation**; the client reuses the **same key and request** to retry. There are no streams, sequence numbers, epochs or negotiated contexts for a consumer to manage.
+- The **same key and request** returns the recorded operation (its state if `pending` or `unresolved`, its result once settled) and **never executes twice**. The **same key with a different request** is refused. **`Operation.Get(key)`** returns the record at any time: a client reconciles a lost acknowledgment by asking.
+- Outcomes are explicit: `succeeded`, `failed`, `pending` and **`unresolved`** (the backend could not say whether the effect happened). `unresolved` is never reported as success, and the consumer's obligation for it is documented rather than hidden.
+- A command on a resource an unsettled operation holds is refused **`busy`** (a refusal creates no record; retry with the same key); one blocked by an `unresolved` operation is refused until it resolves.
+- **Records are never evicted.** One record per key is kept for the life of the session and read-only afterwards (the terminal record), up to an advertised **per-session cap**; at the cap a **new** key is refused `resource-exhausted` while existing keys are still answered. This is what makes an unknown key genuinely new. Time-bounded retention is rejected: a retry of an evicted key would look new.
+- A client must retry with the **identical key and request**; resubmitting the same logical operation under a new key is a new command, and the host does not enforce cross-key uniqueness.
+- Recovery after a lost close acknowledgment uses the read-only recovery authority, not the revoked owner credential. After a host restart the session and its KESTREL-owned effects are gone; requests naming the previous instance are refused `host-restarted`, and the host never infers that an earlier operation did not happen (effects outside its ownership are unknown and the client's to inspect). No durable exactly-once guarantee is made; durable operation storage is a non-goal.
+
+### 7. Server-side admission (internal, not part of the public contract)
+
+- Deciding that a key is new and reserving it as `pending`, with its conflict-boundary locks, is **one atomic step before the backend is called**; a client deadline or cancellation never resets it.
+- **Operation key, request and conflict boundary are distinct.** Different commands with different keys can conflict on one resource; a command touching several resources takes all its boundary locks atomically, or none (or a coarser boundary).
+- An operation is **settled** only when its effect is definitively known. A timeout, a pending status query and an `unresolved` outcome are not settlement; an uncertain backend outcome keeps the boundary locked until authoritative inspection resolves it or the session ends.
+- A refusal changes nothing. Ordering is linearised per conflict boundary; no global total order is promised.
+- The earlier stream, sequence and epoch protocol (host-issued never-recycled streams, a settled-predecessor rule, fencing, retiring streams) was validated and remains an **internal alternative** should pipelined per-client ordering ever be needed. It is not the public API.
 
 ## Not decided here
 
-Scenario definition, workload coordination and the portable assertion vocabulary (remote scenario execution); witness, topology and fault resource shapes (stages 2 and 3 of the plan); timing parameters (lease, grace, retention); TLS certificate management beyond "required for non-loopback"; authenticated principals with grants; HTTP gateway; durable logs.
+Scenario definition, workload coordination and the portable assertion vocabulary (remote scenario execution); witness, topology and fault resource shapes (stages 2 and 3 of the plan); timing and cap parameters (lease, grace, retention, record cap); the second language for AC-DU2; TLS certificate management beyond "required for non-loopback"; authenticated principals with grants; an HTTP gateway; durable logs.
 
 ## Changes it needs
 
 None are made by this ADR.
 
-- **ADR-0008:** the host as a published artifact (a verification entry in `kestrel-dist`), the Go module and its coordinated release and tags.
+- **ADR-0008:** the host as a published artifact (a verification entry in `kestrel-dist`), the generated bindings and their coordinated release and tags.
 - **Architecture rules:** a second slice permitted to use gRPC and protobuf (the remote adapter) besides `adapters.grpc`, and the remote adapter's public package in `PublicApiBoundary`; protobuf stays out of the domain, application and scenarios.
 - **ADR-0016:** accepted, or at least stable, before this ADR is accepted.
 - **ADR-0011 and ADR-0014:** none to their contracts; the host reuses the registry and the orphan-prevention contract.
 
 ## Consequences
 
-- Java and Go consumers share one semantic contract, tested once against the host, with a client that does not reimplement retry and reconciliation logic.
-- The admission contract is simple enough to check exhaustively over a bounded model (O(1) per stream, no eviction of unsettled results), and it has been: the model found a real flaw in the first draft. It is then judged by host-level tests that can falsify it.
-- Concurrency across clients needs no coordination; concurrency within a client uses more streams.
-- A host crash loses all KESTREL-owned state by design; the API says so and does not pretend otherwise.
-- The ADR stays Proposed: acceptance of the settled decisions can precede acceptance of section 5, and neither waits for an implementation.
+- Any language with gRPC support can use the control API correctly through generated bindings; there is one semantic engine and one wire contract, not a set of language-specific implementations of the protocol.
+- The consumer's burden is an idempotency key and, for `unresolved`, a documented next step; the host carries the concurrency control.
+- The retry-safety contract rests on one rule that is simple to verify, that a record is never evicted, and it is checked exhaustively over a bounded model, with deliberately flawed hosts caught (`kestrel-spikes/admission-model`, design record section 8A). It is then judged by host-level tests and the direct-usability suite.
+- The cap on records per session is a real, advertised bound; hitting it refuses rather than weakens the guarantee.
+- A host crash loses all KESTREL-owned state by design; the API says so.
+- The ADR stays Proposed: acceptance of the settled decisions can precede acceptance of the retry-safety contract, and neither waits for an implementation.
