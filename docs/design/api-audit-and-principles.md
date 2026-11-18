@@ -19,7 +19,7 @@ The audit is complete when each of these exists and has been reviewed.
 | A5 | Area-by-area gap table: accepted contract, proposed, missing (nine areas) | section 3 | drafted |
 | A6 | Defects and contradictions found, each with a proposed owner | section 4 | drafted |
 | A7 | Requirements from the #118 spike and issues #54-#69, #93, #120-#125, split consumer-facing versus backend-internal | section 3, section 4 | drafted |
-| A8 | Consumer workflows (BDD) that exercise the whole surface, including failure and concurrency | next step | **not started** |
+| A8 | Consumer workflows (BDD) that exercise the whole surface, including failure and concurrency | `docs/design/api-workflows.md` | drafted |
 | A9 | Proposed Java interfaces and control-API design, with examples | after A8 | **not started** |
 
 ## 2. Reading the surface: four surfaces that are easy to confuse
@@ -156,7 +156,7 @@ All remain open. "Binding constraint" is what accepted contracts already fix; th
 ## 8. Next steps
 
 1. Review this document: principles first, then the decision register (confirm what is normative, what is assumed, what is open).
-2. Write the BDD consumer workflows (A8), each tagged with the areas and decisions it exercises. Minimum set: single-fault Produce loss; multi-broker coordinator change with a held response; await-then-act with a late subscriber; observation loss and resubscribe (loss reported, not repaired); a negative assertion over an incomplete history; two clients versus an unauthorised caller that knows an id, and a crashing owner; unsupported capability at open; cancellation and deadline; concurrent cancellation and hold release; a remote command that succeeds server-side while its acknowledgment is lost; repeated executions against a persistent cluster (specify the desired isolation and repeatability, then compare new-session, reset and reusable-cluster models; do not assume `reset()`); Docker-hosted plus host-side client.
+2. The BDD consumer workflows (A8) are drafted in `docs/design/api-workflows.md`; each tagged with the areas and decisions it exercises. Minimum set: single-fault Produce loss; multi-broker coordinator change with a held response; await-then-act with a late subscriber; observation loss and resubscribe (loss reported, not repaired); a negative assertion over an incomplete history; two clients versus an unauthorised caller that knows an id, and a crashing owner; unsupported capability at open; cancellation and deadline; concurrent cancellation and hold release; a remote command that succeeds server-side while its acknowledgment is lost; repeated executions against a persistent cluster (specify the desired isolation and repeatability, then compare new-session, reset and reusable-cluster models; do not assume `reset()`); Docker-hosted plus host-side client.
 3. Propose Java interfaces and the control API against those workflows (A9), including an explicit compatibility-consequence list for every change to existing public types.
 4. Gap analysis against that proposal, tradeoffs, unresolved decisions and the staged implementation plan.
 
