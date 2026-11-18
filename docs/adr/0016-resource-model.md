@@ -48,7 +48,7 @@ Classifying a concept does not require a corresponding public class or remote re
 
 ### 3. Identity
 
-Every identifier states **who assigns it, its scope, whether it is reused and how it round-trips**. Session, execution, rule, request, event and hold identities are never reused within their scope. A session id never confers authority (see 6). Identifiers are opaque strings; Kafka api keys and error codes stay numeric (ADR-0004).
+Every identifier states **who assigns it, its scope, whether it is reused and how it round-trips**. Session, execution, rule, request, event and hold identities are never reused within their scope: **a new logical entity never takes over an existing identity**. An idempotent reference to the *same* logical entity (a repeated creation request that returns the existing session, a query by id) is not the creation of a new one and does not reuse an identity. A session id never confers authority (see 6). Identifiers are opaque strings; Kafka api keys and error codes stay numeric (ADR-0004).
 
 ### 4. Relationships and lifetimes
 
@@ -89,7 +89,7 @@ None are made by this ADR.
 
 - **ADR-0012:** a witness step and an evidence record, remote workload coordination (drafted separately, preserving the current close-before-drain sequencing until amended).
 - **ADR-0006:** hold events, a witness record, mechanism and origin, connection identity (with the slices that add them; see ADR-0015).
-- **ADR-0014:** the handle gains await, state, holds and a trace finisher. Several of these change source or binary compatibility (for example `ClusterMutationPort.execute`): the register in `docs/design/api-validation.md` section 4.1 is authoritative for what is breaking, and ADR-0008's pre-1.0 and post-1.0 policy applies.
+- **ADR-0014:** the handle gains await, state, holds and a trace finisher. Several of these change source or binary compatibility (for example `ClusterMutationPort.execute`): `docs/design/api-validation.md` section 4.1 is the **working compatibility analysis**, pending verification under #132, and is not authoritative; ADR-0008 remains the accepted compatibility policy (pre-1.0 and post-1.0 rules).
 - **ADR-0010 / ADR-0011:** typed backend-wire error kinds, so distinct failures reach Java instead of collapsing to a transport failure.
 - A **remote-control ADR** for E1, E2, E14, E15-M and the remote scenario model.
 
