@@ -1,6 +1,6 @@
 # KESTREL API: resource model and architectural decisions (A9, steps 1 and 2)
 
-**Status:** working draft for review (#54), revised after the first checkpoint review (three design constraints recorded: post-close reconciliation, opaque hold identity, witness consistency). Design only. This is the checkpoint **before** any Java signature or remote endpoint is proposed: a conceptual resource model and lifecycle (step 1), and an analysis of the four decisions that shape it, E3, E4, E6 and E15, with E1 and E2 evaluated alongside (step 2). Every recommendation is a **starting hypothesis** to be reviewed against W1-W19 (`api-workflows.md`), not a settled decision. ADR-0015 is used as a provisional baseline, pending acceptance.
+**Status:** working draft for review (#54), revised after the first checkpoint review (post-close reconciliation, opaque hold identity, witness consistency) and again in A9 step 4 (execution identity outlives its session; connection, attachment and session lifetimes are independent; no `indeterminate` server state; operation admission; borrowed sessions). Design only. This is the checkpoint **before** any Java signature or remote endpoint is proposed: a conceptual resource model and lifecycle (step 1), and an analysis of the four decisions that shape it, E3, E4, E6 and E15, with E1 and E2 evaluated alongside (step 2). Every recommendation is a **starting hypothesis** to be reviewed against W1-W19 (`api-workflows.md`), not a settled decision. ADR-0015 is used as a provisional baseline, pending acceptance.
 
 **Reading guide:** *concepts* below are not necessarily distinct public classes or remote resources. Each concept is classified as one of: **resource** (has identity, owner, state and a lifecycle the consumer manages), **evidence** (a recorded fact, identified but not managed), **value** (immutable data), or **view** (derived from other things, not stored).
 
@@ -14,7 +14,7 @@
 | **Cluster session** | resource | `ClusterSessionId`; assigned by the consumer's adapter (client-chosen on the wire, ADR-0010); scope: one backend process; never reused | the creating owner | yes |
 | **Cluster handle / attachment** | resource | the consumer's access to a session: in Java a handle object; remotely an *attachment*, a **revocable association** between a principal and a session, with defined rights, expiry and ownership-loss semantics | the principal | Java: yes; remote: no |
 | **Scenario definition** | value | name (+ version); no runtime identity | n/a | Java: yes (`Scenario`) |
-| **Execution** (one run of a scenario) | resource | execution id; assigned by the consumer or host; scope: host; never reused | the submitter | Java: implicit (a `run` call); remote: no |
+| **Execution** (one run of a scenario) | resource while live; a **retained result** afterwards | execution id; assigned by the consumer or host; scope: host; never reused | the submitter | Java: implicit (a `run` call); remote: no |
 | **Rule installation** | resource | `RuleId`; caller-chosen; scope: session | the session | yes |
 | **Rule application** (one match and what the rule did) | evidence | (`ruleId`, `requestId`, scope key) via `RuleMatched` / `FaultApplied` | the trace | yes (events) |
 | **Hold** (a withheld response or held request) | resource | **opaque hold id**, stable; linked to the rule installation, to the request id **when known** and to the application evidence; scope: session | the rule installation that created it | no (proposed, ADR-0015, #58, #125) |
@@ -37,7 +37,8 @@ host (process) ─┬─ owns ─► backend processes            (registry life
                                       ├─ trace (events, witnesses)
                                       └─ remote operation records (bounded)
 principal ── holds ─► attachment(s) ── address ─► one session
-execution ── uses ─► exactly one session (it creates it); outlives neither the session nor the host
+execution ── (live) creates and owns ─► exactly one session ; the session closes during finalisation, the execution continues
+             └ (retained) its terminal result stays queryable for a bounded period, independently of the session; lost with the host unless durable storage is explicitly supported
 ```
 
 **An ownership tree is not enough.** Four relationships are kept apart:
@@ -50,6 +51,8 @@ execution ── uses ─► exactly one session (it creates it); outlives neith
 | **observes** | may read but not change | an observer attachment; a trace subscriber |
 
 Several attachments may authorise different clients against the same session, each with different rights.
+
+**Execution and session.** A *live* execution references its active session. In the first slice an execution **creates and owns** its session. Executing against a **borrowed** (externally owned) session is **not supported initially** and is an explicit decision to evaluate later: it would change the cleanup obligations (the execution must never close the borrowed session and must remove the rules it installed), and ADR-0012's "one trace from sequence 1" would become "from the execution's start position". Owning and borrowing must not be conflated.
 
 Rules of thumb that follow from ADR-0003, 0010, 0011 and 0014 and are carried over unchanged:
 
@@ -79,11 +82,11 @@ What is **new** (proposed) is the attachment, the execution as a first-class ide
 
 **Execution** (the consumer's view):
 ```text
-submitted -> preflight -> running -> draining -> terminal(outcome)
-                                  \-> terminal(cancelled)
-(remote only) any state -> indeterminate   # status cannot be recovered
+submitted -> preflight -> running -> finalising -> terminal(outcome)
+                                   \-> terminal(cancelled)
+finalising = the session is closed (ADR-0012), the trace drains to completion, then premises and assertions are evaluated
 ```
-`indeterminate` is **not** an outcome. It is the answer to a *status query* that cannot be answered, and it is never `Passed` (W14).
+**`indeterminate` is not a state of the execution and not an outcome.** It describes what a *querying client knows* when it cannot reach the host or the host has lost the record; it is the client's answer to a status query that cannot be answered, and it is never `Passed` (W14). The server-side state machine has no such transition.
 
 **Rule installation:** `arming -> armed -> disarmed`; or `-> ended` when the session ends; `failed` if arming was refused. Its **status is a view**: backend acknowledgment plus the events that name it. A rule is *not* "done" after one match; occurrence scopes mean it may match many times (ADR-0005).
 
@@ -96,9 +99,10 @@ submitted -> preflight -> running -> draining -> terminal(outcome)
 | Cause | Session resources (rules, holds, subscriptions, operations) | Backend process | Execution status |
 |---|---|---|---|
 | Explicit session close | released (idempotent) | unchanged (registry-owned) | n/a |
-| Scenario end (any outcome) | released after trace completion | unchanged | terminal(outcome) |
+| Scenario end (any outcome) | the session is **closed first**, then the trace drains and assertions run (ADR-0012); session resources are released at that close | unchanged | terminal(outcome), retained for a bounded period |
 | Cancellation / deadline | released; holds `abandoned`; outcome per ADR-0012 precedence | unchanged | terminal(`Cancelled` or `Failed(DEADLINE_EXCEEDED)`) |
-| Owner connection lost | reclaimed on **detection**; guaranteed only where the transport signals closure; a hung but live owner is eventual | unchanged | status recoverable by id if the host survives; else `indeterminate` |
+| **Connection** lost (recoverable) | **unchanged**: connection, attachment and session have independent lifetimes; a disconnected client may reconnect while its attachment is valid | unchanged | status recoverable by id; `indeterminate` only on the client |
+| Attachment / ownership expired or revoked | reclaimed according to the ownership contract (expiry without renewal, explicit revocation, or **authoritative owner-death detection**, for example a launcher's stdin EOF) | unchanged | as above |
 | Host crash | all lost with the host | stopped by orphan prevention (stdin EOF) where applicable | `indeterminate` for any client that survived |
 | Registry shutdown | all sessions closed first | stopped last | in-flight runs end `Cancelled` or infrastructure error, never `Passed` |
 | Uncooperative workload | session released; the workload thread may outlive it and is **reported** | unchanged | outcome as above, plus a report |
@@ -197,6 +201,8 @@ Each decision lists options, an evaluation against the workflows, a **starting h
 - An operation id is **bound to its original intent and arguments**: reuse with different input is rejected.
 - Keep records within a stated bound (time and a **per-session quota**), so a long-lived session cannot retain every id forever.
 - **Session-closing operations need more than session-lifetime records.** If a `close` succeeds, destroys the session's records and the acknowledgment is lost, the client could not reconcile it. A **bounded terminal session record** (or host-scoped operation result) therefore outlives the session for an **explicit expiry** and answers "this close was applied".
+- **Admission, not only status.** Returning `unknown` to a status query is necessary but insufficient: after a record expires, a blind retry with the same id could apply a mutation twice. The host therefore tracks a **per-principal operation sequence with a low-water mark**: commands carry the operation id *and* a monotonic client sequence; once records at or below the mark may have been evicted, a retry at or below it is **refused as `retry-unsafe`** (the host cannot establish whether it ran) and the client must reconcile through state or a witness, then issue a new command with a higher sequence. This is the idempotent-producer idea (id, epoch, sequence) applied to commands; it makes no durable exactly-once claim, it only guarantees the API never advertises a retry as safe when it cannot establish that. The mechanism is a hypothesis; the alternative is a client-declared validity window, which depends on clock agreement.
+- **Scope.** Operations that create a session or an execution precede any session-scoped record, so their operation identities have **host scope per principal**.
 - Resolve by query; return an explicit **`unknown`** (never a guess) when a record has expired or been evicted. After a host restart the answer is "session unknown or ended", a different typed result.
 - **Do not promise durability** until its storage and failure model are defined (D), and say so for external persistent backends.
 
@@ -210,7 +216,7 @@ They constrain the remote resource model even though they are not decided here.
 
 **E1: host and transport.** Candidates: gRPC to a Java host (natural for streaming events, bidirectional flow control, typed errors); HTTP/JSON with server-sent events (browser- and curl-friendly; weaker flow control); a stdio line protocol (what the spike used; poor concurrency and no multiplexing). The workflows require: concurrent operations (W2, W8), streamed events with positions (W4, W5), bounded waits (W1), asynchronous status queries (W14) and reconnection (W11, W14). **No option is selected.** Evaluate by implementing nothing: score each option against W1-W19. **Minimum binding constraints already:** the transport must support stable resource identities, concurrent consumers, asynchronous execution, observation replay from a position and operation reconciliation. Whether that is gRPC, HTTP/JSON or a combination is open.
 
-**E2: ownership and authorisation.** The backend wire ties session ownership to the control **connection** (ADR-0011). That does not carry over: W11 and W14 *require* that a client can reconnect and resume. Candidates: connection-bound (rejected for the remote API by W11), **attachment credentials** (a bearer secret returned at open and presented on every call, with per-credential rights: owner, operator, observer), and mutual-TLS identities. A hung but live owner makes any heartbeat-based reclaim *eventual*, not immediate (W10). **No option is selected.** **Minimum binding constraints already:** *possession of a session id never confers authority*; reconnection must not depend on the original transport connection; attachments have well-defined rights, revocation, expiry and ownership-loss semantics. Attachment-based authorisation is the working hypothesis because it satisfies W10 (different rights; the merely informed are refused) and W11 (reconnect resumes). **Compare** bearer attachment credentials with authenticated principals holding grants before choosing the security mechanism; either may implement the same semantic ownership model.
+**E2: ownership and authorisation.** The backend wire ties session ownership to the control **connection** (ADR-0011). That does not carry over: W11 and W14 *require* that a client can reconnect and resume. Candidates: connection-bound (rejected for the remote API by W11), **attachment credentials** (a bearer secret returned at open and presented on every call, with per-credential rights: owner, operator, observer), and mutual-TLS identities. A hung but live owner makes any heartbeat-based reclaim *eventual*, not immediate (W10). **No option is selected.** **Minimum binding constraints already:** *possession of a session id never confers authority*; **a control connection, an attachment and a session have independent lifetimes, so loss of a recoverable connection never by itself destroys a session** (reclamation follows explicit closure, attachment or ownership expiry, or authoritative owner-death detection); reconnection must not depend on the original transport connection; attachments have well-defined rights, revocation, expiry and ownership-loss semantics. Attachment-based authorisation is the working hypothesis because it satisfies W10 (different rights; the merely informed are refused) and W11 (reconnect resumes). **Compare** bearer attachment credentials with authenticated principals holding grants before choosing the security mechanism; either may implement the same semantic ownership model.
 
 ## 3. Cross-decision interactions
 
