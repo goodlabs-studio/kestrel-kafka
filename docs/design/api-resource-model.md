@@ -1,6 +1,6 @@
 # KESTREL API: resource model and architectural decisions (A9, steps 1 and 2)
 
-**Status:** working draft for review (#54). Design only. This is the checkpoint **before** any Java signature or remote endpoint is proposed: a conceptual resource model and lifecycle (step 1), and an analysis of the four decisions that shape it, E3, E4, E6 and E15, with E1 and E2 evaluated alongside (step 2). Every recommendation is a **starting hypothesis** to be reviewed against W1-W19 (`api-workflows.md`), not a settled decision. ADR-0015 is used as a provisional baseline, pending acceptance.
+**Status:** working draft for review (#54), revised after the first checkpoint review (three design constraints recorded: post-close reconciliation, opaque hold identity, witness consistency). Design only. This is the checkpoint **before** any Java signature or remote endpoint is proposed: a conceptual resource model and lifecycle (step 1), and an analysis of the four decisions that shape it, E3, E4, E6 and E15, with E1 and E2 evaluated alongside (step 2). Every recommendation is a **starting hypothesis** to be reviewed against W1-W19 (`api-workflows.md`), not a settled decision. ADR-0015 is used as a provisional baseline, pending acceptance.
 
 **Reading guide:** *concepts* below are not necessarily distinct public classes or remote resources. Each concept is classified as one of: **resource** (has identity, owner, state and a lifecycle the consumer manages), **evidence** (a recorded fact, identified but not managed), **value** (immutable data), or **view** (derived from other things, not stored).
 
@@ -12,17 +12,19 @@
 |---|---|---|---|---|
 | **Backend process** (a sidecar or other simulator host) | resource | none exposed; owned by `BackendRegistry` | registry (or external operator) | yes (internal) |
 | **Cluster session** | resource | `ClusterSessionId`; assigned by the consumer's adapter (client-chosen on the wire, ADR-0010); scope: one backend process; never reused | the creating owner | yes |
-| **Cluster handle / attachment** | resource | the consumer's access to a session: in Java a handle object; remotely an *attachment* with its own credential | the holder | Java: yes; remote: no |
+| **Cluster handle / attachment** | resource | the consumer's access to a session: in Java a handle object; remotely an *attachment*, a **revocable association** between a principal and a session, with defined rights, expiry and ownership-loss semantics | the principal | Java: yes; remote: no |
 | **Scenario definition** | value | name (+ version); no runtime identity | n/a | Java: yes (`Scenario`) |
 | **Execution** (one run of a scenario) | resource | execution id; assigned by the consumer or host; scope: host; never reused | the submitter | Java: implicit (a `run` call); remote: no |
 | **Rule installation** | resource | `RuleId`; caller-chosen; scope: session | the session | yes |
 | **Rule application** (one match and what the rule did) | evidence | (`ruleId`, `requestId`, scope key) via `RuleMatched` / `FaultApplied` | the trace | yes (events) |
-| **Hold** (a withheld response or held request) | resource | (`ruleId`, `requestId`); scope: session | the rule installation that created it | no (proposed, ADR-0015, #58, #125) |
+| **Hold** (a withheld response or held request) | resource | **opaque hold id**, stable; linked to the rule installation, to the request id **when known** and to the application evidence; scope: session | the rule installation that created it | no (proposed, ADR-0015, #58, #125) |
 | **Observation subscription** | resource | subscription id (remote) / a `Flow.Subscription` (Java); carries a position | the subscriber | Java: yes |
 | **Trace** | evidence + view | a session's event log; positions are `sequence` (session-scoped, from 1) | the session | yes |
 | **State witness** (a read of broker state) | evidence | (`witnessId`), carrying an event frontier and provenance | the trace (once recorded) | no (#62) |
-| **Remote operation** (a mutating remote command) | resource (bounded) | operation id; client-assigned; scope: session | the session | no |
-| **Client principal** | resource | credential; scope: host | the host | no |
+| **Operation record** (admission and completion of a mutating remote command) | view / evidence, backed by deduplication state; **no create/delete lifecycle of its own** | operation id; client-assigned; bound to the original intent and arguments; scope: session, plus a bounded terminal record after the session ends (1.4) | the host | no |
+| **Attachment credential** | secret value | opaque secret; authorises one attachment; never the attachment itself | the holder | no |
+| **Client principal** | resource | principal id; scope: host | the host | no |
+| **Status projection** | view | none; derived or authoritative, with its **source named** | n/a | no |
 | **Capability set** | value | ids | n/a | yes |
 | **Outcome** | value | n/a | n/a | yes (`ScenarioOutcome`) |
 
@@ -37,6 +39,17 @@ host (process) ─┬─ owns ─► backend processes            (registry life
 principal ── holds ─► attachment(s) ── address ─► one session
 execution ── uses ─► exactly one session (it creates it); outlives neither the session nor the host
 ```
+
+**An ownership tree is not enough.** Four relationships are kept apart:
+
+| Relationship | Meaning | Example |
+|---|---|---|
+| **owns** | controls the lifetime of | session owns its rule installations |
+| **references** | uses without controlling the lifetime | an execution may *use* an externally owned session without owning it |
+| **controls** | may issue commands against | an attachment with operator rights controls a session |
+| **observes** | may read but not change | an observer attachment; a trace subscriber |
+
+Several attachments may authorise different clients against the same session, each with different rights.
 
 Rules of thumb that follow from ADR-0003, 0010, 0011 and 0014 and are carried over unchanged:
 
@@ -55,14 +68,14 @@ What is **new** (proposed) is the attachment, the execution as a first-class ide
 | rule id | consumer | session | after disarm: allowed only by the same fingerprint (see E15) | opaque string (<= 256 bytes) |
 | request id | backend | session | never | opaque string |
 | event id, sequence | backend | session | never | string; sequence from 1, gap-free |
-| hold id | derived: (rule id, request id) | session | never | structured pair |
-| operation id | consumer | session | never within the retention window | opaque string |
+| hold id | backend (may derive it internally from a composite) | session | never | **opaque** string; correlation to rule, request and application is carried as separate fields |
+| operation id | consumer | session (and its terminal record) | never within the retention window; **reuse with different intent or arguments is rejected** | opaque string |
 | witness id | backend | session | never | opaque string |
 | attachment credential | host | host | never | opaque secret |
 
 ### 1.4 State machines (conceptual)
 
-**Session:** `starting -> running -> closing -> released`; a failed start returns to *absent*, and the id may be retried. A closed id is *remembered*. (Today: implicit in the registry; not queryable.)
+**Session:** `starting -> running -> closing -> released`; a failed start returns to *absent*, and the id may be retried. A closed id is *remembered*. (Today: implicit in the registry; not queryable.) **New constraint:** a released session leaves a **bounded terminal record** (final state, and the results of the operations whose outcome a client may still need to reconcile, notably the `close` itself) with an **explicit expiry**, so a lost acknowledgment of a successful close can still be resolved (W11).
 
 **Execution** (the consumer's view):
 ```text
@@ -76,7 +89,7 @@ submitted -> preflight -> running -> draining -> terminal(outcome)
 
 **Hold:** `held -> released | dropped | expired | abandoned`. `abandoned` covers session end and client disconnect. Release is idempotent: a repeated or racing release returns the already-established result (R3, R16).
 
-**Remote operation:** `accepted -> applied | rejected`, or `unknown` once its record is gone while the session survives (W11). `unknown` is returned, never guessed.
+**Operation record:** `accepted -> applied | rejected`, or `unknown` once its record is gone (expired, or evicted by a quota) while the session or its terminal record still exists. `unknown` is returned, never guessed. Records are bounded by **per-session quotas** and by time; a long-lived session cannot retain every id forever.
 
 ### 1.5 Cleanup semantics by cause (principle 3, W8, W10)
 
@@ -146,9 +159,9 @@ Each decision lists options, an evaluation against the workflows, a **starting h
 | **B. Rule installation resource + holds as addressable effects of a rule; applications as evidence** | Installation has a status (a view); a hold is addressed by (rule, request) and has its own state machine; applications remain events | Matches the lifetimes; only what needs operations is a resource | Two addressing levels |
 | **C. Every entity a first-class resource** (rule, application, hold) | | Uniform | Heavy; applications need no operations; invites state duplication of the trace |
 
-**Starting hypothesis:** **B.** Rule installation status is a **view** over backend acknowledgment and events, not separately stored state. A hold is the only effect that needs its own operations (`release`, `drop`, `cancel`), addressed as (rule id, request id), with an idempotent release (R3, R16). Match counts and "has fired" are derived from events. Do not assume applications need independently managed public resources.
+**Starting hypothesis:** **B.** Rule installation status is a **view** that always states its **source**: *authoritative control state* (the backend's own acknowledgment) or *reconstructed from observations* (possibly incomplete). A hold is the only effect that needs its own operations (`release`, `drop`, `cancel`). It is addressed by an **opaque, stable hold id**, **not** by the tuple (rule, request): request attribution can be ambiguous (W19) and future matching or composition rules could make the tuple insufficient. The hold id is linked to the rule installation, to the request id when known and to the application evidence. Release is idempotent (R3, R16). Match counts and "has fired" are derived from events. Do not assume applications need independently managed public resources.
 
-**Consequences to check:** W2 (hold established before the change; status "held" must be observable and awaitable); W8 (holds `abandoned` on session end; cleanup visible); W16 (which rule executed is evidence); the evidence-independence rule of E4's binding constraint (fault evidence must not depend on resource status).
+**Consequences to check:** W2 (hold established before the change; status "held" must be observable and awaitable); W8 (holds `abandoned` on session end; cleanup visible); W19 (a hold whose request could not be attributed still has an identity); W16 (which rule executed is evidence); the evidence-independence rule of E4's binding constraint (fault evidence must not depend on resource status).
 
 **ADR impact:** ADR-0015 supplies the actions; the hold lifecycle and the release handle are #58/#68 and belong in a new resource-model ADR. **Compatibility:** `FaultInjectionPort.arm` returns `ArmedRule(id, replayCursor)`; extending it to carry hold access is additive on the Java side and a new surface remotely. `ReplayPosition`/`replayCursor` is the basis for await (E5).
 
@@ -162,7 +175,7 @@ Each decision lists options, an evaluation against the workflows, a **starting h
 | **B. Witness capture as a recorded step/operation** | A step (or handle operation) reads state while the session is open; the result is **recorded in the trace** as evidence with its provenance and event frontier; assertions then run after completion on the complete trace | ADR-0012's sequencing is unchanged; witnesses are placed against events; one trace remains the source of truth | New trace record type; the backend must supply a frontier |
 | **C. Assertions read state with the session still open** | Amend ADR-0012: close after assertions | Direct | Changes a verified ADR; weakens "trace completed before assertion"; non-determinism if state changes during evaluation |
 
-**Starting hypothesis:** **B.** It keeps ADR-0012's "assertions run on a completed trace" and adds a **witness record** (amending ADR-0006's record set and adding a step kind to the scenario model). A witness is **never inferred from events** and an unsupported witness fails closed (`CapabilityMissing`, ADR-0004). It carries: what was asked, provenance (backend, mechanism), completeness, and the event **frontier** at capture. A backend that cannot give a frontier advertises a weaker witness kind, and the result says so (R17). A final-state witness captured **at close** (before release) can be offered as a convenience without changing the ordering rule.
+**Starting hypothesis:** **B.** It keeps ADR-0012's "assertions run on a completed trace" and adds a **witness record** (amending ADR-0006's record set and adding a step kind to the scenario model). A witness is **never inferred from events** and an unsupported witness fails closed (`CapabilityMissing`, ADR-0004). It carries: what was asked, provenance (backend, mechanism), completeness, the event **frontier** at capture and an explicit **consistency and ordering guarantee** supplied by the backend. A frontier alone does not prove atomic ordering between a snapshot and concurrent backend events, so the guarantee is one of a **small stated set** (for example *atomic at frontier N*; *taken after N, concurrent with later events*; *unordered with respect to events*). **A backend that cannot substantiate the relationship a consumer asked for refuses that witness capability**; it does not return a weaker witness silently (R17). **Distinct witness kinds stay distinct:** a log-end-offset witness, a physical-log inspection and a Kafka `ListOffsets` observation are different evidence and are never interchanged. A final-state witness captured **at close** (before release) can be offered as a convenience without changing the ordering rule.
 
 **Open sub-questions:** whether kfake can supply a frontier without an upstream hook (#121); the query vocabulary (#62); whether witnesses count toward the `neverAnswered`-style completeness (they do not).
 
@@ -179,7 +192,13 @@ Each decision lists options, an evaluation against the workflows, a **starting h
 | **C. Client-assigned operation id + bounded record** | Each mutating command carries an operation id; the host keeps `(operation id -> result)` for the life of the session (bounded count and time); a query resolves an id; a lost record returns **`unknown`** | Covers non-natural operations (add broker, remove broker, move leader, create topic) | A retention bound; a defined lifetime |
 | **D. Durable operation log** | The host persists operation records | Survives host restart | Storage and failure model; only valuable for external persistent backends |
 
-**Starting hypothesis:** **B + C.** Use natural idempotency wherever an identity exists; require a client-assigned operation id for the rest; keep records for the session's life within a stated bound; resolve by query; return an explicit **`unknown`** (never a guess) when the record is gone while the session survives. After a host restart the answer is "session unknown or ended", which is a different typed result. **Do not promise durability** until its storage and failure model are defined (D), and say so for external persistent backends.
+**Starting hypothesis:** **B + C, with post-close reconciliation.**
+- Use natural idempotency wherever an identity exists; require a client-assigned operation id for the rest.
+- An operation id is **bound to its original intent and arguments**: reuse with different input is rejected.
+- Keep records within a stated bound (time and a **per-session quota**), so a long-lived session cannot retain every id forever.
+- **Session-closing operations need more than session-lifetime records.** If a `close` succeeds, destroys the session's records and the acknowledgment is lost, the client could not reconcile it. A **bounded terminal session record** (or host-scoped operation result) therefore outlives the session for an **explicit expiry** and answers "this close was applied".
+- Resolve by query; return an explicit **`unknown`** (never a guess) when a record has expired or been evicted. After a host restart the answer is "session unknown or ended", a different typed result.
+- **Do not promise durability** until its storage and failure model are defined (D), and say so for external persistent backends.
 
 **Scope for the resolution rule:** *deduplication is scoped to the session and bounded; ambiguity is resolved by query or by inspecting cluster state; the API never infers success or failure from silence.*
 
@@ -189,16 +208,16 @@ Each decision lists options, an evaluation against the workflows, a **starting h
 
 They constrain the remote resource model even though they are not decided here.
 
-**E1: host and transport.** Candidates: gRPC to a Java host (natural for streaming events, bidirectional flow control, typed errors); HTTP/JSON with server-sent events (browser- and curl-friendly; weaker flow control); a stdio line protocol (what the spike used; poor concurrency and no multiplexing). The workflows require: concurrent operations (W2, W8), streamed events with positions (W4, W5), bounded waits (W1), asynchronous status queries (W14) and reconnection (W11, W14). **No option is selected.** Evaluate by implementing nothing: score each option against W1-W19.
+**E1: host and transport.** Candidates: gRPC to a Java host (natural for streaming events, bidirectional flow control, typed errors); HTTP/JSON with server-sent events (browser- and curl-friendly; weaker flow control); a stdio line protocol (what the spike used; poor concurrency and no multiplexing). The workflows require: concurrent operations (W2, W8), streamed events with positions (W4, W5), bounded waits (W1), asynchronous status queries (W14) and reconnection (W11, W14). **No option is selected.** Evaluate by implementing nothing: score each option against W1-W19. **Minimum binding constraints already:** the transport must support stable resource identities, concurrent consumers, asynchronous execution, observation replay from a position and operation reconciliation. Whether that is gRPC, HTTP/JSON or a combination is open.
 
-**E2: ownership and authorisation.** The backend wire ties session ownership to the control **connection** (ADR-0011). That does not carry over: W11 and W14 *require* that a client can reconnect and resume. Candidates: connection-bound (rejected for the remote API by W11), **attachment credentials** (a bearer secret returned at open and presented on every call, with per-credential rights: owner, operator, observer), and mutual-TLS identities. A hung but live owner makes any heartbeat-based reclaim *eventual*, not immediate (W10). **No option is selected;** attachment credentials with rights are the working hypothesis because they satisfy W10 (different rights; the merely informed are refused) and W11 (reconnect resumes).
+**E2: ownership and authorisation.** The backend wire ties session ownership to the control **connection** (ADR-0011). That does not carry over: W11 and W14 *require* that a client can reconnect and resume. Candidates: connection-bound (rejected for the remote API by W11), **attachment credentials** (a bearer secret returned at open and presented on every call, with per-credential rights: owner, operator, observer), and mutual-TLS identities. A hung but live owner makes any heartbeat-based reclaim *eventual*, not immediate (W10). **No option is selected.** **Minimum binding constraints already:** *possession of a session id never confers authority*; reconnection must not depend on the original transport connection; attachments have well-defined rights, revocation, expiry and ownership-loss semantics. Attachment-based authorisation is the working hypothesis because it satisfies W10 (different rights; the merely informed are refused) and W11 (reconnect resumes). **Compare** bearer attachment credentials with authenticated principals holding grants before choosing the security mechanism; either may implement the same semantic ownership model.
 
 ## 3. Cross-decision interactions
 
 | Interaction | Effect |
 |---|---|
-| E4 (holds) with E15 | A hold's `release` is an operation: it must be idempotent by (rule, request) and resolvable if its acknowledgment is lost. |
-| E4 with E6 | A witness taken during a hold is only meaningful with an event frontier relative to the hold events (W3). |
+| E4 (holds) with E15 | A hold's `release` is an operation: it must be idempotent by hold id and resolvable if its acknowledgment is lost. |
+| E4 with E6 | A witness taken during a hold is only meaningful with a stated consistency and ordering guarantee relative to the hold events (W3). |
 | E3 with E15 | Execution status recovery (W14) uses the same operation-record mechanism, with the execution id as the identity. |
 | E2 with E15 | Reconnecting resumes an attachment; the operation records belong to the session, not to the connection. |
 | E1 with E3 | Streaming of workload signals and trace events favours a transport with bidirectional streams. |
@@ -220,6 +239,6 @@ They constrain the remote resource model even though they are not decided here.
 
 1. Are the concepts and their classification (resource / evidence / value / view) right? In particular: holds as the only effect-level resource; rule status and execution status as views; witnesses as recorded evidence.
 2. Confirm or reverse the starting hypotheses: E3 = declarative definition plus external workload coordination; E4 = option B; E6 = option B (recorded witnesses, ADR-0012 sequencing preserved); E15 = natural idempotency plus bounded operation records, no durability promise.
-3. Confirm that E1 and E2 are evaluated against the workflows rather than decided now.
+3. Confirm that E1 and E2 are evaluated against the workflows rather than decided now, with the minimum binding constraints recorded above.
 
 No signatures or endpoints are proposed here. After this checkpoint: step 3 (Java usage examples, then remote exchanges for the same workflows) and step 4 (validate against W1-W19, gap analysis, staged plan).
