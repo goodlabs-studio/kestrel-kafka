@@ -23,7 +23,7 @@ func TestKeyedCorrectHostIsSafeOverTheWholeBoundedSpace(t *testing.T) {
 
 func TestKeyedEveryMutantIsCaught(t *testing.T) {
 	for _, m := range []KMutant{KEvictOnCap, KKeyReuseAccepted, KReleaseOnUncertain, KNonAtomic, KExecuteAfterEnd,
-		KRefusalSideEffect, KPartialLock, KLockPerIntent, KReportUncertainAsSuccess, KNoInstanceCheck} {
+		KRefusalSideEffect, KPartialLock, KLockPerIntent, KReportUncertainAsSuccess, KNoInstanceCheck, KCloseCountsAgainstCap} {
 		t.Run(m.String(), func(t *testing.T) {
 			v, sched, n := ExploreK(m, kbounds, maxStates)
 			if v == "" {
@@ -90,5 +90,47 @@ func TestKeyedConsumerExperience(t *testing.T) {
 	}
 	if x := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0}); x.Refused || x.Admitted {
 		t.Fatalf("the first key's record is still there: %+v", x)
+	}
+}
+
+// At the cap, termination still works: the close draws on a reserved lifecycle slot, earlier keys stay
+// answered, new mutations are refused (the session has ended), and a second close returns the
+// established state without needing a record.
+func TestKeyedTerminationIsAvailableAtTheCap(t *testing.T) {
+	w := NewKWorld(KCorrect, kbounds)
+	w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0})
+	w.Complete(0, OutOK)
+	w.Deliver(KMsg{Instance: 1, Key: 2, Intent: 2})
+	if x := w.Deliver(KMsg{Instance: 1, Key: 3, Intent: 1}); !x.Refused || x.Reason != "resource-exhausted" {
+		t.Fatalf("the cap must be reached: %+v", x)
+	}
+	c := w.Deliver(KMsg{Instance: 1, Key: 101, Close: true})
+	if c.Refused || !c.Admitted {
+		t.Fatalf("a session at its cap must still be closable: %+v", c)
+	}
+	if x := w.Deliver(KMsg{Instance: 1, Key: 1, Intent: 0}); x.Refused || x.Admitted {
+		t.Fatalf("earlier operations remain reconcilable after the close: %+v", x)
+	}
+	if x := w.Deliver(KMsg{Instance: 1, Key: 9, Intent: 0}); !x.Refused {
+		t.Fatalf("no new mutation may run after the close: %+v", x)
+	}
+	if x := w.Deliver(KMsg{Instance: 1, Key: 102, Close: true}); x.Refused || !x.Settled {
+		t.Fatalf("a repeated close returns the established state: %+v", x)
+	}
+}
+
+// The acceptance suite's small caps (1 and 2): no existing record is evicted and a refused new operation
+// never executes, whatever the cap.
+func TestKeyedSmallCapsNeverEvictOrExecuteRefusedOperations(t *testing.T) {
+	for _, c := range []int{1, 2} {
+		b := KBounds{Keys: 3, Intents: 4, Cap: c, MaxCrashes: 1}
+		if v, sched, n := ExploreK(KCorrect, b, maxStates); v != "" {
+			t.Fatalf("cap %d: %s\nschedule %v", c, v, sched)
+		} else {
+			t.Logf("cap %d: %d states, no violation", c, n)
+		}
+		if v, _, _ := ExploreK(KEvictOnCap, b, maxStates); v == "" {
+			t.Fatalf("cap %d: the evicting host was not caught", c)
+		}
 	}
 }

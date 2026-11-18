@@ -119,7 +119,9 @@ The earlier stream/sequence/epoch protocol is **retained as a validated internal
 - **Status by key.** `Operation.Get(key)` returns the same record at any time: this is how a client **reconciles a lost acknowledgment**: it asks, it does not guess.
 - **Explicit outcomes.** `succeeded`, `failed`, `pending`, and **`unresolved`** (the backend could not say whether the effect happened). `unresolved` is never reported as success. The consumer's obligation for `unresolved` is documented, not hidden: wait for the host's resolution or inspect the resource.
 - **Conflicts.** A command on a resource an unsettled operation holds is refused **`busy`** (retry with the **same** key: a refusal creates no record); a command blocked by an **`unresolved`** operation is refused `unresolved-conflict` until it resolves.
-- **Bounds, explicit.** Records are kept **for the life of the session** and read-only afterwards (the terminal record), up to a **per-session cap** advertised by `GetCapabilities`. At the cap a **new** key is refused `resource-exhausted`; **existing keys are still answered**. After the terminal record expires a key is `session-ended`/unknown, which is stated, not guessed.
+- **Bounds, explicit.** Records are kept **for the life of the session** and read-only afterwards (the terminal record), up to a **per-session cap** advertised by `GetCapabilities`. At the cap a **new** mutation key is refused `resource-exhausted`; **existing keys are still answered**. After the terminal record expires a key is `session-ended`/unknown, which is stated, not guessed. **The numeric default is not part of this contract.** 4,096 operation records per active session is a **provisional benchmark** for testing, to be replaced by a value chosen from measurement of: memory per retained record (request fingerprint and result), expected mutation counts for short and long-lived sessions, maximum concurrent sessions and aggregate host memory, and behaviour at the cap. A **smaller configured limit** is available so the acceptance suite can run with caps of 1 and 2.
+- **Termination is available at the cap.** A session at its cap must still be closable and an execution cancellable, with its earlier operations still reconcilable. Termination is **not** exempted from accounting (that would undermine the memory bound) and does **not** consume a regular record: **a resource-creating operation reserves, at creation, the slot its own termination will need**, counted against the host's budget (a session reserves its close slot, an execution its cancel slot). A termination command whose target is already terminating or terminated returns the **established state** and needs no record, so a repeated or racing close or cancel with a new key still gets the established answer (status of a termination is then read from the target's state, not by key). Disarming a rule or revoking an attachment needs no reserved slot: closing the session reaches them.
+- **Session creation precedes any session**, so it has an explicit **host-scoped** contract: an idempotency key scoped to the principal, retained for the host's life and **never evicted**, under a **per-principal cap on sessions and creation records** that refuses (`resource-exhausted`) rather than evicts, and an unknown key after a host restart is a genuinely new request against a new world (the previous instance is refused `host-restarted`).
 - **Host restart.** The session and its KESTREL-owned effects die with the host; requests naming the old instance are refused `host-restarted`, and the host never infers that an earlier operation did not happen (effects outside KESTREL's ownership are unknown and are the client's to inspect).
 - **A client obligation that remains:** retry with the **identical key and request**; do not resubmit the same logical operation under a new key. The host does not enforce cross-key uniqueness, and says so.
 
@@ -174,9 +176,24 @@ Executable Given/When/Then contracts for the host. Each can falsify the design; 
 | AC-18 | Given a slow subscriber, then mutations are not delayed and the slow subscription ends `observation-lost`, not unbounded host memory |
 | AC-19 | Given a hold release racing a cancel, then the host's order decides, both callers receive the **established** result, and the trace names the cause |
 | AC-20 | Given a non-loopback listener without TLS, then the host refuses to start; given credentials where only the verifier is known, no call succeeds |
-| **AC-DU1** | **Direct usability (Java and Go, plain generated bindings, no helper library):** create a session, arm a rule, await an event from a cursor, repeat a mutation after a simulated lost acknowledgment and obtain the same operation, and close; the test contains no sequence, epoch or reconciliation logic |
-| **AC-DU2** | The same journey in a **second, independently generated language** (for example Python or Rust) with the **same observable results** |
+| AC-21 | Given a session at its operation-record cap, when its owner requests **cancellation or closure**, then the host still provides a safe, bounded termination path (from the slot reserved at creation), every previously admitted operation remains reconcilable by key or through the terminal record, a repeated close with a new key returns the established state, and no new mutation executes |
+| AC-22 | Given the host is configured with record caps of **1 and 2**, then no existing record is ever evicted, a refused new operation never executes, and existing keys are still answered |
+| AC-23 | Given session creation, then it is idempotent by a host-scoped key per principal, creation records are never evicted, and a per-principal cap refuses new creations (`resource-exhausted`) while an earlier creation key still returns its session |
+| **AC-DU1** | **Direct usability (Go, plain generated gRPC bindings, no helper library):** create a session, arm a rule, await an event from a cursor, repeat a mutation after a simulated lost acknowledgment and obtain the same operation, and close; the test contains no sequence, epoch or reconciliation logic |
+| **AC-DU2** | The same journey in **Python**, with **independently generated** standard gRPC bindings and no KESTREL-specific helper, and the **same observable results** as AC-DU1 |
 | **AC-DU3** | Given an `unresolved` outcome, a consumer on plain bindings can find the documented next step from the status and the error detail alone |
+
+### 8.1 Three conformance suites, one set of behavioural contracts
+
+KESTREL has **two public API surfaces**, and both are conformance-tested:
+
+| Surface | Language | Purpose |
+|---|---|---|
+| **Direct Java API** (in-process) | Java (JUnit 5) | The **primary public programming API**: cluster lifecycle, scenario execution, faults, synchronisation, observations, outcomes and cleanup, without gRPC. Not merely an interoperability test |
+| **Versioned remote gRPC API** | Go | Direct use through plain generated bindings (AC-DU1); ORKA may use the same bindings in production |
+| **Versioned remote gRPC API** | Python | Independent language-neutral interoperability (AC-DU2) |
+
+The three suites derive their **behavioural expectations from the same Given/When/Then contracts** (this section and `api-workflows.md`), so Java and remote consumers cannot silently diverge: each contract has an identifier, each suite tags its tests with the identifiers it covers, and a check reports any contract that an applicable suite does not cover. The Go and Python suites verify **equivalent observable semantics**, accounting for the differences between in-process and remote execution (for example an in-process call has no lost acknowledgment, so the idempotency-key contracts apply to the remote suites; the Java suite covers the in-process equivalents). The mechanism for sharing the contracts (a language-neutral catalogue of identifiers and expectations in `docs/`) is a delivery detail, not an architectural layer.
 
 ## 8A. Validation against executable reference models
 
@@ -184,7 +201,7 @@ Executable Given/When/Then contracts for the host. Each can falsify the design; 
 
 ### 8A.1 The keyed model: the public contract (this revision)
 
-Models idempotency keys, retained records with a per-session cap, atomic reservation, boundary locks over independent identity, request and boundary sets, uncertain effects, session end and host crash. Exhaustive space: 3 keys, 4 requests (two commands on one resource, one on another, one on both), cap of 2, one host crash: **22,096 states, no violation**; 1,000 seeded random schedules (8 keys, cap 5, 3 crashes, 120 steps): no violation.
+Models idempotency keys, retained records with a per-session cap, atomic reservation, boundary locks over independent identity, request and boundary sets, uncertain effects, a lifecycle close that draws on a reserved slot, session end and host crash. Exhaustive space: 3 keys, 4 requests (two commands on one resource, one on another, one on both), cap of 2, one host crash, plus close commands: **121,528 states, no violation**; with **caps of 1 and 2** (the acceptance suite's small caps): **3,172** and **121,528** states, no violation, and the evicting host is caught at each; 1,000 seeded random schedules (8 keys, cap 5, 3 crashes, 120 steps): no violation. (An earlier run without the close command explored 22,096 states.)
 
 | ID | Property |
 |---|---|
@@ -196,9 +213,10 @@ Models idempotency keys, retained records with a per-session cap, atomic reserva
 | K6 | an unsettled operation holds every lock and every true boundary it needs |
 | K7 | a key is answered only with the record of the same request |
 | K8 | nothing executes after the session ended or for a previous host instance |
-| K9 | records never exceed the cap |
+| K9 | mutation records never exceed the cap |
+| K10 | **termination is never refused for capacity**: a session at its cap can still be closed, and earlier operations stay reconcilable |
 
-**Teeth.** Ten deliberately flawed hosts are each caught: evict-oldest-at-cap (K3, the unsafe retry window), key reuse treated as a retry (K7), releasing the boundary on an uncertain error (K6), non-atomic admission (caught as K8; **not** shown as a direct duplicate execution, K1), executing after session end (K8), a refusal that changes state (K4), a partial multi-resource lock (K6), locks keyed by request instead of resource (K2), an unresolved outcome reported as success (K5), ignoring the host instance (K8).
+**Teeth.** Eleven deliberately flawed hosts are each caught: evict-oldest-at-cap (K3, the unsafe retry window), key reuse treated as a retry (K7), releasing the boundary on an uncertain error (K6), non-atomic admission (caught as K8; **not** shown as a direct duplicate execution, K1), executing after session end (K8), a refusal that changes state (K4), a partial multi-resource lock (K6), locks keyed by request instead of resource (K2), an unresolved outcome reported as success (K5), ignoring the host instance (K8), and **termination that needs a regular slot, so a session at its cap cannot be closed (K10)**.
 
 ### 8A.2 The stream model: the earlier, internal alternative
 
@@ -230,12 +248,12 @@ Nothing in W1-W19 needed a special-purpose foundation operation.
 ### 9.2 Decisions
 
 1. **gRPC**, with a separate versioned namespace and an authoritative protobuf schema: approved. No gateway now.
-2. **No required client library.** The governing principle is the acceptance criterion: AC-DU1 to AC-DU3 are first-class. KESTREL publishes **generated bindings** (for Go, a module with **committed generated stubs**, consumable with no Gradle, Java or protobuf generation in a normal Go build, an explicit and documented exception to the rule for the sidecar's `internal/wire`), with a check that they are current, and a coordinated release story for host artifact, protocol version and bindings module (a nested Go module needs subdirectory-prefixed tags, which the Java-oriented release automation must support explicitly; this design creates no tag and publishes nothing). Convenience libraries may follow if useful; **none may carry correctness-critical machinery.** Conformance runs against the Java host with **plain generated bindings, independent of any helper**, in at least two languages.
+2. **No required client library.** The governing principle is the acceptance criterion: AC-DU1 to AC-DU3 are first-class. KESTREL publishes **generated bindings** (for Go, a module with **committed generated stubs**, consumable with no Gradle, Java or protobuf generation in a normal Go build, an explicit and documented exception to the rule for the sidecar's `internal/wire`), with a check that they are current, and a coordinated release story for host artifact, protocol version and bindings module (a nested Go module needs subdirectory-prefixed tags, which the Java-oriented release automation must support explicitly; this design creates no tag and publishes nothing). Convenience libraries may follow if useful; **none may carry correctness-critical machinery.** Conformance runs against the Java host with **plain generated bindings, independent of any helper**: **Go** and **Python** (settled for AC-DU2). **These tests are conformance tests, not architectural layers:** Java remains the only implementation language of KESTREL's domain, orchestration, scenario execution and remote host (and Go the language of the kfake backend), and neither the Go nor the Python test needs a KESTREL-specific SDK, scenario engine or business-logic layer. They demonstrate that any language with standard gRPC bindings can use KESTREL directly and safely.
 3. **Retry safety by idempotency key** with retained records and refusal at the cap (6.3): proposed, validated against the keyed model, pending design review. The stream/sequence/epoch protocol is retained as an internal alternative only.
 
 ### 9.3 Not decided here
 
-Scenario definition and workload coordination (4b); witness, topology and fault resources (stages 2-3); exact parameters (lease, grace, retention, record cap); durable logs; TLS certificate management beyond "required for non-loopback"; the second language for AC-DU2; authenticated principals with grants.
+Scenario definition and workload coordination (4b); the **numeric record cap** (4,096 is a provisional benchmark, not normative); witness, topology and fault resources (stages 2-3); other exact parameters (lease, grace, retention); durable logs; TLS certificate management beyond "required for non-loopback"; authenticated principals with grants.
 
 ## 10. Placement, artifacts and architecture rules
 
@@ -249,16 +267,16 @@ Scenario definition and workload coordination (4b); witness, topology and fault 
 | Slice | Delivers | Acceptance contracts |
 |---|---|---|
 | 4a.1 | Host skeleton, child mode, ready line, owner-death detection, versioning and capabilities | AC-15, AC-16, AC-20 |
-| 4a.2 | Session creation, idempotency keys, operation status, boundary locks, atomic reservation, uncertain handling, record cap, typed errors | AC-01 to AC-08, AC-10, AC-11 |
+| 4a.2 | Session creation (host-scoped keys and quotas), idempotency keys, operation status, boundary locks, atomic reservation, uncertain handling, record cap with reserved termination slots, typed errors | AC-01 to AC-08, AC-10, AC-11, AC-21 to AC-23 |
 | 4a.3 | Attachments, permissions, revocation, lease, terminal and recovery records | AC-09, AC-12 to AC-14 |
 | 4a.4 | Event stream with resume cursor, loss, backpressure; cancel and release race plumbing | AC-17 to AC-19 |
-| 4a.5 | Published bindings, release coordination and the direct-usability suite on plain bindings in at least two languages (a plain-bindings Go test exists from 4a.2) | AC-DU1 to AC-DU3 |
+| 4a.5 | Published bindings, release coordination and the direct-usability suites on plain bindings in **Go and Python** (a plain-bindings Go test exists from 4a.2) | AC-DU1 to AC-DU3 |
 
 A slice is an independently verifiable acceptance boundary, not necessarily a separate assignment or pull request (`docs/development/ai-workflow.md`). Their contracts are written first. **From the first slice that implements session creation and idempotent mutation, a plain-bindings test exercises it**, so usability problems surface early.
 
 ## 12. Risks and open items
 
-- **The record cap is the one real bound on retry safety.** It is advertised and refuses rather than evicts, and mutations are infrequent in a test session; if real use hits it, option D (host-issued handles) is the fallback. The cap value is a parameter to set with evidence.
+- **The record cap is the one real bound on retry safety.** It is advertised and refuses rather than evicts, and mutations are infrequent in a test session. The **numeric default is open** (4,096 is a provisional benchmark, chosen from measurement later); if real use hits the cap, option D (host-issued handles) is the fallback. **Termination must never depend on spare capacity**: it is served from slots reserved at creation (6.3, AC-21).
 - **Retained records live as long as the session.** A very long-lived shared session accumulates them; the cap bounds this, and a client can end the session.
 - **`unresolved` places a documented obligation on the consumer** (wait, or inspect the resource). That is inherent: the host cannot know an effect the backend could not report; the API states it instead of hiding it in a library.
 - **The reference models cover admission only.** The public contract is judged next by the host-level contracts and the direct-usability suite.

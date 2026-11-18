@@ -19,6 +19,6 @@ Two models live here:
 
 - **keyed** (`keyed.go`, `keyed_test.go`): the **public** retry-safety contract of ADR-0017, idempotency keys with
   retained records, a per-session cap that refuses rather than evicts, boundary locks, uncertain effects, session end
-  and host crash; invariants K1 to K9; ten flawed hosts, all caught.
+  and host crash; invariants K1 to K10 (including that termination is never refused for capacity); eleven flawed hosts, all caught.
 - **stream** (`model.go`, `model_test.go`): the earlier stream, sequence and epoch protocol, kept as an internal
   alternative; invariants I1 to I10; thirteen flawed hosts, all caught.

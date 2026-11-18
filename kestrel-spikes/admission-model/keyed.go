@@ -24,7 +24,12 @@ type KRec struct {
 
 // KMsg is a mutation as sent by a client: a host instance (from its handshake), an idempotency key
 // and the request (its fingerprint stands for the command's arguments).
-type KMsg struct{ Instance, Key, Intent int }
+// Close marks a lifecycle-termination command (close the session). Termination draws on a slot reserved
+// when the session was created, so it is never refused for capacity.
+type KMsg struct {
+	Instance, Key, Intent int
+	Close                 bool
+}
 
 // KReply is the host's answer.
 type KReply struct {
@@ -35,6 +40,7 @@ type KReply struct {
 	Deferred bool
 	Success  bool
 	Rec      *KRec
+	Settled  bool // a termination answered from the established session state
 }
 
 // KMutant selects a deliberately flawed keyed host.
@@ -52,12 +58,13 @@ const (
 	KLockPerIntent                    // locks keyed by request, not by resource
 	KReportUncertainAsSuccess         // an unresolved outcome is reported as success
 	KNoInstanceCheck                  // a command for a previous host instance is processed
+	KCloseCountsAgainstCap            // termination needs a regular record slot, so a session at its cap cannot be closed
 )
 
 func (m KMutant) String() string {
 	return [...]string{"KCorrect", "KEvictOnCap", "KKeyReuseAccepted", "KReleaseOnUncertain", "KNonAtomic",
 		"KExecuteAfterEnd", "KRefusalSideEffect", "KPartialLock", "KLockPerIntent", "KReportUncertainAsSuccess",
-		"KNoInstanceCheck"}[m]
+		"KNoInstanceCheck", "KCloseCountsAgainstCap"}[m]
 }
 
 // KBounds limit the explored space.
@@ -139,6 +146,9 @@ func (w *KWorld) Deliver(m KMsg) KReply {
 	if m.Instance != w.Instance && w.Mut != KNoInstanceCheck {
 		return w.refuseK(m, "host-restarted")
 	}
+	if m.Close {
+		return w.deliverClose(m)
+	}
 	if r, ok := w.Recs[m.Key]; ok {
 		same := r.Intent == m.Intent || w.Mut == KKeyReuseAccepted
 		if !same {
@@ -149,7 +159,7 @@ func (w *KWorld) Deliver(m KMsg) KReply {
 	if w.Ended && w.Mut != KExecuteAfterEnd {
 		return w.refuseK(m, "session-ended")
 	}
-	if len(w.Recs) >= w.B.Cap {
+	if w.mutationRecords() >= w.B.Cap {
 		if w.Mut == KEvictOnCap {
 			for i, k := range w.Order {
 				if r := w.Recs[k]; r != nil && !r.State.unsettled() {
@@ -178,6 +188,38 @@ room:
 		return KReply{Msg: m, Deferred: true}
 	}
 	return w.reserve(m)
+}
+
+// mutationRecords counts the records that consume the per-session cap (mutations, not termination).
+func (w *KWorld) mutationRecords() int {
+	n := 0
+	for _, r := range w.Recs {
+		if r.Intent >= 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// deliverClose terminates the session. A known key returns its record; an already-ended session
+// returns the established state without a new record; otherwise the reserved lifecycle slot is used,
+// so a session at its cap can still be closed and every earlier operation stays reconcilable.
+func (w *KWorld) deliverClose(m KMsg) KReply {
+	if r, ok := w.Recs[m.Key]; ok {
+		return KReply{Msg: m, Rec: r, Success: w.successK(r)}
+	}
+	if w.Ended {
+		return KReply{Msg: m, Settled: true}
+	}
+	if w.Mut == KCloseCountsAgainstCap && w.mutationRecords() >= w.B.Cap {
+		return w.refuseK(m, "resource-exhausted")
+	}
+	r := &KRec{Key: m.Key, Intent: -1, State: SettledOK, Applied: true}
+	w.Recs[m.Key] = r
+	w.Order = append(w.Order, m.Key)
+	w.Ended = true
+	w.Admissions[[2]int{w.Instance, m.Key}]++
+	return KReply{Msg: m, Admitted: true, Rec: r, Success: true}
 }
 
 func (w *KWorld) reserve(m KMsg) KReply {
@@ -294,10 +336,13 @@ func (w *KWorld) Check(last *KReply) string {
 			}
 		}
 	}
-	if len(w.Recs) > w.B.Cap {
-		return "K9: more records than the cap"
+	if w.mutationRecords() > w.B.Cap {
+		return "K9: more mutation records than the cap"
 	}
-	if last != nil && last.Rec != nil {
+	if last != nil && last.Msg.Close && last.Refused && last.Reason == "resource-exhausted" {
+		return "K10: termination was refused for capacity"
+	}
+	if last != nil && last.Rec != nil && !last.Msg.Close {
 		if last.Success && (!last.Rec.Applied || last.Rec.State.unsettled()) {
 			return "K5: an uncertain or unapplied outcome was reported as success"
 		}
@@ -383,6 +428,12 @@ func (w *KWorld) Actions() []KAction {
 				m := KMsg{Instance: inst, Key: key, Intent: it}
 				out = append(out, KAction{fmt.Sprintf("deliver%+v", m), func(x *KWorld) *KReply { r := x.Deliver(m); return &r }})
 			}
+		}
+	}
+	for inst := 1; inst <= w.Instance; inst++ {
+		for _, ck := range []int{101, 102} {
+			m := KMsg{Instance: inst, Key: ck, Close: true}
+			out = append(out, KAction{fmt.Sprintf("close%+v", m), func(x *KWorld) *KReply { r := x.Deliver(m); return &r }})
 		}
 	}
 	for i := range w.Admitting {
