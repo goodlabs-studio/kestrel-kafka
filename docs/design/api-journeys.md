@@ -99,6 +99,8 @@ Intent: *create a session, attach clients with different rights, run a mutation 
 ```text
 → POST /sessions                        {sessionId:"s-7f", operationId:"op-1", spec:{brokers:3, ...}}
 ← 201  {..., attachment:{id:"a-1", credential:"<owner secret>", rights:"owner"}}
+   # recovery authority is established HERE, at creation, independent of any later close acknowledgment: either the response carries a
+   # read-only recovery capability, or the request carried a client-chosen recovery verifier so nothing needs to survive a lost response
 
 → POST /sessions/s-7f/attachments       (credential: a-1)  {operationId:"op-2", rights:"observer", expires:"2h"}
 ← 201  {attachment:{id:"a-2", credential:"<observer secret>", rights:"observer", expires:"..."}}
@@ -118,8 +120,8 @@ Intent: *create a session, attach clients with different rights, run a mutation 
 
 → DELETE /sessions/s-7f                 (credential: a-1)  {operationId:"op-9"}
    … applied; acknowledgment lost; the session and its live records are gone …
-→ GET  /sessions/s-7f/operations/op-9   (credential: a-1)
-← 200  {operationId:"op-9", state:"applied", target:"session-closed", terminalRecord:{expires:"..."}}   # bounded terminal record
+→ GET  /terminal/sessions/s-7f/operations/op-9   (recovery authority from creation; the owner attachment a-1 was revoked by the close)
+← 200  {operationId:"op-9", state:"applied", target:"session-closed", terminalRecord:{expires:"..."}}   # bounded terminal record, read-only
    (after expiry)                       ← 404 {error:"session-unknown-or-ended"}                       # a different typed result, never silence
    (record evicted by a quota while the session lives) ← 200 {state:"unknown"}                        # never a guess
 ```
