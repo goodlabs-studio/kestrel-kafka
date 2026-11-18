@@ -1,6 +1,6 @@
 # ADR-0015: The fault model
 
-**Status:** Proposed (#119). It refines ADR-0003 (phases and atomic local execution), ADR-0004 (capability ids), ADR-0005 (matching and counting), ADR-0006 (events), ADR-0011 (the refused-fault sentence) and ADR-0013 (the transport view). It does **not** change any of their accepted contracts; where it extends one, the extension is additive and listed below.
+**Status:** Proposed (#119). It refines ADR-0003 (phases and atomic local execution), ADR-0004 (capability ids), ADR-0005 (matching and counting), ADR-0006 (events), ADR-0011 (the refused-fault sentence) and ADR-0013 (the transport view). It extends them additively, with **one intentional exception**: `ReturnError` on a request with no response (`acks=0` Produce) is no longer executed as a disconnect (section 8; ADR-0011; implemented under #56). Every other extension is additive and listed below.
 
 **Implementation:** Planned. Nothing in this ADR is implemented. Today the backend honours before-apply error answers and disconnects on Produce, the loss of the acknowledgment of an applied Produce, and observe-only rules. Every other cell of the matrix below is refused with the missing capability ids, as it is now.
 
@@ -110,9 +110,11 @@ A rule executes atomically at one phase of one request inside the backend (ADR-0
 ### 8. Composition and conflicts
 
 - **Observe-only rules never conflict**: any number may match one request; each yields its own `RuleMatched`.
-- **At most one acting rule executes per request and phase.** When several acting rules match one request at the same phase, the **earliest armed** executes (as today: first match wins). The others have counted the occurrence and recorded `RuleMatched`, and record **no** `FaultApplied`: a matched rule that did not execute is visible, never silent (ADR-0006).
-- **Different phases are separate rules** (ADR-0003); a rule at an earlier phase that answers or closes means a later phase's rule on that request matches but does not execute, and says so the same way. Composites with their own atomicity scope remain deferred.
+- **At most one acting rule executes per request, regardless of phase** (today's behaviour: the session keeps a single pending fault per request). When several acting rules match one request, the **earliest armed** one is selected, whatever phases the rules declare: a rule at an earlier phase does **not** take precedence over a rule armed earlier for a later phase. All matching rules count the occurrence and record `RuleMatched`; only the selected rule may record `FaultApplied`, and its action executes at its declared phase. A matched rule that did not execute is visible, never silent (ADR-0006).
+- **Executing several actions at different phases of one request is composition**, and needs explicit semantics (an atomicity scope, ordering, evidence). It is deferred, with no design in this ADR.
 - **A weaker simulation is never substituted.** The cell asked for is the cell honoured, or the rule is refused.
+- **`ReturnError` on a request that has no response (`acks=0` Produce) is not executed as a disconnect.** An error cannot be delivered to such a request and an unsolicited frame would desynchronise the client, so the requested fault **cannot be executed**: it is never reported as applied (`FaultApplied` does not claim `ReturnError`), no Kafka response is written, and the scenario fails explicitly. Where the matching can exclude `acks=0` the combination is validated at arming; otherwise meeting such a request at execution time is a failure of the run, an `InfrastructureError` under ADR-0004 (a capability failure discovered after negotiation succeeded), never a silent change of action. Closing the connection for safe cleanup, if needed, is not recorded as the requested fault.
+- **This intentionally changes an accepted contract and is not additive.** ADR-0011 (Fault execution) documents the current behaviour, executing and recording it as a disconnect, and a regression test in `adapter/control/server_test.go` asserts it. The implementation, the test change and the ADR-0011 amendment belong to #56; until that lands, ADR-0011 remains the accurate description of the code.
 
 ### 9. Capability negotiation
 
@@ -141,13 +143,14 @@ Status is for the kfake backend today. "Refused" means the ids are not advertise
 | `AFTER_APPLY_BEFORE_RESPONSE` `ReturnError` (synthetic) | Refused; semantics settled here | #56 |
 | `BEFORE_SEND` `ReturnError` (replace the genuine response) | Refused; semantics settled here | #58 |
 | `BEFORE_SEND` `WithholdResponse` (hold on signal, delay, drop) | Refused (needs a contract-backed retain/release/replace mechanism; the wrapper sees the bytes but has none, #121) | #58 (with #68 for the handle) |
-| `BEFORE_APPLY` `HoldRequest` (hold on signal, delay) | Refused | New separate capability-gated issue (to be created on acceptance; uses #68 for the handle); must not block unrelated request processing |
+| `BEFORE_APPLY` `HoldRequest` (hold on signal, delay) | Refused | #125 (capability-gated; uses #68 for the handle); must not block unrelated request processing |
 | `BEFORE_SEND` `PatchResponse` | Refused | #59 |
 | `ApplyMutation` at `BEFORE_APPLY` / after apply | Refused | #57 |
 | Broker-state-mutation faults (`mutation.<api>.<kind>`, e.g. `expire-producer-state`) | Refused | #63 |
 | Matching predicates beyond API, topic, partition (group, member, transactional id, version, connection) | Refused | #56; connection: #60, needs #120 |
 | Connection faults after delivery (close after response, half-open, truncation) | Refused | #60 |
-| processing completed, `OperationApplied`, `ResponseWithheld`, `ResponseReleased`, state witnesses | Not recorded / not advertised | #62 |
+| `ResponseWithheld`, `ResponseReleased` | Not recorded / not advertised | #58 |
+| processing completed, `OperationApplied`, state witnesses | Not recorded / not advertised | #62 |
 | Bounded fault-fired / event wait; hold release handle | Not offered | #68 |
 
 ### 11. Worked examples
@@ -172,13 +175,13 @@ None are made by this ADR.
 
 | Issue | Change once this ADR is accepted |
 |---|---|
-| #56 | Owns **synthetic** error injection and the predicate extension; labels itself synthetic; owns the after-apply error answer (the cell settled in section 10); gated on #63 for genuine `UNKNOWN_PRODUCER_ID` as before. |
+| #56 | Owns **synthetic** error injection, the predicate extension and the `acks=0` change (refuse instead of substituting a disconnect: implementation, regression test, ADR-0011 amendment); labels itself synthetic; owns the after-apply error answer (the cell settled in section 10); gated on #63 for genuine `UNKNOWN_PRODUCER_ID` as before. |
 | #57 | Adopts section 7: request-triggered mutation only where atomic in the loop, verified per capability; per-capability route decided in #121. |
-| #58 | Becomes the **response-phase** issue: `WithholdResponse` (hold, delay, drop) and `BEFORE_SEND` error replacement, with the one-mechanism rule and the same-connection limit; depends on #68 for the release handle. `HoldRequest` (request scheduling) is **not** part of it: separate issue. |
+| #58 | Becomes the **response-phase** issue: `WithholdResponse` (hold, delay, drop) with its events `ResponseWithheld` and `ResponseReleased` (emission, ordering, correlation, contracts, within ADR-0006's ordering and causality) and `BEFORE_SEND` error replacement, with the one-mechanism rule and the same-connection limit; depends on #68 for the release handle. `HoldRequest` (request scheduling) is **not** part of it: #125. |
 | #59 | Remove the stale "#45 owns before-send faults"; owns only `PatchResponse` at `BEFORE_SEND`, typed patches, built on #58's phase. |
 | #60 | Owns **connection** faults after delivery (not request phases) and connection selectors; needs #120 for the connection-scoped part. |
 | #61 | None (done); its typed fields are the matching and evidence baseline. |
-| #62 | Owns `OperationApplied` semantics, `acks`, and the state witnesses with provenance; confirms events and witnesses are separate evidence. |
+| #62 | Owns processing-completed evidence, `OperationApplied` semantics, `acks`, and the state witnesses with provenance; confirms events and witnesses are separate evidence. |
 | #63 | Owns the **broker-state-mutation** (broker error origin) `UNKNOWN_PRODUCER_ID` and the mutation kinds behind it. |
 | #68 | Owns the typed release handle and the bounded, race-safe fault-fired / event wait. Multi-fault composition beyond one acting rule per request stays deferred here, with no design in this ADR. |
 
@@ -189,7 +192,7 @@ These are recorded here and as comments on the issues; their bodies change when 
 1. **`OperationApplied` on kfake.** Response generation is not evidence of application (a broker can answer with an error without applying). Recommendation: record it only where there is an application hook or API-specific evidence strong enough (Produce has the log-backed contract); otherwise refuse the evidence and say so. Whether that needs an upstream hook is #121.
 2. **Timed release.** Keep it (bounded assertions only), or leave delay to a signalled release plus the consumer's own timer? Recommendation: keep it, with the stated limit, because a transport test needs a delay the consumer cannot sequence itself; it requires bounded resource use and cancellation and cleanup.
 3. **Acting-rule conflicts.** The earliest-armed rule wins (current behaviour). Whether to refuse statically overlapping rules at arm time, where that is decidable, is open. Recommendation: keep earliest-armed-wins by default; an optional strict mode may reject provably conflicting rules, with no change to default semantics.
-4. **Names.** `WithholdResponse` versus separate hold and drop actions, `HoldRequest` stays a distinct proposed action whose implementation is a separate, capability-gated issue (not #58), and holding one request must not block unrelated request processing, else the backend refuses the capability; the capability id spelling of the response-phase cells.
+4. **Capability-id spelling** of the response-phase cells and of `HoldRequest`. (Settled in section 3, not open: `WithholdResponse` is one family for drop, signalled release and timed release; `HoldRequest` is a distinct action, implemented under #125 (capability-gated), which must not block unrelated request processing, or the backend refuses the capability.)
 5. **Predicate set.** Which request fields beyond API, topic, partition and the listed identifiers are worth a typed predicate; each is added by a scenario that needs it, not speculatively.
 6. **Same-connection hold.** Recommendation: a capability characteristic whenever it affects scenario correctness, not documentation only.
 7. **kfake routes (#121)** per cell: which refused cells are reachable by upstream contribution, a maintained fork, a wrapper (as ADR-0013) or a capability boundary.
