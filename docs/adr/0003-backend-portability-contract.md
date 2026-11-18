@@ -43,7 +43,7 @@ Events carry distinct ids because they answer different questions:
 
 We do **not** promise a total order of independent events, because that would require centralised serialisation that real clusters do not have. We promise:
 
-- **Per-request order:** `RequestObserved`, then `FaultApplied`, then `ResponseDelivered` or `ConnectionClosed`.
+- **Per-request order:** `RequestObserved`, then `FaultApplied`, then `ResponseWritten` (originally `ResponseDelivered`; see ADR-0006) or `ConnectionClosed`.
 - **Causal order:** an event is delivered after its `causedBy`.
 - **Deterministic rule execution:** a matched rule executes at its declared phase, once per occurrence scope.
 

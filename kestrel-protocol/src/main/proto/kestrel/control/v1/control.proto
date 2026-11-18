@@ -6,7 +6,8 @@
 // schema change, and unknown values stay representable. Kafka traffic never passes through here.
 //
 // Rules of the schema:
-//  * Every RPC but Negotiate and GetCapabilities is scoped to a session (ADR-0003).
+//  * Every RPC but Negotiate, GetCapabilities, Preflight and ResolveCompatibility is scoped to a session
+//    (ADR-0003); those four take no session id (Preflight and ResolveCompatibility take a specification).
 //  * Failures are gRPC statuses with a typed ControlError in the trailing metadata (see ControlError);
 //    a successful response never encodes a failure, except where a negative answer is the answer
 //    (Negotiate, Preflight, ResolveCompatibility).
