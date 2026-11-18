@@ -84,3 +84,14 @@ Only the kfake backend may import kfake or franz-go, and within it only `adapter
 - The root `README.md` describes the project, its capabilities, usage and broad maturity. Detailed implementation progress, issue history, architectural decisions and verification evidence belong in their authoritative sources (`docs/adr/README.md`, `docs/ARCHITECTURE.md`, GitHub issues, `CHANGELOG.md`) and are not duplicated in the README. Update the README only when what the project is, how it is built or used, or its overall maturity changes.
 - Every ADR header has two statuses: a decision status (`Proposed`, `Accepted`, `Superseded`, `Rejected`) and an implementation status (`Planned`, `Partial`, `Implemented`, `Verified`), and `docs/adr/README.md` indexes both. A PR that implements, extends or limits a decision updates the ADR's `Implementation:` line and the index row in the same PR; an ADR that says something is unimplemented, or a README or architecture overview that calls an accepted ADR "proposed", is a bug.
 - Keep `docs/adr/` up to date. An architectural decision (module boundaries, ports and contracts, capability semantics, transport, language or tooling) gets a new ADR in the same PR. A change that contradicts or refines an existing ADR updates it, or adds a new ADR that supersedes it, and `docs/ARCHITECTURE.md` is reconciled with it. Never leave an ADR stating something the code no longer does.
+
+## Behavior-Driven Development (BDD)
+
+- **Specify first:** Define observable Given/When/Then acceptance scenarios before implementation, covering success, failure, boundaries, and unsupported behaviour.
+- **Red → Green → Refactor:** Write failing acceptance tests first, implement the minimum behaviour, then refactor.
+- **Test at boundaries:** Prefer public APIs; verify advertised capabilities through backend contracts and consumer acceptance tests.
+- **Fail closed:** Never substitute weaker behaviour or infer evidence that the backend cannot substantiate.
+- **Preserve contracts:** Resolve conflicts with accepted ADRs before implementation.
+- **Done:** All acceptance scenarios pass, relevant regressions pass, and limitations are documented.
+
+Use existing JUnit 5 and KESTREL test infrastructure. Cucumber/Gherkin tooling is not required. Apply proportionately to changes affecting observable behaviour.
