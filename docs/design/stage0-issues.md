@@ -13,3 +13,15 @@
 | (existing) | ADR-0015 acceptance | explicit decision | review | #119 remains open; accepting ADR-0016 does not accept it, and vice versa |
 
 Suggested sequencing: S6 and S5 are independent and early; S3 precedes stage 1; S1 and S2 precede stage 4a; S4 precedes the witness slice (#62).
+
+## Agent work packages
+
+The issues above are **traceability records**; they are not one agent assignment each, and no further small issues should be filed unless they are independently actionable defects or decisions. Work is organised as three agent work packages, each producing a limited number of coherent, reviewable changes. The existing issues are retained, not merged or closed administratively.
+
+| Package | Issues | Goal |
+|---|---|---|
+| Remote-control architecture | #130, #131 | Settle admission, authorisation, hosting and transport semantics together |
+| Java and protocol contracts | #132, #134 | Resolve public compatibility and preserve typed failures through the backend wire |
+| Scenario and evidence semantics | #133, #119 and related ADRs | Align the fault model, observation guarantees and scenario execution |
+
+After the architectural baseline (#128 merged, ADR-0016 decided as Proposed or Accepted, the genuinely blocking choices above settled), work moves to BDD-driven delivery of complete behavioural capabilities, one coherent PR each. Human review concentrates on changes to accepted contracts, unexpected compatibility consequences, unresolvable design alternatives and failed acceptance criteria.
