@@ -132,7 +132,7 @@ Derived from W1-W19, R1-R19 and the ADR-0016 invariants. Each is checkable.
   4. **`s` < last:** the operation was acknowledged by a later one: refuse `stale-sequence` (the host cannot establish whether it ran; **never re-executed**). **`s` > last+1:** refuse `gap`; nothing is executed.
   5. **`s` = last+1, and the stream is `retiring`:** refuse `stream-ended`.
   6. **`s` = last+1, and the stream's last operation is not settled** (`pending` or `unresolved`, **in any epoch**): refuse `predecessor-unsettled`; nothing is executed. This is the rule the first design lacked: admitting *n+1* whenever it was `last+1` allowed two in-flight mutations on one stream.
-  7. **`s` = last+1, and the conflict boundary of the intent is locked by another stream's unsettled operation:** refuse `busy` (nothing executes; the client retries later).
+  7. **`s` = last+1, and any conflict boundary the command touches is locked by another stream's unsettled operation:** refuse `busy` (nothing executes and **no state changes**; the client retries later). **Operation identity, intent fingerprint and conflict boundary are three different things:** two commands with different arguments and different operation identities can act on the same resource (deleting a topic and expanding its partitions) and must conflict; a command can touch several resources, in which case it takes **all of its boundary locks atomically, or none**, in the step that reserves it (a coarser session-level boundary is an acceptable implementation of the same rule).
   8. **Otherwise:** first execution. In the **same atomic step** reserve sequence *s* as `pending` and take the boundary lock, **before** the backend is called; the previous (settled) record is thereby acknowledged and discarded.
 - **Backend outcomes.** The backend ends an operation as *applied*, *definitively not applied*, or **uncertain** (it may or may not have taken effect, or may still take effect). Applied and definitively-not-applied **settle** the operation and release the boundary lock. **Uncertain does not settle it and does not release the lock**: the operation becomes `unresolved` and the boundary stays locked until it is resolved by **authoritative inspection of the resource**, or the owning session ends (which destroys the KESTREL-owned effects). The host never reports an `unresolved` operation as success, and never releases a boundary on an uncertain error.
 - **Client obligation.** A client advances to sequence *n+1* only after it holds the result of *n*, either from the response or from a `reconcile` read of the stream's last record. A client that wants to abandon an unanswered *n* therefore reconciles first; the record is never lost to the act of reading it.
@@ -195,26 +195,40 @@ These are the executable contracts #130 asks for. Each is a Given/When/Then to b
 
 ## 8A. Validation against an executable reference model
 
-`kestrel-spikes/admission-model` (a standalone Go module, outside the Gradle build; run with `cd kestrel-spikes/admission-model && go test ./...`, about half a minute) models the host's admission state machine, an adversarial network and a backend whose operations can end applied, not applied or uncertain. It is design validation, not production code, and it knows nothing of gRPC or the real host.
+`kestrel-spikes/admission-model` (a standalone Go module, outside the Gradle build; `cd kestrel-spikes/admission-model && go test ./...`, about two minutes) models the host's admission state machine, an adversarial network and a backend whose operations can end applied, not applied or uncertain. It is design validation, not production code, and it knows nothing of gRPC or the real host.
 
-**What it explores.** Every reachable state within the bounds (breadth first, deduplicated): two streams, three sequence numbers, three epochs, three conflict boundaries (58,701 states, exhaustive); one stream, three sequence numbers, two epochs, two boundaries and two host crashes (3,193 states, exhaustive); plus 1,000 seeded random schedules of 120 steps with three streams, six sequence numbers, four epochs and three crashes. The adversary may deliver **any command at any time, any number of times**: duplicates, stale and future epochs, successors sent while the predecessor is pending, commands for a previous host instance, commands for unknown or retired streams. An RPC cancellation or deadline needs no separate model: it changes nothing on the host, which is exactly the property under test.
+**Operation identity, intent fingerprint and conflict boundary are modelled independently.** A command carries an `OpID` (the attempt), an `Intent` (its arguments) and touches a **set of boundaries** derived from the intent: two intents act on one resource (different commands that must conflict), one on another resource, one on both (a multi-resource command, which takes all its locks atomically). The oracle checks exclusion against the **true** boundaries, not against whatever lock keys the host chose.
 
-**Safety properties checked after every step.**
+**What it explores.** Every reachable state within the bounds (breadth first, deduplicated):
+
+| Space | Bounds | States | Result |
+|---|---|---|---|
+| Admission | 2 streams, 2 sequence numbers, 2 epochs, 2 operation identities, 4 intents, 2 boundaries, no crash | 49,951 (exhaustive) | no violation |
+| Crash | 1 stream, 3 sequence numbers, 2 epochs, 2 operation identities, 2 intents, up to 2 host crashes | 6,169 (exhaustive) | no violation |
+| Random | 3 streams, 6 sequence numbers, 4 epochs, 3 operation identities, 4 intents, up to 3 crashes; 1,000 seeded schedules of 120 steps | not exhaustive | no violation |
+
+The exhaustive admission bound is **smaller in sequence numbers and epochs** than an earlier run (which had three of each but fewer intents and no operation identities), because the independent identity, intent and boundary dimensions multiply the space; deeper sequences are covered only by the random runs. The adversary may deliver **any command at any time, any number of times**: duplicates, stale and future epochs, successors sent while the predecessor is pending, retries under another operation identity or other arguments, commands for a previous host instance, commands for unknown or retired streams. An RPC cancellation or deadline needs no separate model: it changes nothing on the host, which is exactly the property under test.
+
+**Safety properties, checked after every step.**
 
 | ID | Property |
 |---|---|
 | I1 | no operation executes twice, through retry, epochs or interleaving |
-| I2 | no pending command is silently displaced: at most one unsettled operation per stream, and mutual exclusion per conflict boundary |
+| I2 | no pending command is silently displaced: at most one unsettled operation per stream, and mutual exclusion per **true** conflict boundary |
 | I3 | a command is admitted only at the stream's current epoch (a fenced command cannot execute) |
 | I4 | a retired, lost or never-issued stream identity is never admitted (no resurrection) |
 | I5 | an uncertain or unapplied outcome is never reported as success |
-| I6 | an unsettled operation always holds its conflict boundary |
-| I7 | host state stays O(streams): at most one record per stream, at most one lock per boundary |
+| I6 | an unsettled operation holds every lock its command needs, and every true boundary it touches |
+| I7 | host state stays O(streams): one record per stream, a bounded number of locks |
+| I8 | a **refused** command changes nothing: no state, no execution |
 | I9 | a command bearing a previous host instance is never admitted |
+| I10 | a retry is answered only with the record of the **same operation identity and the same intent** |
 
-**The properties have teeth.** Eight deliberately flawed hosts are each caught, in schedules of one to four steps: admitting *n+1* while *n* is pending (I2; **this is the first design's rule**), non-atomic admission (caught as an epoch violation, I3; the double execution it also permits is I1), retiring a stream with a pending record (I6), resurrecting a stream from a named identifier (I4), releasing a boundary on an uncertain error (I6), reporting an unresolved outcome as success (I5), ignoring the host instance (I9) and ignoring the epoch fence (I3).
+**The properties have teeth.** Thirteen deliberately flawed hosts are each caught, in schedules of one to four steps. Original set: admitting *n+1* while *n* is pending (I2; **the first design's rule**), non-atomic admission, retiring a stream with a pending record, resurrecting a stream from a named identifier, releasing a boundary on an uncertain error, reporting an unresolved outcome as success, ignoring the host instance, ignoring the epoch fence. Added after the model review: the same operation identity with different arguments treated as a retry (I10), the same arguments under another operation identity treated as a retry (I10), locks keyed by intent instead of by resource (I2: different commands on one resource run together), a multi-resource command that locks only one of its resources (I6), and a refusal that still changes state (I8). **Disclosure:** the non-atomic variant is caught as an epoch violation (I3), not as the duplicate execution (I1) it also permits, so the model has **not directly demonstrated** that duplicate-execution counterexample.
 
-**Limits, stated plainly.** The space is bounded and small; it models admission and the conflict boundary only, with an intent that selects a boundary. It does **not** model gRPC, timeouts as clocks, quotas, lease expiry timers, credential proof, multiple clients per stream, event streams, session-owned effects beyond the crash rule, or real backend behaviour. Passing it shows the rule set is consistent under every interleaving it can express; it does not show the real host implements the rules, which is the job of the host-level contracts.
+**Scripted cases** (also tests): the successor-while-pending race across an epoch bump and an uncertain outcome; different intents on one boundary conflict while independent ones proceed and a multi-resource command waits for both; mismatched retry identities are refused.
+
+**Limits, stated plainly.** The space is bounded and small; it models admission and conflict boundaries only. It does **not** model gRPC, timeouts as clocks, quotas, lease expiry timers, credential proof, multiple clients per stream, event streams, session-owned effects beyond the crash rule or real backend behaviour. Passing shows the rule set is consistent under every interleaving it can express; it does not show the real host implements the rules, which is the job of the host-level contracts. The model sits outside CI as an experimental spike; **which bounded checks become mandatory before the implementation is accepted** is a decision for the implementation's acceptance, not this design.
 
 ## 9. W1-W19 mapping and the forks that need a human
 

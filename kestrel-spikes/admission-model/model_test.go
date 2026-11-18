@@ -5,14 +5,16 @@ import (
 	"testing"
 )
 
-// The bounded space: two streams, two sequence numbers, two epochs and two conflict boundaries (the crash
-// space is a separate, one-stream bound). Every reachable state is explored, with every adversarial delivery (duplicates, stale
-// epochs, successors sent while the predecessor is pending, commands for a previous host instance).
-var bounds = Bounds{MaxStreams: 2, MaxSeq: 3, MaxEpoch: 3, Intents: 3, MaxCrashes: 0}
+// The bounded space: two streams, up to three sequence numbers and epochs, two operation identities,
+// four intents (two different commands on one resource, one on another, one touching both) and two
+// conflict boundaries. Every reachable state is explored, with every adversarial delivery
+// (duplicates, stale epochs, successors sent while the predecessor is pending, retries under another
+// operation identity or other arguments, commands for a previous host instance).
+var bounds = Bounds{MaxStreams: 2, MaxSeq: 2, MaxEpoch: 2, Intents: 4, OpIDs: 2, Boundaries: 2, MaxCrashes: 0}
 
-// The crash space: one stream, one host crash, so a command for a previous instance and the loss of
-// KESTREL-owned state are explored exhaustively too.
-var crashBounds = Bounds{MaxStreams: 1, MaxSeq: 3, MaxEpoch: 2, Intents: 2, MaxCrashes: 2}
+// The crash space: one stream, a bound of two host crashes, so a command for a previous instance and
+// the loss of KESTREL-owned state are explored exhaustively too.
+var crashBounds = Bounds{MaxStreams: 1, MaxSeq: 3, MaxEpoch: 2, Intents: 2, OpIDs: 2, Boundaries: 2, MaxCrashes: 2}
 
 const maxStates = 1_500_000
 
@@ -41,7 +43,8 @@ func TestCorrectHostIsSafeAcrossAHostCrash(t *testing.T) {
 // Each deliberately flawed host must be caught: otherwise the properties have no teeth.
 func TestEveryMutantIsCaught(t *testing.T) {
 	for _, m := range []Mutant{AdmitWhilePending, NonAtomicAdmission, EvictOnRetire, ResurrectStream,
-		ReleaseLockOnUncertain, ReportUncertainAsSuccess, NoInstanceCheck, IgnoreEpochFence} {
+		ReleaseLockOnUncertain, ReportUncertainAsSuccess, NoInstanceCheck, IgnoreEpochFence,
+		RetryIgnoresIntent, RetryIgnoresOpID, LockPerIntent, PartialLock, RefusalHasSideEffect} {
 		t.Run(m.String(), func(t *testing.T) {
 			b := bounds
 			if m == NoInstanceCheck {
@@ -56,54 +59,89 @@ func TestEveryMutantIsCaught(t *testing.T) {
 	}
 }
 
-// Deeper, random schedules: more sequence numbers, epochs, streams and crashes than the exhaustive
-// bound allows. Seeded, so a failure reproduces.
+// Deeper, random schedules: more sequence numbers, epochs, streams, identities and crashes than the
+// exhaustive bound allows. Seeded, so a failure reproduces.
 func TestCorrectHostIsSafeUnderLongRandomSchedules(t *testing.T) {
-	big := Bounds{MaxStreams: 3, MaxSeq: 6, MaxEpoch: 4, Intents: 3, MaxCrashes: 3}
+	big := Bounds{MaxStreams: 3, MaxSeq: 6, MaxEpoch: 4, Intents: 4, OpIDs: 3, Boundaries: 2, MaxCrashes: 3}
 	for seed := int64(1); seed <= 1000; seed++ {
 		rng := rand.New(rand.NewSource(seed))
 		w := NewWorld(Correct, big)
 		var trace []string
 		for step := 0; step < 120; step++ {
 			acts := w.Actions()
-			// favour state-changing steps so schedules go deep
 			a := acts[rng.Intn(len(acts))]
-			r := a.Apply(w)
 			trace = append(trace, a.Name)
-			if v := w.Check(r); v != "" {
+			if v := w.Step(a); v != "" {
 				t.Fatalf("seed %d: %s\nschedule: %v", seed, v, trace)
 			}
 		}
 	}
 }
 
-// The scripted example from the review: n+1 arrives while n is still pending.
+func admitted(t *testing.T, r Reply) {
+	t.Helper()
+	if !r.Admitted {
+		t.Fatalf("expected the command to be admitted, got %+v", r)
+	}
+}
+
+func refused(t *testing.T, r Reply, why Reason) {
+	t.Helper()
+	if !r.Refused || r.Reason != why {
+		t.Fatalf("expected refusal %q, got %+v", why, r)
+	}
+}
+
+// The scripted race from the design review: n+1 arrives while n is still pending.
 func TestSuccessorIsRefusedWhileThePredecessorIsPending(t *testing.T) {
 	w := NewWorld(Correct, bounds)
 	w.Register()
-	r1 := w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, Intent: 0})
-	if !r1.Admitted {
-		t.Fatalf("first command must be admitted: %+v", r1)
-	}
-	r2 := w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 2, Intent: 0})
-	if !r2.Refused || r2.Reason != RefPredUnsettled {
-		t.Fatalf("successor must be refused while pending, got %+v", r2)
-	}
+	admitted(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, OpID: 1, Intent: 0}))
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 2, OpID: 2, Intent: 0}), RefPredUnsettled)
 	// an epoch bump does not make it admissible: the pending operation is preserved
 	w.Reregister(1)
-	r3 := w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 2, Seq: 2, Intent: 0})
-	if !r3.Refused || r3.Reason != RefPredUnsettled {
-		t.Fatalf("a new epoch must not bypass a pending operation, got %+v", r3)
-	}
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 2, Seq: 2, OpID: 2, Intent: 0}), RefPredUnsettled)
 	// uncertain is not settled: the successor stays refused until the effect is established
 	w.Complete(0, OutUncertainApplied)
-	r4 := w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 2, Seq: 2, Intent: 0})
-	if !r4.Refused || r4.Reason != RefPredUnsettled {
-		t.Fatalf("an unresolved outcome must not settle the predecessor, got %+v", r4)
-	}
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 2, Seq: 2, OpID: 2, Intent: 0}), RefPredUnsettled)
 	w.Resolve(0)
-	r5 := w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 2, Seq: 2, Intent: 0})
-	if !r5.Admitted {
-		t.Fatalf("after resolution the successor is admitted, got %+v", r5)
+	admitted(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 2, Seq: 2, OpID: 2, Intent: 0}))
+}
+
+// Different commands on the same resource conflict, although their intents and operation identities
+// differ; commands on independent resources proceed together; a multi-resource command conflicts with
+// either of its resources and takes all of its locks or none.
+func TestDifferentIntentsOnOneBoundaryConflictAndIndependentOnesDoNot(t *testing.T) {
+	w := NewWorld(Correct, bounds)
+	w.Register()
+	w.Register()
+	// stream 1: intent 0 (resource A, say "delete the topic")
+	admitted(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, OpID: 1, Intent: 0}))
+	// stream 2: intent 1 is a DIFFERENT command with a different identity on the SAME resource
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 2, Epoch: 1, Seq: 1, OpID: 2, Intent: 1}), RefBusy)
+	// stream 2: intent 2 is on an independent resource, so it proceeds concurrently
+	admitted(t, w.Deliver(Msg{Instance: 1, Stream: 2, Epoch: 1, Seq: 1, OpID: 2, Intent: 2}))
+	// a third command touching both resources cannot start while either is held; settle both first
+	w.Register()
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 3, Epoch: 1, Seq: 1, OpID: 1, Intent: 3}), RefBusy)
+	w.Complete(0, OutOK) // stream 1 settles, resource A is free; resource B is still held by stream 2
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 3, Epoch: 1, Seq: 1, OpID: 1, Intent: 3}), RefBusy)
+	w.Complete(1, OutOK)
+	admitted(t, w.Deliver(Msg{Instance: 1, Stream: 3, Epoch: 1, Seq: 1, OpID: 1, Intent: 3}))
+}
+
+// A retry is recognised by operation identity AND intent together.
+func TestMismatchedRetryIdentitiesAreRefused(t *testing.T) {
+	w := NewWorld(Correct, bounds)
+	w.Register()
+	admitted(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, OpID: 1, Intent: 0}))
+	// the genuine retry returns the recorded state
+	r := w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, OpID: 1, Intent: 0})
+	if r.Refused || r.Admitted || r.Op == nil {
+		t.Fatalf("a genuine retry must return the record, got %+v", r)
 	}
+	// the same sequence with a different operation identity is refused
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, OpID: 2, Intent: 0}), RefConflict)
+	// the same operation identity with different arguments (a different intent, even on the same resource) is refused
+	refused(t, w.Deliver(Msg{Instance: 1, Stream: 1, Epoch: 1, Seq: 1, OpID: 1, Intent: 1}), RefConflict)
 }

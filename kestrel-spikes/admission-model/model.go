@@ -3,6 +3,12 @@
 // production code: it models the host's admission state machine, an adversarial network and a
 // backend whose operations may end uncertain, so safety properties can be checked over all bounded
 // interleavings. It knows nothing of gRPC or of the real host.
+//
+// Three notions are modelled independently, because they are different things: the **operation
+// identity** (OpID: which attempt a client is making), the **intent fingerprint** (Intent: what the
+// command asks for, its arguments) and the **conflict boundaries** it touches (a set of resources,
+// derived from the intent). Two intents can differ and still conflict on one boundary (for example
+// deleting a topic and expanding its partitions), and one intent can touch several boundaries.
 package admission
 
 import (
@@ -11,7 +17,8 @@ import (
 	"strings"
 )
 
-// Reason is why the host refused a command. A refusal never causes a backend call.
+// Reason is why the host refused a command. A refusal never causes a backend call and never changes
+// host state.
 type Reason string
 
 const (
@@ -26,6 +33,30 @@ const (
 	RefBusy          Reason = "busy"
 	RefHostRestarted Reason = "host-restarted"
 )
+
+// boundariesOf maps an intent fingerprint to the conflict boundaries its command touches, as a
+// bit set. Intents 0 and 1 are different commands on the same resource (same boundary); intent 2
+// touches another resource; intent 3 touches both (a multi-resource mutation).
+func boundariesOf(intent int) uint {
+	switch intent {
+	case 0, 1:
+		return 1
+	case 2:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func bits(mask uint) []int {
+	var out []int
+	for i := 0; i < 8; i++ {
+		if mask&(1<<uint(i)) != 0 {
+			out = append(out, i)
+		}
+	}
+	return out
+}
 
 // OpState is the host's knowledge of an operation. An operation is *settled* only when its effect
 // is definitively known. An RPC timeout is not settlement, and neither is Unresolved.
@@ -43,10 +74,10 @@ func (s OpState) unsettled() bool { return s == Pending || s == Unresolved }
 // Op is one admitted operation. Applied is the hidden backend truth (the oracle); the host does not
 // know it until the operation settles.
 type Op struct {
-	Instance, Stream, Seq, Intent, Boundary int
-	State                                   OpState
-	Applied                                 bool
-	Dead                                    bool // its host instance crashed
+	Instance, Stream, Seq, OpID, Intent int
+	State                               OpState
+	Applied                             bool
+	Dead                                bool // its host instance crashed
 }
 
 // Stream is the host's O(1) state for one client stream: the epoch and the last operation record.
@@ -61,21 +92,21 @@ type Host struct {
 	Instance   int
 	NextStream int
 	Streams    map[int]*Stream
-	Locks      map[int]int // conflict boundary -> stream whose unsettled operation holds it
+	Locks      map[int]int // lock key -> stream whose unsettled operation holds it
 }
 
-// Msg is a mutation command as sent by a client: identity, epoch, sequence and an intent
-// fingerprint (the intent also selects the conflict boundary it touches).
-type Msg struct{ Instance, Stream, Epoch, Seq, Intent int }
+// Msg is a mutation command as sent by a client.
+type Msg struct{ Instance, Stream, Epoch, Seq, OpID, Intent int }
 
 // Reply is what the host answers.
 type Reply struct {
+	Msg      Msg
 	Refused  bool
 	Reason   Reason
 	Admitted bool // first execution: the backend is now called once
 	Deferred bool // non-atomic mutant only
 	Success  bool // the reply tells the client the operation was applied
-	Op       *Op
+	Op       *Op  // the record the reply is based on, if any
 }
 
 // Mutant selects a deliberately flawed host. The checker must catch every one of them, which shows
@@ -92,16 +123,22 @@ const (
 	ReportUncertainAsSuccess        // an unresolved outcome is reported as success
 	NoInstanceCheck                 // a command for a previous host instance is processed
 	IgnoreEpochFence                // admission ignores the epoch
+	RetryIgnoresIntent              // the same operation id with different arguments is treated as a retry
+	RetryIgnoresOpID                // the same arguments under a different operation id are treated as a retry
+	LockPerIntent                   // locks are keyed by intent, not by resource: different commands on one resource run together
+	PartialLock                     // a multi-resource command locks only one of its resources
+	RefusalHasSideEffect            // refusing a command as busy still changes host state
 )
 
 func (m Mutant) String() string {
 	return [...]string{"Correct", "AdmitWhilePending", "NonAtomicAdmission", "EvictOnRetire", "ResurrectStream",
-		"ReleaseLockOnUncertain", "ReportUncertainAsSuccess", "NoInstanceCheck", "IgnoreEpochFence"}[m]
+		"ReleaseLockOnUncertain", "ReportUncertainAsSuccess", "NoInstanceCheck", "IgnoreEpochFence",
+		"RetryIgnoresIntent", "RetryIgnoresOpID", "LockPerIntent", "PartialLock", "RefusalHasSideEffect"}[m]
 }
 
 // Bounds limit the explored state space.
 type Bounds struct {
-	MaxStreams, MaxSeq, MaxEpoch, Intents, MaxCrashes int
+	MaxStreams, MaxSeq, MaxEpoch, Intents, OpIDs, Boundaries, MaxCrashes int
 }
 
 // World is the host plus the adversary's oracle: the backend, the in-flight admission of the
@@ -166,7 +203,20 @@ func (w *World) Clone() *World {
 	return c
 }
 
-func refuse(r Reason) Reply { return Reply{Refused: true, Reason: r} }
+// lockKeys are the locks a command takes. The correct host takes one lock per conflict boundary the
+// intent touches and takes them **all or none, in one atomic step**; the mutants take the wrong ones.
+func (w *World) lockKeys(intent int) []int {
+	switch w.Mut {
+	case LockPerIntent:
+		return []int{100 + intent}
+	case PartialLock:
+		b := bits(boundariesOf(intent))
+		return b[:1]
+	}
+	return bits(boundariesOf(intent))
+}
+
+func refuse(m Msg, r Reason) Reply { return Reply{Msg: m, Refused: true, Reason: r} }
 
 func (w *World) successOf(o *Op) bool {
 	if w.Mut == ReportUncertainAsSuccess {
@@ -175,7 +225,7 @@ func (w *World) successOf(o *Op) bool {
 	return o.State == SettledOK
 }
 
-func (w *World) recorded(o *Op) Reply { return Reply{Op: o, Success: w.successOf(o)} }
+func (w *World) recorded(m Msg, o *Op) Reply { return Reply{Msg: m, Op: o, Success: w.successOf(o)} }
 
 // Register issues a never-recycled stream identity (host-issued, scoped to the host instance).
 func (w *World) Register() {
@@ -193,7 +243,7 @@ func (w *World) Reregister(id int) {
 }
 
 // Retire ends a stream. With an unsettled operation it only *starts* retiring: the record and the
-// conflict boundary stay until the operation settles, so a pending operation is never erased.
+// conflict boundaries stay until the operation settles, so a pending operation is never erased.
 func (w *World) Retire(id int) {
 	s, ok := w.H.Streams[id]
 	if !ok {
@@ -207,8 +257,12 @@ func (w *World) Retire(id int) {
 }
 
 func (w *World) endStream(s *Stream) {
-	if s.Last != nil && w.H.Locks[s.Last.Boundary] == s.ID && w.Mut == EvictOnRetire {
-		delete(w.H.Locks, s.Last.Boundary)
+	if s.Last != nil && w.Mut == EvictOnRetire {
+		for _, k := range w.lockKeys(s.Last.Intent) {
+			if w.H.Locks[k] == s.ID {
+				delete(w.H.Locks, k)
+			}
+		}
 	}
 	w.Ended[[2]int{w.H.Instance, s.ID}] = true
 	delete(w.H.Streams, s.ID)
@@ -218,7 +272,7 @@ func (w *World) endStream(s *Stream) {
 func (w *World) Deliver(m Msg) Reply {
 	h := &w.H
 	if m.Instance != h.Instance && w.Mut != NoInstanceCheck {
-		return refuse(RefHostRestarted)
+		return refuse(m, RefHostRestarted)
 	}
 	s, ok := h.Streams[m.Stream]
 	if !ok {
@@ -226,17 +280,17 @@ func (w *World) Deliver(m Msg) Reply {
 			s = &Stream{ID: m.Stream, Epoch: m.Epoch}
 			h.Streams[m.Stream] = s
 		} else if m.Stream >= h.NextStream {
-			return refuse(RefUnknownStream)
+			return refuse(m, RefUnknownStream)
 		} else {
-			return refuse(RefStreamEnded)
+			return refuse(m, RefStreamEnded)
 		}
 	}
 	if w.Mut != IgnoreEpochFence {
 		if m.Epoch < s.Epoch {
-			return refuse(RefFenced)
+			return refuse(m, RefFenced)
 		}
 		if m.Epoch > s.Epoch {
-			return refuse(RefBadEpoch)
+			return refuse(m, RefBadEpoch)
 		}
 	}
 	last := 0
@@ -244,42 +298,55 @@ func (w *World) Deliver(m Msg) Reply {
 		last = s.Last.Seq
 	}
 	if s.Last != nil && m.Seq == last {
-		if m.Intent == s.Last.Intent {
-			return w.recorded(s.Last)
+		same := m.OpID == s.Last.OpID && m.Intent == s.Last.Intent
+		switch w.Mut {
+		case RetryIgnoresIntent:
+			same = m.OpID == s.Last.OpID
+		case RetryIgnoresOpID:
+			same = m.Intent == s.Last.Intent
 		}
-		return refuse(RefConflict)
+		if same {
+			return w.recorded(m, s.Last)
+		}
+		return refuse(m, RefConflict)
 	}
 	if m.Seq < last {
-		return refuse(RefStale)
+		return refuse(m, RefStale)
 	}
 	if m.Seq > last+1 {
-		return refuse(RefGap)
+		return refuse(m, RefGap)
 	}
 	if s.Retiring {
-		return refuse(RefStreamEnded)
+		return refuse(m, RefStreamEnded)
 	}
 	if s.Last != nil && s.Last.State.unsettled() && w.Mut != AdmitWhilePending {
-		return refuse(RefPredUnsettled)
+		return refuse(m, RefPredUnsettled)
 	}
-	if holder, held := h.Locks[m.Intent]; held && holder != s.ID {
-		return refuse(RefBusy)
+	for _, k := range w.lockKeys(m.Intent) {
+		if holder, held := h.Locks[k]; held && holder != s.ID {
+			if w.Mut == RefusalHasSideEffect {
+				s.Epoch++
+			}
+			return refuse(m, RefBusy)
+		}
 	}
 	if w.Mut == NonAtomicAdmission {
 		w.Admitting = append(w.Admitting, m)
-		return Reply{Deferred: true}
+		return Reply{Msg: m, Deferred: true}
 	}
 	return w.reserve(s, m)
 }
 
-// reserve is the atomic reservation: the stream's record and the conflict boundary are set before
-// the backend is called, in the same step as the decision.
+// reserve is the atomic reservation: the stream's record and every conflict boundary the command
+// touches are set before the backend is called, in the same step as the decision.
 func (w *World) reserve(s *Stream, m Msg) Reply {
-	o := &Op{Instance: w.H.Instance, Stream: s.ID, Seq: m.Seq, Intent: m.Intent, Boundary: m.Intent, State: Pending}
+	o := &Op{Instance: w.H.Instance, Stream: s.ID, Seq: m.Seq, OpID: m.OpID, Intent: m.Intent, State: Pending}
 	s.Last = o
-	w.H.Locks[o.Boundary] = s.ID
+	for _, k := range w.lockKeys(o.Intent) {
+		w.H.Locks[k] = s.ID
+	}
 	w.Ops = append(w.Ops, o)
-	k := [3]int{o.Instance, o.Stream, o.Seq}
-	w.Admissions[k]++
+	w.Admissions[[3]int{o.Instance, o.Stream, o.Seq}]++
 	if m.Instance != w.H.Instance {
 		w.Viol = fmt.Sprintf("I9: admitted a command for host instance %d on instance %d", m.Instance, w.H.Instance)
 	}
@@ -292,7 +359,7 @@ func (w *World) reserve(s *Stream, m Msg) Reply {
 	if m.Epoch != s.Epoch {
 		w.Viol = fmt.Sprintf("I3: admitted at epoch %d on a stream at epoch %d", m.Epoch, s.Epoch)
 	}
-	return Reply{Admitted: true, Op: o}
+	return Reply{Msg: m, Admitted: true, Op: o}
 }
 
 // CommitAdmit finishes a deferred (non-atomic) admission without re-checking: the flaw.
@@ -347,8 +414,12 @@ func (w *World) Resolve(i int) {
 }
 
 func (w *World) release(o *Op) {
-	if w.H.Locks[o.Boundary] == o.Stream && o.Instance == w.H.Instance {
-		delete(w.H.Locks, o.Boundary)
+	if o.Instance == w.H.Instance {
+		for _, k := range w.lockKeys(o.Intent) {
+			if w.H.Locks[k] == o.Stream {
+				delete(w.H.Locks, k)
+			}
+		}
 	}
 	if s, ok := w.H.Streams[o.Stream]; ok && s.Retiring && s.Last == o && !o.State.unsettled() {
 		w.endStream(s)
@@ -371,7 +442,7 @@ func (w *World) Crash() {
 	w.Crashes++
 }
 
-// Check evaluates the safety invariants on the current state.
+// Check evaluates the safety invariants on the current state, given the reply the last step produced.
 func (w *World) Check(lastReply *Reply) string {
 	if w.Viol != "" {
 		return w.Viol
@@ -382,7 +453,8 @@ func (w *World) Check(lastReply *Reply) string {
 			return fmt.Sprintf("I1: operation %v executed %d times", k, n)
 		}
 	}
-	// I2: one unsettled operation per stream, and mutual exclusion per conflict boundary.
+	// I2: one unsettled operation per stream, and mutual exclusion per TRUE conflict boundary (derived
+	// from the intent, not from whatever lock keys the host chose).
 	perStream := map[[2]int]int{}
 	perBoundary := map[[2]int]int{}
 	for _, o := range w.Ops {
@@ -390,7 +462,9 @@ func (w *World) Check(lastReply *Reply) string {
 			continue
 		}
 		perStream[[2]int{o.Instance, o.Stream}]++
-		perBoundary[[2]int{o.Instance, o.Boundary}]++
+		for _, b := range bits(boundariesOf(o.Intent)) {
+			perBoundary[[2]int{o.Instance, b}]++
+		}
 	}
 	for k, n := range perStream {
 		if n > 1 {
@@ -402,24 +476,51 @@ func (w *World) Check(lastReply *Reply) string {
 			return fmt.Sprintf("I2: boundary %v has %d concurrent unsettled operations", k, n)
 		}
 	}
-	// I5: success is reported only for an operation that definitively applied.
-	if lastReply != nil && lastReply.Op != nil && lastReply.Success && (!lastReply.Op.Applied || lastReply.Op.State.unsettled()) {
-		return "I5: an uncertain or unapplied outcome was reported as success"
+	if lastReply != nil && lastReply.Op != nil {
+		// I5: success is reported only for an operation that definitively applied.
+		if lastReply.Success && (!lastReply.Op.Applied || lastReply.Op.State.unsettled()) {
+			return "I5: an uncertain or unapplied outcome was reported as success"
+		}
+		// I10: a retry is answered only with the record of the same operation identity AND intent.
+		if !lastReply.Admitted && (lastReply.Op.OpID != lastReply.Msg.OpID || lastReply.Op.Intent != lastReply.Msg.Intent) {
+			return fmt.Sprintf("I10: a command (op %d, intent %d) was answered with the record of (op %d, intent %d)",
+				lastReply.Msg.OpID, lastReply.Msg.Intent, lastReply.Op.OpID, lastReply.Op.Intent)
+		}
 	}
-	// I6: an unsettled operation keeps its conflict boundary locked.
+	// I6: an unsettled operation holds every lock its command needs, and every TRUE boundary it touches.
 	for _, o := range w.Ops {
 		if o.Dead || !o.State.unsettled() {
 			continue
 		}
-		if holder, ok := w.H.Locks[o.Boundary]; !ok || holder != o.Stream {
-			return fmt.Sprintf("I6: unsettled operation (%d,%d,%d) does not hold its conflict boundary", o.Instance, o.Stream, o.Seq)
+		for _, k := range w.lockKeys(o.Intent) {
+			if holder, ok := w.H.Locks[k]; !ok || holder != o.Stream {
+				return fmt.Sprintf("I6: unsettled operation (%d,%d,%d) does not hold lock %d", o.Instance, o.Stream, o.Seq, k)
+			}
+		}
+		if w.Mut != LockPerIntent {
+			for _, b := range bits(boundariesOf(o.Intent)) {
+				if holder, ok := w.H.Locks[b]; !ok || holder != o.Stream {
+					return fmt.Sprintf("I6: unsettled operation (%d,%d,%d) does not hold boundary %d", o.Instance, o.Stream, o.Seq, b)
+				}
+			}
 		}
 	}
-	// I7: the host's state is O(streams): at most one record per stream and one lock per boundary.
-	if len(w.H.Locks) > w.B.Intents {
-		return "I7: more locks than boundaries"
+	// I7: the host's state is O(streams): one record per stream and a bounded number of locks.
+	if w.Mut != LockPerIntent && len(w.H.Locks) > w.B.Boundaries {
+		return "I7: more locks than boundaries allow"
 	}
 	return ""
+}
+
+// Step applies one action and checks every invariant, including I8: a refused command changes
+// nothing (no state, no execution).
+func (w *World) Step(a Action) string {
+	before := w.Key()
+	r := a.Apply(w)
+	if r != nil && r.Refused && w.Key() != before {
+		return "I8: a refused command changed host state"
+	}
+	return w.Check(r)
 }
 
 // Key is a canonical encoding for state deduplication.
@@ -435,7 +536,7 @@ func (w *World) Key() string {
 		s := w.H.Streams[id]
 		fmt.Fprintf(&b, "s%d e%d r%v", s.ID, s.Epoch, s.Retiring)
 		if s.Last != nil {
-			fmt.Fprintf(&b, " L%d/%d/%d", s.Last.Seq, s.Last.Intent, s.Last.State)
+			fmt.Fprintf(&b, " L%d/%d/%d/%d", s.Last.Seq, s.Last.OpID, s.Last.Intent, s.Last.State)
 		}
 		b.WriteString(";")
 	}
@@ -484,9 +585,9 @@ type Action struct {
 }
 
 // Actions lists every step available in the world: any command the adversary can deliver (including
-// duplicates, stale epochs, old instances and misbehaving successors), backend completions, epoch
-// bumps, stream retirement and a host crash. Delivering a command whose reply is a refusal does not
-// change the state, so it is cheap to explore.
+// duplicates, stale epochs, old instances, misbehaving successors, retries under another operation
+// identity or other arguments), backend completions, epoch bumps, stream retirement and a host crash.
+// Delivering a command whose reply is a refusal does not change the state, so it is cheap to explore.
 func (w *World) Actions() []Action {
 	var out []Action
 	b := w.B
@@ -504,12 +605,14 @@ func (w *World) Actions() []Action {
 		for inst := 1; inst <= w.H.Instance; inst++ {
 			for ep := 1; ep <= b.MaxEpoch; ep++ {
 				for seq := 1; seq <= b.MaxSeq; seq++ {
-					for it := 0; it < b.Intents; it++ {
-						m := Msg{Instance: inst, Stream: st, Epoch: ep, Seq: seq, Intent: it}
-						out = append(out, Action{fmt.Sprintf("deliver%+v", m), func(x *World) *Reply {
-							r := x.Deliver(m)
-							return &r
-						}})
+					for op := 1; op <= b.OpIDs; op++ {
+						for it := 0; it < b.Intents; it++ {
+							m := Msg{Instance: inst, Stream: st, Epoch: ep, Seq: seq, OpID: op, Intent: it}
+							out = append(out, Action{fmt.Sprintf("deliver%+v", m), func(x *World) *Reply {
+								r := x.Deliver(m)
+								return &r
+							}})
+						}
 					}
 				}
 			}
@@ -555,8 +658,7 @@ func Explore(m Mutant, b Bounds, maxStates int) (violation string, schedule []st
 		queue = queue[1:]
 		for _, a := range n.w.Actions() {
 			c := n.w.Clone()
-			r := a.Apply(c)
-			if v := c.Check(r); v != "" {
+			if v := c.Step(a); v != "" {
 				return v, append(append([]string{}, n.path...), a.Name), len(seen)
 			}
 			k := c.Key()
