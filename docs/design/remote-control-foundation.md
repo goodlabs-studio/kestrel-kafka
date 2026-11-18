@@ -1,6 +1,6 @@
 # KESTREL remote-control foundation: a design proposal (#130, #131)
 
-**Status:** design proposal for review (#130 operation admission, #131 transport, hosting and authorisation, taken together as one objective). **Design only: no code, no accepted contract.** It builds on the provisional design baseline (`api-audit-and-principles.md`, `api-workflows.md`, `api-resource-model.md`, `api-journeys.md`, `api-validation.md`, draft PR #128) and on the proposed ADR-0016 (draft PR #129), neither of which is accepted. Every recommendation below is a recommendation, with the alternatives it beats and what would change it. Interface shapes are illustrative.
+**Status:** design proposal, **revised after architectural review** (#130 operation admission, #131 transport, hosting and authorisation, taken together as one objective). Reviewed decisions: gRPC, a Go client owned by KESTREL, and per-stream stop-and-wait (approved in principle, with the admission and recovery contracts below tightened). **Design only: no code, no accepted contract.** It builds on the provisional design baseline (`api-audit-and-principles.md`, `api-workflows.md`, `api-resource-model.md`, `api-journeys.md`, `api-validation.md`, draft PR #128) and on the proposed ADR-0016 (draft PR #129), neither of which is accepted. Every recommendation below is a recommendation, with the alternatives it beats and what would change it. Interface shapes are illustrative.
 
 **Objective.** Resolve admission and retry safety, hosting, authorisation and transport **together**, evaluate the alternatives against W1-W19, define adversarial BDD acceptance contracts, and recommend one coherent architecture.
 
@@ -15,7 +15,7 @@
 | **Recovery after loss** | Client-chosen recovery verifier at registration; bounded terminal records; reconcile queries by stream | High | n/a |
 | **Placement** | New driving adapter module for the remote protocol (gRPC permitted there by an amended architecture rule), a `kestrel-host` launcher, the proto published for client generation, and a **small Go client library** in the KESTREL repository with a conformance suite | Medium | ORKA prefers to own its client |
 
-Two points are genuine forks that a human should confirm (section 9): **gRPC versus HTTP/JSON**, and **where the Go client lives**. The rest follows from the constraints.
+**Reviewed.** gRPC versus HTTP/JSON and the location of the Go client are decided in principle (gRPC; the client lives in KESTREL). Stop-and-wait with multiple streams and no pipelining is approved in principle; its **admission and fencing contract is not yet normative** and is judged by the adversarial contracts (section 8), strengthened by the review (atomic reservation, fencing versus already-running effects, stream expiry, restart and external effects, ordering domain).
 
 ## 2. Constraints the architecture must satisfy
 
@@ -25,7 +25,7 @@ Derived from W1-W19, R1-R19 and the ADR-0016 invariants. Each is checkable.
 |---|---|---|
 | C1 | Stable resource identities; session id never confers authority | ADR-0016 s3, s6; W10 |
 | C2 | Concurrent clients with different rights on one session | W10 |
-| C3 | Commands are asynchronous-capable and cancellable; racing commands have a linearisation point and give already-established results | W2, W8; R3, R16 |
+| C3 | Commands are asynchronous-capable and cancellable; racing commands are linearised **at the relevant resource or conflict boundary** (a global total order is not promised) and give already-established results | W2, W8; R3, R16 |
 | C4 | Observation replay and resume from a position; loss is reported, never repaired | W4, W5; ADR-0006 |
 | C5 | **Retry safety:** a mutation is never re-executed as a retry when re-execution cannot be shown safe; guarantees are bounded and explicit | ADR-0016 s8; W11 |
 | C6 | Connection, attachment and session have independent lifetimes; a recoverable disconnect does not destroy a session | ADR-0016 s4; W11, W14 |
@@ -45,6 +45,7 @@ Derived from W1-W19, R1-R19 and the ADR-0016 invariants. Each is checkable.
 - **One process, many sessions.** The host owns the registry (ADR-0014): it launches and owns kfake sidecars, shares them across sessions, and closes everything last-in first on shutdown.
 - **Launch modes.**
   1. **Child mode (default).** The consumer starts `java -jar kestrel-host.jar --listen 127.0.0.1:0 --exit-on-stdin-eof`, reads a `listening <addr> <hostInstanceId>` ready line and connects. The host exits when its owner's stdin ends, within a bounded grace. This is exactly the sidecar's proven lifecycle contract (ADR-0014, ADR-0011), applied one level up; a killed owner leaves no orphan host, and the host's own shutdown stops its sidecars.
+     *Verification note:* an accidentally inherited stdin handle can prevent EOF detection; descriptor inheritance and shutdown must be tested on every supported platform (the spike ran on Windows/amd64, which CI does not exercise).
   2. **Shared mode.** A long-lived host started by an operator (for example a CI job); clients attach by address and credential. Process lifetime is the operator's; session lifetimes follow the attachment and lease rules.
 - **Why not embed in the consumer?** The consumer is Go; the orchestration engine is Java (ADR-0002). **Why not a sidecar for the host?** It is the host.
 - **Host instance identity.** Each start generates a `hostInstanceId`, reported in the ready line and in the handshake. Commands carry it; a command for a previous instance is refused (`host-restarted`), which closes the restart ambiguity (section 6).
@@ -73,10 +74,10 @@ Derived from W1-W19, R1-R19 and the ADR-0016 invariants. Each is checkable.
 ### 4.2 Protocol shape (illustrative, not signatures)
 
 - **Services:** `Session` (register, open/close, attach, revoke, mutate, rule and hold commands), `Events` (server stream, position-based), `Execution` (submit, status, cancel, progress stream, workload signals; slice 4b), `Recovery` (read terminal records and reconcile).
-- **Every mutation** carries `{streamId, epoch, sequence, operationId, hostInstanceId}` and the resource ids it affects; every response carries the established result and the position it took effect at.
+- **Every mutation** carries `{streamId, epoch, sequence, operationId, hostInstanceId}` and the resource ids it affects. Every response carries the **established result** and, **named by ordering domain**, any of: a **host command revision** (the order in which the host admitted and settled commands on the affected resource), a **backend observation frontier** (a trace position, where observation is negotiated) and, only when a witness was taken, its **witness frontier and consistency guarantee**. These are different things and are never conflated (ADR-0016 evidence layering); a response never claims "the position at which the effect occurred" without naming the domain.
 - **Reads** (events, status, topology, witnesses) carry no sequence and are naturally repeatable.
 - **Errors:** the standard status model with a typed detail: `{kind, resource, retryable?, safeToRetry?, reconcileHint}` where `kind` is one of `unsupported, inapplicable, invalid-argument, not-found, already-exists, conflict, forbidden, unauthenticated, revoked, expired, fenced, gap, stale-sequence, retry-unsafe, host-restarted, closed, timeout, cancelled, observation-lost, resource-exhausted, infrastructure`. The set preserves the kinds of ADR-0016 s5 and answers the error collapse of #134 for this surface.
-- **Versioning:** the proto package is the major version; additions are optional fields, new oneof members and new enum values (never reused numbers). A `Hello` exchange negotiates a protocol integer range and the capability vocabulary **before any command**.
+- **Versioning and negotiated context:** the proto package is the major version, separate from `kestrel.control.v1`; additions are optional fields, new oneof members and new enum values (never reused numbers). A `Hello` exchange negotiates a protocol integer range and the capability vocabulary and establishes a **negotiated context** that **every later RPC must present and the host enforces**: an RPC outside a valid negotiated context is refused `unnegotiated`. Documenting "call `Hello` first" is not enough when RPCs arrive independently. The protobuf schema is the authoritative wire specification; resources and errors are designed so that an HTTP gateway could be added later **without changing the domain semantics** (none is built now).
 - **Unknown values (C9).** *Received:* every event carries a typed payload plus a `type` string; a client library surfaces an unrecognised payload as `Unknown{type, raw}` and **does not fail the subscription**. *Requested:* a newer client asking for an action or phase the host lacks gets `unsupported` naming it, **before any state change**.
 - **Limits (C11):** maximum message size, maximum events per stream response, maximum concurrent subscriptions per attachment, maximum registered clients, maximum streams per client; all reported in the `Hello` response so clients can adapt.
 
@@ -94,12 +95,12 @@ Derived from W1-W19, R1-R19 and the ADR-0016 invariants. Each is checkable.
 
 ### 5.2 Design
 
-- **Client-generated secrets.** The client generates a high-entropy secret (at least 128 bits) and sends only a **verifier** (a cryptographic hash) at registration, session creation or attachment creation. The host stores the verifier, never the secret. **This removes a failure mode: if the response to a creation is lost, the client still holds its own secret**, so retrying the (idempotent) creation yields the same resource and a usable credential. The same mechanism supplies **recovery authority independent of the close acknowledgment**: a recovery verifier registered *before* closure lets the client read the terminal record afterwards (C7), with no mutation rights.
+- **Client-generated secrets and proof of possession.** The client generates a high-entropy secret (at least 128 bits) and sends only a **verifier** (a cryptographic hash) at registration, session creation or attachment creation. The host stores the verifier, never the secret. **Knowing the verifier is never sufficient to act as the credential holder:** every authenticated call presents the **secret** (or a MAC keyed with it), which the host checks against the verifier, and a registration is **pending until its first call proves possession of the secret**. A lost creation response therefore loses nothing: the client still holds its own secret, so retrying the idempotent creation yields the same resource and a usable credential. The same mechanism supplies **recovery authority independent of the close acknowledgment**: a recovery verifier registered *before* closure lets the client read the terminal record afterwards (C7), with no mutation rights.
 - **Permissions** (explicit matrix; roles are conveniences): observe events; read witnesses; change topology; manage rules; release holds; coordinate workloads; cancel executions; manage attachments. Reporting workload observations is an **execution-scoped** permission. **Only the owner delegates and revokes**; delegation never exceeds the delegator's rights.
 - **Revocation** has a linearisation point in the host's order (AC-12). Commands committed before it stay effective; later commands are refused; active subscriptions end with a typed `revoked` event.
 - **Lease and expiry.** An attachment has an expiry that any authenticated call renews (plus an explicit keepalive). **Owner-attachment expiry closes the session** (ownership loss); observer or operator expiry removes only that attachment. A recoverable disconnect never expires an attachment before its lease runs out (C6).
 - **No existence oracle.** A caller without authority receives the same refusal for an unknown session and a forbidden one.
-- **Listener security.** The control listener binds loopback by default; **non-loopback is refused unless TLS is configured**, consistent with ADR-0010 and ADR-0014. The Kafka data plane is separate and unaffected (container reachability of the broker is the endpoint model, W12).
+- **Listener security.** The control listener binds loopback by default; **non-loopback is refused unless TLS is configured**, consistent with ADR-0010 and ADR-0014. **A loopback listener is not private from other local processes or users**: the bearer credential still matters in loopback mode. The Kafka data plane is separate and unaffected (container reachability of the broker is the endpoint model, W12).
 - **Secrets hygiene (C12).** Verifiers only; secrets never logged; request logging redacts credentials; metadata header for presentation.
 
 ## 6. Admission and retry safety (the heart of #130)
@@ -131,16 +132,20 @@ Derived from W1-W19, R1-R19 and the ADR-0016 invariants. Each is checkable.
   5. **`s` < last:** the operation was acknowledged by a later one: refuse `stale-sequence` (the host cannot establish whether it ran; **never re-executed**).
   6. **`s` > last+1:** refuse `gap`; nothing is executed.
 - **Client obligation.** A client advances to sequence *n+1* only after it holds the result of *n*, either from the response or from a `reconcile` read of the stream's last record. A client that wants to abandon an unanswered *n* therefore reconciles first; the record is never lost to the act of reading it.
-- **Why the invariant holds.** A command is executed only in rule 2 (first sight of a new sequence number). Every other path returns the recorded result or a refusal. Eviction only ever discards a record the client has implicitly acknowledged by sending the next sequence, so **no retry of an unacknowledged operation can find its record gone**. A client that retries an acknowledged operation is violating the protocol and is refused, which is the safe answer.
-- **Epoch and reconnect.** After a client loses its sequence state (crash, restart), it **re-registers the stream with a new epoch**; the host bumps and returns the **prior epoch's last record** via a `reconcile` query, so the client learns whether its last in-flight command executed. Late packets of the old epoch are fenced.
-- **Host restart.** Everything (sessions, streams, records) dies with the host (6.4). Commands carry the `hostInstanceId`; one for a previous instance is refused `host-restarted`, and the client re-establishes the world explicitly.
+- **Atomic admission.** The decision between rules 2 to 6 and the reservation of a new sequence are **one atomic step**. When a command is first seen (rule 2), the host **reserves sequence *s* as `pending` before it calls the backend**; two concurrent copies of *s* cannot both observe `last = s-1`, because the second finds the pending record and takes rule 3. The pending record is created before, and survives, any RPC cancellation or client deadline while the host is alive: **a client deadline never resets or discards an operation's admission state**; the operation continues to a recorded result.
+- **Why the invariant holds.** A command is executed only in rule 2 (first sight of a new sequence number, after atomic reservation). Every other path returns the recorded result or a refusal. Eviction only ever discards a record the client has implicitly acknowledged by sending the next sequence, so **no retry of an unacknowledged operation can find its record gone**. A client that retries an acknowledged operation is violating the protocol and is refused, which is the safe answer.
+- **Epoch and reconnect.** After a client loses its sequence state (crash, restart), it **re-registers the stream with a new epoch**; the host bumps the epoch and returns the **prior epoch's last record** via a `reconcile` read, so the client learns whether its last command executed. **Fencing protects *admission*, not an operation already admitted or running.** Re-registration **preserves any pending operation** of the stream: the new epoch may not admit a further mutation on that stream until the pending operation's disposition is established (settled, or reported by `reconcile`), so an old operation cannot change backend state after a newer one has been admitted. Late submissions of the old epoch are fenced.
+- **Stream expiry.** A stream and its record are removed when the client deregisters, when its registration expires, or when the host stops. A removed stream enters a **terminal stream state**: any later submission carrying its identity is refused `stream-ended` (and, after the terminal state itself is discarded, `unknown-stream`), and **no historical command is ever re-executed**; the refusal states that whether the last command ran must be established by `reconcile` before expiry or by inspecting cluster state afterwards.
+- **Host restart.** The **KESTREL-owned** state (sessions, streams, records) dies with the host (6.4). Commands carry the `hostInstanceId`; one for a previous instance is refused `host-restarted`, and the client re-establishes the world explicitly. The refusal says what is known (*KESTREL-owned effects ended with the previous instance*) and what is **not** (effects on anything outside KESTREL's ownership are unknown); the host **never infers that an earlier operation did not happen**.
 - **Session and execution creation** are mutations on the client's streams (host scope), so they have the same protection; their *resources* are additionally idempotent by caller-chosen id and fingerprint.
 - **Reads** are not mutations: no sequence, repeatable at will.
 - **Pipelining.** One mutation in flight per stream is deliberate: mutations are infrequent and heavy. A client needing concurrency opens more streams.
 
-### 6.4 Why durability is not needed
+### 6.4 Why durability is not needed (and what it does not cover)
 
-A launched backend's sessions die with the host (ADR-0011, ADR-0014): after a host restart, a lost-acknowledgment mutation's effects are gone with the session it acted on, and the client is told so (`host-restarted`, `session-ended`). The ambiguity that remains is **while the host is alive and the connection fails**, which O(1) per-stream records resolve completely. The one case where cluster state could outlive the host is a **persistent or external backend** (the `address` option); the host does not hold such sessions across restart, so the same refusal applies, and durable storage remains an explicit non-goal.
+A launched backend's sessions die with the host (ADR-0011, ADR-0014). After a host restart, the effects of a lost-acknowledgment mutation **on KESTREL-owned state** are gone with the session it acted on, and the client is told so (`host-restarted`, `session-ended`). The ambiguity that remains **while the host is alive and the connection fails** is resolved completely by the O(1) per-stream records.
+
+Two things are **not** claimed. (1) A new host **cannot prove** that effects outside what it owned disappeared: a persistent or external backend (the `address` option), a topic or data on an external cluster, or the consumer's own state may still carry the effect. The host therefore distinguishes *loss of KESTREL-owned state* from *unknown external effects*, never infers that an earlier operation did not happen, and leaves reconciliation to the client through state inspection. (2) Durable operation storage remains an explicit non-goal.
 
 ### 6.5 Terminal and recovery records
 
@@ -161,17 +166,17 @@ These are the executable contracts #130 asks for. Each is a Given/When/Then to b
 
 | ID | Given / When / Then |
 |---|---|
-| AC-01 | Given a stream, when a mutation (add a broker) executes and its acknowledgment is lost, then retrying the same `(stream, epoch, sequence, operationId)` returns the recorded result and **exactly one broker was added** |
+| AC-01 | Given a stream, when a mutation (add a broker) executes and its acknowledgment is lost, then retrying the same `(stream, epoch, sequence, operationId)` returns the recorded result and **exactly one broker was added**. **Also:** (a) two concurrent copies of the same sequence yield exactly one execution (atomic reservation); (b) the client cancels the RPC or its deadline expires mid-execution, and the pending operation still completes to a recorded result that a retry returns |
 | AC-02 | when the same `(stream, sequence)` arrives with a different intent, then it is refused `sequence-conflict` and nothing executes |
 | AC-03 | when a client sends sequence *n+1* and then retries *n*, then *n* is refused `stale-sequence` and is **never re-executed**, even if its effect is unknown to the client |
-| AC-04 | Given two clients mutating on separate streams concurrently, then both are linearised by the host's order, neither coordinates with the other, and results are independent |
-| AC-05 | Given a client that reconnects with a new epoch, when a delayed command of the old epoch arrives, then it is **fenced** and changes nothing |
-| AC-06 | Given a client that crashed and lost its sequence state, when it re-registers the stream, then `reconcile` returns the prior epoch's last record so it can tell whether its last command ran |
+| AC-04 | Given two clients mutating on separate streams concurrently, then mutations touching the **same resource or conflict boundary** are linearised and each caller receives its established result, while independent operations need **no global total order** and neither client coordinates with the other |
+| AC-05 | Given a client that reconnects with a new epoch, when a delayed command of the old epoch arrives, then it is **fenced** and changes nothing. **Also:** if an old-epoch operation was already admitted and is still running, the new epoch is **refused further mutations on that stream until that operation's disposition is established**, so the old operation cannot change backend state after a newer one |
+| AC-06 | Given a client that crashed and lost its sequence state, when it re-registers the stream, then `reconcile` returns the prior epoch's last record (including a still-pending operation) so it can tell whether its last command ran; a removed stream refuses its identity as `stream-ended` or `unknown-stream` and **re-executes nothing** |
 | AC-07 | when sequence *n+2* arrives and *n+1* was never seen, then it is refused `gap` and nothing executes |
 | AC-08 | Given the registered-client and stream quotas are reached, then a new registration is refused `resource-exhausted` and **no unacknowledged record is evicted** |
 | AC-09 | Given a session close whose acknowledgment is lost, then the retry returns the recorded close result, and the terminal record is readable through the recovery verifier registered **before** closure |
 | AC-10 | Given a session creation whose response is lost, then retrying returns the same session and the client's own secret still authorises it |
-| AC-11 | Given a host restart between attempts, then a command bearing the previous `hostInstanceId` is refused `host-restarted`, and no resource from the previous instance is reported live |
+| AC-11 | Given a host restart between attempts, then a command bearing the previous `hostInstanceId` is refused `host-restarted`, no resource from the previous instance is reported live, and the refusal distinguishes *KESTREL-owned effects ended* from *effects outside KESTREL's ownership unknown* (against an external backend the host **never infers** the earlier operation did not happen) |
 | AC-12 | Given a revocation at host position *L*, then a command committed before *L* remains effective, a command after is refused `revoked`, and the revoked client's subscription ends with a typed `revoked` event at *L* |
 | AC-13 | Given a caller that only knows a session id, then every command and read is refused identically for unknown and forbidden sessions, with no state change and no existence signal |
 | AC-14 | Given an owner whose connection drops, then its session survives until the lease expires; reconnecting before expiry resumes; after expiry the session is closed and a reconnect gets `expired` |
@@ -181,6 +186,7 @@ These are the executable contracts #130 asks for. Each is a Given/When/Then to b
 | AC-18 | Given a slow subscriber, then mutations on other streams are not delayed and the slow subscription fails with `observation-lost`, not unbounded host memory |
 | AC-19 | Given a hold release on one stream racing a cancel on another, then the host's order decides, both callers receive the **established** result, and the trace names the cause |
 | AC-20 | Given a non-loopback listener without TLS configured, then the host refuses to start |
+| AC-21 | Given an RPC that carries no valid negotiated context (no `Hello`, a stale context or an incompatible range), then it is refused `unnegotiated` and changes nothing; given credentials where **only the verifier is known**, then no call succeeds, and a registration stays pending until a call proves possession of the secret |
 
 ## 9. W1-W19 mapping and the forks that need a human
 
@@ -201,11 +207,11 @@ These are the executable contracts #130 asks for. Each is a Given/When/Then to b
 
 Nothing in W1-W19 needed a special-purpose foundation operation.
 
-### 9.2 Genuine forks (please confirm; each recommendation stands unless you object)
+### 9.2 Decisions (reviewed)
 
-1. **gRPC versus HTTP/JSON with SSE.** Recommended: gRPC (generated Go client, native streaming and typed errors, existing toolchain). It becomes wrong only if browser or `curl` consumers are a requirement.
-2. **Where the Go client lives.** Recommended: **in the KESTREL repository** (`kestrel-clients/go`, its own module) with a conformance suite that runs AC-01 to AC-20, so the semantics are tested once, against the host, and ORKA consumes a versioned client. The alternative, ORKA generating its own, risks semantic drift (the very thing principle 1 forbids).
-3. **Stop-and-wait with extra streams, rather than pipelined mutations.** Recommended: yes; it is what makes the invariant simple. Revisit only if a measured need for pipelining appears.
+1. **gRPC** with a separate versioned namespace and an authoritative protobuf schema: **approved.** No HTTP gateway is built now; resources and errors are kept gateway-ready.
+2. **Go client in the KESTREL repository** (`kestrel-clients/go`): **approved.** It is a transport adapter (authentication, operation sequences, retries, reconciliation, event resumption). Requirements: (a) the Go module is **consumable by ORKA with no Gradle, Java or protobuf generation in a normal Go build**, so its generated stubs are **committed to the module** (an explicit, documented exception to the "generated code is not checked in" rule that governs the backend sidecar's `internal/wire`), with a check that they are current; (b) a KESTREL release defines how the **host artifact, protocol version and Go module version are coordinated**; (c) a nested Go module uses **subdirectory-prefixed version tags**, so the Java-oriented release automation needs explicit support and verification for it (this design creates no tag and publishes nothing); (d) **protocol conformance is independent of the client**: the AC contracts run against the Java host through a raw or generated stub, and a **separate** suite verifies that the Go client honours them, so mutually consistent client and server defects cannot pass a client-driven suite alone.
+3. **Per-stream stop-and-wait, multiple streams, no pipelined mutations initially:** **approved in principle**; the admission and fencing contract is normative only after the adversarial contracts (section 8) pass.
 
 ### 9.3 Not decided here
 
@@ -213,7 +219,7 @@ Scenario definition and workload coordination (slice 4b: the declarative languag
 
 ## 10. Placement, artifacts and architecture rules
 
-- **Modules (proposed):** `kestrel-adapters/remote` (the driving adapter implementing the remote protocol over `ExecuteScenario`, `OpenCluster` and the handle ports; the only module besides `adapters.grpc` allowed to touch gRPC and protobuf types), `kestrel-host` (the launcher and main class), `kestrel-protocol/.../remote/v1` (the schema), `kestrel-clients/go` (client and conformance tests).
+- **Modules (proposed):** `kestrel-adapters/remote` (the driving adapter implementing the remote protocol over `ExecuteScenario`, `OpenCluster` and the handle ports; the only module besides `adapters.grpc` allowed to touch gRPC and protobuf types), `kestrel-host` (the launcher and main class), `kestrel-protocol/.../remote/v1` (the schema, authoritative for the wire), `kestrel-clients/go` (client with **committed generated stubs**; its own conformance suite).
 - **Architecture rules to amend:** the ArchUnit rules and `CoreDependenciesTest` that confine gRPC to `adapters.grpc` need an explicit second slice for the remote adapter, and `PublicApiBoundary` gains the remote adapter's public package. Protobuf types stay out of the domain, application and scenarios (AGENTS.md).
 - **Artifacts:** `kestrel-host` becomes a published artifact needing a verification entry in `kestrel-dist/build.gradle.kts`; nothing is published by this design, and no release or tag is made.
 - **ADRs:** a new **ADR-0017 (remote control API)** records the transport, authorisation, admission and versioning decisions after review; ADR-0016 supplies the semantics it relies on; ADR-0008 gains the host artifact. This document is the evidence for ADR-0017, not a substitute.
@@ -222,13 +228,13 @@ Scenario definition and workload coordination (slice 4b: the declarative languag
 
 | Slice | Delivers | Acceptance contracts |
 |---|---|---|
-| 4a.1 | Host skeleton, child mode, ready line, owner-death detection, `Hello` and versioning | AC-15, AC-16, AC-20 |
+| 4a.1 | Host skeleton, child mode, ready line, owner-death detection, `Hello` and versioning | AC-15, AC-16, AC-20, AC-21 |
 | 4a.2 | Registration, streams, epochs, admission, typed errors | AC-01 to AC-08, AC-11 |
 | 4a.3 | Sessions over the registry, attachments, permissions, revocation, lease, terminal and recovery records | AC-09, AC-10, AC-12 to AC-14 |
 | 4a.4 | Event stream, resume and loss, backpressure, cancel and hold-release race plumbing | AC-17 to AC-19 |
-| 4a.5 | Go client and the shared conformance suite | all AC against the Go client |
+| 4a.5 | Go client packaging, release coordination and the complete Go-client conformance suite (a minimal Go client exists from 4a.2) | all AC against the Go client, as a suite separate from the host's own |
 
-Each slice is one coherent, independently verifiable PR with its contracts written first. They depend on stage 1 (the Java handle and error alignment) only for the semantics they expose.
+A slice is an **independently verifiable acceptance boundary**, not necessarily a separate assignment or pull request: slices may be delivered together when they are semantically cohesive (agent-work policy, `docs/development/ai-workflow.md`). Their contracts are written first. They depend on stage 1 (the Java handle and error alignment) only for the semantics they expose. **A minimal Go client exercises the protocol from the first slice that implements registration, authentication and retry recovery**, with cross-language acceptance tests from then on, so Go-consumer usability problems surface early; full packaging and the complete conformance suite come later.
 
 ## 12. Risks and open items
 
