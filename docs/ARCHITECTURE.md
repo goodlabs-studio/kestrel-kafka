@@ -21,6 +21,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test (accepted; the shared gate, `OpenCluster` and `ClusterHandle` exist, the registry owns and shuts down what it starts, and the kfake provider launches and stops the sidecar; accepted from the staged artifacts by a separate consumer project)
 - [ADR-0015](adr/0015-fault-model.md): The fault model (proposed, design only: the four dimensions, phase guarantees, one withholding family, fault mechanism versus error origin, the evidence each record may prove; #119)
 - [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API (proposed, design only: resources, evidence, identity, lifetimes, retry-safety invariant; #54)
+- [ADR-0017](adr/0017-remote-control-api.md): The remote control API (proposed, design only: hosting, gRPC transport usable directly through generated bindings, attachment-based authorisation, idempotency-key retry safety; #130, #131)
 
 ## Context
 
