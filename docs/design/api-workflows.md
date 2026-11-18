@@ -73,12 +73,12 @@ Three different negotiation stages, which must not be conflated:
 
 The workflow separates five things; "everything is gone" is not a requirement.
 
-- **Scenario termination:** the run ends with exactly one definitive outcome under the accepted precedence (cancelled, then deadline exceeded, then the assertions' verdict).
+- **Scenario termination:** a run whose status is known ends with exactly one definitive outcome under the accepted precedence (cancelled, then deadline exceeded, then the assertions' verdict). When the **consumer process dies**, the execution status may not be knowable by anyone who survives: it inherits W14's handling, so a survivor recovers status by execution identity where the host still holds it and otherwise gets an explicit **indeterminate** result, never a fabricated outcome.
 - **Session cleanup:** the rules, holds, listeners and other **resources owned by that session** are disposed of, and the consumer can verify that.
 - **Registry shutdown:** processes owned by the registry stop when the registry closes, not when a session or the last handle closes. A reusable or externally supplied backend process surviving is **not** a cleanup failure.
 - **Remote client disappearance:** what it owns is reclaimed according to an explicit ownership contract (after how long, by what trigger); not necessarily immediately.
 - **Uncooperative workloads:** a workload that ignores interruption can outlive its scenario; that incomplete termination is **reported**, not hidden.
-- **Given** an armed rule, a held response and a running workload; **when** the scenario is cancelled, its deadline passes, or the consumer's process dies; **then** each ends with the defined outcome and the above holds.
+- **Given** an armed rule, a held response and a running workload; **when** the scenario is cancelled, its deadline passes, or the consumer's process dies; **then** each ends with the defined outcome (or, for process death, the W14 indeterminate result when status cannot be recovered) and the above holds.
 - **Concurrency case:** cancellation races a hold release. The API states the linearisation point; the call that linearises second receives the already-established result, not an error unless one is warranted (R16).
 
 ### W9. Repeated executions

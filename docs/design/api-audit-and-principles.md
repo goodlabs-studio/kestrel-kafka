@@ -20,7 +20,7 @@ The audit is complete when each of these exists and has been reviewed.
 | A6 | Defects and contradictions found, each with a proposed owner | section 4 | drafted |
 | A7 | Requirements from the #118 spike and issues #54-#69, #93, #120-#125, split consumer-facing versus backend-internal | section 3, section 4 | drafted |
 | A8 | Consumer workflows (BDD) that exercise the whole surface, including failure and concurrency | `docs/design/api-workflows.md` | drafted |
-| A9 | Proposed Java interfaces and control-API design, with examples | after A8 | **not started** |
+| A9 | Proposed Java interfaces and control-API design, with examples | `docs/design/api-resource-model.md` (steps 1-2: resource model and decisions E3/E4/E6/E15); steps 3-4 not started | in progress |
 
 ## 2. Reading the surface: four surfaces that are easy to confuse
 
