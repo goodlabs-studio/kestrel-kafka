@@ -6,6 +6,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 KESTREL is a framework for running repeatable Kafka failure and recovery scenarios against replaceable cluster backends (kfake first). The **scenario catalog and execution semantics are the product; simulators are replaceable infrastructure.** The repo is at the foundation stage: contracts, ports, a test-double backend, architecture enforcement, the control protocol with its Java adapter, and the production kfake backend exist. The step engine (`StepScenarioRunner`, ADR-0012) exists; there is no scenario catalog, YAML or CLI yet. See `docs/ARCHITECTURE.md` and the ADRs in `docs/adr/`; they are authoritative.
 
+## Normative policies
+
+Read these before changing anything; they are policy, not proposals, and they do not replace the ADRs (the [ADR index](docs/adr/README.md) is authoritative for what is Accepted and how far it is implemented):
+
+- [`docs/policy/PROJECT_PRINCIPLES.md`](docs/policy/PROJECT_PRINCIPLES.md): mission, boundaries, the non-negotiable principles and decision discipline.
+- [`docs/policy/ARCHITECTURE.md`](docs/policy/ARCHITECTURE.md): the boundary map, dependency and ownership rules and change control. (`docs/ARCHITECTURE.md` is the longer overview of the ADRs.)
+- [`docs/policy/API_DESIGN.md`](docs/policy/API_DESIGN.md): design the whole public Java and versioned remote API before implementing it in slices; the required design review.
+- [`docs/policy/DEVELOPMENT_METHOD.md`](docs/policy/DEVELOPMENT_METHOD.md): BDD and the AI-assisted workflow. `docs/development/ai-workflow.md` elaborates it for agents; where the two differ, raise it and change one of them rather than choosing silently.
+
 ## Commands
 
 **Before committing, run what CI runs:** `./gradlew build` (it generates the Go bindings, builds the sidecar, runs the Go vet and race tests, and runs the contract suite against the real sidecar, so Go must be on the PATH). To run the Go commands alone, generate the bindings first: `./gradlew :kestrel-backends:kfake:generateGoWire`, then in `kestrel-backends/kfake`: `go build ./... && go vet ./... && go test -race ./...`.

@@ -45,10 +45,19 @@ Classifying a concept does not require a corresponding public class or remote re
 | operation status | view over the operation record and current control state |
 | capability declaration, outcome | value |
 | status (rule, execution, session) | view, which states whether it is authoritative control state or reconstructed from observations |
+| data-plane connection | evidence (identified by the backend, observed through connection events, not managed by the consumer; a fault may close it) |
+
+**Proposed reconciliation note (hold states, #54).** The design record names the end states of a hold `released`, `dropped`, `expired` and `abandoned` (`docs/design/api-resource-model.md`, 1.4), while ADR-0015 (Proposed) names two resolutions with a cause, released and discarded (its open question 8, "released for processing" or "discarded"). This ADR fixes no state names; it fixes that a hold's final state is determinable and that a repeated or racing release returns the established result (section 5). The proposed reconciliation, to be settled when ADR-0015 is, is **two terminal resolutions with a cause**: `Released(cause)` (cause: consumer signal, or the timed bound, formerly `expired`) and `Discarded(cause)` (cause: the rule never releases, formerly `dropped`; the **data-plane connection** was lost; the session closed or the execution was cancelled, formerly `abandoned`). A resolution says nothing about whether the withheld operation took effect: *released for processing* is not *applied*, and a discarded response belongs to a request that **was** applied, while a discarded request was **not** processed. The record of that difference is the evidence of section 7, not the state name.
 
 ### 3. Identity
 
 Every identifier states **who assigns it, its scope, whether it is reused and how it round-trips**. Session, execution, rule, request, event and hold identities are never reused within their scope: **a new logical entity never takes over an existing identity**. An idempotent reference to the *same* logical entity (a repeated creation request that returns the existing session, a query by id) is not the creation of a new one and does not reuse an identity. A session id never confers authority (see 6). Identifiers are opaque strings; Kafka api keys and error codes stay numeric (ADR-0004).
+
+**Identity table (rows this ADR fixes; the remaining rows are in `docs/design/api-resource-model.md`, 1.3, which stays a working record).** "Data-plane connection" is the connection of a Kafka client to a broker endpoint a session advertises, and nothing else; the gRPC channel of a consumer to the host is the *consumer control connection* and the one between the host and a sidecar the *backend control connection* (`docs/design/java-remote-mapping.md`, section 5). New text does not use a bare "connection" where they could be confused.
+
+| Identifier | Assigned by | Scope | Reused? | Round-trips as |
+|---|---|---|---|---|
+| data-plane connection id (`ConnectionId`) | the backend, when it accepts the connection | one session | never within the session: a reconnecting client is a **new** data-plane connection with a new id | opaque string; carried as a separate, optional field of connection and request evidence, and **absent means not reported**, never defaulted |
 
 ### 4. Relationships and lifetimes
 
@@ -74,6 +83,8 @@ Possession of an identifier never confers authority. Authority is held by an **a
 ### 7. Evidence layering
 
 Three kinds of evidence are never substituted for each other: an **acknowledged command**, an **observed effect** (an event in the trace) and a **state witness** (an authoritative read of broker state). A claim names which of the three supports it. A witness carries its provenance, an event frontier and an explicit **consistency and ordering guarantee** supplied by the backend; a backend that cannot substantiate the guarantee requested **refuses** that witness rather than returning a weaker one. Distinct witness kinds (a log-end-offset witness, a physical-log inspection, a Kafka `ListOffsets` observation) stay distinct. A completed trace supports a negative claim only within its declared observation scope and coverage. Resubscription never repairs lost evidence.
+
+**Proposed reconciliation note (the evidence taxonomies, #54).** Three "three kinds of evidence" lists exist and are **different axes**, not rivals. (1) This section: by **epistemic source**, an acknowledged command, an observed effect, a state witness. (2) ADR-0015 section 6 (Proposed): by **what an observed-effect record may prove**, processing completed, operation applied, state witness; it **subdivides the middle kind** of this section (and keeps the witness), and a withheld or discarded response is a further observed effect. (3) The workflow W20 (`docs/design/api-workflows.md`): by **who owns the evidence**, fault evidence (KESTREL), broker-state evidence (KESTREL, only if a witness is offered) and application evidence (the consumer's own). Fault evidence is an acknowledged command plus observed effects; broker-state evidence is a state witness; **application evidence is outside KESTREL's taxonomy** (KESTREL does not substantiate it). A claim names the kind of this section and, for an observed effect, the record of ADR-0015 section 6; it names an owner only where the consumer supplies evidence of its own.
 
 ### 8. Retry safety (the invariant, not the mechanism)
 
