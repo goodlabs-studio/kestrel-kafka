@@ -147,3 +147,75 @@ What the spike shows the protocol must carry, for when protobuf is authored: sta
 ## Not covered
 
 Transactions, SASL/TLS, KIP-848 and share groups, Fetch-side faults, coordinator moves, Kafka Streams and Flink, other Kafka client versions, performance under load, leak behavior over many sessions, and Linux. These are the next things to prove before a backend advertises support for them.
+
+## Addendum: request holds and connection-loss detection (#125, #121)
+
+**Question:** can a request be held at `BEFORE_APPLY` on kfake, and then released or discarded as ADR-0015 section 3a requires, through documented kfake controls plus the `ListenFn` wrapper (ADR-0018 route 8)?
+**Short answer:** yes for the hold, the discard and the release, **under stated conditions**. Detection of a lost connection is reliable for a client that closes or resets and for a removed broker (if the transport closes its connections), and is **not** possible for a half-open peer. Without `SleepOutOfOrder` it is also blind when a second request is pipelined behind the held one; production sets `SleepOutOfOrder`, and with it that blindness did not occur.
+
+**Evidence:** `kestrel-backends/kfake/spike/hold_test.go`, with `holdnet_test.go` (a minimal listener wrapper in the style of the production one: frames are collected as kfake reads them, stay until their response is written, a connection reports when it was lost, and a response write can be gated) and `rawproduce_test.go` (a raw Kafka client, so the tests choose when to send, close or reset). The wrapper is independent of `adapter/cluster`; it is not the production transport, and nothing in production imports it. Run with `go test -race ./spike/` in `kestrel-backends/kfake`: passed 3 consecutive runs under `-race` on Windows 11, Go 1.26.4, kfake `d6ea02a174bc`. **Linux was not run** (the half-open, reset and orphan tests depend on TCP behavior that differs by platform in detail). Production configures `kfake.SleepOutOfOrder()`; `TestHoldInProductionMode` re-runs the mode-independent tests with it, and two further tests cover what the mode changes.
+
+**The hold used.** A `ControlKey` that calls `SleepControl` waiting on a single-resolution object (`release` and `discard` each try one compare-and-set; the loser learns the winner). A goroutine discards it when its connection is lost. The woken control returns `(nil, error, true)` for a discard, so kfake never handles the request, and `(nil, nil, false)` for a release, so kfake processes it. The control finds its connection by the claim of the production wrapper: the connection whose oldest unanswered frame is this request (exactly one must match, never a guess).
+
+| # | Question | Verdict | Tests |
+| --- | --- | --- | --- |
+| 1a | Other connections served while one request is held | **Holds** | `TestHoldLeavesRequestsOnOtherConnectionsServed` |
+| 1b | Same connection | **Holds as expected** (blocked in the default mode; **not blocked with `SleepOutOfOrder`**, which production sets) | `TestHoldBlocksTheSameConnectionAndKeepsOrder`, `TestOutOfOrderSameConnectionHandlesLaterRequestsWhileHeld` |
+| 1c | `Cluster.Close` does not hang | **Holds** | `TestCloseWithAHeldRequestAndOtherLiveConnectionsDoesNotHang` |
+| 2 | Detect loss of the connection of a held request | **Partly** | see below |
+| 3 | Discard never processes; release after discard processes nothing | **Holds** | `TestDiscardedHoldIsNeverProcessedAndReleaseAfterDiscardIsInert`, `TestReleaseThatWinsIsProcessedOnceEvenIfTheConnectionLaterGoes`, `TestReleaseVersusConnectionLossRaceLeavesTheLogConsistent` |
+| 4 | Release processes once, response attributed, frame stays until written | **Holds** (on the spike wrapper) | `TestReleasedHoldIsProcessedOnceAndItsResponseIsAttributed` |
+| 5 | Held response write (route 5b) | **Holds**: stalls only its own connection | `TestHeldResponseWriteStallsOnlyItsOwnConnection`, `TestCloseWithAHeldWriteReturns` |
+| 6 | Request read by kfake from a connection closing at that instant | **Holds with a hold; kfake applies it without one** | `TestRequestReadBeforeTheConnectionClosesIsStillApplied`, `...IsDiscardedByTheHold` |
+
+### 1. Non-blocking
+
+- A request held on one connection did not slow three requests (two Produce, one Metadata) on another connection (13 to 22 ms in total, with and without `SleepOutOfOrder`). A Produce to the *same partition* from the other connection is served too, so a hold **reorders across connections**: the held record landed after the later one. A scenario that holds must say what it holds; this is not a defect of the hold.
+- Same connection, default mode: a second Produce pipelined behind the held one is not handled (no response in 800 ms, nothing processed, high watermark unchanged), and after release both are answered in order. With `SleepOutOfOrder` (production) the second request **is applied** while the first is held, its response waits for the first on the wire (order 1, 2), and the log order is the reverse of the request order (`second`, `first`). So the same-connection limit of ADR-0015 section 10 is real in the default mode and **not a deadlock risk in production**, but a held request on a pipelining client does not freeze the later ones: the capability characteristic must say which.
+- `Cluster.Close` returned at once with a held request and live traffic on other connections, and the held client was released (it failed, as it must).
+
+### 2. Connection-loss detection
+
+kfake keeps reading a connection while a request on it is held (it reads the next frame ahead and only then waits for the previous response), so a close shows up as a `Read` error in the wrapper without kfake "reading" the request.
+
+| Cause | Detectable | How, how fast | Test |
+| --- | --- | --- | --- |
+| Client closes (FIN) | **Yes** | `Read` returns EOF; under 1 ms | `..._ClientClose` |
+| Abrupt reset (RST, `SetLinger(0)`) | **Yes** | `Read` returns the reset (on Windows `wsarecv: forcibly closed`); under 2 ms | `..._Reset` |
+| Broker removal | **Yes, only because the transport closes the connections.** kfake's `RemoveNode` closes the listener and nothing else: the connection and the hold survived the removal and a released request was still answered by the removed broker (the answer was a leadership error, since `RemoveNode` reshuffles the leaders). The production wrapper's `CloseConnectionsOn` does close them; the spike mirrors it. | `..._BrokerRemoval`, `TestBrokerRemovalAloneDoesNotEndTheConnectionOfAHeldRequest` |
+| Half-open peer (no FIN, no RST: a dead host, a dropped route) | **No** | a proxy blackholed the traffic and dropped the client silently; nothing was seen for 3 s and the hold stayed pending. It ends only by release, a bound, session close, or the backend side being closed. Matches ADR-0015 3a rule 5. | `TestHalfOpenConnectionOfAHeldRequestIsNotDetected` |
+| A second request pipelined behind the held one, **default mode** | **No** | kfake has read both frames, stops reading, and the close is not seen for 1.5 s | `TestPipelinedRequestBehindAHoldBlindsDetection` |
+| Same, **with `SleepOutOfOrder`** | **Yes** | kfake keeps reading | `TestOutOfOrderPipelinedRequestDoesNotBlindDetection` |
+
+Condition for everything above: the wrapper owns the listener from cluster creation (`ListenFn` is a creation option) and a control can find its connection (the claim). A request that cannot be claimed uniquely (byte-identical requests on several connections, the tolerated `ApiVersions` and `Metadata` ambiguity of ADR-0013) has no connection to watch; the spike control then has `conn == nil`, and a backend must **refuse** a hold for it (fail closed), not hold it undetected.
+
+### 3. Discard never processes
+
+- A held Produce whose client reset: the hold discarded itself, the control answered with an error, the cluster processed **no** request past the hold (a counter placed after the control stayed 0), the high watermark stayed 0 and an independent client later saw only the record produced afterwards. A release after the discard returned the established `discarded` result, won nothing, and after 400 ms nothing had been applied.
+- A release that won first is processed exactly once even if the connection goes afterwards (watermark 1, one record, counter 1); a loss after release does not undo it (3a rule 4).
+- The race (60 rounds, release and reset started together, with jitter): 13 released and 47 discarded in the last run (the split varies between runs); in every round the log agreed with the resolution: a record exactly when the release won, none after a discard.
+- Returning an error from a **woken** control (after `SleepControl`) works the same way as from a control that answers at once: kfake does not apply the request.
+
+### 4. Release processes once, attributed
+
+Two connections sent requests with the same correlation id. The held one was released after the other had been answered: exactly one response was written to the held request's connection and none to any other (attribution is by connection and correlation id), the log holds the record once, and kfake processed the request once. With the response write gated, the request was **already applied** (watermark 1) while its frame was **still pending** in the wrapper and the client had received nothing; the frame left the queue only when the response was written. That is the frame lifecycle of ADR-0015 3a. **Limit:** this was shown on the spike wrapper, which mirrors the production design; it was not run through the production `adapter/cluster` transport and its request-id engine, so `ResponseWritten` naming the request is an unverified step for #125 to prove in the sidecar.
+
+### 5. Held write (route 5b)
+
+A response write held after its request was applied stalled only its own connection: three requests on another connection and an admin call (`ShufflePartitionLeaders`, which runs on kfake's request loop) took about 11 ms during the hold, and the held connection's own next request was not handled until the write was released. `Cluster.Close` returned at once with a held write, both when the wrapper's write gives up on `Close` and when it ignores `Close` (kfake does not wait for its writers; an uncooperative write only leaks its goroutine until released). The cause: kfake writes each connection from its own goroutine and its response channel holds two entries. Condition: one request in flight per connection, or `SleepOutOfOrder` with at most one held write per connection.
+
+### 6. The read-then-close race (ADR-0013, #94)
+
+kfake does not drop such a request: in 25 of 25 rounds a Produce sent and followed at once by a FIN was **applied** though the client was gone, and kfake only then saw the end of the stream. A hold stops it: in 40 rounds (FIN and RST) no request was ever applied; in the last run 24 were already lost when the control looked, 7 were lost while held (both discarded) and 9 resets reached kfake before it read the request at all (RST discards unread data, so there was nothing to hold). Not established: the other half of ADR-0013's note, a request kfake read from a connection that a *broker removal* closes, with a hold, on the production transport.
+
+### What this means for ADR-0015 3a and ADR-0018 route 8
+
+- **The two tests ADR-0018 requires are satisfiable on kfake:** a hold does not block unrelated requests (1), and the loss of a data-plane connection is detected while a request is held (2), **for a client that closes or resets and for a removed broker**. Both are canaries now; neither is a backend contract yet, and the capability is **not advertised** by this change.
+- **Could be advertised once its contract exists:** `HoldRequest` on `BEFORE_APPLY` for Produce (the API with a log witness), with release on signal and discard on connection loss, resolved by one compare-and-set, with the following **characteristics** stated: connection loss is detected only for a closed or reset connection (never for a half-open peer: such a hold ends by release, bound or session close); a hold reorders across connections; with `SleepOutOfOrder` a pipelining client's later requests on the same connection are applied while it is held.
+- **Must be refused, fail closed:** a hold for a request the transport cannot attribute to exactly one connection (no connection to watch); a hold on a cluster whose `SleepOutOfOrder` setting is not the tested one (the default mode is blind to pipelined requests, which would silently weaken the guarantee); any claim that a half-open peer was detected; `Discarded` caused by anything not observed as a definitive close.
+- **Needed in the sidecar before a contract can be written:** connection identity at stage time (#120) so that the control and the wrapper share it, the release handle (#68), and production wiring that closes a removed broker's connections (already true: `CloseConnectionsOn`). A timed release or a bound is the only way a half-open hold ends, and its assertions are bounds only (3a).
+- **Route 5b (`WithholdResponse`, hold on signal):** non-blocking behavior is shown; the missing part is the contract-backed retain, release and ordering, still #58. A held write must give up on `Close` (cooperative) so that session release is prompt.
+
+### Not established
+
+Linux behavior (the spike was run on Windows only); `ResponseWritten` attribution through the production transport and request-id engine; holds on APIs other than Produce (a Fetch hold interacts with kfake's own long-poll waiting; OffsetCommit needs #56); more than one hold in flight at once; behavior under load; a platform-level liveness probe (TCP keepalive or a peek on the socket) that might detect a half-open peer; TLS or SASL connections.
