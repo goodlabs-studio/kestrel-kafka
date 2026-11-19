@@ -186,7 +186,8 @@ public interface TopicsContract extends BackendContractFixture {
 
         try (ClusterSession session = createBackend().start(oneBroker(List.of(new TopicSpec("there", 1))))) {
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.CreateTopic(new TopicSpec("there", 1))))
-                    .isInstanceOf(BackendError.class);
+                    .as("a topic that exists is already-exists, not a transport failure (#160)")
+                    .isInstanceOf(BackendError.AlreadyExists.class);
         }
     }
 
@@ -196,7 +197,8 @@ public interface TopicsContract extends BackendContractFixture {
 
         try (ClusterSession session = createBackend().start(oneBroker(List.of()))) {
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.DeleteTopic("not-there")))
-                    .isInstanceOf(BackendError.class);
+                    .as("a topic that does not exist is not-found, not a transport failure (#160)")
+                    .isInstanceOf(BackendError.NotFound.class);
         }
     }
 
@@ -226,9 +228,9 @@ public interface TopicsContract extends BackendContractFixture {
             assertThat(view.describe(session, "grow").orElseThrow().partitions()).isEqualTo(4);
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.ExpandPartitions("grow", 2)))
                     .as("shrinking is not expanding")
-                    .isInstanceOf(BackendError.class);
+                    .isInstanceOf(BackendError.InvalidArgument.class);
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.ExpandPartitions("no-such-topic", 4)))
-                    .isInstanceOf(BackendError.class);
+                    .isInstanceOf(BackendError.NotFound.class);
         }
     }
 

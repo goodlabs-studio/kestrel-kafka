@@ -23,9 +23,23 @@ public interface FaultInjectionPort {
      *
      * @throws BackendError.CapabilityMissing if the session does not support fault arming, or
      *     cannot honor this rule's phase or action
+     * @throws BackendError.AlreadyExists if a rule with this id is armed; nothing changes, and the first
+     *     rule stays armed
+     * @throws BackendError.InvalidArgument if the rule cannot be armed as it is (for example an id the backend
+     *     cannot use); nothing changes
+     * @throws BackendError.Unresolved if the call may have reached the backend and it cannot be said whether the
+     *     rule was installed; the caller disarms by id (a {@code NotFound} answer is the proof of absence)
      */
     ArmedRule arm(FaultRule rule);
 
-    /** Removes a rule. Requests already matched by it are unaffected. */
+    /**
+     * Removes a rule. Requests already matched by it are unaffected.
+     *
+     * @throws BackendError.NotFound if no rule with this id is armed (never armed, or already disarmed). It is
+     *     never a silent success: a caller whose goal is absence treats it as reached, and a caller that
+     *     thought the rule was armed has found out it was not
+     * @throws BackendError.Unresolved if the call may have reached the backend and it cannot be said whether the
+     *     rule was removed
+     */
     void disarm(RuleId id);
 }

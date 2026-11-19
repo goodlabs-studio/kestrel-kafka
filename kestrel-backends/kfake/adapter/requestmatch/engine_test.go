@@ -543,3 +543,41 @@ func TestArmRefusesIdentifiersThatWouldNotFitTheEventStream(t *testing.T) {
 		t.Fatal("a topic over Kafka's limit was armed")
 	}
 }
+
+func TestDisarmSaysWhetherTheRuleWasArmed(t *testing.T) {
+	_, e := newCluster(t, 1)
+	arm(t, e, &recorder{}, "held", produceSel(), 1, requestmatch.ScopeCluster)
+
+	if !e.Disarm("held") {
+		t.Fatal("a rule that was armed must be reported as held")
+	}
+	if e.Disarm("held") {
+		t.Fatal("a rule that was disarmed already is not held")
+	}
+	if e.Disarm("never") {
+		t.Fatal("a rule that was never armed is not held")
+	}
+}
+
+func TestArmRefusalsAreTypedSoACallerCanTellADuplicateFromAnInvalidRule(t *testing.T) {
+	_, e := newCluster(t, 1)
+	rule := func(id string, nth int) requestmatch.Rule {
+		return requestmatch.Rule{ID: id, Selector: produceSel(), Nth: nth, Scope: requestmatch.ScopeCluster,
+			OnMatch: func(requestmatch.Match) {}}
+	}
+	if err := e.Arm(rule("r", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.Arm(rule("r", 1)); !errors.Is(err, requestmatch.ErrDuplicateRule) {
+		t.Fatalf("a duplicate id: %v", err)
+	}
+	for name, r := range map[string]requestmatch.Rule{"no id": rule("", 1), "occurrence 0": rule("x", 0)} {
+		if err := e.Arm(r); !errors.Is(err, requestmatch.ErrInvalidRule) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if !e.Disarm("r") {
+		t.Fatal("the first rule stays armed after a refused duplicate")
+	}
+}

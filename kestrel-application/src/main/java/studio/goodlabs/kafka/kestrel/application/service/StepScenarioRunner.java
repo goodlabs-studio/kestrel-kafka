@@ -442,7 +442,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         try {
                             for (int i = rules.size() - 1; i >= 0; i--) {
                                 try {
-                                    session.faults().disarm(rules.get(i));
+                                    Disarming.toAbsence(session.faults(), rules.get(i));
                                     remaining.remove(rules.get(i));
                                 } catch (RuntimeException e) {
                                     failures.add(e);
@@ -559,7 +559,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             long cursor = acknowledged.replayCursor().getAsLong();
             startWorkload();
             await("step " + number + " (WaitFor " + waitFor.selector() + ")", () -> trace.matchOf(id, cursor).orElse(null));
-            session.faults().disarm(id);
+            Disarming.toAbsence(session.faults(), id);
             this.armed.remove(id);
         }
 

@@ -152,6 +152,22 @@ class OutcomeMappingTest {
 
     @ParameterizedTest
     @MethodSource("everyPolicy")
+    void aTypedBackendRefusalThatEndedARunKeepsItsKindInTheInfrastructureErrorAndIsNeverInvalidOrAbortable(
+            SuitePolicy unsupported, InapplicablePolicy inapplicable) {
+        for (String kind : List.of("NotFound", "AlreadyExists", "InvalidArgument", "ResourceExhausted", "Unresolved", "Unrecognised")) {
+            ScenarioOutcome ended = new ScenarioOutcome.InfrastructureError(kind + ": the backend said so");
+
+            assertThatThrownBy(() -> map(ended, unsupported, inapplicable))
+                    .as(kind)
+                    .isInstanceOfSatisfying(ScenarioInfrastructureException.class, e -> {
+                        assertThat(e).isNotInstanceOf(AssertionError.class);
+                        assertThat(e.getMessage()).contains(kind + ": the backend said so");
+                    });
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("everyPolicy")
     void aCancelledRunHasATypeOfItsOwnAndIsNeitherAPassNorAnAbort(SuitePolicy unsupported, InapplicablePolicy inapplicable) {
         assertThatThrownBy(() -> map(CANCELLED, unsupported, inapplicable))
                 .isInstanceOfSatisfying(ScenarioCancelledException.class, e -> {

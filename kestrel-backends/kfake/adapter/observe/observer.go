@@ -92,8 +92,8 @@ func (o *Observer) ArmWithAction(r requestmatch.Rule, action func(m requestmatch
 	return cursor, nil
 }
 
-// Disarm stops a rule from counting or matching.
-func (o *Observer) Disarm(id string) { o.eng.Disarm(id) }
+// Disarm stops a rule from counting or matching. It reports whether the rule was armed.
+func (o *Observer) Disarm(id string) bool { return o.eng.Disarm(id) }
 
 func (o *Observer) onRequest(req requestmatch.Request) {
 	// Build only the bounded summary, not a full list that the recorder would then cut.

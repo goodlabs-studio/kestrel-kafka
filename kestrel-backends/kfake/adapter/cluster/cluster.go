@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -89,6 +90,39 @@ func (e Endpoints) resolved(brokers int) (Endpoints, error) {
 
 // ErrUnsupportedRelease is returned for a Kafka release kfake cannot present.
 var ErrUnsupportedRelease = errors.New("kfake cannot present this Kafka release")
+
+// What a mutation refuses, as the sentinels the control layer turns into typed kinds (#160). Every one means
+// nothing changed.
+var (
+	// ErrNotFound: what the mutation names (a topic, a partition, a broker) does not exist.
+	ErrNotFound = errors.New("not found")
+	// ErrAlreadyExists: what the mutation would create exists (a topic, a broker id).
+	ErrAlreadyExists = errors.New("already exists")
+	// ErrInvalid: the cluster cannot admit the mutation as it is (the last broker, the controller).
+	ErrInvalid = errors.New("invalid for this cluster")
+	// ErrClosed: the cluster is closed.
+	ErrClosed = errors.New("the cluster is closed")
+)
+
+// refusal classifies an error kfake returned for a topic mutation: the Kafka error codes it uses for "the
+// topic exists", "there is no such topic" and "the request is not valid" become the sentinels above, and
+// anything else is returned as it is (an unexplained failure).
+func refusal(err error) error {
+	var ke *kerr.Error
+	if !errors.As(err, &ke) {
+		return err
+	}
+	switch ke {
+	case kerr.TopicAlreadyExists:
+		return fmt.Errorf("%w: %v", ErrAlreadyExists, err)
+	case kerr.UnknownTopicOrPartition, kerr.UnknownTopicID:
+		return fmt.Errorf("%w: %v", ErrNotFound, err)
+	case kerr.InvalidTopicException, kerr.InvalidPartitions, kerr.InvalidReplicationFactor,
+		kerr.InvalidConfig, kerr.InvalidRequest:
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return err
+}
 
 // APIRange is the version range of one API a broker presents.
 type APIRange struct {
@@ -259,10 +293,10 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return 0, errors.New("the cluster is closed")
+		return 0, ErrClosed
 	}
 	if _, exists := c.nodes[id]; exists {
-		return 0, fmt.Errorf("broker %d is already in the cluster", id)
+		return 0, fmt.Errorf("%w: broker %d is already in the cluster", ErrAlreadyExists, id)
 	}
 	want := id
 	if want < 0 {
@@ -279,7 +313,7 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 	if c.ep.BasePort > 0 {
 		port = c.ep.BasePort + int(want)
 		if port > 65535 {
-			return 0, fmt.Errorf("broker %d would need port %d", want, port)
+			return 0, fmt.Errorf("%w: broker %d would need port %d", ErrInvalid, want, port)
 		}
 	}
 	added, bound, err := c.c.AddNode(want, port)
@@ -301,16 +335,16 @@ func (c *Cluster) RemoveBroker(id int32) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return errors.New("the cluster is closed")
+		return ErrClosed
 	}
 	n, ok := c.nodes[id]
 	switch {
 	case !ok:
-		return fmt.Errorf("broker %d is not in the cluster", id)
+		return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
 	case len(c.nodes) == 1:
-		return fmt.Errorf("broker %d is the last broker of the cluster", id)
+		return fmt.Errorf("%w: broker %d is the last broker of the cluster", ErrInvalid, id)
 	case id == c.controller:
-		return fmt.Errorf("broker %d is the controller, and kfake does not elect another", id)
+		return fmt.Errorf("%w: broker %d is the controller, and kfake does not elect another", ErrInvalid, id)
 	}
 	if err := c.c.RemoveNode(id); err != nil {
 		return err
@@ -337,17 +371,21 @@ func (c *Cluster) Close() {
 // CreateTopic creates a topic while the cluster runs. kfake does this outside the request path, so it
 // is neither observed nor counted by a rule; a topic that exists is an error.
 func (c *Cluster) CreateTopic(name string, partitions int32, configs map[string]string) error {
-	return c.c.CreateTopic(name, partitions, configs)
+	return refusal(c.c.CreateTopic(name, partitions, configs))
 }
 
 // DeleteTopic deletes a topic; one that does not exist is an error.
 func (c *Cluster) DeleteTopic(name string) error {
-	return c.c.DeleteTopic(name)
+	return refusal(c.c.DeleteTopic(name))
 }
 
 // MoveLeader makes node the leader of the partition.
 func (c *Cluster) MoveLeader(topic string, partition, node int32) error {
-	return c.c.MoveTopicPartition(topic, partition, node)
+	// kfake refuses only a node, a topic or a partition it does not have.
+	if err := c.c.MoveTopicPartition(topic, partition, node); err != nil {
+		return fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	return nil
 }
 
 // Decision is what a rule decided to do with the request being handled.

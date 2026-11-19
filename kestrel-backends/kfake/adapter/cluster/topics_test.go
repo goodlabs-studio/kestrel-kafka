@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -133,11 +134,14 @@ func TestTopicsAreCreatedAndDeletedWhileTheClusterRuns(t *testing.T) {
 
 func TestACreateOrDeleteThatCannotHappenIsAnError(t *testing.T) {
 	c := startTopics(t, Spec{Topics: []Topic{{Name: "there", Partitions: 1}}})
-	if err := c.CreateTopic("there", 1, nil); err == nil {
-		t.Fatal("creating a topic that exists succeeded")
+	if err := c.CreateTopic("there", 1, nil); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("creating a topic that exists: %v, want ErrAlreadyExists", err)
 	}
-	if err := c.DeleteTopic("not-there"); err == nil {
-		t.Fatal("deleting a topic that does not exist succeeded")
+	if err := c.DeleteTopic("not-there"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleting a topic that does not exist: %v, want ErrNotFound", err)
+	}
+	if err := c.MoveLeader("not-there", 0, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("moving the leader of a partition that does not exist: %v, want ErrNotFound", err)
 	}
 }
 

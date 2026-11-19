@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sort"
 	"strconv"
@@ -145,19 +146,22 @@ func (closeRecorder) Defect(error)                                              
 
 func TestARemovalThatCannotHappenIsAnErrorAndChangesNothing(t *testing.T) {
 	c := start(t, 3, Endpoints{})
-	if err := c.RemoveBroker(7); err == nil {
-		t.Fatal("removing a broker that is not in the cluster succeeded")
+	if err := c.RemoveBroker(7); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removing a broker that is not in the cluster: %v, want ErrNotFound", err)
 	}
-	if err := c.RemoveBroker(c.Controller()); err == nil {
-		t.Fatal("removing the controller succeeded, and kfake would go on naming it")
+	if err := c.RemoveBroker(c.Controller()); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("removing the controller: %v, want ErrInvalid (kfake would go on naming it)", err)
+	}
+	if _, err := c.AddBroker(1); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("adding a broker id in use: %v, want ErrAlreadyExists", err)
 	}
 	if got := ids(metadataBrokers(t, c.Addrs()[0])); !equal(got, []int32{0, 1, 2}) {
 		t.Fatalf("a refused removal changed the cluster: %v", got)
 	}
 
 	single := start(t, 1, Endpoints{})
-	if err := single.RemoveBroker(0); err == nil {
-		t.Fatal("removing the last broker succeeded")
+	if err := single.RemoveBroker(0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("removing the last broker: %v, want ErrInvalid", err)
 	}
 }
 

@@ -168,11 +168,11 @@ public interface BrokerLifecycleContract extends ObservationFixture {
 
             assertThat(view.membership(session).brokers()).contains(10);
             assertThatThrownBy(() -> session.mutations().execute(ClusterMutation.AddBroker.withId(10)))
-                    .as("an id that is in the cluster")
-                    .isInstanceOf(BackendError.class);
+                    .as("an id that is in the cluster is already-exists (#160)")
+                    .isInstanceOf(BackendError.AlreadyExists.class);
             assertThatThrownBy(() -> session.mutations().execute(ClusterMutation.AddBroker.withId(0)))
-                    .as("an id the cluster started with")
-                    .isInstanceOf(BackendError.class);
+                    .as("an id the cluster started with is already-exists (#160)")
+                    .isInstanceOf(BackendError.AlreadyExists.class);
             assertThat(view.membership(session).brokers()).as("a refused add changes nothing").hasSize(3);
         }
     }
@@ -213,7 +213,7 @@ public interface BrokerLifecycleContract extends ObservationFixture {
             Membership before = view.membership(session);
 
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(99))))
-                    .as("a broker that is not in the cluster").isInstanceOf(BackendError.class);
+                    .as("a broker that is not in the cluster is not-found (#160)").isInstanceOf(BackendError.NotFound.class);
 
             assertThat(view.membership(session)).isEqualTo(before);
         }
@@ -222,7 +222,8 @@ public interface BrokerLifecycleContract extends ObservationFixture {
             int only = before.brokers().iterator().next();
 
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(only))))
-                    .as("the last broker").isInstanceOf(BackendError.class);
+                    .as("the last broker: a removal the cluster cannot admit is invalid-argument (#160)")
+                    .isInstanceOf(BackendError.InvalidArgument.class);
 
             assertThat(view.membership(session).brokers()).containsExactly(only);
         }
@@ -238,6 +239,8 @@ public interface BrokerLifecycleContract extends ObservationFixture {
             try {
                 session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(before.controller())));
             } catch (BackendError refused) {
+                assertThat(refused).as("a controller that cannot be removed is invalid-argument (#160)")
+                        .isInstanceOf(BackendError.InvalidArgument.class);
                 assertThat(view.membership(session)).as("a refused removal of the controller changes nothing")
                         .isEqualTo(before);
                 return;

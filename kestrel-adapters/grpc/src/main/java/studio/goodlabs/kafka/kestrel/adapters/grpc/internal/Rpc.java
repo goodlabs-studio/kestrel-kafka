@@ -37,6 +37,21 @@ public final class Rpc {
         return unary(operation, options.callTimeout(), call);
     }
 
+    /**
+     * One mutating unary call (arming or disarming a rule, executing a mutation). It differs from
+     * {@link #unary} only in what a failure means: the request may have reached the backend, so a failure that
+     * does not say whether it took effect is a {@code BackendError.Unresolved}, not a timeout or a transport
+     * failure (see {@link ControlErrors#toMutationError}).
+     */
+    public <T> T mutating(String operation, Function<KestrelControlGrpc.KestrelControlBlockingStub, T> call) {
+        try {
+            return call.apply(KestrelControlGrpc.newBlockingStub(channel)
+                    .withDeadlineAfter(options.callTimeout().toMillis(), TimeUnit.MILLISECONDS));
+        } catch (StatusRuntimeException e) {
+            throw ControlErrors.toMutationError(e, operation);
+        }
+    }
+
     public KestrelControlGrpc.KestrelControlStub async() {
         return KestrelControlGrpc.newStub(channel);
     }

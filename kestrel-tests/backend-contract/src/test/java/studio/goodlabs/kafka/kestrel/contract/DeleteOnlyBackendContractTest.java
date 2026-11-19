@@ -140,7 +140,7 @@ class DeleteOnlyBackendContractTest
                 }
                 String topic = ((ClusterMutation.DeleteTopic) mutation).topic();
                 if (topics.remove(topic) == null) {
-                    throw new BackendError.TransportFailure("no topic " + topic, null);
+                    throw new BackendError.NotFound("no topic " + topic);
                 }
             };
         }

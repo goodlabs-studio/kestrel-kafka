@@ -118,24 +118,37 @@ const (
 // ErrUnmatchable is returned by Arm for a selector that could never match.
 var ErrUnmatchable = errors.New("selector cannot match requests of this API")
 
+// ErrInvalidRule is wrapped by every error Arm returns for a rule that is not valid as it is given (an
+// id missing or too long, an occurrence that is not 1-based, a selector that cannot be satisfied). Nothing
+// was armed.
+var ErrInvalidRule = errors.New("invalid rule")
+
+// ErrDuplicateRule is wrapped by the error Arm returns for a rule id that is already armed. Nothing changed,
+// and the first rule stays armed.
+var ErrDuplicateRule = errors.New("rule is already armed")
+
+func invalidRule(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalidRule, fmt.Sprintf(format, args...))
+}
+
 // Arm installs a rule. It returns only after the rule is active, so a request that arrives
 // after Arm returns is counted. Requests that arrived earlier are not.
 func (e *Engine) Arm(r Rule) error {
 	switch {
 	case r.ID == "":
-		return errors.New("rule needs an id")
+		return invalidRule("rule needs an id")
 	case len(r.ID) > MaxRuleIDBytes:
-		return fmt.Errorf("rule id is %d bytes, over the %d byte limit", len(r.ID), MaxRuleIDBytes)
+		return invalidRule("rule id is %d bytes, over the %d byte limit", len(r.ID), MaxRuleIDBytes)
 	case len(r.Selector.Topic) > MaxTopicBytes:
-		return fmt.Errorf("topic is %d bytes, over Kafka's %d byte limit", len(r.Selector.Topic), MaxTopicBytes)
+		return invalidRule("topic is %d bytes, over Kafka's %d byte limit", len(r.Selector.Topic), MaxTopicBytes)
 	case r.Nth < 1:
-		return fmt.Errorf("occurrence is 1-based: %d", r.Nth)
+		return invalidRule("occurrence is 1-based: %d", r.Nth)
 	case r.OnMatch == nil:
-		return errors.New("rule needs an OnMatch")
+		return invalidRule("rule needs an OnMatch")
 	case r.Scope < ScopeCluster || r.Scope > ScopeTopicPartition:
-		return fmt.Errorf("unknown scope %d", r.Scope)
+		return invalidRule("unknown scope %d", r.Scope)
 	case r.Selector.Partition != nil && r.Selector.Topic == "":
-		return errors.New("a partition can only be selected together with a topic")
+		return invalidRule("a partition can only be selected together with a topic")
 	case !observable(r.Selector.API):
 		return fmt.Errorf("%w: API %d is not a Kafka request the engine observes", ErrUnmatchable, r.Selector.API)
 	}
@@ -150,7 +163,7 @@ func (e *Engine) Arm(r Rule) error {
 	defer e.mu.Unlock()
 	for _, a := range e.rules {
 		if a.rule.ID == r.ID && !a.disarmed {
-			return fmt.Errorf("rule %q is already armed", r.ID)
+			return fmt.Errorf("rule %q: %w", r.ID, ErrDuplicateRule)
 		}
 	}
 	if r.OnArmed != nil {
@@ -164,16 +177,20 @@ func (e *Engine) Arm(r Rule) error {
 	return nil
 }
 
-// Disarm stops a rule from counting or matching. Requests it already matched are unaffected.
-func (e *Engine) Disarm(id string) {
+// Disarm stops a rule from counting or matching. Requests it already matched are unaffected. It reports
+// whether the engine held the rule: false means no rule with this id was armed (never armed, or already
+// disarmed), which a caller that cares says out loud instead of treating as a success.
+func (e *Engine) Disarm(id string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	held := false
 	// The rule is dropped, not just marked: a session that arms and disarms for its whole life must
 	// not keep every rule it ever held (and its counts), nor match each request against them.
 	kept := e.rules[:0]
 	for _, a := range e.rules {
 		if a.rule.ID == id {
 			a.disarmed = true
+			held = true
 			continue
 		}
 		kept = append(kept, a)
@@ -182,6 +199,7 @@ func (e *Engine) Disarm(id string) {
 		e.rules[i] = nil
 	}
 	e.rules = kept
+	return held
 }
 
 // Subscribe registers fn to be called, in the request loop, for every observed request,

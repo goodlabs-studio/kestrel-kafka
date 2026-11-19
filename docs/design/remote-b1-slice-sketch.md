@@ -1,6 +1,6 @@
 # KESTREL remote API: a message sketch for the B1 slice
 
-**Status:** Proposed draft (#54). An **annotated sketch** in proto-like notation, for design review only. It is **not** a `.proto` file, fixes no field number and is not a schema: numbers, names and packaging are decided when the schema is written. It covers only the minimal B1 slice: create and close a session, the observation event stream with a cursor, `Operation.Get` with an idempotency key, `GetCapabilities`, and the error detail with the kinds of the taxonomy. Attachments, permissions, holds, witnesses, topology resources and execution are **not** sketched (see [java-remote-mapping.md](java-remote-mapping.md) section 7).
+**Status:** Proposed draft (#54), **corrected after the G2 review of 2026-11-19**. The review accepted the foundation it must conform to (ADR-0016 and ADR-0017 sections 1 to 7, the tiered unknown rule, the additive error kinds) and found two omissions, both fixed below: the sketch left out the **session credential verifier** that ADR-0017 section 5 requires of session creation, and it stated required features only on `GetCapabilities`, so a request with a field an older host does not know could silently bypass the check. The G2 decision does **not** accept this sketch as the B1 schema; that review remains separate. An **annotated sketch** in proto-like notation, for design review only. It is **not** a `.proto` file, fixes no field number and is not a schema: numbers, names and packaging are decided when the schema is written. It covers only the minimal B1 slice: create and close a session, the observation event stream with a cursor, `Operation.Get` with an idempotency key, `GetCapabilities`, and the error detail with the kinds of the taxonomy. Attachments, permissions, holds, witnesses, topology resources and execution are **not** sketched (see [java-remote-mapping.md](java-remote-mapping.md) section 7).
 
 **Reads with:** [ADR-0017](../adr/0017-remote-control-api.md) (the decisions this sketch must conform to), [remote-control-foundation.md](remote-control-foundation.md) (design record, acceptance contracts AC-01 to AC-26), [java-remote-mapping.md](java-remote-mapping.md) (the outcome and failure kinds and the tiered unknown rule used below), [ADR-0010](../adr/0010-control-protocol.md) (the backend wire this API does **not** reuse), [ADR-0016](../adr/0016-resource-model.md).
 
@@ -21,7 +21,7 @@ service Host {
 message GetCapabilitiesRequest {
   // Features the client REQUIRES. The host refuses (UNSUPPORTED, before any change)
   // any it does not implement; proto3 would otherwise drop unknown request fields
-  // silently. (mapping doc, tier 3 and open question 5)
+  // silently. (mapping doc, tier 3: decided at G2)
   repeated string required_features = 1;
 }
 
@@ -79,6 +79,7 @@ message GetOperationRequest {
     string creation_scope = 2;           // the principal's own creation key (host-scoped)
   }
   string idempotency_key = 3;
+  repeated string required_features = 4; // as above
 }
 
 // ---- Sessions ---------------------------------------------------------------
@@ -91,7 +92,20 @@ service Sessions {
   rpc CloseSession(CloseSessionRequest) returns (Operation);
 }
 
+// A verifier is what the host stores; the secret itself is chosen by the client and never sent
+// except as the `authorization` bearer value of later calls (ADR-0017 section 5). The verifier
+// alone is never sufficient to authenticate.
+message CredentialVerifier {
+  string algorithm = 1;                  // names the hash; an unknown algorithm is refused UNSUPPORTED, never defaulted
+  bytes digest = 2;
+}
+
 message CreateSessionRequest {
+  repeated string required_features = 7; // refused UNSUPPORTED before any change if the host lacks one (tier 3)
+  // Both verifiers are chosen by the client, so a lost creation response loses nothing.
+  CredentialVerifier session_credential_verifier = 8;   // REQUIRED: the credential that confers rights within this session
+  CredentialVerifier recovery_verifier = 9;             // optional: a read-only credential for the terminal record after
+                                                         // closure; absent means no post-closure recovery is registered
   string idempotency_key = 1;
   string backend = 2;                    // registered name
   map<string, string> backend_options = 3;
@@ -122,6 +136,7 @@ message Opened {
 message CloseSessionRequest {
   string session_id = 1;
   string idempotency_key = 2;
+  repeated string required_features = 3; // as above
 }
 
 message CloseSessionResult {
@@ -147,6 +162,7 @@ message SubscribeRequest {
   string session_id = 1;
   bytes resume_cursor = 2;               // opaque; echo the last cursor processed. Absent: from the live position.
   bool from_start = 3;                   // strict replay from sequence 1 (a trace for a negative claim needs it)
+  repeated string required_features = 4; // as above
 }
 
 message SubscribeResponse {
@@ -235,5 +251,6 @@ enum UnresolvedCause {
 - **A. Session id assignment.** The sketch makes the id **host-assigned** and recoverable through `Operations.Get` on the creation key, so a lost creation response loses nothing. ADR-0010 has the *client* choose the backend-wire session id, and ADR-0016's identity text says "consumer side". Either satisfies "a session belongs to the client from the moment it asks"; this draft guesses host-assigned because the creation key is already the idempotency handle. A reviewer decides.
 - **B. Opening refusals versus errors.** `Unsupported`, `Inapplicable`, `Cancelled` and `InfrastructureError` at open are **results of a succeeded operation**, mirroring `ClusterOpening`; an error is used only when the command could not be performed. The same cause on a mutation (`CapabilityMissing`) is the error `UNSUPPORTED`, mirroring Java's exception.
 - **C. Events.** Event bodies are a typed oneof plus `type`; event bodies mirror ADR-0006 and **never** reuse the backend wire messages. The cursor is opaque. Which tier each message belongs to is declared with the message; a tier-2 addition is a minor change that old clients fail closed on.
-- **D. What is deliberately not here.** `Attach`, permissions, revocation and the recovery secret (4a.3), holds, witnesses, mutations other than create and close, executions and scenarios, the TLS and provisioning formats, and the numeric limits. The B1 slice runs in child mode with the launcher as the single implicit principal.
+- **D. What is deliberately not here.** `Attach`, permissions, revocation and the use of the recovery credential to read a terminal record after closure (4a.3; only the verifier is registered at creation, above), holds, witnesses, mutations other than create and close, executions and scenarios, the TLS and provisioning formats, and the numeric limits. The B1 slice runs in child mode with the launcher as the single implicit principal.
 - **E. Conformance.** Each message above has at least one acceptance contract in the foundation record (AC-01 to AC-26) and a row in the equivalence table of the mapping document; the Go and Python suites use only generated bindings, never a KESTREL helper.
+- **F. Corrections of the G2 review (2026-11-19).** (1) `CreateSessionRequest` now carries the session credential verifier (required) and the recovery verifier (optional), as ADR-0017 section 5 says it must; field numbers are placeholders. (2) `required_features` is now on every request of the slice, not only `GetCapabilities`, because protobuf drops unknown request fields silently and the tiered rule (java-remote-mapping.md section 3, tier 3) makes the host refuse a request that requires something it lacks. Whether it is a per-request field, as drawn, or a header is a schema decision, and the rule is the decision. (3) The principal's own credential still travels in the `authorization` metadata and is not a message field; in child mode the launcher supplies its verifier on the host's standard input (ADR-0017 section 5), so the sketch adds no principal-provisioning message.

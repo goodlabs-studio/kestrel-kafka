@@ -50,6 +50,13 @@ final class RecordingBackend implements ClusterBackend {
     final AtomicInteger armCalls = new AtomicInteger();
     final AtomicInteger sessionsClosed = new AtomicInteger();
 
+    /** What a mutation does when it is executed; the default applies it. Scripted to fail in a chosen way. */
+    java.util.function.Consumer<ClusterMutation> mutationScript = mutation -> {};
+    /** Every mutation that reached the backend, in order. */
+    final java.util.List<ClusterMutation> mutationsReceived = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** What a disarm does; the default accepts it. */
+    java.util.function.Consumer<RuleId> disarmScript = id -> {};
+
     /** How many closes fail with a timeout before one succeeds; a failed close releases nothing. */
     final AtomicInteger closeFailures = new AtomicInteger();
     /** A session that, like some backends', cannot be asked about itself once it is closed. */
@@ -137,13 +144,18 @@ final class RecordingBackend implements ClusterBackend {
                 }
 
                 @Override
-                public void disarm(RuleId id) {}
+                public void disarm(RuleId id) {
+                    disarmScript.accept(id);
+                }
             };
         }
 
         @Override
         public ClusterMutationPort mutations() {
-            return (ClusterMutation mutation) -> {};
+            return (ClusterMutation mutation) -> {
+                mutationsReceived.add(mutation);
+                mutationScript.accept(mutation);
+            };
         }
 
         @Override

@@ -158,8 +158,17 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	return cursor, nil
 }
 
-// Disarm stops a rule from counting or matching.
-func (s *Session) Disarm(id string) { s.obs.Disarm(id) }
+// ErrNoSuchRule is returned by Disarm for a rule that is not armed (never armed, or already disarmed).
+var ErrNoSuchRule = errors.New("no such rule is armed")
+
+// Disarm stops a rule from counting or matching. A rule that is not armed is ErrNoSuchRule, never a silent
+// success.
+func (s *Session) Disarm(id string) error {
+	if !s.obs.Disarm(id) {
+		return fmt.Errorf("rule %q: %w", id, ErrNoSuchRule)
+	}
+	return nil
+}
 
 // matched runs in the request loop when a rule's occurrence is reached. An observing rule is done:
 // its RuleMatched is the whole effect. A faulting rule hands its action to the executor, which runs

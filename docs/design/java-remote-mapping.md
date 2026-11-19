@@ -1,8 +1,8 @@
 # KESTREL: the Java to remote mapping for the foundation slice
 
-**Status:** Proposed draft (#54, #134). A **normative proposal**: it states the rules a reviewer is asked to accept for the foundation slice (typed backend errors, **B0**, and a minimal remote host, **B1**). It is not accepted, changes no accepted ADR and implements nothing. Where it conflicts with accepted text, the conflict is named and the accepted text stays in force until a decision. It answers items (5) and (6) of [API_DESIGN.md](../policy/API_DESIGN.md) for this slice, and item (8) for the whole proposal (section 7).
+**Status:** Partly accepted, partly Proposed (#54, #134). At the G2 review of 2026-11-19 the **foundation decisions** in this document were accepted: the outcome kinds and the rule that an unrecognised item is never a pass (section 1.2, as tier 2 of section 3); the failure taxonomy of section 2.1 as the set of additive error kinds, including `BackendError.Unresolved` (section 2.2) and the rule that an admitted run's `invalid-argument` defaults to `InfrastructureError` (section 2.1); the fail-closed requirement on `ControlErrors.toStatus` (section 2.4); the tiered rule for unknown received items, which replaces one sentence of ADR-0017 (section 3); and the vocabulary of section 5. Those decisions are recorded in the ADRs ([ADR-0010](../adr/0010-control-protocol.md), [ADR-0014](../adr/0014-cluster-handle.md), [ADR-0016](../adr/0016-resource-model.md), [ADR-0017](../adr/0017-remote-control-api.md)); where this document and an ADR differ, the ADR decides. Everything else here stays **Proposed**: the semantic-equivalence table, its executable form and its owner (section 4, open question 1), and the out-of-scope list of section 7 (a statement of scope, not a decision to build). This document does not call the result a coherent whole API: faults, holds, witnesses, topology and remote scenario execution on the remote side have no reviewed sketch. It answers items (5) and (6) of [API_DESIGN.md](../policy/API_DESIGN.md) for the foundation slice (typed backend errors, **B0**, and a minimal remote host, **B1**), and item (8) for the whole proposal (section 7). It implements nothing. **Implemented in code as drafted (B0, #160):** the typed `BackendError` kinds, `Unresolved`, the fail-closed mapping and the Java handle's refusal of a conflicting mutation after `Unresolved`; the rest of this document stays as the status above says.
 
-**Reads with:** [ADR-0004](../adr/0004-capability-negotiation-and-no-silent-pass.md) (outcomes), [ADR-0008](../adr/0008-consumer-api-distribution-release.md) (compatibility), [ADR-0010](../adr/0010-control-protocol.md) (the backend wire), [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0014](../adr/0014-cluster-handle.md), [ADR-0016](../adr/0016-resource-model.md) and [ADR-0017](../adr/0017-remote-control-api.md) (both Proposed), [remote-control-foundation.md](remote-control-foundation.md), and the slice sketch [remote-b1-slice-sketch.md](remote-b1-slice-sketch.md).
+**Reads with:** [ADR-0004](../adr/0004-capability-negotiation-and-no-silent-pass.md) (outcomes), [ADR-0008](../adr/0008-consumer-api-distribution-release.md) (compatibility), [ADR-0010](../adr/0010-control-protocol.md) (the backend wire), [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0014](../adr/0014-cluster-handle.md), [ADR-0016](../adr/0016-resource-model.md) and [ADR-0017](../adr/0017-remote-control-api.md) (both Accepted at G2 as a foundation only; the surfaces they leave out stay Proposed), [remote-control-foundation.md](remote-control-foundation.md), and the slice sketch [remote-b1-slice-sketch.md](remote-b1-slice-sketch.md).
 
 **Principle (API_DESIGN.md, ADR-0016 section 1).** Behaviour is canonical; the Java object model is not normative for remote consumers, and a remote id never has to image a Java object. What must be identical across the two surfaces is the **kind**: the outcome kind, the lifecycle end state and the failure kind. Messages, field spellings and exception types may differ.
 
@@ -37,19 +37,19 @@ Command-level failures (an operation could not be performed) are distinct from t
 
 ### 2.1 The taxonomy (shared kinds)
 
-"Proposed" marks an additive pre-1.0 `BackendError` subtype and an additive `ControlError.Kind`. All additions are new members of a sealed hierarchy and an enum; every existing dispatch site keeps its fail-closed branch.
+"Proposed" marks an additive pre-1.0 `BackendError` subtype and an additive `ControlError.Kind`; **every one of them is now implemented (#160)**, and `BackendError.kind()` is the name in the first column. All additions are new members of a sealed hierarchy and an enum; every existing dispatch site keeps its fail-closed branch. The receiving side adds one client-side Java kind with no remote counterpart, `Unrecognised(wireKind, detail)`: an error kind this side does not know (section 1.2 for outcomes; section 2.4 for errors).
 
 | Kind | Java type (`BackendError`) | Control-protocol kind (ADR-0010) | Remote error kind | Outcome when it ends a scenario or an opening |
 |---|---|---|---|---|
 | capability-missing | `CapabilityMissing(missing ids)` (exists) | `KIND_CAPABILITY_MISSING` (exists) | `unsupported` (with the missing ids; refused **before any change**) | `Unsupported(PREFLIGHT\|RUNTIME)` during negotiation; `InfrastructureError` after it succeeded (ADR-0004) |
 | timeout | `Timeout` (exists) | `KIND_TIMEOUT` (exists) | `timeout` | `InfrastructureError` (a backend timeout is never the scenario's `Failed(DEADLINE_EXCEEDED)`) |
 | cancelled | `Cancelled` (exists) | `KIND_CANCELLED` (exists) | `cancelled` | `Cancelled` |
-| closed | `Closed` (exists; **no wire kind today**) | `KIND_CLOSED` (proposed) | `session-ended` (or `host-restarted` when the instance changed) | `InfrastructureError`; `Cancelled` only when registry shutdown began (AGENTS.md: such a run can only end `Cancelled` or as an infrastructure error) |
+| closed | `Closed` (exists) | `KIND_CLOSED` (implemented) | `session-ended` (or `host-restarted` when the instance changed) | `InfrastructureError`; `Cancelled` only when registry shutdown began (AGENTS.md: such a run can only end `Cancelled` or as an infrastructure error) |
 | observation-lost | `ObservationLost(requested, oldestRetained)` (exists) | `KIND_OBSERVATION_LOST` (exists) | `observation-lost` (requested and oldest **cursor**) | `InfrastructureError` |
 | transport-failure | `TransportFailure` (exists) | none: synthesised by the receiver when the backend cannot be reached or breaks the protocol; `KIND_INTERNAL` is what a backend *sends* for its own internal failure and is received as `TransportFailure` | `infrastructure` | `InfrastructureError` |
 | not-found | `NotFound` (proposed) | `KIND_NOT_FOUND` (proposed) | `not-found` (indistinguishable from `forbidden` to an unauthorised caller: no existence oracle, ADR-0017 AC-13) | `InfrastructureError` |
 | already-exists | `AlreadyExists` (proposed) | `KIND_ALREADY_EXISTS` (proposed; today a bare gRPC `ALREADY_EXISTS`, which `fromStatus` reads as `TransportFailure`) | `already-exists`; with a different request under the same key, `key-reused-with-different-request` | `InfrastructureError` |
-| invalid-argument | `InvalidArgument` (proposed) | `KIND_INVALID_ARGUMENT` (proposed; today a bare status) | `invalid-argument` | `InfrastructureError` by default (see open question 3) |
+| invalid-argument | `InvalidArgument` (proposed) | `KIND_INVALID_ARGUMENT` (proposed; today a bare status) | `invalid-argument` | `InfrastructureError` by default, `Invalid` only when KESTREL can establish that the scenario itself is invalid (section 2.2a) |
 | resource-exhausted | `ResourceExhausted` (proposed) | `KIND_RESOURCE_EXHAUSTED` (proposed; today a bare status) | `resource-exhausted` (names the bound; per-host-lifetime hint for the creation cap) | `InfrastructureError` |
 | **effect-unknown** | `Unresolved` (proposed, section 2.2) | `KIND_UNRESOLVED` (proposed) | operation `state = unresolved`, and `unresolved-conflict` for a command refused because of it | `InfrastructureError`; **never** `Passed` and never `Failed` (the effect is not known to have happened or not) |
 
@@ -59,7 +59,7 @@ Remote kinds with no `BackendError` counterpart arise at host admission, not at 
 
 **Problem (B5).** A synchronous Java mutation (`ClusterMutationPort.execute`, rule arming, a hold release) that ends in a timeout or a broken connection leaves the effect unknown. Remote, the same situation is the operation state `unresolved` (ADR-0017 section 6). Java has `Timeout` and `TransportFailure`, which do not say whether the call may have taken effect: a `Timeout` is also what a read or a refused-before-sent call raises, where no effect is possible.
 
-**Proposal.** Add `BackendError.Unresolved` (additive, pre-1.0): *a mutating call was sent, and the backend or the connection could not say whether it took effect.*
+**Decision (G2).** Add `BackendError.Unresolved` (additive, pre-1.0): *a mutating call was sent, and the backend or the connection could not say whether it took effect.*
 
 - It is thrown **only** by a mutating call, and only when the request may have left the caller; a failure known to be before sending stays `TransportFailure` or `Timeout`. A read never throws it.
 - It carries the operation reference (the rule id, mutation kind and target) and the cause kind (`TIMEOUT`, `TRANSPORT`, `BACKEND_REPORTED`, `UNRECOGNISED_ERROR_KIND`). An unrecognised error kind on a mutating call is `Unresolved`, never `TransportFailure` (the effect of an unknown failure is unknown).
@@ -68,7 +68,13 @@ Remote kinds with no `BackendError` counterpart arise at host admission, not at 
 
 **Alternative: document `Timeout` and `TransportFailure` instead.** Rejected for the foundation slice because (a) the distinction is exactly what a caller must act on (retrying a non-idempotent mutation versus inspecting), (b) without it the Java and remote surfaces diverge on the one case ADR-0017 makes explicit (a Java caller could not satisfy the equivalence test of section 4 for the lost-acknowledgment contract), and (c) the type is cheap. Cost: the adapter must decide "may have left the caller" per call, which is a B0 task and needs a contract per mutating port. If a reviewer prefers the alternative, the equivalence test for the lost-acknowledgment row must be marked `remote-only` with the reason, so the divergence is recorded rather than hidden.
 
-Open point: whether the Java handle should refuse a later mutation on the same conflict boundary after `Unresolved` (remote does, `unresolved-conflict`). Not decided here (open question 4).
+**Decided (G2):** the Java handle **refuses a conflicting mutation, on the same conflict boundary, after `Unresolved` until the effect is reconciled or the session ends**, as the remote host does (`unresolved-conflict`); recorded in ADR-0014, amendment P7. The Java reconciliation mechanism and the type of the refusal are chosen with B0 and the first implementing slice.
+
+### 2.2a `invalid-argument` during an admitted run
+
+A backend-reported `invalid-argument` during a run that was already admitted ends as `InfrastructureError` (the `ClusterGate.failed` default), **unless KESTREL itself has established that the scenario is invalid**: only established scenario invalidity produces `Invalid`. A backend cannot always tell the difference, and an unknown cause is never promoted to `Invalid`: the default fails closed and always fails the build.
+
+**Implemented (#160):** the gRPC adapter reports a failed mutating call (arm, disarm, execute) that does not say whether it took effect as `Unresolved` (cause `TIMEOUT`, `TRANSPORT`, `BACKEND_REPORTED` or `UNRECOGNISED_ERROR_KIND`), keeps a definite refusal as its own kind, and leaves a backend that does not speak the protocol (`UNIMPLEMENTED`) a `TransportFailure`; a read is never `Unresolved`. A cancellation on a mutating call is `Cancelled` only when the backend reported `KIND_CANCELLED` (the sidecar reports it from the call's context, which a mutating handler uses to open the session, before any session method that applies a change, so nothing applied); a gRPC `CANCELLED` the backend did not answer (a client cancel, an interrupt, a lost connection) may follow a sent and applied request and is `Unresolved` (cause `TRANSPORT`). The handle reserves a conflict boundary for the whole of a mutating call: a conflicting mutation while one is in flight is refused at once (`IllegalStateException`, before it is sent, nothing changed, the caller may retry), never made to wait, and an unknown effect is recorded in the same step that releases the reservation; mutations on other boundaries run concurrently. `ClusterHandle` refuses a later mutation on the same boundary (a topic, or the set of brokers) with an `IllegalStateException`, before it is sent, until the session ends: Java has no operation to reconcile with, so the guard cannot lift itself (the remote `unresolved-conflict`, which `Operation.Get` can lift, is B1). It is a guard in the handle's mutation port, not a new public type.
 
 ### 2.3 Negative answers are results, not errors
 
@@ -76,11 +82,13 @@ ADR-0010 keeps one rule: a successful response never encodes a failure, except w
 
 ### 2.4 `ControlErrors.toStatus` must fail closed
 
-The issue #132 verification found that `ControlErrors.toStatus` maps every `BackendError` it does not list (today `TransportFailure` and `Closed`, and every kind added later) to `KIND_INTERNAL` and `Status.INTERNAL` without saying so, unlike the other dispatch sites that keep a fail-closed branch. The Java host of the protocol (test code) and any future host would hide new kinds. Proposed for B0:
+The issue #132 verification found that `ControlErrors.toStatus` maps every `BackendError` it does not list (today `TransportFailure` and `Closed`, and every kind added later) to `KIND_INTERNAL` and `Status.INTERNAL` without saying so, unlike the other dispatch sites that keep a fail-closed branch. The Java host of the protocol (test code) and any future host would hide new kinds. Decided at G2 for B0 (implementation Planned):
 
 1. A test enumerates `BackendError.class.getPermittedSubclasses()` and fails if any has no explicit mapping in `toStatus` and in `typed` (a new kind cannot be added silently).
 2. The fall-through still produces a non-pass (`KIND_INTERNAL`), but marks the detail as *unmapped kind* with the class name, so it is visible and not read as a deliberate internal error.
 3. The receiving side keeps its fail-closed default: an unknown or `UNSPECIFIED` `ControlError.Kind` is a failure, never a success and never a retry (section 2.2 for mutations).
+
+**Implemented (#160):** `ControlErrors.toStatus` and `typed` map every kind explicitly; `ControlErrorsTest` fails the build when a permitted subclass of `BackendError` has no sample and mapping; an unmapped or unforwardable kind is sent as `KIND_INTERNAL` with a message naming it; a received unknown or `UNSPECIFIED` kind is `BackendError.Unrecognised` (`Unresolved(UNRECOGNISED_ERROR_KIND)` on a mutating call).
 
 ### 2.5 The ADR-0010 sentence this section follows
 
@@ -94,17 +102,17 @@ ADR-0010 states, in "Failures" (line 54): *"Unknown enum values, unset `oneof`s,
 - **API_DESIGN.md:** "make unsupported and unknown states representable; do not use permissive defaults that hide incomplete support", and PROJECT_PRINCIPLES.md principle 1 ("never convert uncertainty into a passing test").
 - **ADR-0006 / ADR-0010 observation:** "resubscription never repairs lost evidence", a gap fails the subscription. An ignored `observation-lost`, `completed` or revocation signal that an old client does not know would end the stream or lose evidence silently, and a later "never happened" claim would pass.
 
-**Proposed rule (replaces the blanket sentence if accepted).** Unknown items are classified by what they can affect:
+**Rule (decided at G2; replaces the blanket sentence).** Unknown items are classified by what they can affect:
 
 | Tier | Items | Reader of an older schema must |
 |---|---|---|
 | 1. Informational | event bodies of an unknown **observation event type**, unknown fields of a known message, unknown enum values *inside* an informational body | **ignore**, but still **count and advance the cursor** (so it is neither a gap nor a loss), and expose the count as `unrecognisedEvents` on the trace. A negative ("never") claim over a trace is **undecided** for any filter that an unrecognised event could satisfy; it is never silently true (three-valued, ADR-0006). |
 | 2. Fail closed | **subscription-ending signals** (`completed`, `lost`/`observation-lost`, revoked, expired, session ended), **terminal states** (operation, session, execution, hold resolution), **outcome kinds**, **error kinds** | treat as a **non-pass, non-success** unrecognised item (section 1.2): end the subscription or the wait with a typed unrecognised failure, never continue as if nothing happened, never retry a mutation on it |
-| 3. Refuse before change | an **unsupported requested** action, phase or field of a request | the host refuses `unsupported` before any change (as in ADR-0017); a client states the features it requires and the host refuses any it does not implement, because protobuf drops unknown request fields silently (open question 5) |
+| 3. Refuse before change | an **unsupported requested** action, phase or field of a request | the host refuses `unsupported` before any change (as in ADR-0017); a client states the features it requires and the host refuses any it does not implement, because protobuf drops unknown request fields silently: an unknown request field must never silently bypass this validation |
 
 Which tier a new message belongs to is declared in the schema (a naming and a comment convention, enforced by a schema review check), and a schema change that adds a tier-2 item is a **minor** version change that old clients fail closed on, not silently ignore. ADR-0017 AC-16 then reads: an unknown *informational* event is ignored and counted and the subscription continues; an unknown subscription-ending signal or terminal state ends the consumer's wait with a typed unrecognised result.
 
-This replaces, if accepted, only the quoted sentence of ADR-0017 section 3 and the matching words of AC-16 and C9; it does not touch ADR-0010, which is the stricter model and is untouched.
+This replaces only the quoted sentence of ADR-0017 section 3 and the matching words of AC-16 and C9 (done in ADR-0017); it does not touch ADR-0010, which is the stricter model. How a client states required features on the wire is a schema matter of the B1 sketch (an every-request field, as the sketch now shows, or a header); the rule is decided, the encoding is not.
 
 ## 4. The semantic-equivalence acceptance test
 
@@ -125,9 +133,9 @@ Never compared: message text, exception or status-code spelling, field order, ev
 | mutation in flight | blocking call, no `pending` | `pending` observable | Java has no `pending`; the test asserts the **settled** state only |
 | negative answer to an opening | `ClusterOpening.Unsupported` value | `succeeded` with result `opening.unsupported` | kind `Unsupported` |
 | unrecognised item | not reachable in-process | `unrecognised` | remote-only row, asserted in the Go and Python suites |
-| concurrent calls | thread-safety contract (ADR-0014 amendment proposal) | linearised per conflict boundary | same observable end state, no global order |
+| concurrent calls | thread-safety contract (ADR-0014 amendment, P3) | linearised per conflict boundary | same observable end state, no global order |
 
-**Owner.** Proposed: the **normative table** (sections 1 and 2.1) is owned by ADR-0017 once accepted (the vocabulary by ADR-0016), and until then by this document; the **executable form** (a machine-readable table keyed by contract id) is owned by the shared contract suite that holds those ids, which is the module that hosts the Java and remote contract tests of foundation section 8.1. A change to any kind updates both in the same change, and a test fails if a `BackendError` permitted subclass, a `ScenarioOutcome` member or a remote error kind has no row. **Which module and which role owns the executable table is a human decision** (open question 1).
+**Owner.** Proposed: the **normative table** (sections 1 and 2.1) is proposed to be owned by ADR-0017 (the vocabulary by ADR-0016); their acceptance as foundation does not by itself assign that ownership, so until it is decided the document owns it; the **executable form** (a machine-readable table keyed by contract id) is owned by the shared contract suite that holds those ids, which is the module that hosts the Java and remote contract tests of foundation section 8.1. A change to any kind updates both in the same change, and a test fails if a `BackendError` permitted subclass, a `ScenarioOutcome` member or a remote error kind has no row. **Which module and which role owns the executable table is a human decision** (open question 1).
 
 ## 5. Vocabulary
 
@@ -139,16 +147,23 @@ Three different things are called a connection in the existing text. New text us
 | **consumer control connection** | the gRPC channel between a remote consumer and the host | none exposed | transient; its loss never destroys a session (ADR-0016 section 4) |
 | **backend control connection** | the gRPC channel between the host and a backend sidecar (ADR-0010, ADR-0011) | none exposed | a sidecar session belongs to it (backend-wire ownership only, not authorisation) |
 
-A held request is discarded when its **data-plane connection** is lost (ADR-0015 open question 8): never when a control connection is. A fault or event that names a connection names a data-plane connection.
+A held request is discarded when its **data-plane connection** is lost (ADR-0015 section 3a, Accepted): never when a control connection is. A fault or event that names a connection names a data-plane connection.
 
-## 6. Open questions that need a human
+## 6. Questions: decided at G2, and still open
+
+Decided at the G2 review of 2026-11-19:
+
+- **2.** `Unresolved` is accepted (section 2.2); the lost-acknowledgment equivalence row is therefore not `remote-only`.
+- **3.** An admitted run's backend-reported `invalid-argument` is `InfrastructureError` unless KESTREL can establish that the scenario is invalid (section 2.2a).
+- **4.** The Java handle refuses conflicting mutations after `Unresolved` until reconciled or session end (section 2.2).
+- **5.** The client states required features and the host refuses unknown ones (section 3, tier 3); the wire encoding is for the schema review.
+- **6.** An `await` in flight when the session closes returns a typed result (`Awaited.Closed`); an `await` started after close throws `BackendError.Closed` (ADR-0014, amendment P4).
+
+Still open, needing a human:
 
 1. Which module and role owns the executable equivalence table (section 4).
-2. Accept `Unresolved` (section 2.2) or document `Timeout`/`TransportFailure` and mark the lost-acknowledgment equivalence row `remote-only`.
-3. For a backend-reported `invalid-argument` during a run: `InfrastructureError` (this draft, the `ClusterGate.failed` default) or `Invalid`. `Invalid` is defined as "the scenario or its configuration is wrong", which a backend cannot always tell.
-4. Whether the Java handle refuses a mutation on a boundary after `Unresolved`, or documents it.
-5. How a client states required features so the host refuses a request using a field it does not know (tier 3).
-6. Whether an in-flight `await` that meets a closing session returns a typed result (as proposed) or throws `BackendError.Closed` (see the ADR-0014 amendment proposal).
+2. The Java reconciliation mechanism after `Unresolved`, and the type of the refusal (with B0).
+3. Whether the B1 sketch ([remote-b1-slice-sketch.md](remote-b1-slice-sketch.md)) is accepted as the schema design of the B1 slice.
 
 ## 7. Explicitly out of scope for the whole API proposal (API_DESIGN.md item 8)
 
@@ -162,6 +177,6 @@ Gathered from ADR-0008, ADR-0014 to ADR-0017, the foundation record (9.3), AGENT
 
 **Compatibility and conformance.** Real-Kafka conformance and any claim of backend parity (ADR-0009, #26); the matrix of initial Kafka targets; a second simulator backend.
 
-**Java surface.** A fixed signature for any handle addition (the ADR-0014 amendment is a proposal); asynchronous (`CompletionStage`) variants of `await`; a terminal outcome classification by the handle (it classifies nothing); changing the meaning of `acks=0` or any accepted fault behaviour without an accepted ADR.
+**Java surface.** A fixed signature for any handle addition (the ADR-0014 amendment is accepted but its names and signatures are illustrative); asynchronous (`CompletionStage`) variants of `await`; a terminal outcome classification by the handle (it classifies nothing); changing the meaning of `acks=0` or any accepted fault behaviour without an accepted ADR.
 
 **Distribution.** Publishing or tagging any release, and the host as a published artifact until its verification entry exists (ADR-0008, ADR-0017 "Changes it needs").

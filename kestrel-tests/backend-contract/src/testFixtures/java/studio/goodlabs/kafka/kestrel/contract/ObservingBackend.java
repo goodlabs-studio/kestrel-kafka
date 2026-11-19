@@ -96,6 +96,10 @@ public final class ObservingBackend implements ClusterBackend {
         FETCH_EPOCH_STUCK,
         /** Every request, a Produce too, is reported with a fetch session. */
         FETCH_SESSION_ON_EVERY_REQUEST,
+        /** A rule id that is already armed is refused as a transport failure instead of already-exists (#160). */
+        DUPLICATE_ARM_UNTYPED,
+        /** Disarming a rule that is not armed silently succeeds instead of being not-found (#160). */
+        UNKNOWN_DISARM_SILENT,
         /** The member id assigned by the broker is reported as the empty id. */
         GROUP_MEMBER_ID_EMPTY,
         /** The static instance id is not reported. */
@@ -299,6 +303,11 @@ public final class ObservingBackend implements ClusterBackend {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
                     synchronized (lock) {
+                        if (armedRules.stream().anyMatch(r -> r.id().equals(rule.id()))) {
+                            throw flaw == Flaw.DUPLICATE_ARM_UNTYPED
+                                    ? new BackendError.TransportFailure("rule " + rule.id() + " is already armed", null)
+                                    : new BackendError.AlreadyExists("rule " + rule.id() + " is already armed");
+                        }
                         armedRules.add(rule);
                     }
                     if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
@@ -318,7 +327,9 @@ public final class ObservingBackend implements ClusterBackend {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
                     synchronized (lock) {
-                        armedRules.removeIf(r -> r.id().equals(ruleId));
+                        if (!armedRules.removeIf(r -> r.id().equals(ruleId)) && flaw != Flaw.UNKNOWN_DISARM_SILENT) {
+                            throw new BackendError.NotFound("no rule " + ruleId + " is armed");
+                        }
                     }
                 }
             };

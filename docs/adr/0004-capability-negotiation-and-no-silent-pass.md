@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 
-**Implementation:** Verified. Preflight, runtime negotiation and the outcome taxonomy are implemented, and `HonestyCheck` with `ContractRegistry` fails a backend that advertises a capability without its contract.
+**Implementation:** Verified. Preflight, runtime negotiation and the outcome taxonomy are implemented, and `HonestyCheck` with `ContractRegistry` fails a backend that advertises a capability without its contract. The backend failure kinds are never collapsed (#160): besides `CapabilityMissing`, `Timeout`, `Cancelled`, `TransportFailure`, `ObservationLost` and `Closed`, a backend reports `NotFound`, `AlreadyExists`, `InvalidArgument`, `ResourceExhausted`, `Unresolved` (a mutating call whose effect is unknown) and `Unrecognised`; `ClusterGate.failed` ends a scenario or an opening on any of them as an `InfrastructureError` whose detail names the kind (an `InvalidArgument` during an admitted run is not `Invalid`), and the backend contract suite requires the refusals of every backend.
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
