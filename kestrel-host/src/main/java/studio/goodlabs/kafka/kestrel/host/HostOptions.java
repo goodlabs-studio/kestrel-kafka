@@ -12,10 +12,13 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  *     itself is the bearer value of the principal's calls and is never given to the host
  * @param port the loopback port, or 0 to let the system pick
  * @param limits the advertised bounds
- * @param witnesses whether the host serves the state witness API (B4b, Proposed); false is a host of the B1 surface only,
- *     which neither advertises nor implements the witness features
+ * @param witnesses whether the host serves the state witness API (B4b, Proposed); false is a host without it, which
+ *     neither advertises nor implements the witness features
+ * @param faults whether the host serves the fault API (B5, Proposed); false is a host without it, which neither advertises
+ *     nor serves the fault features and is exactly the surface before it
  */
-public record HostOptions(BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses) {
+public record HostOptions(
+        BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses, boolean faults) {
 
     public HostOptions {
         Objects.requireNonNull(registry, "registry");
@@ -27,15 +30,20 @@ public record HostOptions(BackendRegistry registry, String principalVerifier, in
     }
 
     public static HostOptions of(BackendRegistry registry, String principalVerifier) {
-        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true);
+        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true);
     }
 
     public HostOptions withLimits(HostLimits limits) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults);
     }
 
-    /** A host with or without the state witness API; without it the host is exactly the B1 surface. */
+    /** A host with or without the state witness API; without it the host is the surface before B4b. */
     public HostOptions withWitnesses(boolean witnesses) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults);
+    }
+
+    /** A host with or without the fault API; without it the host is exactly the surface before B5. */
+    public HostOptions withFaults(boolean faults) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults);
     }
 }

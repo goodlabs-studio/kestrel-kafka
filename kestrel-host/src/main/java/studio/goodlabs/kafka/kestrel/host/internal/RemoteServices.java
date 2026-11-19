@@ -52,8 +52,10 @@ public final class RemoteServices {
 
     public static List<BindableService> services(HostCore core) {
         List<BindableService> services = new ArrayList<>(
-                List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core),
-                        new FaultsService(core)));
+                List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core)));
+        if (core.faults()) {
+            services.add(new FaultsService(core));
+        }
         if (core.witnesses()) {
             services.add(new StateService(core));
         }

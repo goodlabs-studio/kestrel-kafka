@@ -1844,7 +1844,8 @@ class HostContractTest {
         // request field bypass tier 3. Every request message that starts a command or a read carries it.
         List<String> requests = List.of(
                 "GetCapabilitiesRequest", "GetOperationRequest", "CreateSessionRequest", "CloseSessionRequest",
-                "FinishSessionRequest", "SubscribeRequest", "AwaitRequest", "ReadStateRequest");
+                "FinishSessionRequest", "SubscribeRequest", "AwaitRequest", "ReadStateRequest", "ArmFaultRequest",
+                "DisarmFaultRequest", "DisarmAllFaultsRequest", "WaitFaultRequest", "GetFaultRequest", "ListFaultsRequest");
         for (String name : requests) {
             assertThat(RemoteProto.getDescriptor().findMessageTypeByName(name).findFieldByName("required_features"))
                     .as(name + " must state required_features").isNotNull();

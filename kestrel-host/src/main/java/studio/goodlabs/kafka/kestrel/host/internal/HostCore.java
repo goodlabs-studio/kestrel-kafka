@@ -79,15 +79,17 @@ public final class HostCore {
     private final Verifier principal;
     private final HostLimits limits;
     private final boolean witnesses;
+    private final boolean faults;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
 
-    public HostCore(BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses) {
+    public HostCore(BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.principal = Objects.requireNonNull(principal, "principal");
         this.limits = Objects.requireNonNull(limits, "limits");
         this.witnesses = witnesses;
+        this.faults = faults;
     }
 
     /** Whether this host serves the state witness API. A host that does not is exactly the B1 surface. */
@@ -101,8 +103,15 @@ public final class HostCore {
         if (witnesses) {
             all.addAll(WITNESS_FEATURES);
         }
-        all.addAll(FAULT_FEATURES);
+        if (faults) {
+            all.addAll(FAULT_FEATURES);
+        }
         return List.copyOf(all);
+    }
+
+    /** Whether this host serves the fault API (B5, Proposed). A host that does not is exactly the surface before it. */
+    public boolean faults() {
+        return faults;
     }
 
     public String instanceId() {
