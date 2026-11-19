@@ -77,6 +77,7 @@ What is **new** (proposed) is the attachment, the execution as a first-class ide
 | operation id | consumer | session (and its terminal record) | never within the retention window; **reuse with different intent or arguments is rejected** | opaque string |
 | witness id | backend | session | never | opaque string |
 | attachment credential | host | host | never | opaque secret |
+| data-plane connection id (`ConnectionId`) | backend | session | never; a reconnect is a new id | opaque string; optional field, absent means not reported (see ADR-0016 section 3, Proposed) |
 
 ### 1.4 State machines (conceptual)
 
@@ -93,6 +94,8 @@ finalising = the session is closed (ADR-0012), the trace drains to completion, t
 **Rule installation:** `arming -> armed -> disarmed`; or `-> ended` when the session ends; `failed` if arming was refused. Its **status is a view**: backend acknowledgment plus the events that name it. A rule is *not* "done" after one match; occurrence scopes mean it may match many times (ADR-0005).
 
 **Hold:** `held -> released | dropped | expired | abandoned`. `abandoned` covers session end and client disconnect. Release is idempotent: a repeated or racing release returns the already-established result (R3, R16).
+
+> **Reconciliation note (Proposed, #54).** These four names pre-date ADR-0015's resolutions (`Released(cause)` and `Discarded(cause)`; the draft there is its open question 8). Proposed mapping: `released` = `Released(consumer signal)`; `expired` = `Released(timed bound)`; `dropped` = `Discarded(rule never releases)`; `abandoned` = `Discarded(session closed | execution cancelled)`, and a lost **data-plane connection** is `Discarded(data-plane connection lost)`. "Client disconnect" above means a lost *consumer control connection*, which never discards a hold (ADR-0016 section 4); only the loss of the SUT's data-plane connection does, for a held request. The state names fix no claim about whether the operation took effect. The ADR-0016 note is the settled place for this; neither name set is accepted.
 
 **Operation record:** `accepted -> applied | rejected`, or `unknown` once its record is gone (expired, or evicted by a quota) while the session or its terminal record still exists. `unknown` is returned, never guessed. Records are bounded by **per-session quotas** and by time; a long-lived session cannot retain every id forever.
 
@@ -118,6 +121,8 @@ Three distinct things, never substituted for each other:
 3. **State witness**: an authoritative read of broker state, carrying provenance and an **event frontier** ("as of sequence N") so it can be placed against events.
 
 A claim in a result names which of the three supports it.
+
+> **Reconciliation note (Proposed, #54).** The three kinds here (command, effect, witness) are by epistemic source. ADR-0015 section 6 lists three *records* (processing completed, operation applied, state witness), which subdivide the middle kind here, and W20 lists three *owners* (fault, broker-state, application evidence). They are different axes; see the note in ADR-0016 section 7.
 
 ### 1.7 Java projection versus remote projection
 
