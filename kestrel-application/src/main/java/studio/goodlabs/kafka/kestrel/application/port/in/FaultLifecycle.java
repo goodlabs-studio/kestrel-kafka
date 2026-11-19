@@ -30,6 +30,14 @@ public interface FaultLifecycle {
      * the cleanup's failure attached as suppressed. A rule that cannot be disarmed stays in {@link #armed()}
      * and {@link #disarmAll()} as residual: no armed rule is abandoned silently.
      *
+     * <p>An arm that <em>throws</em> is an effect-unknown (a transport failure or a timeout does not say
+     * whether the backend installed the rule; the draft error taxonomy proposes to type this as
+     * {@code BackendError.Unresolved}, which does not exist yet). It is handled the same way: the lifecycle
+     * disarms by the id the caller supplied. A disarm that returns is the proof of absence (the port has no
+     * answer for an unknown id), so the rule is reconciled; a disarm that throws, for any reason, is read
+     * conservatively as unreconciled: the id stays in {@link #armed()}, {@link #disarmAll()} is never clean and
+     * the id cannot be armed again, until a later disarm returns.
+     *
      * @throws IllegalStateException if a handle for the same rule id is still armed through this lifecycle,
      *     before the backend is asked (the shared error taxonomy has no kind for this yet)
      */

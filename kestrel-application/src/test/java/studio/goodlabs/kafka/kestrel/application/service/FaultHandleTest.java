@@ -395,6 +395,63 @@ class FaultHandleTest {
         assertThat(lifecycle.armed()).isEmpty();
     }
 
+    // --- an arm that throws is effect-unknown: the backend may hold the rule ---
+
+    @Test
+    void anArmThatThrowsAfterTheBackendInstalledTheRuleIsCleanedUpByTheIdTheCallerSuppliedAndTheOriginalFailureIsKept() {
+        cluster.installThenFailArmOf = "e";
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1)))
+                .isInstanceOf(BackendError.TransportFailure.class)
+                .hasMessageContaining("timed out after install");
+
+        assertThat(session.armedRules()).as("the effect was unknown, so the rule was disarmed").isEmpty();
+        assertThat(session.operations()).contains("disarm:e");
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(lifecycle.disarmAll().clean()).isTrue();
+    }
+
+    @Test
+    void ifTheCleanupOfAnEffectUnknownArmFailsTheRuleIsPotentiallyResidualNeverCleanUntilReconciled() {
+        cluster.installThenFailArmOf = "e";
+        cluster.failDisarm = true;
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1)))
+                .isInstanceOf(BackendError.TransportFailure.class)
+                .hasMessageContaining("timed out after install")
+                .satisfies(thrown -> assertThat(thrown.getSuppressed())
+                        .as("the failed cleanup is attached, not swallowed")
+                        .anySatisfy(s -> assertThat(s.getMessage()).contains("disarming e failed")));
+
+        assertThat(session.armedRules()).as("the backend really holds it").containsExactly(new RuleId("e"));
+        assertThat(lifecycle.armed()).as("so it is reported").containsExactly(new RuleId("e"));
+        FaultLifecycle.DisarmReport failed = lifecycle.disarmAll();
+        assertThat(failed.clean()).isFalse();
+        assertThat(failed.residual()).containsKey(new RuleId("e"));
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 2)))
+                .as("the id stays refused while its state is unreconciled")
+                .isInstanceOf(IllegalStateException.class);
+
+        cluster.failDisarm = false;
+        FaultLifecycle.DisarmReport retried = lifecycle.disarmAll();
+        assertThat(retried.clean()).isTrue();
+        assertThat(retried.disarmed()).containsExactly(new RuleId("e"));
+        assertThat(session.armedRules()).isEmpty();
+        assertThat(lifecycle.armed()).isEmpty();
+    }
+
+    @Test
+    void anArmThatThrewBeforeTheBackendInstalledAnythingIsReconciledByADisarmThatProvesAbsence() {
+        cluster.failArmOf = "e";
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1))).isInstanceOf(BackendError.TransportFailure.class);
+
+        assertThat(lifecycle.armed()).as("a disarm that returns proves the rule is not active").isEmpty();
+        assertThat(lifecycle.disarmAll().clean()).isTrue();
+        cluster.failArmOf = null;
+        assertThat(lifecycle.arm(error("e", 1)).id()).as("the id is free again").isEqualTo(new RuleId("e"));
+    }
+
     @Test
     void aBackendThatAcknowledgesAnotherRuleIdIsRefusedAndWhatItArmedIsDisarmed() {
         cluster.acknowledgeAs = "other";

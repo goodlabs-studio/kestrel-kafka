@@ -83,6 +83,11 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean applyOnlyFirstPerRequest;
     /** Arming the rule with this id fails with a transport failure. */
     volatile String failArmOf;
+    /**
+     * The rule with this id is installed (recorded and active) and then the arm fails with a transport failure
+     * before it is acknowledged: the effect-unknown case, where the caller cannot tell whether the rule is active.
+     */
+    volatile String installThenFailArmOf;
     /** Disarming any rule fails with a transport failure. */
     volatile boolean failDisarm;
     /** When set, a disarm blocks (uninterruptibly) until the gate opens: a backend call that does not return. */
@@ -302,6 +307,9 @@ final class ScriptedCluster implements ClusterBackend {
                     synchronized (lock) {
                         operations.add("arm:" + rule.id());
                         rules.add(rule);
+                        if (installThenFailArmOf != null && installThenFailArmOf.equals(rule.id().value())) {
+                            throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
+                        }
                         EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
                                 eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
                         long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();

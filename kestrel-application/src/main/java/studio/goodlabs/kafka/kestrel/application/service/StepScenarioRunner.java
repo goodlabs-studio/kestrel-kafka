@@ -523,8 +523,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         private void step(int number, Step step) {
             if (step instanceof Step.Inject inject) {
-                ArmedRule acknowledged = session.faults().arm(inject.rule());
+                // Tracked before the call: an arm that throws is effect-unknown, so restore() disarms it by its id.
                 this.armed.add(inject.rule().id());
+                ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(number, inject.rule().id(), acknowledged);
             } else if (step instanceof Step.Mutate mutate) {
@@ -548,8 +549,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
             RuleId id = new RuleId(WAIT_RULE_PREFIX + (++waits));
             FaultRule observe =
                     new FaultRule(id, waitFor.selector(), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
-            ArmedRule acknowledged = session.faults().arm(observe);
             this.armed.add(id);
+            ArmedRule acknowledged = session.faults().arm(observe);
             requireArmed(number, id, acknowledged);
             if (acknowledged.replayCursor().isEmpty()) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (WaitFor) was armed "

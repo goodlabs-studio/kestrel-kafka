@@ -47,7 +47,10 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     private final Map<RuleId, Handle> live = new LinkedHashMap<>();
     /** Arms in flight, each with its ticket, so disarmAll waits for these arms and not for later ones. */
     private final Map<RuleId, Long> arming = new LinkedHashMap<>();
-    /** Rules a failed arm could not disarm: still active on the backend, so still reported. */
+    /**
+     * Rules a failed arm could not disarm: still active on the backend or, after an arm that threw, possibly
+     * active (effect-unknown), so still reported until a disarm that returns reconciles them.
+     */
     private final Map<RuleId, String> stranded = new LinkedHashMap<>();
     private long tickets;
 
@@ -73,8 +76,16 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         }
         Handle handle = null;
         try {
-            // An arm the backend failed to acknowledge leaves nothing to track: whether it took effect is unknown.
-            ArmedRule armed = session.faults().arm(rule);
+            ArmedRule armed;
+            try {
+                armed = session.faults().arm(rule);
+            } catch (RuntimeException | Error e) {
+                // An arm that throws is effect-unknown: the backend may have installed the rule before the failure
+                // (a transport failure or a timeout says nothing about the install). Disarm by the id the caller
+                // supplied; what cannot be disarmed stays in the ledger as potentially residual.
+                abandon(rule.id(), null, null, e);
+                throw e;
+            }
             try {
                 if (armed == null || !rule.id().equals(armed.id())) {
                     throw new BackendError.TransportFailure(
@@ -101,7 +112,11 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     }
 
     /**
-     * An arm failed after the backend acknowledged it: the rule must not stay active behind a failure.
+     * An arm failed, after the backend acknowledged it or by throwing (effect-unknown): the rule must not stay
+     * active behind a failure. A disarm that returns is the proof of absence (the port removes the rule, and has
+     * no typed answer for an unknown id), so it reconciles the rule; a disarm that throws, whatever the reason
+     * (including a backend that refuses an id it does not know, which cannot be told from a transport failure),
+     * is read conservatively as unreconciled.
      * The backend is asked to disarm (the rule, and the id it acknowledged if that differs); what cannot be
      * disarmed is kept in the ledger as stranded, so {@link #armed()} and {@link #disarmAll()} still report it,
      * and the failure of the cleanup is attached to the original failure, which is what the caller sees.

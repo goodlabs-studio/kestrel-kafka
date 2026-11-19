@@ -260,6 +260,32 @@ class FaultLifecycleRunnerTest {
     }
 
     @Test
+    void anInjectionThatThrowsAfterTheBackendInstalledTheRuleIsDisarmedByItsOwnIdSoNothingIsLeftBehind() {
+        cluster.installThenFailArmOf = "only";
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("only", 1))), List.of(anyTrace("anything")));
+
+        assertThatThrownBy(() -> StepScenarioRunner.withWorkload(produces(1)).run(scenario, cluster.start(SPEC)))
+                .isInstanceOf(BackendError.TransportFailure.class);
+
+        assertThat(cluster.only().armedRules()).as("an arm that threw is effect-unknown, so it was disarmed").isEmpty();
+        assertThat(cluster.only().operations()).contains("disarm:only");
+    }
+
+    @Test
+    void anEffectUnknownInjectionWhoseCleanupFailsKeepsTheOriginalFailureWithTheCleanupSuppressed() {
+        cluster.installThenFailArmOf = "only";
+        cluster.failDisarm = true;
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("only", 1))), List.of(anyTrace("anything")));
+
+        assertThatThrownBy(() -> StepScenarioRunner.withWorkload(produces(1)).run(scenario, cluster.start(SPEC)))
+                .isInstanceOfSatisfying(BackendError.TransportFailure.class, original -> {
+                    assertThat(original.getMessage()).contains("timed out after install");
+                    assertThat(original.getSuppressed())
+                            .anySatisfy(s -> assertThat(s.getMessage()).contains("disarming only failed"));
+                });
+    }
+
+    @Test
     void aFailedPartialInjectionDisarmsWhatWasArmedSoNothingIsLeftBehind() {
         cluster.failArmOf = "second";
         Scenario scenario = scenario(
