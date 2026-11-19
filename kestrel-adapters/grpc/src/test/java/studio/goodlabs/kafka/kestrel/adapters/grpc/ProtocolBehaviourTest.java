@@ -275,16 +275,25 @@ class ProtocolBehaviourTest {
     }
 
     private static void assertEveryOperationFailsAs(RuntimeException failure, Consumer<Throwable> check) {
+        assertOperationsFailAs(failure, check, check);
+    }
+
+    /**
+     * A read (preflight) and a mutating call (arm, disarm, execute) can fail differently: a mutating call
+     * whose effect is not known is {@code Unresolved} (#160), a read has no effect to be unsure about.
+     */
+    private static void assertOperationsFailAs(
+            RuntimeException failure, Consumer<Throwable> readCheck, Consumer<Throwable> mutationCheck) {
         try (HostedFixture fixture = new HostedFixture(failingWith(() -> failure))) {
             GrpcClusterBackend backend = fixture.connect();
             ClusterSession session = backend.start(SPEC);
             try {
-                assertThatThrownBy(() -> backend.preflight(SPEC, Set.of())).satisfies(check);
-                assertThatThrownBy(() -> session.faults().arm(rule("r"))).satisfies(check);
-                assertThatThrownBy(() -> session.faults().disarm(new RuleId("r"))).satisfies(check);
+                assertThatThrownBy(() -> backend.preflight(SPEC, Set.of())).satisfies(readCheck);
+                assertThatThrownBy(() -> session.faults().arm(rule("r"))).satisfies(mutationCheck);
+                assertThatThrownBy(() -> session.faults().disarm(new RuleId("r"))).satisfies(mutationCheck);
                 assertThatThrownBy(() -> session.mutations()
                                 .execute(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0))))
-                        .satisfies(check);
+                        .satisfies(mutationCheck);
             } finally {
                 session.close();
             }
@@ -302,9 +311,14 @@ class ProtocolBehaviourTest {
     }
 
     @Test
-    void aTimeoutStaysATimeoutAndACancellationStaysACancellation() {
-        assertEveryOperationFailsAs(new BackendError.Timeout("slow"), thrown ->
-                assertThat(thrown).isInstanceOf(BackendError.Timeout.class).hasMessage("slow"));
+    void aTimeoutStaysATimeoutOnAReadAndIsUnresolvedOnAMutationAndACancellationStaysACancellation() {
+        assertOperationsFailAs(
+                new BackendError.Timeout("slow"),
+                thrown -> assertThat(thrown).isInstanceOf(BackendError.Timeout.class).hasMessage("slow"),
+                thrown -> assertThat(thrown).isInstanceOfSatisfying(BackendError.Unresolved.class, e -> {
+                    assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.TIMEOUT);
+                    assertThat(e.getMessage()).contains("slow");
+                }));
         assertEveryOperationFailsAs(new BackendError.Cancelled("stopped"), thrown ->
                 assertThat(thrown).isInstanceOf(BackendError.Cancelled.class).hasMessage("stopped"));
     }
@@ -319,9 +333,100 @@ class ProtocolBehaviourTest {
     }
 
     @Test
-    void anyOtherBackendFailureIsATransportFailureNeverAnUnsupportedOrAPass() {
-        assertEveryOperationFailsAs(new IllegalStateException("boom"), thrown ->
-                assertThat(thrown).isInstanceOf(BackendError.TransportFailure.class).hasMessageContaining("boom"));
+    void anyOtherBackendFailureIsATransportFailureOnAReadAndUnresolvedOnAMutationNeverUnsupportedOrAPass() {
+        assertOperationsFailAs(
+                new IllegalStateException("boom"),
+                thrown -> assertThat(thrown).isInstanceOf(BackendError.TransportFailure.class).hasMessageContaining("boom"),
+                thrown -> assertThat(thrown).isInstanceOfSatisfying(BackendError.Unresolved.class, e -> {
+                    assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.BACKEND_REPORTED);
+                    assertThat(e.getMessage()).contains("boom");
+                }));
+    }
+
+    // --- the typed kinds (#160): a backend's refusal keeps its kind across the wire and is never a TransportFailure ---
+
+    @Test
+    void aRefusalKeepsItsKindOnEveryOperationAndIsNeverATransportFailure() {
+        assertEveryOperationFailsAs(new BackendError.NotFound("no rule r"), thrown ->
+                assertThat(thrown).isInstanceOf(BackendError.NotFound.class).hasMessage("no rule r"));
+        assertEveryOperationFailsAs(new BackendError.AlreadyExists("rule r is armed"), thrown ->
+                assertThat(thrown).isInstanceOf(BackendError.AlreadyExists.class).hasMessage("rule r is armed"));
+        assertEveryOperationFailsAs(new BackendError.InvalidArgument("bad id"), thrown ->
+                assertThat(thrown).isInstanceOf(BackendError.InvalidArgument.class).hasMessage("bad id"));
+        assertEveryOperationFailsAs(new BackendError.ResourceExhausted("too many"), thrown ->
+                assertThat(thrown).isInstanceOf(BackendError.ResourceExhausted.class).hasMessage("too many"));
+        assertEveryOperationFailsAs(new BackendError.Closed("session ended"), thrown ->
+                assertThat(thrown).isInstanceOf(BackendError.Closed.class).hasMessage("session ended"));
+    }
+
+    @Test
+    void aBackendThatSaysItDoesNotKnowTheEffectIsUnresolvedOnAMutation() {
+        assertOperationsFailAs(
+                new BackendError.Unresolved("arming", BackendError.Unresolved.Cause.TIMEOUT, "lost track", null),
+                thrown -> assertThat(thrown).isInstanceOf(BackendError.TransportFailure.class),
+                thrown -> assertThat(thrown).isInstanceOfSatisfying(BackendError.Unresolved.class, e -> {
+                    assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.BACKEND_REPORTED);
+                    assertThat(e.getMessage()).contains("lost track");
+                }));
+    }
+
+    @Test
+    void aBareStatusOfARefusalCodeIsReadAsItsKindNotAsATransportFailure() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            @Override
+            public void armRule(ControlProto.ArmRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {
+                out.onError(Status.ALREADY_EXISTS.withDescription("bare").asRuntimeException());
+            }
+
+            @Override
+            public void disarmRule(ControlProto.DisarmRuleRequest request, StreamObserver<ControlProto.DisarmRuleResponse> out) {
+                out.onError(Status.NOT_FOUND.withDescription("bare").asRuntimeException());
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
+            assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOf(BackendError.AlreadyExists.class);
+            assertThatThrownBy(() -> session.faults().disarm(new RuleId("r"))).isInstanceOf(BackendError.NotFound.class);
+        }
+    }
+
+    @Test
+    void anErrorKindANewerBackendSendsIsAnUnrecognisedFailureNeverInternalNorAPass() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend()) {
+            private io.grpc.StatusRuntimeException newer() {
+                ControlProto.ControlError detail = ControlProto.ControlError.newBuilder()
+                        .setKindValue(99).setMessage("a kind from the future").build();
+                io.grpc.Metadata trailers = new io.grpc.Metadata();
+                trailers.put(ControlErrors.ERROR_KEY, detail);
+                return Status.ABORTED.withDescription("future").asRuntimeException(trailers);
+            }
+
+            @Override
+            public void armRule(ControlProto.ArmRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {
+                out.onError(newer());
+            }
+
+            @Override
+            public void executeMutation(
+                    ControlProto.ExecuteMutationRequest request, StreamObserver<ControlProto.ExecuteMutationResponse> out) {
+                out.onError(newer());
+            }
+
+            @Override
+            public void preflight(ControlProto.PreflightRequest request, StreamObserver<ControlProto.PreflightResponse> out) {
+                out.onError(newer());
+            }
+        };
+        try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
+            assertThatThrownBy(() -> fixture.connect().preflight(SPEC, Set.of())).isInstanceOfSatisfying(
+                    BackendError.Unrecognised.class, e -> assertThat(e.wireKind()).isEqualTo(99));
+            // The effect of a mutation that failed in a way this side cannot read is unknown, never "did not happen".
+            assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOfSatisfying(
+                    BackendError.Unresolved.class, e ->
+                            assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.UNRECOGNISED_ERROR_KIND));
+            assertThatThrownBy(() -> session.mutations().execute(ClusterMutation.AddBroker.next())).isInstanceOfSatisfying(
+                    BackendError.Unresolved.class, e ->
+                            assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.UNRECOGNISED_ERROR_KIND));
+        }
     }
 
     @Test
@@ -338,14 +443,17 @@ class ProtocolBehaviourTest {
             }
         };
         try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
-            assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOf(BackendError.Timeout.class);
-            assertThatThrownBy(() -> session.faults().disarm(new RuleId("r")))
-                    .isInstanceOf(BackendError.TransportFailure.class);
+            assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOfSatisfying(
+                    BackendError.Unresolved.class,
+                    e -> assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.TIMEOUT));
+            assertThatThrownBy(() -> session.faults().disarm(new RuleId("r"))).isInstanceOfSatisfying(
+                    BackendError.Unresolved.class,
+                    e -> assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.TRANSPORT));
         }
     }
 
     @Test
-    void aBackendThatDoesNotAnswerInTimeIsATimeoutNotAHang() throws InterruptedException {
+    void aBackendThatDoesNotAnswerInTimeIsUnresolvedForAMutationNotAHang() throws InterruptedException {
         CountDownLatch release = new CountDownLatch(1);
         HostedBackend host = new HostedBackend(new InMemoryBackend()) {
             @Override
@@ -362,7 +470,9 @@ class ProtocolBehaviourTest {
             GrpcClusterBackend backend = GrpcClusterBackend.connect(
                     fixture.channel, GrpcBackendOptions.defaults().withCallTimeout(Duration.ofMillis(200)));
             try (ClusterSession session = backend.start(SPEC)) {
-                assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOf(BackendError.Timeout.class);
+                assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOfSatisfying(
+                        BackendError.Unresolved.class,
+                        e -> assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.TIMEOUT));
             } finally {
                 release.countDown();
             }
@@ -372,14 +482,16 @@ class ProtocolBehaviourTest {
     // --- connection loss and close ---
 
     @Test
-    void aLostConnectionIsATransportFailureAndClosingAfterwardsIsStillIdempotent() {
+    void aLostConnectionLeavesAMutationUnresolvedAndClosingAfterwardsIsStillIdempotent() {
         HostedFixture fixture = new HostedFixture(new InMemoryBackend());
         GrpcClusterBackend backend = fixture.connect();
         ClusterSession session = backend.start(SPEC);
 
         fixture.server.shutdownNow();
 
-        assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> session.faults().arm(rule("r"))).isInstanceOfSatisfying(
+                BackendError.Unresolved.class,
+                e -> assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.TRANSPORT));
         assertThatThrownBy(session::close).isInstanceOf(BackendError.TransportFailure.class);
         assertThatThrownBy(session::close)
                 .as("a close the backend never confirmed is retried and reported again, not forgotten")
@@ -649,7 +761,7 @@ class ProtocolBehaviourTest {
     }
 
     @Test
-    void malformedErrorMetadataOnAUnaryCallIsATransportFailureNotSomeOtherException() {
+    void malformedErrorMetadataOnAMutatingCallIsUnresolvedNotSomeOtherException() {
         HostedBackend host = new HostedBackend(new InMemoryBackend()) {
             @Override
             public void armRule(ControlProto.ArmRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {
@@ -662,7 +774,7 @@ class ProtocolBehaviourTest {
         };
         try (HostedFixture fixture = new HostedFixture(host); ClusterSession session = fixture.connect().start(SPEC)) {
             assertThatThrownBy(() -> session.faults().arm(rule("r")))
-                    .isInstanceOf(BackendError.TransportFailure.class)
+                    .isInstanceOf(BackendError.Unresolved.class)
                     .hasMessageContaining("malformed");
         }
     }

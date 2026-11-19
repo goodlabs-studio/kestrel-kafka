@@ -80,7 +80,7 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
     private ClusterSession open(String id) {
         ClusterSession session = sessions.get(id);
         if (session == null) {
-            throw Status.NOT_FOUND.withDescription("no session " + id).asRuntimeException();
+            throw ControlErrors.toStatus(new BackendError.NotFound("no session " + id));
         }
         return session;
     }
@@ -168,17 +168,16 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
         respond(out, () -> {
             String id = request.getSessionId();
             if (id.isBlank()) {
-                throw Status.INVALID_ARGUMENT.withDescription("a session needs an id chosen by the client").asRuntimeException();
+                throw new BackendError.InvalidArgument("a session needs an id chosen by the client");
             }
             synchronized (lifecycle) {
                 if (abandoned.contains(id)) {
-                    throw Status.ABORTED.withDescription("session " + id + " was closed before it started").asRuntimeException();
+                    throw new BackendError.Closed("session " + id + " was closed before it started");
                 }
                 Started prior = started.get(id);
                 if (prior != null) {
                     if (!prior.spec().equals(request.getSpec())) {
-                        throw Status.ALREADY_EXISTS.withDescription("session " + id + " exists with another specification")
-                                .asRuntimeException();
+                        throw new BackendError.AlreadyExists("session " + id + " exists with another specification");
                     }
                     return prior.response();
                 }

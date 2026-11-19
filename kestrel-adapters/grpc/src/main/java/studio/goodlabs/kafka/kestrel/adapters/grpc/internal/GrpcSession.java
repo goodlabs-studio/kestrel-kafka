@@ -105,7 +105,7 @@ public final class GrpcSession implements ClusterSession {
         return new FaultInjectionPort() {
             @Override
             public ArmedRule arm(FaultRule rule) {
-                ControlProto.ArmRuleResponse response = rpc.unary("arming rule " + rule.id(), stub ->
+                ControlProto.ArmRuleResponse response = rpc.mutating("arming rule " + rule.id(), stub ->
                         stub.armRule(ControlProto.ArmRuleRequest.newBuilder()
                                 .setSessionId(id.value())
                                 .setRule(WireMapper.toWire(rule))
@@ -116,7 +116,7 @@ public final class GrpcSession implements ClusterSession {
 
             @Override
             public void disarm(RuleId rule) {
-                rpc.unary("disarming rule " + rule, stub ->
+                rpc.mutating("disarming rule " + rule, stub ->
                         stub.disarmRule(ControlProto.DisarmRuleRequest.newBuilder()
                                 .setSessionId(id.value())
                                 .setRuleId(rule.value())
@@ -127,7 +127,7 @@ public final class GrpcSession implements ClusterSession {
 
     @Override
     public ClusterMutationPort mutations() {
-        return (ClusterMutation mutation) -> rpc.unary("executing mutation " + mutation.kind(), stub ->
+        return (ClusterMutation mutation) -> rpc.mutating("executing mutation " + mutation.kind(), stub ->
                 stub.executeMutation(ControlProto.ExecuteMutationRequest.newBuilder()
                         .setSessionId(id.value())
                         .setMutation(WireMapper.toWire(mutation))
