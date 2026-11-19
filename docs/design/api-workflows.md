@@ -270,7 +270,7 @@ Where each workflow is tracked, the ADR that governs it and how far it exists. "
 | W17 topology administration | #90, #91, #57 | 0011, 0014 | Partly implemented (create, delete, add and remove broker); the rest planned |
 | W18 synthetic versus broker errors | #56, #57 | 0015 | Planned |
 | W19 attribution under ambiguity | #120 | 0006, 0013 | Fails closed today; connection identity planned |
-| **W20 independently orchestrated SUT recovery** | #54 (acceptance), #143, #125, #62 (committed-offset witness; a typed `OffsetFetch` offset observation would need separate ownership if kept as an alternative, since ADR-0006 extracts only `OffsetFetch` error codes) | 0014, 0015, 0016, 0017 | **Required customer acceptance workflow**; planned, needs the #125 decision |
+| **W20 independently orchestrated SUT recovery** | #54 (acceptance), #143, #125 (depends on #68, #120), #62 (committed-offset witness; a typed `OffsetFetch` offset observation would need separate ownership if kept as an alternative, since ADR-0006 extracts only `OffsetFetch` error codes) | 0014, 0015, 0016, 0017 | **Required customer acceptance workflow**; planned, needs the #125 decision |
 
 W10 and W11 are not deferred because the remote API does not exist yet: authorisation and retry ambiguity are foundational properties of a remotely accessible control service.
 
