@@ -93,6 +93,35 @@ public final class RemoteServices {
         }
     }
 
+    /**
+     * Runs a blocking wait so that the client's cancellation (or its deadline) releases it. A blocking unary handler holds
+     * the call's own executor, so the cancel callback of the call cannot run until it returns; the call's {@link Context} is
+     * cancelled promptly on another thread, and its listener interrupts the waiting thread, which ends the wait. The
+     * interrupt is guarded, so it can never reach the thread after the wait returned and the thread went back to the pool.
+     */
+    private static <T> T cancellable(Supplier<T> wait) {
+        Thread waiter = Thread.currentThread();
+        Object guard = new Object();
+        boolean[] waiting = {true};
+        Context.CancellationListener listener = cancelled -> {
+            synchronized (guard) {
+                if (waiting[0]) {
+                    waiter.interrupt();
+                }
+            }
+        };
+        Context.current().addListener(listener, Runnable::run);
+        try {
+            return wait.get();
+        } finally {
+            synchronized (guard) {
+                waiting[0] = false;
+            }
+            Context.current().removeListener(listener);
+            Thread.interrupted();
+        }
+    }
+
     /** A credential is needed before anything else is revealed, including whether a feature is supported. */
     private static void requireCredential() {
         if (secret() == null) {
@@ -263,7 +292,8 @@ public final class RemoteServices {
                 requireCredential();
                 core.checkInstance(request.getHostInstanceId());
                 core.checkFeatures(request.getRequiredFeaturesList());
-                return core.waitFault(core.authorised(request.getSessionId(), secret()), request);
+                HostSession session = core.authorised(request.getSessionId(), secret());
+                return cancellable(() -> core.waitFault(session, request));
             });
         }
 

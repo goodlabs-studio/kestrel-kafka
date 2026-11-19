@@ -537,12 +537,21 @@ public final class HostCore {
 
     // ---- faults (B5, Proposed) -------------------------------------------------------------------------------------------
 
+    /** The seam between the admission of a fault mutation and the work it does: what it needs checked, under the lock, first. */
+    private interface Admission {
+        void check();
+    }
+
     /**
      * A fault mutation of a session, once per key: the key, the retained record and the semantic fingerprint are those of
-     * every other command, and the work runs after the record is reserved, outside every lock.
+     * every other command. Admission (the record lookup, the session's state, the conflict boundary, the cap and the
+     * reservation) is one step under the session's monitor, before the backend is called; the work runs after it, outside
+     * every lock, and a refusal creates no record. {@code rule} is the boundary the command takes (the rule id), or null for
+     * a command on every rule.
      */
     private RemoteProto.Operation mutate(
-            HostSession session, String key, String fingerprint, java.util.function.Supplier<RemoteProto.Operation.Builder> work) {
+            HostSession session, String key, String fingerprint, String rule, boolean needsRule, Admission admission,
+            java.util.function.Supplier<RemoteProto.Operation.Builder> work) {
         if (key.isBlank()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
         }
@@ -556,14 +565,48 @@ public final class HostCore {
                 }
                 return existing.operation();
             }
+            if (session.ended()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+            }
+            // A close or finish in flight owns the session's lifecycle boundary.
+            if (session.lifecycleInFlight() != null) {
+                throw busy("lifecycle command '" + session.lifecycleInFlight() + "' is in flight on this session");
+            }
+            if (needsRule && session.unresolvedFaults().contains(rule)) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT,
+                        "an earlier command on rule '" + rule + "' ended with an unknown effect; its boundary is held until the "
+                                + "session ends (disarming everything is still admitted)");
+            }
+            if (session.faultsAllInFlight()) {
+                throw busy("a disarm of every rule is in flight on this session");
+            }
+            if (needsRule ? session.faultsInFlight().contains(rule) : !session.faultsInFlight().isEmpty()) {
+                throw busy(needsRule ? "another command on rule '" + rule + "' is in flight" : "a command on a rule is in flight");
+            }
+            admission.check();
+            if (session.operations().size() >= limits.maxOperationRecordsPerSession()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
+                        "the session holds " + session.operations().size() + " operation records, the limit; a close of an open "
+                                + "session is still admitted, every recorded key is still answered, and waits and reads are free");
+            }
             record = new OperationRecord(key, fingerprint);
             session.operations().put(key, record);
+            if (needsRule) {
+                session.faultsInFlight().add(rule);
+            } else {
+                session.faultsAllInFlight(true);
+            }
         }
         RemoteProto.Operation.Builder outcome;
         try {
             outcome = work.get();
         } catch (BackendError e) {
             outcome = unresolvedOrFailed(RemoteProto.Operation.newBuilder().setIdempotencyKey(key), e);
+        } catch (IllegalStateException e) {
+            // The lifecycle's own ledger refused a rule id it still holds: nothing was asked of the backend.
+            outcome = RemoteProto.Operation.newBuilder().setIdempotencyKey(key).setState(RemoteProto.OperationState.FAILED)
+                    .setError(RemoteProto.ErrorDetail.newBuilder()
+                            .setKind(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS).setHint(String.valueOf(e.getMessage())));
         } catch (RuntimeException e) {
             outcome = RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                     .setState(RemoteProto.OperationState.UNRESOLVED)
@@ -573,39 +616,98 @@ public final class HostCore {
                             .setHint("the fault command failed unexpectedly (" + e.getClass().getSimpleName() + ": " + e.getMessage()
                                     + "); whether it took effect is unknown"));
         }
+        synchronized (session) {
+            if (needsRule) {
+                session.faultsInFlight().remove(rule);
+                if (outcome.getState() == RemoteProto.OperationState.UNRESOLVED) {
+                    // The effect is unknown: nothing infers that the rule is not armed, so its boundary is held until the
+                    // session ends. Recorded in the same step that releases the in-flight mark, so nothing slips between.
+                    session.unresolvedFaults().add(rule);
+                }
+            } else {
+                session.faultsAllInFlight(false);
+            }
+        }
         return record.settle(outcome);
+    }
+
+    private static io.grpc.StatusRuntimeException busy(String why) {
+        return RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY)
+                .setRetryable(true)
+                .setHint(why + "; nothing was changed, retry with the same key")
+                .build());
+    }
+
+    /** A rule the host cannot honour is refused before any change, naming what is missing (ADR-0004: never weaken). */
+    private static void requireCapabilities(HostSession session, FaultRule rule) {
+        java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+        for (CapabilityId needed : rule.requiredCapabilities()) {
+            if (!session.handle().capabilities().supports(needed)) {
+                missing.add(needed.value());
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                    .setHint("this session does not advertise what the rule needs; nothing was armed")
+                    .addAllMissingCapabilityIds(missing)
+                    .build());
+        }
+    }
+
+    private static void requireOpen(HostSession session) {
+        if (session.ended()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+        }
     }
 
     public RemoteProto.Operation arm(HostSession session, RemoteProto.ArmFaultRequest request) {
         FaultRule rule = RemoteFaults.toDomain(request.getRule());
         String key = request.getIdempotencyKey();
-        return mutate(session, key, Fingerprint.ofArm(session.id(), request.getRule()), () -> {
-            FaultHandle handle = session.handle().faultLifecycle().arm(rule);
-            synchronized (session) {
-                session.faults().put(rule.id().value(), handle);
-            }
-            RemoteProto.ArmFaultResult.Builder result = RemoteProto.ArmFaultResult.newBuilder().setRuleId(rule.id().value());
-            handle.replayCursor().ifPresent(sequence -> result.setReplayCursor(Cursors.of(sequence)));
-            return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
-                    .setState(RemoteProto.OperationState.SUCCEEDED).setArmFault(result);
-        });
+        String id = rule.id().value();
+        return mutate(session, key, Fingerprint.ofArm(session.id(), request.getRule()), id, true,
+                () -> {
+                    requireCapabilities(session, rule);
+                    List<RuleId> armed;
+                    try {
+                        armed = session.handle().faultLifecycle().armed();
+                    } catch (BackendError.Closed closed) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+                    }
+                    if (armed.contains(rule.id())) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS,
+                                "rule '" + id + "' is already armed in this session; nothing was changed");
+                    }
+                },
+                () -> {
+                    FaultHandle handle = session.handle().faultLifecycle().arm(rule);
+                    synchronized (session) {
+                        session.faults().put(id, handle);
+                    }
+                    RemoteProto.ArmFaultResult.Builder result = RemoteProto.ArmFaultResult.newBuilder().setRuleId(id);
+                    handle.replayCursor().ifPresent(sequence -> result.setReplayCursor(Cursors.of(sequence)));
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setArmFault(result);
+                });
     }
 
     public RemoteProto.Operation disarm(HostSession session, RemoteProto.DisarmFaultRequest request) {
         String ruleId = request.getRuleId();
-        FaultHandle handle = faultOf(session, ruleId);
         String key = request.getIdempotencyKey();
-        return mutate(session, key, Fingerprint.ofDisarm(session.id(), ruleId), () -> {
-            handle.disarm();
-            return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
-                    .setState(RemoteProto.OperationState.SUCCEEDED)
-                    .setDisarmFault(RemoteProto.DisarmFaultResult.newBuilder().setRuleId(ruleId));
-        });
+        return mutate(session, key, Fingerprint.ofDisarm(session.id(), ruleId), ruleId, true,
+                () -> faultOf(session, ruleId),
+                () -> {
+                    faultOf(session, ruleId).disarm();
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED)
+                            .setDisarmFault(RemoteProto.DisarmFaultResult.newBuilder().setRuleId(ruleId));
+                });
     }
 
     public RemoteProto.Operation disarmAll(HostSession session, RemoteProto.DisarmAllFaultsRequest request) {
         String key = request.getIdempotencyKey();
-        return mutate(session, key, Fingerprint.ofDisarmAll(session.id()), () -> {
+        return mutate(session, key, Fingerprint.ofDisarmAll(session.id()), null, false, () -> {}, () -> {
             FaultLifecycle.DisarmReport report = session.handle().faultLifecycle().disarmAll();
             RemoteProto.DisarmAllFaultsResult.Builder result = RemoteProto.DisarmAllFaultsResult.newBuilder();
             report.disarmed().forEach(id -> result.addDisarmed(id.value()));
@@ -630,6 +732,7 @@ public final class HostCore {
 
     /** A read: a bounded wait on one rule, replayed from the cursor arming returned. No key, no record, no boundary. */
     public RemoteProto.WaitFaultResponse waitFault(HostSession session, RemoteProto.WaitFaultRequest request) {
+        requireOpen(session);
         FaultHandle handle = faultOf(session, request.getRuleId());
         if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
@@ -676,6 +779,7 @@ public final class HostCore {
 
     /** A read: what one handle has seen. */
     public RemoteProto.FaultStatus faultStatus(HostSession session, RemoteProto.GetFaultRequest request) {
+        requireOpen(session);
         FaultHandle handle = faultOf(session, request.getRuleId());
         try {
             RemoteProto.FaultStatus.Builder status = RemoteProto.FaultStatus.newBuilder()
@@ -692,6 +796,7 @@ public final class HostCore {
 
     /** A read: the rules armed through this service and not known to be disarmed. */
     public RemoteProto.ListFaultsResponse listFaults(HostSession session) {
+        requireOpen(session);
         RemoteProto.ListFaultsResponse.Builder list = RemoteProto.ListFaultsResponse.newBuilder();
         try {
             session.handle().faultLifecycle().armed().forEach(id -> list.addArmedRuleIds(id.value()));

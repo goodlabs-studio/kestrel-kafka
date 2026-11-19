@@ -303,55 +303,72 @@ func TestC51_aCommandOnARuleThatFindsAnotherInFlightIsRefusedBusyCreatesNoRecord
 	}
 }
 
-// childPIDs returns the processes whose parent is pid: the sidecar the host launched is one of them.
-func childPIDs(t *testing.T, pid int) []int {
+// childProcesses returns the processes whose parent is pid, by process id and name: the sidecar the host launched is one.
+func childProcesses(t *testing.T, pid int) map[int]string {
 	t.Helper()
-	var out []byte
-	var err error
+	children := map[int]string{}
 	switch runtime.GOOS {
 	case "windows":
-		out, err = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
-			fmt.Sprintf("Get-CimInstance Win32_Process -Filter 'ParentProcessId=%d' | ForEach-Object { $_.ProcessId }", pid)).Output()
+		out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+			fmt.Sprintf("Get-CimInstance Win32_Process -Filter 'ParentProcessId=%d' | ForEach-Object { \"$($_.ProcessId) $($_.Name)\" }", pid)).Output()
+		if err != nil {
+			t.Fatalf("listing the processes of the host: %v", err)
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if fields := strings.Fields(line); len(fields) == 2 {
+				if n, convErr := strconv.Atoi(fields[0]); convErr == nil {
+					children[n] = fields[1]
+				}
+			}
+		}
 	case "linux":
-		var pids []string
 		entries, _ := filepath.Glob("/proc/[0-9]*/stat")
 		for _, entry := range entries {
 			data, readErr := os.ReadFile(entry)
 			if readErr != nil {
 				continue
 			}
-			// pid (comm) state ppid ...: comm may hold spaces and parentheses, so split after the last closing one.
+			// pid (comm) state ppid ...: comm may hold spaces and parentheses, so split around the last closing one.
 			text := string(data)
-			rest := strings.Fields(text[strings.LastIndex(text, ")")+1:])
+			open, closing := strings.Index(text, "("), strings.LastIndex(text, ")")
+			rest := strings.Fields(text[closing+1:])
 			if len(rest) > 1 && rest[1] == strconv.Itoa(pid) {
-				pids = append(pids, strings.Fields(text)[0])
+				if n, convErr := strconv.Atoi(strings.TrimSpace(text[:open])); convErr == nil {
+					children[n] = text[open+1 : closing]
+				}
 			}
 		}
-		out = []byte(strings.Join(pids, "\n"))
 	default:
-		out, err = exec.Command("pgrep", "-P", strconv.Itoa(pid)).Output()
-	}
-	if err != nil {
-		t.Fatalf("listing the processes of the host: %v", err)
-	}
-	var pids []int
-	for _, field := range strings.Fields(string(out)) {
-		if n, convErr := strconv.Atoi(field); convErr == nil {
-			pids = append(pids, n)
+		out, err := exec.Command("pgrep", "-lP", strconv.Itoa(pid)).Output()
+		if err != nil {
+			t.Fatalf("listing the processes of the host: %v", err)
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if fields := strings.Fields(line); len(fields) == 2 {
+				if n, convErr := strconv.Atoi(fields[0]); convErr == nil {
+					children[n] = fields[1]
+				}
+			}
 		}
 	}
-	return pids
+	return children
 }
 
 // killTheBackend ends the sidecar the host launched, so the next call to it cannot say whether it took effect: the one way
 // a real backend produces an effect-unknown mutation on demand. Only the host notices.
 func (f *fixture) killTheBackend(t *testing.T) {
 	t.Helper()
-	pids := childPIDs(t, f.h.cmd.Process.Pid)
-	if len(pids) != 1 {
-		t.Fatalf("the host has exactly one child, the sidecar: %v", pids)
+	var sidecars []int
+	children := childProcesses(t, f.h.cmd.Process.Pid)
+	for pid, name := range children {
+		if strings.HasPrefix(name, "kestrel-kfake") {
+			sidecars = append(sidecars, pid)
+		}
 	}
-	p, err := os.FindProcess(pids[0])
+	if len(sidecars) != 1 {
+		t.Fatalf("the host has exactly one sidecar among its children: %v", children)
+	}
+	p, err := os.FindProcess(sidecars[0])
 	if err != nil {
 		t.Fatal(err)
 	}

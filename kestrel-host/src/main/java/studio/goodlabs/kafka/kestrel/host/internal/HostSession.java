@@ -1,7 +1,9 @@
 package studio.goodlabs.kafka.kestrel.host.internal;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
@@ -21,6 +23,12 @@ public final class HostSession {
     /** Every fault handle this session armed, by rule id, kept after a disarm so a stale handle can still be read. Guarded by this monitor. */
     private final Map<String, FaultHandle> faults = new LinkedHashMap<>();
     private final AtomicInteger subscriptions = new AtomicInteger();
+    /** Rules with a fault command in flight: the conflict boundary of a fault is its rule id. Guarded by this monitor. */
+    private final Set<String> faultsInFlight = new LinkedHashSet<>();
+    /** A disarm of every rule is in flight: it conflicts with every other fault command. Guarded by this monitor. */
+    private boolean faultsAllInFlight;
+    /** Rules whose last command ended with an unknown effect; held until the session ends. Guarded by this monitor. */
+    private final Set<String> unresolvedFaults = new LinkedHashSet<>();
     private volatile boolean ended;
     /** The key of the lifecycle command in flight, or null: the session's lifecycle conflict boundary. Guarded by this monitor. */
     private String lifecycleInFlight;
@@ -49,6 +57,22 @@ public final class HostSession {
     /** The registered read-only recovery verifier, or null. Reading a terminal record with it is not part of B1. */
     Verifier recovery() {
         return recovery;
+    }
+
+    Set<String> faultsInFlight() {
+        return faultsInFlight;
+    }
+
+    boolean faultsAllInFlight() {
+        return faultsAllInFlight;
+    }
+
+    void faultsAllInFlight(boolean value) {
+        faultsAllInFlight = value;
+    }
+
+    Set<String> unresolvedFaults() {
+        return unresolvedFaults;
     }
 
     Map<String, FaultHandle> faults() {
