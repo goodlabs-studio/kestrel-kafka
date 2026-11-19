@@ -1,0 +1,83 @@
+package conformance
+
+import (
+	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
+)
+
+// reader is how a Go consumer reads what the host sends: the tiered rule for unknown received items (KESTREL's
+// docs/design/java-remote-mapping.md section 3), written against nothing but the generated bindings. It is the Go
+// twin of the Java reader of the same rows (C13, C14, C17).
+//
+//	Tier 1  an event body this reader does not know: ignored, but counted; the cursor advances; a claim that something never
+//	        happened is undecided for anything it could satisfy.
+//	Tier 2  a stream message, state, member or error kind it does not know: unrecognised, a non-pass, never ignored.
+type reader struct {
+	unrecognisedEvents int
+	cursor             []byte
+}
+
+type reading int
+
+const (
+	known reading = iota
+	ignoredAndCounted
+	unrecognised
+)
+
+func (r *reader) event(e *remotev1.ObservedEvent) reading {
+	r.cursor = e.GetCursor() // advances for EVERY event, so ignoring one is not a gap
+	if e.GetBody() == nil {
+		r.unrecognisedEvents++
+		return ignoredAndCounted
+	}
+	return known
+}
+
+func (r *reader) neverIsDecidable() bool { return r.unrecognisedEvents == 0 }
+
+func (r *reader) stream(m *remotev1.SubscribeResponse) reading {
+	switch m.GetMessage().(type) {
+	case *remotev1.SubscribeResponse_Subscribed, *remotev1.SubscribeResponse_Completed,
+		*remotev1.SubscribeResponse_Lost, *remotev1.SubscribeResponse_Ended:
+		return known
+	case *remotev1.SubscribeResponse_Event:
+		return r.event(m.GetEvent())
+	default:
+		return unrecognised
+	}
+}
+
+func knownState(s remotev1.OperationState) bool {
+	_, ok := remotev1.OperationState_name[int32(s)]
+	return ok && s != remotev1.OperationState_OPERATION_STATE_UNSPECIFIED
+}
+
+// isSuccess: only SUCCEEDED with a recognised result is a success.
+func isSuccess(op *remotev1.Operation) bool {
+	return op.GetState() == remotev1.OperationState_SUCCEEDED && op.GetResult() != nil
+}
+
+// effectUnknown: anything that is neither a definite success nor a definite failure.
+func effectUnknown(op *remotev1.Operation) bool {
+	return op.GetState() != remotev1.OperationState_SUCCEEDED && op.GetState() != remotev1.OperationState_FAILED
+}
+
+func isOpened(r *remotev1.CreateSessionResult) bool { return r.GetOpened() != nil }
+
+func isCompleteTrace(r *remotev1.FinishSessionResult) bool { return r.GetComplete() != nil }
+
+func isMatch(r *remotev1.AwaitResponse) bool { return r.GetMatched() != nil }
+
+func isKnownKind(d *remotev1.ErrorDetail) bool {
+	_, ok := remotev1.ErrorKind_name[int32(d.GetKind())]
+	return ok && d.GetKind() != remotev1.ErrorKind_ERROR_KIND_UNSPECIFIED
+}
+
+// withUnknownField returns the same message bytes with a field number the schema does not have, as a newer host would
+// send; the generated bindings keep it as an unknown field.
+func unknownField(number protowire.Number) []byte {
+	b := protowire.AppendTag(nil, number, protowire.BytesType)
+	return protowire.AppendBytes(b, []byte("x"))
+}

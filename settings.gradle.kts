@@ -20,6 +20,7 @@ include(
     ":kestrel-tests:architecture",
     ":kestrel-tests:backend-contract",
     ":kestrel-tests:kfake-backend",
+    ":kestrel-tests:remote-go",
     ":kestrel-tests:simulator-conformance",
     ":kestrel-tests:end-to-end",
 )
