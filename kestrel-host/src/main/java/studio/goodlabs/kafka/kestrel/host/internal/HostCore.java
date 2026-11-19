@@ -611,12 +611,10 @@ public final class HostCore {
             outcome = work.get();
         } catch (BackendError e) {
             outcome = unresolvedOrFailed(RemoteProto.Operation.newBuilder().setIdempotencyKey(key), e);
-        } catch (IllegalStateException e) {
-            // The lifecycle's own ledger refused a rule id it still holds: nothing was asked of the backend.
-            outcome = RemoteProto.Operation.newBuilder().setIdempotencyKey(key).setState(RemoteProto.OperationState.FAILED)
-                    .setError(RemoteProto.ErrorDetail.newBuilder()
-                            .setKind(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS).setHint(String.valueOf(e.getMessage())));
         } catch (RuntimeException e) {
+            // Any other exception after dispatch (an IllegalStateException included) says nothing about whether the backend
+            // installed or removed a rule, and a rollback may itself have failed: the effect is unknown, never a definite
+            // failure. A duplicate rule id is established before dispatch (the admission check), never inferred from here.
             outcome = RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                     .setState(RemoteProto.OperationState.UNRESOLVED)
                     .setError(RemoteProto.ErrorDetail.newBuilder()

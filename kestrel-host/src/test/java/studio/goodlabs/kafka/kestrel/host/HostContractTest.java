@@ -1685,6 +1685,29 @@ class HostContractTest {
     }
 
     @Test
+    void anArmThatThrowsAnIllegalStateAfterInstallingWithAFailedRollbackIsUnresolvedAndKeepsItsBoundaryWhileATrueDuplicateIsStillAlreadyExists() {
+        String id = openWithFaults("k1");
+        backend.armApplies = true;
+        backend.armFailure = () -> new IllegalStateException("the backend failed after installing the rule");
+        backend.disarmFailure = () -> new BackendError.TransportFailure("the connection to the backend broke", null);
+
+        RemoteProto.Operation unknown = arm(id, "a1", returnsError("r1"));
+        backend.armFailure = null;
+        backend.disarmFailure = null;
+
+        assertThat(stateOf(unknown)).as("the rule may still exist: not a definite failure").isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+        assertThat(unknown.getError().getKind()).isNotEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        assertThat(refusedWith(() -> arm(id, "a2", returnsError("r1")))).as("its boundary is held until the session ends")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertNoRecord(id, "a2");
+
+        // The opposite case: a rule that is plainly armed is a duplicate, established before anything is installed.
+        assertThat(stateOf(arm(id, "b1", observes("r2")))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(refusedWith(() -> arm(id, "b2", observes("r2")))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        assertThat(backend.arms.get()).as("the duplicate never reached the backend").isEqualTo(2);
+    }
+
+    @Test
     void c53_disarmingEverythingThatCannotBeDisarmedReportsEachResidualAndTheOperationStaysASuccessWhoseReportIsTheAnswer() {
         String id = openWithFaults("k1");
         arm(id, "a1", returnsError("r1"));
