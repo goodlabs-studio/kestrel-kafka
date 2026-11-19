@@ -19,7 +19,8 @@ public record RequestFilter(
         Optional<String> groupId,
         Optional<String> memberId,
         Optional<String> instanceId,
-        OptionalInt fetchSessionId) {
+        OptionalInt fetchSessionId,
+        Optional<ConnectionId> connection) {
 
     public RequestFilter {
         Objects.requireNonNull(api, "api");
@@ -29,48 +30,70 @@ public record RequestFilter(
         Objects.requireNonNull(memberId, "memberId");
         Objects.requireNonNull(instanceId, "instanceId");
         Objects.requireNonNull(fetchSessionId, "fetchSessionId");
+        Objects.requireNonNull(connection, "connection");
+    }
+
+    /** A filter without a connection criterion: the shape that predates connection identity. */
+    public RequestFilter(
+            Optional<KafkaApiKey> api,
+            Optional<PartitionReference> partition,
+            OptionalLong producerId,
+            Optional<String> groupId,
+            Optional<String> memberId,
+            Optional<String> instanceId,
+            OptionalInt fetchSessionId) {
+        this(api, partition, producerId, groupId, memberId, instanceId, fetchSessionId, Optional.empty());
     }
 
     /** Every request. */
     public static RequestFilter any() {
         return new RequestFilter(
                 Optional.empty(), Optional.empty(), OptionalLong.empty(), Optional.empty(), Optional.empty(),
-                Optional.empty(), OptionalInt.empty());
+                Optional.empty(), OptionalInt.empty(), Optional.empty());
     }
 
     public RequestFilter api(KafkaApiKey api) {
         return new RequestFilter(
-                Optional.of(api), partition, producerId, groupId, memberId, instanceId, fetchSessionId);
+                Optional.of(api), partition, producerId, groupId, memberId, instanceId, fetchSessionId, connection);
     }
 
     public RequestFilter partition(PartitionReference partition) {
         return new RequestFilter(
-                api, Optional.of(partition), producerId, groupId, memberId, instanceId, fetchSessionId);
+                api, Optional.of(partition), producerId, groupId, memberId, instanceId, fetchSessionId, connection);
     }
 
     public RequestFilter producerId(long producerId) {
         return new RequestFilter(
-                api, partition, OptionalLong.of(producerId), groupId, memberId, instanceId, fetchSessionId);
+                api, partition, OptionalLong.of(producerId), groupId, memberId, instanceId, fetchSessionId, connection);
     }
 
     public RequestFilter groupId(String groupId) {
         return new RequestFilter(
-                api, partition, producerId, Optional.of(groupId), memberId, instanceId, fetchSessionId);
+                api, partition, producerId, Optional.of(groupId), memberId, instanceId, fetchSessionId, connection);
     }
 
     public RequestFilter memberId(String memberId) {
         return new RequestFilter(
-                api, partition, producerId, groupId, Optional.of(memberId), instanceId, fetchSessionId);
+                api, partition, producerId, groupId, Optional.of(memberId), instanceId, fetchSessionId, connection);
     }
 
     public RequestFilter instanceId(String instanceId) {
         return new RequestFilter(
-                api, partition, producerId, groupId, memberId, Optional.of(instanceId), fetchSessionId);
+                api, partition, producerId, groupId, memberId, Optional.of(instanceId), fetchSessionId, connection);
     }
 
     public RequestFilter fetchSessionId(int fetchSessionId) {
         return new RequestFilter(
-                api, partition, producerId, groupId, memberId, instanceId, OptionalInt.of(fetchSessionId));
+                api, partition, producerId, groupId, memberId, instanceId, OptionalInt.of(fetchSessionId), connection);
+    }
+
+    /**
+     * Only requests that arrived on {@code connection}. A request with no connection binding (an
+     * unattributed one, or one from a backend that cannot say) is undecidable, never a mismatch.
+     */
+    public RequestFilter connection(ConnectionId connection) {
+        return new RequestFilter(
+                api, partition, producerId, groupId, memberId, instanceId, fetchSessionId, Optional.of(connection));
     }
 
     /** Whether {@code request} is one this filter selects. */
@@ -109,6 +132,11 @@ public record RequestFilter(
         if (fetchSessionId.isPresent()) {
             result = result.and(request.fetchSession()
                     .map(s -> Decision.of(s.sessionId() == fetchSessionId.getAsInt()))
+                    .orElse(Decision.NOT_REPORTED));
+        }
+        if (connection.isPresent()) {
+            result = result.and(request.connection()
+                    .map(c -> Decision.of(c.equals(connection.get())))
                     .orElse(Decision.NOT_REPORTED));
         }
         return result;

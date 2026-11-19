@@ -32,6 +32,7 @@ public final class EventTrace {
     private final List<ScenarioEvent> events;
     private final Map<EventId, ScenarioEvent> byId = new HashMap<>();
     private final Map<RequestId, RequestView> views = new LinkedHashMap<>();
+    private final Map<ConnectionId, List<ScenarioEvent.ConnectionClosed>> connectionCloses = new LinkedHashMap<>();
 
     private final boolean complete;
 
@@ -145,13 +146,28 @@ public final class EventTrace {
             } else if (event instanceof ScenarioEvent.ResponseWritten e) {
                 requireKnown(requests, e.requestId(), e);
                 requireAttributable(requests, e.requestId(), e);
+                requireSameConnection(requests.get(e.requestId()).connection(), e.connection(), e, e.requestId());
                 if (responses.put(e.requestId(), e) != null) {
                     throw new IllegalArgumentException("two responses written for " + e.requestId());
                 }
             } else if (event instanceof ScenarioEvent.ConnectionClosed e && e.requestId().isPresent()) {
                 requireKnown(requests, e.requestId().get(), e);
                 requireAttributable(requests, e.requestId().get(), e);
+                if (e.connection().isPresent()) {
+                    requireSameConnection(
+                            requests.get(e.requestId().get()).connection(), e.connection(), e, e.requestId().get());
+                }
                 closes.computeIfAbsent(e.requestId().get(), k -> new ArrayList<>()).add(e);
+            }
+            if (event instanceof ScenarioEvent.ConnectionClosed e && e.connection().isPresent()) {
+                List<ScenarioEvent.ConnectionClosed> already =
+                        connectionCloses.computeIfAbsent(e.connection().get(), k -> new ArrayList<>());
+                if (!already.isEmpty()) {
+                    // A backend that names connections reports one close per connection, whatever the cause.
+                    throw new IllegalArgumentException(e.eventId() + " closes connection " + e.connection().get()
+                            + ", which was closed twice (first by " + already.get(0).eventId() + ")");
+                }
+                already.add(e);
             }
         }
         for (Map.Entry<RequestId, ScenarioEvent.RequestObserved> entry : requests.entrySet()) {
@@ -177,6 +193,27 @@ public final class EventTrace {
             throw new IllegalArgumentException(event.eventId() + " (" + event.getClass().getSimpleName()
                     + ") is attributed to request " + id + ", which is marked responseAttributionUnknown: the "
                     + "backend said no response, close or fault could be tied to it");
+        }
+    }
+
+    /**
+     * A response, or a close tied to a request, is on the connection its request is bound to (#120).
+     * Naming another one, or naming one for a request that has no binding, contradicts the request's
+     * immutable binding, so the trace is refused. A side that does not report a connection says
+     * nothing and cannot contradict.
+     */
+    private static void requireSameConnection(
+            Optional<ConnectionId> bound, Optional<ConnectionId> named, ScenarioEvent event, RequestId request) {
+        if (named.isEmpty()) {
+            return;
+        }
+        if (bound.isEmpty()) {
+            throw new IllegalArgumentException(event.eventId() + " names connection " + named.get() + " for request "
+                    + request + ", which has no connection binding");
+        }
+        if (!bound.get().equals(named.get())) {
+            throw new IllegalArgumentException(event.eventId() + " names connection " + named.get() + " for request "
+                    + request + ", which is bound to connection " + bound.get());
         }
     }
 
@@ -234,6 +271,15 @@ public final class EventTrace {
                 .map(ScenarioEvent.ResponseWritten.class::cast)
                 .filter(w -> filter.evaluate(w) == wanted)
                 .toList();
+    }
+
+    /**
+     * The closes of {@code connection}: one for a connection that closed and whose backend names
+     * connections, none for one that is still open or that the trace has no close for. A trace never
+     * holds two (it is refused), so this is never longer than one.
+     */
+    public List<ScenarioEvent.ConnectionClosed> closesOf(ConnectionId connection) {
+        return List.copyOf(connectionCloses.getOrDefault(connection, List.of()));
     }
 
     /** The events directly caused by {@code event}. */

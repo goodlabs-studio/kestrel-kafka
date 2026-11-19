@@ -32,6 +32,15 @@ public final class ObservationCapabilities {
     public static final CapabilityId REQUEST_BYTES = field("request-observed.bytes");
     public static final CapabilityId RESPONSE_BYTES = field("response-written.bytes");
 
+    /**
+     * The connection an event concerns (#120): an opaque, session-scoped id minted when the
+     * connection is accepted and never reused in the session. One capability per event type, so a
+     * backend that can name the connection of a close but not of a request says exactly that.
+     */
+    public static final CapabilityId REQUEST_CONNECTION = field("request-observed.connection");
+    public static final CapabilityId RESPONSE_CONNECTION = field("response-written.connection");
+    public static final CapabilityId CONNECTION_CLOSED_CONNECTION = field("connection-closed.connection");
+
     private ObservationCapabilities() {}
 
     private static CapabilityId field(String name) {
