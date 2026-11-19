@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
@@ -192,11 +193,55 @@ class WireMapperTest {
                 new ScenarioEvent.ConnectionClosed(new EventId("e6"), 8, WHEN, ConnectionCloseReason.FAULT, Optional.of(request), Optional.of(cause)),
                 new ScenarioEvent.ConnectionClosed(new EventId("e6b"), 9, WHEN, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()),
                 new ScenarioEvent.ConnectionClosed(new EventId("e6c"), 10, WHEN, ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty()),
-                new ScenarioEvent.ConnectionClosed(new EventId("e6d"), 11, WHEN, ConnectionCloseReason.BROKER_REMOVED, Optional.empty(), Optional.empty()));
+                new ScenarioEvent.ConnectionClosed(new EventId("e6d"), 11, WHEN, ConnectionCloseReason.BROKER_REMOVED, Optional.empty(), Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2h"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                        Optional.of(new ConnectionId("conn-7")), Optional.empty()),
+                new ScenarioEvent.ResponseWritten(
+                        new EventId("e5d"), 6, WHEN, request, Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), Optional.of(new ConnectionId("conn-7")), Optional.of(cause)),
+                new ScenarioEvent.ConnectionClosed(
+                        new EventId("e6e"), 12, WHEN, ConnectionCloseReason.PEER, Optional.empty(),
+                        Optional.of(new ConnectionId("conn-7")), Optional.empty()));
 
         for (ScenarioEvent event : events) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
         }
+    }
+
+    @Test
+    void anAbsentConnectionStaysAbsentOnTheWireAndIsNeverReadAsADefault() {
+        ScenarioEvent without = new ScenarioEvent.RequestObserved(
+                new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                Optional.empty());
+        ScenarioEvent closed = new ScenarioEvent.ConnectionClosed(
+                new EventId("c"), 2, WHEN, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
+
+        assertThat(WireMapper.toWire(without).getRequestObserved().hasConnectionId()).isFalse();
+        assertThat(WireMapper.toWire(closed).getConnectionClosed().hasConnectionId()).isFalse();
+        assertThat(((ScenarioEvent.RequestObserved) WireMapper.fromWire(WireMapper.toWire(without))).connection()).isEmpty();
+    }
+
+    @Test
+    void aBlankConnectionIdOnTheWireIsAProtocolViolationNotAnAbsentOne() {
+        ControlProto.ScenarioEvent.Builder base = WireMapper.toWire(new ScenarioEvent.ConnectionClosed(
+                        new EventId("c"), 2, WHEN, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()))
+                .toBuilder();
+        base.getConnectionClosedBuilder().setConnectionId("");
+
+        assertThatThrownBy(() -> WireMapper.fromWire(base.build())).isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void aRequestMarkedUnattributedThatNamesAConnectionIsAProtocolViolation() {
+        ControlProto.ScenarioEvent.Builder base = WireMapper.toWire(new ScenarioEvent.RequestObserved(
+                        new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty()))
+                .toBuilder();
+        base.getRequestObservedBuilder().setResponseAttributionUnknown(true).setConnectionId("conn-1");
+
+        assertThatThrownBy(() -> WireMapper.fromWire(base.build())).isInstanceOf(BackendError.TransportFailure.class);
     }
 
     @Test
