@@ -168,11 +168,20 @@ func (e *Engine) Arm(r Rule) error {
 func (e *Engine) Disarm(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// The rule is dropped, not just marked: a session that arms and disarms for its whole life must
+	// not keep every rule it ever held (and its counts), nor match each request against them.
+	kept := e.rules[:0]
 	for _, a := range e.rules {
 		if a.rule.ID == id {
 			a.disarmed = true
+			continue
 		}
+		kept = append(kept, a)
 	}
+	for i := len(kept); i < len(e.rules); i++ {
+		e.rules[i] = nil
+	}
+	e.rules = kept
 }
 
 // Subscribe registers fn to be called, in the request loop, for every observed request,
