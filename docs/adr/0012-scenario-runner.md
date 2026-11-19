@@ -85,7 +85,7 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 - Performance and resource bounds of the trace: `WaitFor` rescans the delivered events when it wakes, and the trace keeps every delivered event regardless of the backend's retention. Fine for the first vertical slice; large workloads need incremental rule-match indexing and a configurable trace-size limit with an explicit failure outcome.
 - A bounded termination check for the workload thread, for lifecycle diagnostics.
-- Client or connection identity on `RequestObserved`, so a premise can be attributed to the workload rather than to the session. The producer identity of #61 (ADR-0006) narrows this for a Produce, since it names the producer, but a premise is still attributed to the workload by session ownership, as the connection is not named.
+- Client or connection identity on `RequestObserved`, so a premise can be attributed to the workload rather than to the session. The producer identity of #61 (ADR-0006) narrows this for a Produce, since it names the producer, but a premise is still attributed to the workload by session ownership: connection identity (#120, ADR-0006) names a connection, which is not a client, so it does not change that.
 - A later `WaitFor` that must target something already past (needs a different barrier).
 - Whether a run should be able to keep the cluster open for state assertions once state inspection exists.
 
