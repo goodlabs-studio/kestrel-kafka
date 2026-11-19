@@ -337,8 +337,8 @@ func (w *recoveryWork) close() {
 	w.consumer.Close()
 }
 
-// aNonControllerLeader is a broker, other than the controller, that leads a partition of the topic.
-func aNonControllerLeader(t *testing.T, c *Cluster) int32 {
+// leaderOf is the leader of one partition of the topic, as a client reads it from Metadata.
+func leaderOf(t *testing.T, c *Cluster, partition int32) int32 {
 	t.Helper()
 	cl, err := kgo.NewClient(kgo.SeedBrokers(c.Addrs()...))
 	if err != nil {
@@ -358,13 +358,53 @@ func aNonControllerLeader(t *testing.T, c *Cluster) int32 {
 	}
 	for _, tp := range resp.Topics {
 		for _, p := range tp.Partitions {
-			if p.Leader != c.Controller() {
+			if p.Partition == partition {
 				return p.Leader
 			}
 		}
 	}
-	t.Fatal("no partition has a leader other than the controller")
+	t.Fatalf("Metadata does not list partition %d of %s", partition, recoveryTopic)
 	return -1
+}
+
+// placeALeaderOffTheController makes a broker other than the controller the leader of partition 0 and returns
+// it. kfake gives every partition a random leader, so whether any partition is led by a broker other than the
+// controller is chance (none is with probability (1/brokers)^partitions); the precondition of the removal is
+// therefore set with the cluster's own control instead of hoped for, and then checked as a client sees it.
+func placeALeaderOffTheController(t *testing.T, c *Cluster) int32 {
+	t.Helper()
+	target := int32(-1)
+	for _, id := range ids(metadataBrokers(t, c.Addrs()[0])) {
+		if id != c.Controller() {
+			target = id
+			break
+		}
+	}
+	if target < 0 {
+		t.Fatal("the cluster has no broker other than the controller")
+	}
+	if err := c.MoveLeader(recoveryTopic, 0, target); err != nil {
+		t.Fatalf("could not move the leader of partition 0 to broker %d: %v", target, err)
+	}
+	if got := leaderOf(t, c, 0); got != target || got == c.Controller() {
+		t.Fatalf("partition 0 is led by broker %d, want broker %d, which is not the controller %d", got, target, c.Controller())
+	}
+	return target
+}
+
+// The placement does not depend on where kfake happened to put the leaders: with the controller leading every
+// partition, which kfake's random choice can produce, a broker other than the controller still ends up
+// leading one.
+func TestAnotherBrokerCanBeMadeToLeadWhenTheControllerLeadsEverything(t *testing.T) {
+	c := startRecoveryCluster(t)
+	for p := int32(0); p < recoveryPartitions; p++ {
+		if err := c.MoveLeader(recoveryTopic, p, c.Controller()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := placeALeaderOffTheController(t, c); got == c.Controller() {
+		t.Fatalf("broker %d is the controller", got)
+	}
 }
 
 func startRecoveryCluster(t *testing.T) *Cluster {
@@ -408,12 +448,12 @@ func TestAFranzGoProducerAndConsumerKeepWorkingWhenABrokerTheyAreConnectedToIsRe
 		closes.reasons = append(closes.reasons, r)
 		closes.Unlock()
 	}))
+	// A broker that leads a partition the producer writes to, so the clients hold a connection to it and
+	// are using it; never the controller, which kfake cannot replace (ADR-0011). The placement is set before
+	// the clients connect, because kfake's own is random and may leave the controller leading everything.
+	removed := placeALeaderOffTheController(t, c)
 	w := startRecovery(t, c)
 	w.awaitProgress("before the broker was removed")
-
-	// A broker that leads a partition the producer writes to, so the clients hold a connection to it and
-	// are using it; never the controller, which kfake cannot replace (ADR-0011).
-	removed := aNonControllerLeader(t, c)
 	if err := c.RemoveBroker(removed); err != nil {
 		t.Fatal(err)
 	}

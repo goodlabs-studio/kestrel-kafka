@@ -99,28 +99,34 @@ class ClientRecoveryTest {
 
     @Test
     void aProducerAndAConsumerKeepWorkingWhenABrokerTheyAreConnectedToIsRemoved() throws Exception {
-        try (ClusterSession session = GrpcClusterBackend.connect(sidecar.channel()).start(SPEC);
-                Workload workload = new Workload(session)) {
-            workload.awaitProgress(PROGRESS, "before the broker was removed");
-
+        try (ClusterSession session = GrpcClusterBackend.connect(sidecar.channel()).start(SPEC)) {
             // A broker that leads a partition the producer is writing to, so the client holds a connection to
-            // it and is using it; never the controller, which kfake cannot replace (ADR-0011).
-            int removed = aNonControllerBrokerThatLeadsAPartition(session);
-            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
-            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
-            workload.markTheChange();
-
-            assertThat(brokers(session)).as("the broker is gone for clients").doesNotContain(removed).hasSize(BROKERS - 1);
-            assertThat(probe.awaitFirst(
-                            ScenarioEvent.ConnectionClosed.class,
-                            c -> c.reason() == ConnectionCloseReason.BROKER_REMOVED,
-                            BOUND))
-                    .as("the connections of the removed broker were ended (observation error: %s)", probe.error())
-                    .isPresent();
-
-            workload.awaitProgressSinceTheChange(PROGRESS, "after broker " + removed + " was removed");
-            workload.finish(session);
+            // it and is using it; never the controller, which kfake cannot replace (ADR-0011). The placement is
+            // set before the clients connect, because kfake's own is random.
+            int removed = placeALeaderOffTheController(session);
+            try (Workload workload = new Workload(session)) {
+                removalIsSurvived(session, workload, removed);
+            }
         }
+    }
+
+    private void removalIsSurvived(ClusterSession session, Workload workload, int removed) throws Exception {
+        workload.awaitProgress(PROGRESS, "before the broker was removed");
+
+        ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+        session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+        workload.markTheChange();
+
+        assertThat(brokers(session)).as("the broker is gone for clients").doesNotContain(removed).hasSize(BROKERS - 1);
+        assertThat(probe.awaitFirst(
+                        ScenarioEvent.ConnectionClosed.class,
+                        c -> c.reason() == ConnectionCloseReason.BROKER_REMOVED,
+                        BOUND))
+                .as("the connections of the removed broker were ended (observation error: %s)", probe.error())
+                .isPresent();
+
+        workload.awaitProgressSinceTheChange(PROGRESS, "after broker " + removed + " was removed");
+        workload.finish(session);
     }
 
     // --- the cluster as a client sees it -------------------------------------------------------------------
@@ -135,19 +141,34 @@ class ClientRecoveryTest {
         return new KafkaTraffic(sidecar).membership(session).brokers();
     }
 
-    private static int aNonControllerBrokerThatLeadsAPartition(ClusterSession session) throws Exception {
+    /**
+     * Makes a broker other than the controller the leader of partition 0 and returns it. kfake gives every
+     * partition a random leader, so whether any partition is led by a broker other than the controller is
+     * chance (none is with probability (1/brokers)^partitions); the precondition of the removal is therefore
+     * set with the cluster's own mutation instead of hoped for, and then checked as a client sees it.
+     */
+    private static int placeALeaderOffTheController(ClusterSession session) throws Exception {
         BrokerLifecycleContract.Membership membership = new KafkaTraffic(sidecar).membership(session);
+        int target = membership.brokers().stream()
+                .filter(id -> id != membership.controller())
+                .min(Integer::compare)
+                .orElseThrow(() -> new AssertionError("the cluster has no broker other than the controller"));
+        session.mutations().execute(new ClusterMutation.MoveLeader(
+                new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0), new BrokerId(target)));
         try (Admin admin = Admin.create(clientConfig(session))) {
             TopicDescription topic = admin.describeTopics(List.of(TOPIC))
                     .allTopicNames()
                     .get(15, java.util.concurrent.TimeUnit.SECONDS)
                     .get(TOPIC);
-            return topic.partitions().stream()
-                    .map(p -> p.leader().id())
-                    .filter(id -> id != membership.controller())
+            int leader = topic.partitions().stream()
+                    .filter(p -> p.partition() == 0)
                     .findFirst()
-                    .orElseThrow(() -> new AssertionError("no partition has a leader other than the controller"));
+                    .orElseThrow(() -> new AssertionError("partition 0 is not described"))
+                    .leader()
+                    .id();
+            assertThat(leader).as("the leader of partition 0 after the move").isEqualTo(target);
         }
+        return target;
     }
 
     // --- the work -------------------------------------------------------------------------------------------
