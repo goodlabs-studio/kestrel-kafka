@@ -25,6 +25,17 @@ From a clean checkout of the commit to pin, with Go on the `PATH` (the build cro
 - Output in `build/pinned/`: `kestrel-pinned-<version>.tar.gz`, `kestrel-pinned-<version>.tar.gz.sha256` and `kestrel-pinned-<version>.manifest.properties` (the manifest with the archive name and checksum added, for a person to read without unpacking). The build prints `pin: version=<version> sha256=<hex>`.
 - **Store the archive once.** The pin is the bytes: the build is not promised to reproduce the archive bit for bit (the sidecar is reproducible, the Maven metadata and timestamps in the repository are not), so a pin is made once and the archive is kept (a private release asset or an Actions artifact with a retention the consumer can live with, or the consumer's own cache). Recording the revision and the checksum in the consumer's repository is the pin; the archive is how those bytes reach CI. Where the archive is kept is the maintainer's decision, and nothing here uploads it.
 
+## The remote host in a pin (B1, #54)
+
+A pin also carries the remote host as one **self-contained jar** under `repo/studio/goodlabs/kafka/kestrel/kestrel-host/<version>/kestrel-host-<version>-all.jar` (its own classes and its third-party runtime dependencies, with the KESTREL modules left out). It is **not a published artifact**: it is staged beside the staging repository, not in it, so no release step publishes or verifies it as a release artifact, and the manifest says `unpublished=kestrel-host-all`. A consumer that is not a JVM project starts the host as a child process:
+
+```text
+java -cp kestrel-host-<v>-all.jar:kestrel-core-<v>.jar:kestrel-backend-kfake-<v>.jar:kestrel-backend-kfake-sidecar-<v>-<platform>.jar \
+     studio.goodlabs.kafka.kestrel.host.HostMain
+```
+
+writes `sha-256:<hex of its secret>` on the host's standard input, reads the `kestrel-host-ready` line from its standard output, and dials the printed address with generated gRPC bindings. `:kestrel-dist:acceptPinnedRemote` (part of `verifyDistribution`) does exactly that with the Go suite of `kestrel-tests/remote-go`, from the verified pin only, with every directory holding `go` taken off the host's PATH and a temporary directory nobody used, so the packaged sidecar can only have been extracted from the pinned artifact.
+
 ## Consuming a pin
 
 The consumer vendors `kestrel-consumer-acceptance/pin/kestrel-pin.sh` and records the version and the SHA-256 (two values, changed together):

@@ -161,7 +161,7 @@ Decided at the G2 review of 2026-11-19:
 
 Still open, needing a human:
 
-1. Which module and role owns the executable equivalence table (section 4).
+1. Which module and role owns the executable equivalence table (section 4). *B1 placed its executable form, the catalogue `kestrel-tests/remote-go/contracts/contracts.tsv`, with the Go module (where a Go consumer finds it), read by path by the Java suite; the role that owns it remains a human decision.*
 2. The Java reconciliation mechanism after `Unresolved`, and the type of the refusal (with B0).
 3. Whether the B1 sketch ([remote-b1-slice-sketch.md](remote-b1-slice-sketch.md)) is accepted as the schema design of the B1 slice.
 

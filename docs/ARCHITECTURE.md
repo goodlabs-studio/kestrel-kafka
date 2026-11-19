@@ -36,7 +36,7 @@ KESTREL tests Kafka clients, applications, Kafka Streams, Flink Kafka integratio
 The core is Java, organised as ports and adapters. Dependencies point inward.
 
 ```text
-   Driving adapters                JUnit 5 | CLI (later) | scenario files (later)
+   Driving adapters       JUnit 5 | kestrel-host (remote API, gRPC) | CLI (later) | scenario files (later)
           |
           v
    +-----------------------------------------------------------+
@@ -60,6 +60,8 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
 
    System under test ---- Kafka wire protocol (TCP) ----> simulated brokers   (never through the control plane)
 ```
+
+`kestrel-host` (B1, #54, [ADR-0017](adr/0017-remote-control-api.md)) is a driving adapter beside JUnit: it serves the versioned consumer API `kestrel.remote.v1` over gRPC on loopback and maps each command onto the same `OpenCluster` and `ClusterHandle` the Java API uses (`events().await`, `finish()`), so Java owns the semantics and a Go test, or any language with gRPC, uses them through generated bindings. It is the second place permitted to use gRPC and protobuf (the first is the backend adapter), it is not a published artifact yet, and only the walking skeleton exists: sessions, the trace finisher, an observation stream, a bounded await, idempotency keys with `Operation.Get`; remote faults, holds, witnesses, topology and scenario execution are not built. The shared consumer contract that keeps the Java and remote surfaces from diverging is `kestrel-tests/remote-go/contracts/contracts.tsv`, implemented by both suites.
 
 The diagram shows module dependencies. Who drives the system under test, and which plane carries what, is in [Customer testing model](#customer-testing-model).
 
