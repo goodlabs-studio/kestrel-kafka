@@ -76,6 +76,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     /** When set, an arm signals armEntered and blocks until this opens: an arm that is in flight. */
     volatile java.util.concurrent.CountDownLatch armGate;
     volatile java.util.concurrent.CountDownLatch armEntered;
+    /** When set, only an arm of this rule id passes through the gate. */
+    volatile String armGateRule;
     /** Observation subscriptions opened on any session, and those cancelled or completed: a leak is the difference. */
     /** Whether the latest subscription was made under a gRPC call context (not the root one): a stream made so dies with the call. */
     volatile boolean lastSubscribeUnderACallContext;
@@ -284,7 +286,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 public ArmedRule arm(FaultRule rule) {
                     arms.incrementAndGet();
                     java.util.concurrent.CountDownLatch gate = armGate;
-                    if (gate != null) {
+                    if (gate != null && (armGateRule == null || armGateRule.equals(rule.id().value()))) {
                         armEntered.countDown();
                         try {
                             gate.await();

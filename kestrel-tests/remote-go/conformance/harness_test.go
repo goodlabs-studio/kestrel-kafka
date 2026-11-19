@@ -49,6 +49,9 @@ type host struct {
 
 	principalSecret string
 	conn            *grpc.ClientConn
+	// backendKilled says a test ended the sidecar under the host, so the host cannot release what it no longer reaches and may
+	// exit with a failure status; it must still exit.
+	backendKilled bool
 }
 
 func requireEnv(t *testing.T, name string) string {
@@ -162,7 +165,9 @@ func (h *host) stop() {
 	select {
 	case err := <-h.done:
 		h.done <- err
-		if err != nil {
+		if err != nil && h.backendKilled {
+			h.t.Logf("the host exited with %v after its backend was ended under it, as expected", err)
+		} else if err != nil {
 			h.t.Errorf("the host did not exit cleanly after its owner's input ended: %v", err)
 		}
 	case <-time.After(30 * time.Second):

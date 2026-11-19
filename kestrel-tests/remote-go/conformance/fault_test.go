@@ -425,7 +425,6 @@ func TestC42_aBeforeApplyFaultIsArmedFiresIsWitnessedAsNotAppliedAndTheFinishedT
 	}
 }
 
-
 func TestC43_anAfterApplyLossOfTheAcknowledgmentIsWitnessedAsAppliedAndTheFinishedTraceShowsTheAfterApplyPhase(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")

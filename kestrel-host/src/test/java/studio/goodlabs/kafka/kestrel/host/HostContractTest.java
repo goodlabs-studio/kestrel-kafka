@@ -1414,6 +1414,294 @@ class HostContractTest {
                         .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE));
     }
 
+    private void assertNothingArmed(String id) {
+        assertThat(backend.last().armedRules()).as("nothing was armed in the backend").isEmpty();
+        assertThat(armedIn(id)).as("nothing is in the ledger").isEmpty();
+    }
+
+    private void assertNoRecord(String id, String key) {
+        assertThat(refusedWith(() -> session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey(key).build())))
+                .as("a refusal creates no record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c44_aFaultTheSessionCannotHonourOrAValueTheHostDoesNotKnowIsRefusedUnsupportedNamingWhatIsMissingAndNothingIsArmed() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultRuleSpec beforeSend = returnsError("r1").toBuilder().setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND).build();
+        RemoteProto.FaultRuleSpec otherCode = returnsError("r2").toBuilder().setAction(RemoteProto.FaultAction.newBuilder()
+                .setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(99))).build();
+        RemoteProto.FaultRuleSpec futurePhase = returnsError("r3").toBuilder().setPhaseValue(77).build();
+
+        StatusRuntimeException refusedSend = refusal(() -> arm(id, "a1", beforeSend));
+        StatusRuntimeException refusedCode = refusal(() -> arm(id, "a2", otherCode));
+        StatusRuntimeException refusedPhase = refusal(() -> arm(id, "a3", futurePhase));
+        StatusRuntimeException refusedFeature = refusal(() -> session.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("a4").setRule(returnsError("r4")).addRequiredFeatures("fault.v99").build()));
+
+        assertThat(RemoteClient.kindOf(refusedSend)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refusedSend).getMissingCapabilityIdsList()).containsExactly("fault.before-send.error.api-0.code-10");
+        assertThat(RemoteClient.kindOf(refusedCode)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refusedCode).getMissingCapabilityIdsList()).containsExactly("fault.before-apply.error.api-0.code-99");
+        assertThat(RemoteClient.kindOf(refusedPhase)).as("a phase this host does not know is refused, never read as another one")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refusedPhase).getMissingCapabilityIdsList()).containsExactly("fault.phase.77");
+        assertThat(RemoteClient.kindOf(refusedFeature)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refusedFeature).getMissingCapabilityIdsList()).containsExactly("fault.v99");
+        assertThat(backend.arms.get()).as("the backend was never asked").isZero();
+        assertNothingArmed(id);
+        for (String key : List.of("a1", "a2", "a3", "a4")) {
+            assertNoRecord(id, key);
+        }
+    }
+
+    @Test
+    void aSessionThatAdvertisesNoFaultsRefusesToArmNamingFaultArming() {
+        String id = open("k1").getSessionId();
+
+        StatusRuntimeException refused = refusal(() -> arm(id, "a1", returnsError("r1")));
+
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).contains("fault.arming");
+        assertNoRecord(id, "a1");
+    }
+
+    @Test
+    void c45_aRuleThatDoesNotSayWhatItMeansIsRefusedInvalidAndNothingIsArmed() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultRuleSpec base = returnsError("r1");
+        java.util.Map<String, RemoteProto.FaultRuleSpec> cases = new java.util.LinkedHashMap<>();
+        cases.put("no rule id", base.toBuilder().setRuleId("").build());
+        cases.put("no selector", base.toBuilder().clearSelector().build());
+        cases.put("no api key (0 is Produce, so unset is not 0)", base.toBuilder().setSelector(base.getSelector().toBuilder().clearApiKey()).build());
+        cases.put("a negative api key", base.toBuilder().setSelector(base.getSelector().toBuilder().setApiKey(-1)).build());
+        cases.put("an occurrence of 0", base.toBuilder().setSelector(base.getSelector().toBuilder().setOccurrence(0)).build());
+        cases.put("no scope", base.toBuilder().setSelector(base.getSelector().toBuilder().setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_UNSPECIFIED)).build());
+        cases.put("a partition without a topic", base.toBuilder().setSelector(base.getSelector().toBuilder().clearTopic()).build());
+        cases.put("no phase", base.toBuilder().setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_UNSPECIFIED).build());
+        cases.put("no action", base.toBuilder().clearAction().build());
+        cases.put("an error action with no code (0 is a real code, so unset is not 0)", base.toBuilder().setAction(
+                RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.getDefaultInstance())).build());
+        cases.put("an observe rule that is not before apply", observes("r1").toBuilder()
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE).build());
+        int key = 0;
+
+        for (java.util.Map.Entry<String, RemoteProto.FaultRuleSpec> invalid : cases.entrySet()) {
+            String k = "a" + (++key);
+            assertThat(refusedWith(() -> arm(id, k, invalid.getValue())))
+                    .as(invalid.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, k);
+        }
+
+        assertThat(backend.arms.get()).as("the backend was never asked").isZero();
+        assertNothingArmed(id);
+        // A request that needs no key or names no kind is refused as well.
+        assertThat(refusedWith(() -> arm(id, "", base))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_UNSPECIFIED, 100)))
+                .isIn(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c46_armingARuleIdThatIsAlreadyArmedIsRefusedAlreadyExistsLeavesTheFirstArmedAndTheIdIsReusableOnceDisarmed() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+
+        assertThat(refusedWith(() -> arm(id, "a2", losesTheAcknowledgment("r1")))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+
+        assertNoRecord(id, "a2");
+        assertThat(backend.arms.get()).as("the backend was not asked a second time").isEqualTo(1);
+        assertThat(armedIn(id)).containsExactly("r1");
+        assertThat(backend.last().ruleOf("r1").phase()).as("the first rule is untouched")
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+        disarm(id, "d1", "r1");
+        RemoteProto.Operation again = arm(id, "a3", losesTheAcknowledgment("r1"));
+        assertThat(stateOf(again)).as("a disarmed id is free again").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(armedIn(id)).containsExactly("r1");
+    }
+
+    @Test
+    void c47_aRuleThatWasNeverArmedIsNotFoundAndADisarmedRuleStaysReadableAsDisarmedAndItsWaitIsReleasedNotAFire() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+        disarm(id, "d1", "r1");
+
+        assertThat(refusedWith(() -> statusOf(id, "never"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> waitFor(id, "never", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 100)))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> disarm(id, "d2", "never"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertNoRecord(id, "d2");
+        RemoteProto.FaultStatus stale = statusOf(id, "r1");
+        RemoteProto.WaitFaultResponse released = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 5_000);
+
+        assertThat(stale.getState()).isEqualTo(RemoteProto.FaultState.FAULT_STATE_DISARMED);
+        assertThat(released.getResultCase()).as("a handle that stopped listening says nothing about absence")
+                .isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.RELEASED);
+    }
+
+    @Test
+    void c48_afterTheSessionEndedEveryFaultCommandAndReadIsRefusedAsEndedAndARecordedKeyIsStillAnswered() {
+        String id = openWithFaults("k1");
+        RemoteProto.Operation armed = arm(id, "a1", returnsError("r1"));
+        session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c").build());
+
+        assertThat(refusedWith(() -> arm(id, "a2", returnsError("r2")))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> disarm(id, "d1", "r1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> disarmAll(id, "x1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 100)))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> statusOf(id, "r1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> armedIn(id))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertNoRecord(id, "a2");
+        assertThat(arm(id, "a1", returnsError("r1"))).as("a retry of a recorded key still returns the record").isEqualTo(armed);
+        assertThat(backend.arms.get()).isEqualTo(1);
+    }
+
+    private static boolean waiterInFlight() {
+        return Thread.getAllStackTraces().values().stream().anyMatch(stack -> java.util.Arrays.stream(stack)
+                .anyMatch(frame -> frame.getClassName().contains("SessionFaultLifecycle$Handle") && frame.getMethodName().equals("await")));
+    }
+
+    private static void awaitCondition(String what, java.util.function.BooleanSupplier condition) {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > limit) {
+                throw new AssertionError("timed out waiting for " + what);
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+        }
+    }
+
+    @Test
+    void c49_cancellingAWaitReleasesTheWaiterLeavesTheRuleArmedAndALaterDisarmAllLeavesNothingBehind() throws Exception {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+        io.grpc.Context.CancellableContext call = io.grpc.Context.current().withCancellation();
+        Future<RemoteProto.WaitFaultResponse> waiting = threads.submit(
+                () -> call.call(() -> waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 100_000)));
+        awaitCondition("the host to be waiting", HostContractTest::waiterInFlight);
+
+        call.cancel(null);
+
+        assertThatThrownBy(() -> waiting.get(15, TimeUnit.SECONDS)).hasRootCauseInstanceOf(StatusRuntimeException.class)
+                .rootCause().satisfies(e -> assertThat(((StatusRuntimeException) e).getStatus().getCode()).isEqualTo(io.grpc.Status.Code.CANCELLED));
+        awaitCondition("the host's waiter to be released", () -> !waiterInFlight());
+        assertThat(statusOf(id, "r1").getState()).as("cancelling a wait is not a disarm").isEqualTo(RemoteProto.FaultState.FAULT_STATE_ARMED);
+        assertThat(waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 100).getResultCase())
+                .as("a later wait on the same rule is served").isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertNothingArmed(id);
+        assertThat(backend.subscriptionsEnded.get()).as("no subscription is left running").isEqualTo(backend.subscriptionsOpened.get());
+    }
+
+    @Test
+    void c50_faultMutationsConsumeOperationRecordsAndAtTheCapANewKeyIsRefusedWhileWaitsAndReadsAreFree() throws IOException {
+        startWith(HostLimits.defaults().withMaxOperationRecordsPerSession(2));
+        String id = openWithFaults("k1");
+        RemoteProto.Operation first = arm(id, "a1", returnsError("r1"));
+        arm(id, "a2", observes("r2"));
+
+        for (int i = 0; i < 5; i++) {
+            statusOf(id, "r1");
+            armedIn(id);
+            waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 20);
+        }
+
+        assertThat(refusedWith(() -> arm(id, "a3", returnsError("r3")))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(refusedWith(() -> disarm(id, "d1", "r1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(refusedWith(() -> disarmAll(id, "x1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(arm(id, "a1", returnsError("r1"))).as("every recorded key is still answered").isEqualTo(first);
+        assertThat(backend.arms.get()).isEqualTo(2);
+        assertThat(stateOf(session.sessions.closeSession(
+                        RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c").build())))
+                .as("a close is still admitted at the cap, and releases every rule").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c51_aCommandOnARuleThatFindsAnotherInFlightIsRefusedBusyCreatesNoRecordAndAnotherRuleIsNotBlocked() throws Exception {
+        String id = openWithFaults("k1");
+        backend.armGateRule = "r1";
+        backend.armEntered = new CountDownLatch(1);
+        backend.armGate = new CountDownLatch(1);
+        Future<RemoteProto.Operation> inFlight = threads.submit(() -> arm(id, "a1", returnsError("r1")));
+        assertThat(backend.armEntered.await(15, TimeUnit.SECONDS)).isTrue();
+
+        StatusRuntimeException busy = refusal(() -> arm(id, "a2", losesTheAcknowledgment("r1")));
+        assertThat(RemoteClient.kindOf(busy)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+        assertThat(RemoteClient.detailOf(busy).getRetryable()).isTrue();
+        assertThat(refusedWith(() -> disarm(id, "d1", "r1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+        assertThat(refusedWith(() -> disarmAll(id, "x1"))).as("disarming everything waits for the rule in flight")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+        assertNoRecord(id, "a2");
+        assertNoRecord(id, "x1");
+        RemoteProto.Operation pending = session.operations.get(
+                RemoteProto.GetOperationRequest.newBuilder().setSessionId(id).setIdempotencyKey("a1").build());
+        assertThat(pending.getState()).as("the same key is the retry and reads the operation as it stands")
+                .isEqualTo(RemoteProto.OperationState.PENDING);
+        assertThat(stateOf(arm(id, "a3", observes("r2")))).as("another rule is another boundary").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+
+        backend.armGate.countDown();
+
+        assertThat(stateOf(inFlight.get(15, TimeUnit.SECONDS))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(armedIn(id)).containsExactlyInAnyOrder("r1", "r2");
+        assertThat(refusedWith(() -> arm(id, "a2", losesTheAcknowledgment("r1"))))
+                .as("once the boundary is free the retry meets the rule that landed: it is already armed")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+    }
+
+    @Test
+    void c52_anArmWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndItsRuleKeepsItsBoundaryUntilTheSessionEnds() {
+        String id = openWithFaults("k1");
+        backend.armApplies = true;
+        backend.armFailure = () -> new BackendError.Unresolved("arming rule r1", BackendError.Unresolved.Cause.TRANSPORT, "the connection broke", null);
+
+        RemoteProto.Operation unknown = arm(id, "a1", returnsError("r1"));
+        backend.armFailure = null;
+
+        assertThat(stateOf(unknown)).isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+        assertThat(unknown.getResultCase()).as("never a success").isEqualTo(RemoteProto.Operation.ResultCase.RESULT_NOT_SET);
+        assertThat(unknown.getError().getUnresolvedCause()).isEqualTo(RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_TRANSPORT);
+        assertThat(arm(id, "a1", returnsError("r1"))).as("the same key returns the record and never executes twice").isEqualTo(unknown);
+        assertThat(backend.arms.get()).isEqualTo(1);
+        // The rule's boundary is held, though the backend is healthy again: nothing infers that the rule is not armed.
+        assertThat(refusedWith(() -> arm(id, "a2", returnsError("r1")))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertThat(refusedWith(() -> disarm(id, "d1", "r1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertNoRecord(id, "a2");
+        assertNoRecord(id, "d1");
+        // Another rule is another boundary, and disarming everything is still admitted and reports what it did.
+        assertThat(stateOf(arm(id, "a3", observes("r2")))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(backend.last().armedRules()).as("the lifecycle rolled the rule back by id").isEmpty();
+        assertThat(refusedWith(() -> arm(id, "a4", returnsError("r1"))))
+                .as("the boundary is held until the session ends, even once a disarm succeeded")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertThat(session.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build())
+                .getFinishSession().getTraceCase()).as("the session can still end with its evidence").isEqualTo(RemoteProto.FinishSessionResult.TraceCase.COMPLETE);
+    }
+
+    @Test
+    void c53_disarmingEverythingThatCannotBeDisarmedReportsEachResidualAndTheOperationStaysASuccessWhoseReportIsTheAnswer() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+        arm(id, "a2", observes("r2"));
+        backend.disarmFailure = () -> new BackendError.TransportFailure("the connection to the backend broke", null);
+
+        RemoteProto.Operation report = disarmAll(id, "x1");
+
+        assertThat(stateOf(report)).as("the report is the answer").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(report.getDisarmAllFaults().getDisarmedList()).isEmpty();
+        assertThat(report.getDisarmAllFaults().getResidualList()).extracting(RemoteProto.ResidualFault::getRuleId)
+                .containsExactlyInAnyOrder("r1", "r2");
+        assertThat(report.getDisarmAllFaults().getResidualList()).allSatisfy(r -> assertThat(r.getReason()).isNotBlank());
+        assertThat(armedIn(id)).as("what could not be disarmed is still in the ledger").containsExactlyInAnyOrder("r1", "r2");
+        backend.disarmFailure = null;
+        RemoteProto.Operation finished = disarmAll(id, "x2");
+        assertThat(finished.getDisarmAllFaults().getDisarmedList()).containsExactlyInAnyOrder("r1", "r2");
+        assertThat(finished.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertNothingArmed(id);
+    }
+
     @Test
     void aFaultHandleOutlivesTheArmCallThatCreatedItSoItsObservationIsNeverTiedToThatCallsContext() {
         // Found by the integration check against the real sidecar: a gRPC client call made while serving ArmFault inherits
