@@ -45,7 +45,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     private final Duration resetWait;
     private final Object ledger = new Object();
     private final Map<RuleId, Handle> live = new LinkedHashMap<>();
-    /** Arms in flight, each with its ticket, so a reset waits for these arms and not for later ones. */
+    /** Arms in flight, each with its ticket, so disarmAll waits for these arms and not for later ones. */
     private final Map<RuleId, Long> arming = new LinkedHashMap<>();
     /** Rules a failed arm could not disarm: still active on the backend, so still reported. */
     private final Map<RuleId, String> stranded = new LinkedHashMap<>();
@@ -103,7 +103,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     /**
      * An arm failed after the backend acknowledged it: the rule must not stay active behind a failure.
      * The backend is asked to disarm (the rule, and the id it acknowledged if that differs); what cannot be
-     * disarmed is kept in the ledger as stranded, so {@link #armed()} and {@link #reset()} still report it,
+     * disarmed is kept in the ledger as stranded, so {@link #armed()} and {@link #disarmAll()} still report it,
      * and the failure of the cleanup is attached to the original failure, which is what the caller sees.
      */
     private void abandon(RuleId rule, RuleId acknowledged, Handle handle, Throwable original) {
@@ -144,12 +144,12 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     }
 
     /**
-     * Linearizable with {@link #arm}: an arm that was in flight when the reset began is waited for (at most
-     * the reset wait), so it is either disarmed with the rest or, if it could not finish in time, reported
-     * as residual, and never silently missed. An arm that begins after the reset began is after it.
+     * Linearizable with {@link #arm}: an arm that was in flight when disarmAll began is waited for (at most
+     * the wait), so it is either disarmed with the rest or, if it could not finish in time, reported
+     * as residual, and never silently missed. An arm that begins after disarmAll began is after it.
      */
     @Override
-    public Reset reset() {
+    public DisarmReport disarmAll() {
         Map<RuleId, String> residual = new LinkedHashMap<>();
         Map<RuleId, Long> inFlight;
         synchronized (ledger) {
@@ -185,7 +185,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                 residual.put(id, e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         }
-        return new Reset(disarmed, residual);
+        return new DisarmReport(disarmed, residual);
     }
 
     /** Waits for the arms that were in flight, bounded; those still in flight afterwards go to {@code residual}. */
@@ -215,7 +215,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             Thread.currentThread().interrupt();
         }
         for (RuleId id : inFlight.keySet()) {
-            residual.put(id, "an arm of this rule was still in flight when the reset gave up waiting ("
+            residual.put(id, "an arm of this rule was still in flight when disarmAll gave up waiting ("
                     + (interrupted ? "interrupted" : resetWait) + "); it is reported by armed() once it lands");
         }
     }
@@ -234,6 +234,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         private int consumed;
         private Flow.Subscription subscription;
         private Throwable failure;
+        private OptionalLong failureRequested = OptionalLong.empty();
         private boolean streamCompleted;
         private boolean released;
 
@@ -348,9 +349,15 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                         return new FaultWait.Fired(event);
                     }
                     if (failure != null) {
-                        return new FaultWait.ObservationFailed(failure);
+                        return new FaultWait.ObservationFailed(
+                                failure,
+                                failureRequested,
+                                failure instanceof BackendError.ObservationLost lost
+                                        ? OptionalLong.of(lost.oldestRetained())
+                                        : OptionalLong.empty());
                     }
                     if (released || streamCompleted) {
+                        // This handle stopped listening; a fire it did not see is not evidence of absence.
                         return new FaultWait.Released();
                     }
                     long remaining = limit - System.nanoTime();
@@ -431,6 +438,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                 if (event.sequence() != expected) {
                     failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
                             + expected + " but received " + event.sequence());
+                    failureRequested = OptionalLong.of(expected);
                     toCancel = subscription;
                 } else {
                     expected++;
@@ -464,6 +472,9 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             try {
                 if (failure == null) {
                     failure = error;
+                    failureRequested = error instanceof BackendError.ObservationLost lost
+                            ? OptionalLong.of(lost.requested())
+                            : OptionalLong.of(expected);
                 }
                 changed.signalAll();
             } finally {

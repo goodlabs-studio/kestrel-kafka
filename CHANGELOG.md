@@ -17,13 +17,13 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 ### Added
 
 - Connection identity (#120, ADR-0006 section 6): an opaque, session-scoped `ConnectionId` on `RequestObserved`, `ResponseWritten` and `ConnectionClosed`, with the capabilities `observation.field.{request-observed,response-written,connection-closed}.connection`, an optional `connection_id` on the control protocol (additive to version 1) and a three-valued `EventTrace` filter.
-- The fault lifecycle (#68): `FaultLifecycle` and `FaultHandle` (`ClusterHandle.faultLifecycle()`) with hit counts, a bounded wait that is safe against the event preceding the call (`FaultWait`), reset and disarm that leave nothing armed; `StepScenarioRunner` restores every rule a run armed, however the run ends, within a bounded cleanup time.
+- The fault lifecycle (#68): `FaultLifecycle` and `FaultHandle` (`ClusterHandle.faultLifecycle()`) with hit counts, a bounded wait that is safe against the event preceding the call (`FaultWait`), `FaultLifecycle.disarmAll()` and `disarm` that leave nothing armed through the lifecycle (the ledger knows only rules armed through it, not rules armed through the raw port); `StepScenarioRunner` restores every rule a run armed, however the run ends, within a bounded cleanup time.
 - A fault the scenario arms is judged on the complete trace (ADR-0004, ADR-0012): never matched is `Invalid`, matched but not executed is `InfrastructureError`.
 - A scenario that arms a rule after a `WaitFor` for a request the rule can select is `Invalid` (#13).
 
 ### Breaking changes (pre-1.0, ADR-0008)
 - `ScenarioEvent.RequestObserved`, `ResponseWritten` and `ConnectionClosed`, and `EventTrace.RequestFilter` and `ResponseFilter`, gained an `Optional<ConnectionId> connection` component. The old canonical signatures remain as secondary constructors, so existing source compiles, but the canonical constructors and record accessors changed shape: **binary compatibility is not preserved, so a consumer compiled against an earlier build must be recompiled**. `EventTrace` is also stricter: a close or response on a different connection than its request's, a connection named for a request that has none, and a connection closed twice are refused.
-- Removed `application.port.in.ResetCluster`, a stub that no code implemented and no ADR gave semantics to. A session close is final and a new session is the reset (ADR-0014); fault state is reset with `FaultLifecycle.reset()`.
+- Removed `application.port.in.ResetCluster`, a stub that no code implemented and no ADR gave semantics to. A session close is final and a new session is the reset (ADR-0014); fault rules armed through the lifecycle are removed with `FaultLifecycle.disarmAll()`.
 
 ### Fixed
 

@@ -193,7 +193,7 @@ public final class ClusterOpeningService implements OpenCluster {
             if (closed) {
                 return;
             }
-            lifecycle.reset();
+            lifecycle.disarmAll();
             session.close();
             closed = true;
         }

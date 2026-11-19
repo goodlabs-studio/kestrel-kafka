@@ -17,7 +17,10 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
  * own event alone: whether the application saw it is for the workload's evidence and the assertions.
  *
  * <p>Thread-safe. {@link #disarm()} (and {@link #close()}) is idempotent and releases the handle's
- * subscription; a handle that is never released is released by {@link FaultLifecycle#reset()}.
+ * subscription; a handle that is never released is released by {@link FaultLifecycle#disarmAll()}.
+ *
+ * <p>This handle is the way to arm a rule that must be tracked: a rule armed through the raw
+ * {@code FaultInjectionPort} has no handle and is not in the lifecycle's ledger.
  */
 public interface FaultHandle extends AutoCloseable {
 
@@ -54,7 +57,8 @@ public interface FaultHandle extends AutoCloseable {
     /**
      * Asks the backend to remove the rule. Idempotent once it has succeeded; if the backend fails the handle
      * stays armed (and visible in {@link FaultLifecycle#armed()}) so the call can be repeated. Requests the
-     * rule already matched are unaffected.
+     * rule already matched are unaffected, so a {@code FaultApplied} of one of them can still be recorded
+     * after this call; a handle that has been released no longer listens for it.
      */
     void disarm();
 

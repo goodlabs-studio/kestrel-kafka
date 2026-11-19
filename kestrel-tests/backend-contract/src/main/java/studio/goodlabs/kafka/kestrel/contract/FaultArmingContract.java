@@ -114,7 +114,7 @@ public interface FaultArmingContract extends ObservationFixture {
 
             assertThat(wait).isInstanceOf(FaultWait.Fired.class);
             assertThat(handle.hits()).isEqualTo(1);
-            assertThat(lifecycle.reset().clean()).isTrue();
+            assertThat(lifecycle.disarmAll().clean()).isTrue();
         }
     }
 
@@ -129,12 +129,12 @@ public interface FaultArmingContract extends ObservationFixture {
             FaultWait wait = handle.waitMatched(Duration.ofMillis(300));
 
             assertThat(wait).isInstanceOfSatisfying(FaultWait.TimedOut.class, t -> assertThat(t.hits()).isZero());
-            lifecycle.reset();
+            lifecycle.disarmAll();
         }
     }
 
     @Test
-    default void resetLeavesNothingArmedSoTheNextScenarioSeesNoLeftoverRule() {
+    default void disarmAllLeavesNothingArmedThroughTheLifecycleSoTheNextScenarioSeesNoLeftoverRule() {
         assumeLifecycleCanBeShown();
 
         try (ClusterSession session = createBackend().start(sampleSpec())) {
@@ -142,7 +142,7 @@ public interface FaultArmingContract extends ObservationFixture {
             FaultHandle first = lifecycle.arm(observationFaultRule("lifecycle-a"));
             lifecycle.arm(observationFaultRule("lifecycle-b"));
 
-            FaultLifecycle.Reset reset = lifecycle.reset();
+            FaultLifecycle.DisarmReport reset = lifecycle.disarmAll();
 
             assertThat(reset.clean()).isTrue();
             assertThat(lifecycle.armed()).isEmpty();

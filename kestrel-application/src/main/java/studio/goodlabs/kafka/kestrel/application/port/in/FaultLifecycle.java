@@ -12,7 +12,13 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
  * {@code BackendError.CapabilityMissing}.
  *
  * <p>The ledger is what makes a residual check possible without a backend that can list its rules:
- * {@link #armed()} is every handle that has not been disarmed, and {@link #reset()} disarms them all.
+ * {@link #armed()} is every handle that has not been disarmed, and {@link #disarmAll()} disarms them all.
+ *
+ * <p><b>The ledger knows only what was armed through this lifecycle.</b> The backend cannot list its rules,
+ * so a rule armed directly through {@code FaultInjectionPort} (for example {@code ClusterHandle.faults()}) is
+ * invisible to {@link #armed()} and untouched by {@link #disarmAll()}, and a clean {@link DisarmReport} says
+ * nothing about it. The supported way to arm a rule that must be tracked and removed is
+ * {@link #arm(FaultRule)}; a caller that arms through the raw port owns disarming those rules itself.
  */
 public interface FaultLifecycle {
 
@@ -22,9 +28,10 @@ public interface FaultLifecycle {
      * <p>An arm that fails after the backend acknowledged it (a refused acknowledgment, a failed
      * subscription) is rolled back with a backend disarm, and the original failure is what is thrown, with
      * the cleanup's failure attached as suppressed. A rule that cannot be disarmed stays in {@link #armed()}
-     * and {@link #reset()} as residual: no armed rule is abandoned silently.
+     * and {@link #disarmAll()} as residual: no armed rule is abandoned silently.
      *
-     * @throws IllegalStateException if a handle for the same rule id is still armed, before the backend is asked
+     * @throws IllegalStateException if a handle for the same rule id is still armed through this lifecycle,
+     *     before the backend is asked (the shared error taxonomy has no kind for this yet)
      */
     FaultHandle arm(FaultRule rule);
 
@@ -32,23 +39,26 @@ public interface FaultLifecycle {
     List<RuleId> armed();
 
     /**
-     * Disarms every armed rule, continuing past failures. What could not be disarmed is reported and stays
+     * Disarms every rule armed through this lifecycle, continuing past failures. What could not be disarmed is reported and stays
      * armed in the ledger, so a repeated call can finish the job; nothing is left silently.
      *
-     * <p>Linearizable with {@link #arm}: an arm in flight when the reset begins is waited for, for a bounded
+     * <p>Linearizable with {@link #arm}: an arm in flight when disarmAll begins is waited for, for a bounded
      * time, and then disarmed with the rest; one that has not finished by then is reported as residual (and is
-     * in {@link #armed()} once it lands). An arm that begins after the reset began is not covered by it.
+     * in {@link #armed()} once it lands). An arm that begins after disarmAll began is not covered by it.
      */
-    Reset reset();
+    DisarmReport disarmAll();
 
-    /** The result of {@link #reset()}: {@code residual} maps each rule that is still armed to why. */
-    record Reset(List<RuleId> disarmed, Map<RuleId, String> residual) {
-        public Reset {
+    /**
+     * The result of {@link #disarmAll()}: {@code residual} maps each rule armed through this lifecycle that is
+     * still armed to why.
+     */
+    record DisarmReport(List<RuleId> disarmed, Map<RuleId, String> residual) {
+        public DisarmReport {
             disarmed = List.copyOf(Objects.requireNonNull(disarmed, "disarmed"));
             residual = Map.copyOf(Objects.requireNonNull(residual, "residual"));
         }
 
-        /** True when nothing is left armed. */
+        /** True when no rule armed through this lifecycle is left armed. Rules armed outside it are not known. */
         public boolean clean() {
             return residual.isEmpty();
         }

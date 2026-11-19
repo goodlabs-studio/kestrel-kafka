@@ -31,7 +31,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
  * The typed fault handle (#68): hit counts, a bounded wait that is safe against the race between the
- * event and the call, reset and disarm that leave nothing armed, and no growth over repeated use.
+ * event and the call, disarmAll and disarm that leave nothing armed through the lifecycle, and no growth over repeated use.
  */
 class FaultHandleTest {
 
@@ -45,7 +45,7 @@ class FaultHandleTest {
 
     @AfterEach
     void release() {
-        lifecycle.reset();
+        lifecycle.disarmAll();
         session.close();
     }
 
@@ -167,6 +167,61 @@ class FaultHandleTest {
     }
 
     @Test
+    void aFailedObservationSaysWhichPositionWasNeededAndWhatTheBackendStillRetained() {
+        cluster.loseAfter = 1;
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(handle.waitFired(LONG)).isInstanceOfSatisfying(FaultWait.ObservationFailed.class, failed -> {
+            BackendError.ObservationLost lost = (BackendError.ObservationLost) failed.cause();
+            assertThat(failed.requested()).hasValue(lost.requested());
+            assertThat(failed.oldestRetained()).hasValue(lost.oldestRetained());
+        });
+    }
+
+    @Test
+    void aGapIsReportedWithTheSequenceThatWasExpectedAndNoRetainedPosition() {
+        cluster.gapAt = 2;
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        long expected = handle.replayCursor().orElseThrow() + 1;
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(handle.waitFired(LONG)).isInstanceOfSatisfying(FaultWait.ObservationFailed.class, failed -> {
+            assertThat(failed.requested()).hasValue(expected);
+            assertThat(failed.oldestRetained()).isEmpty();
+        });
+    }
+
+    @Test
+    void releasedNeverMeansTheFaultDidNotHappenBecauseAMatchedRequestCanStillBeAppliedAfterTheDisarm() {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        handle.disarm();
+        session.recordLateApplied(new RuleId("e"));
+
+        FaultWait wait = handle.waitFired(Duration.ofMillis(200));
+
+        assertThat(wait).as("a released handle stopped listening").isInstanceOf(FaultWait.Released.class);
+        assertThat(wait).isNotInstanceOf(FaultWait.Fired.class);
+        assertThat(session.recordedEvents())
+                .as("the session recorded the fault: Released is not evidence of absence")
+                .anyMatch(e -> e instanceof ScenarioEvent.FaultApplied);
+        assertThat(handle.applied()).as("what the handle saw before it was released, not what happened").isZero();
+    }
+
+    @Test
+    void aRuleArmedThroughTheRawPortIsNotInTheLedgerSoACleanReportSpeaksOnlyForThisLifecycle() {
+        session.faults().arm(error("raw", 1));
+        lifecycle.arm(error("tracked", 1));
+
+        FaultLifecycle.DisarmReport report = lifecycle.disarmAll();
+
+        assertThat(report.clean()).isTrue();
+        assertThat(report.disarmed()).containsExactly(new RuleId("tracked"));
+        assertThat(session.armedRules()).as("the lifecycle never knew the raw rule").containsExactly(new RuleId("raw"));
+        session.faults().disarm(new RuleId("raw"));
+    }
+
+    @Test
     void disarmingRemovesTheRuleTheSubscriptionAndTheLedgerEntryAndIsIdempotent() {
         FaultHandle handle = lifecycle.arm(error("e", 1));
 
@@ -206,12 +261,12 @@ class FaultHandleTest {
     }
 
     @Test
-    void resetLeavesNothingArmedAndNoSubscriptionOpen() {
+    void disarmAllLeavesNothingArmedThroughTheLifecycleAndNoSubscriptionOpen() {
         lifecycle.arm(error("a", 1));
         lifecycle.arm(observe("b", 1));
         lifecycle.arm(error("c", 3));
 
-        FaultLifecycle.Reset reset = lifecycle.reset();
+        FaultLifecycle.DisarmReport reset = lifecycle.disarmAll();
 
         assertThat(reset.clean()).isTrue();
         assertThat(reset.disarmed()).containsExactlyInAnyOrder(new RuleId("a"), new RuleId("b"), new RuleId("c"));
@@ -221,19 +276,19 @@ class FaultHandleTest {
     }
 
     @Test
-    void resetThatCannotDisarmSaysWhatIsResidualAndKeepsItSoARetryCanFinish() {
+    void disarmAllThatCannotDisarmSaysWhatIsResidualAndKeepsItSoARetryCanFinish() {
         lifecycle.arm(error("a", 1));
         lifecycle.arm(error("b", 1));
         cluster.failDisarm = true;
 
-        FaultLifecycle.Reset failed = lifecycle.reset();
+        FaultLifecycle.DisarmReport failed = lifecycle.disarmAll();
 
         assertThat(failed.clean()).isFalse();
         assertThat(failed.residual().keySet()).containsExactlyInAnyOrder(new RuleId("a"), new RuleId("b"));
         assertThat(lifecycle.armed()).as("still held, so the residue is visible").hasSize(2);
 
         cluster.failDisarm = false;
-        assertThat(lifecycle.reset().clean()).isTrue();
+        assertThat(lifecycle.disarmAll().clean()).isTrue();
         assertThat(session.armedRules()).isEmpty();
     }
 
@@ -293,7 +348,7 @@ class FaultHandleTest {
 
         assertThatThrownBy(() -> handle.waitFired(Duration.ofMillis(50))).isInstanceOf(BackendError.CapabilityMissing.class);
         assertThat(handle.waitMatched(LONG)).isInstanceOf(FaultWait.Fired.class);
-        partialLifecycle.reset();
+        partialLifecycle.disarmAll();
         partialSession.close();
     }
 
@@ -308,7 +363,7 @@ class FaultHandleTest {
         assertThat(session.armedRules()).as("no fault stays active behind a failed arm").isEmpty();
         assertThat(lifecycle.armed()).isEmpty();
         assertThat(cluster.liveSubscriptions.get()).isZero();
-        assertThat(lifecycle.reset().clean()).isTrue();
+        assertThat(lifecycle.disarmAll().clean()).isTrue();
     }
 
     @Test
@@ -325,7 +380,7 @@ class FaultHandleTest {
 
         assertThat(session.armedRules()).as("the backend still has it").containsExactly(new RuleId("e"));
         assertThat(lifecycle.armed()).as("so the ledger reports it").containsExactly(new RuleId("e"));
-        FaultLifecycle.Reset failed = lifecycle.reset();
+        FaultLifecycle.DisarmReport failed = lifecycle.disarmAll();
         assertThat(failed.clean()).isFalse();
         assertThat(failed.residual()).containsKey(new RuleId("e"));
         assertThatThrownBy(() -> lifecycle.arm(error("e", 2)))
@@ -333,7 +388,7 @@ class FaultHandleTest {
                 .isInstanceOf(IllegalStateException.class);
 
         cluster.failDisarm = false;
-        FaultLifecycle.Reset retried = lifecycle.reset();
+        FaultLifecycle.DisarmReport retried = lifecycle.disarmAll();
         assertThat(retried.clean()).isTrue();
         assertThat(retried.disarmed()).containsExactly(new RuleId("e"));
         assertThat(session.armedRules()).isEmpty();
@@ -351,7 +406,7 @@ class FaultHandleTest {
     }
 
     @Test
-    void aResetThatRacesAnArmInFlightWaitsForItAndLeavesNothingArmed() throws Exception {
+    void aDisarmAllThatRacesAnArmInFlightWaitsForItAndLeavesNothingArmed() throws Exception {
         cluster.armEntered = new CountDownLatch(1);
         cluster.armGate = new CountDownLatch(1);
         AtomicReference<Throwable> armFailure = new AtomicReference<>();
@@ -365,10 +420,10 @@ class FaultHandleTest {
         arming.start();
         assertThat(cluster.armEntered.await(10, TimeUnit.SECONDS)).isTrue();
 
-        AtomicReference<FaultLifecycle.Reset> result = new AtomicReference<>();
-        Thread resetting = new Thread(() -> result.set(lifecycle.reset()));
+        AtomicReference<FaultLifecycle.DisarmReport> result = new AtomicReference<>();
+        Thread resetting = new Thread(() -> result.set(lifecycle.disarmAll()));
         resetting.start();
-        // Either the reset is waiting for the arm, or (a defect) it has already returned without it.
+        // Either disarmAll is waiting for the arm, or (a defect) it has already returned without it.
         while (resetting.getState() != Thread.State.TIMED_WAITING
                 && resetting.getState() != Thread.State.WAITING
                 && resetting.getState() != Thread.State.TERMINATED) {
@@ -380,13 +435,13 @@ class FaultHandleTest {
 
         assertThat(armFailure.get()).isNull();
         assertThat(result.get().clean()).isTrue();
-        assertThat(session.armedRules()).as("a reset that returned clean left nothing armed").isEmpty();
+        assertThat(session.armedRules()).as("a disarmAll that returned clean left nothing armed through the lifecycle").isEmpty();
         assertThat(lifecycle.armed()).isEmpty();
         assertThat(cluster.liveSubscriptions.get()).isZero();
     }
 
     @Test
-    void aResetThatCannotWaitForAnArmInFlightSaysSoAndTheRuleIsVisibleOnceItLands() throws Exception {
+    void aDisarmAllThatCannotWaitForAnArmInFlightSaysSoAndTheRuleIsVisibleOnceItLands() throws Exception {
         SessionFaultLifecycle impatient = new SessionFaultLifecycle(session, Duration.ofMillis(50));
         cluster.armEntered = new CountDownLatch(1);
         cluster.armGate = new CountDownLatch(1);
@@ -394,14 +449,14 @@ class FaultHandleTest {
         arming.start();
         assertThat(cluster.armEntered.await(10, TimeUnit.SECONDS)).isTrue();
 
-        FaultLifecycle.Reset reset = impatient.reset();
+        FaultLifecycle.DisarmReport reset = impatient.disarmAll();
 
         assertThat(reset.clean()).as("an arm that has not finished is not reported as clean").isFalse();
         assertThat(reset.residual()).containsKey(new RuleId("slow"));
         cluster.armGate.countDown();
         arming.join(10_000);
         assertThat(impatient.armed()).containsExactly(new RuleId("slow"));
-        assertThat(impatient.reset().clean()).isTrue();
+        assertThat(impatient.disarmAll().clean()).isTrue();
         assertThat(session.armedRules()).isEmpty();
     }
 }

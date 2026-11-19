@@ -32,6 +32,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -210,6 +212,29 @@ final class ScriptedCluster implements ClusterBackend {
                     }
                 }
                 return answered;
+            }
+        }
+
+        /**
+         * A request the rule matched before it was disarmed completes afterwards: its FaultApplied is recorded
+         * although the rule is gone (a disarm leaves matched requests unaffected).
+         */
+        void recordLateApplied(RuleId rule) {
+            synchronized (lock) {
+                RequestId request = new RequestId("late" + (++requests));
+                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false, Optional.empty()));
+                EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), rule, request, "t-0", Optional.of(observed)));
+                record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), rule, request, RequestPhase.BEFORE_APPLY, "return-error", Optional.of(matched)));
+            }
+        }
+
+        /** Every event the session recorded, for a test to read independently of any handle. */
+        List<ScenarioEvent> recordedEvents() {
+            synchronized (lock) {
+                return List.copyOf(log);
             }
         }
 
