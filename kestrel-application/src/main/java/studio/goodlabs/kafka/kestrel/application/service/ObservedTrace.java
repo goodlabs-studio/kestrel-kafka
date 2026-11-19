@@ -57,6 +57,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     private int consumed;
     private Flow.Subscription subscription;
     private Throwable failure;
+    private boolean gapped;
     private boolean completed;
 
     private ObservedTrace(Signal signal) {
@@ -93,6 +94,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
             if (event.sequence() != expected) {
                 failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
                         + expected + " but received " + event.sequence());
+                gapped = true;
                 toCancel = subscription;
             } else {
                 events.add(event);
@@ -150,6 +152,11 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     /** Why the trace cannot be relied on, if it cannot. Lock held. */
     Optional<Throwable> failure() {
         return Optional.ofNullable(failure);
+    }
+
+    /** True when the trace failed because the stream skipped or repeated a sequence number. Lock held. */
+    boolean isGap() {
+        return gapped;
     }
 
     /** True once the subscription completed normally: the trace is everything the session recorded. Lock held. */

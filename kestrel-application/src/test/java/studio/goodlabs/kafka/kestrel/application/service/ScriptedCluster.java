@@ -94,6 +94,8 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean failDisarm;
     /** When set, a disarm blocks (uninterruptibly) until the gate opens: a backend call that does not return. */
     volatile java.util.concurrent.CountDownLatch disarmGate;
+    /** Closing the session fails with a transport failure and leaves it open. */
+    volatile boolean failClose;
     /** Subscribing to the event stream fails with a runtime exception, before anything is delivered. */
     volatile boolean failSubscribe;
     /** Counted down when an arm reaches the backend, so a test knows it is in flight. */
@@ -386,6 +388,9 @@ final class ScriptedCluster implements ClusterBackend {
             synchronized (lock) {
                 if (closed) {
                     return;
+                }
+                if (failClose) {
+                    throw new BackendError.TransportFailure("closing the session failed", null);
                 }
                 closed = true;
                 operationsAtClose = List.copyOf(operations);
