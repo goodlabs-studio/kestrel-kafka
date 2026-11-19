@@ -78,6 +78,9 @@ tasks.test {
         .filter { dir -> dir.isNotEmpty() && listOf("go", "go.exe").none { File(dir, it).isFile } }
         .joinToString(File.pathSeparator)
     environment(pathKey, withoutGo)
+    // The pin script and tar are consumer-side tooling, not the thing that must work without Go, and on some hosts
+    // /usr/bin holds a `go` and so is taken off the PATH above. Hand them the PATH the build itself had.
+    systemProperty("kestrel.pin.hostPath", System.getenv(pathKey) ?: "")
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

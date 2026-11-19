@@ -36,12 +36,39 @@ import org.junit.jupiter.api.io.TempDir;
 @Timeout(300)
 class PinnedConsumptionTest {
 
-    private static final String BASH = System.getProperty("kestrel.pin.bash", "bash");
+    /** The PATH the build had, before the Go directories were taken off it for the rest of the acceptance. */
+    private static final String HOST_PATH = System.getProperty("kestrel.pin.hostPath", System.getenv("PATH"));
+    private static final String BASH = System.getProperty("kestrel.pin.bash", onHostPath("bash"));
     private static final String SCRIPT = System.getProperty("kestrel.pin.script");
     private static final String ARCHIVE = System.getProperty("kestrel.pin.archive");
     private static final String SHA256 = System.getProperty("kestrel.pin.sha256");
     private static final String VERSION = System.getProperty("kestrel.pin.version");
     private static final String PLATFORM = System.getProperty("kestrel.pin.platform");
+
+    /** An executable found on the host PATH, as an absolute path (the JVM resolves a bare name on its own PATH). */
+    private static String onHostPath(String name) {
+        if (HOST_PATH != null) {
+            for (String dir : HOST_PATH.split(java.io.File.pathSeparator)) {
+                if (dir.isEmpty()) {
+                    continue;
+                }
+                for (String candidate : new String[] {name, name + ".exe"}) {
+                    java.io.File file = new java.io.File(dir, candidate);
+                    if (file.isFile() && file.canExecute()) {
+                        return file.getAbsolutePath();
+                    }
+                }
+            }
+        }
+        return name;
+    }
+
+    private static void useHostPath(ProcessBuilder builder) {
+        if (HOST_PATH != null) {
+            String key = builder.environment().keySet().stream().filter(k -> k.equalsIgnoreCase("PATH")).findFirst().orElse("PATH");
+            builder.environment().put(key, HOST_PATH);
+        }
+    }
 
     /** The outcome of one run of the script. */
     private record Run(int exit, String out, String err) {
@@ -60,6 +87,7 @@ class PinnedConsumptionTest {
                 "--version", version, "--sha256", sha, "--into", into.toString()));
         command.addAll(List.of(more));
         ProcessBuilder builder = new ProcessBuilder(command);
+        useHostPath(builder);
         builder.environment().putAll(env);
         Path out = Files.createTempFile("pin-out", ".txt");
         Path err = Files.createTempFile("pin-err", ".txt");
@@ -91,9 +119,11 @@ class PinnedConsumptionTest {
     }
 
     private static void tar(Path directory, String... arguments) throws Exception {
-        List<String> command = new ArrayList<>(List.of("tar"));
+        List<String> command = new ArrayList<>(List.of(onHostPath("tar")));
         command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start();
+        ProcessBuilder builder = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true);
+        useHostPath(builder);
+        Process process = builder.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (!process.waitFor(120, TimeUnit.SECONDS) || process.exitValue() != 0) {
             throw new AssertionError("tar " + command + " failed: " + output);
