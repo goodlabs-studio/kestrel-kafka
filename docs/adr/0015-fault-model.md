@@ -196,6 +196,7 @@ These are recorded here and as comments on the issues; their bodies change when 
 5. **Predicate set.** Which request fields beyond API, topic, partition and the listed identifiers are worth a typed predicate; each is added by a scenario that needs it, not speculatively.
 6. **Same-connection hold (settled).** A capability characteristic wherever it affects scenario correctness (sections 3 and 10), not documentation only. How it is surfaced: #58 (response holds) and #125 (request holds).
 7. **kfake routes (#121)** per cell: which refused cells are reachable by upstream contribution, a maintained fork, a wrapper (as ADR-0013) or a capability boundary.
+8. **Connection loss of a held request.** A request held at `BEFORE_APPLY` (`HoldRequest`) has no defined fate when the connection that carried it is lost; only session close is covered. The options are *discard* (guaranteed never to take effect) and *complete* (applied on release or cleanup, as a broker that already read the request would). They are not interchangeable, so a backend must state which it guarantees as a capability, record the resolution as an event, refuse the capability when it cannot guarantee it, and give a concurrent disconnect and release the already-established result (ADR-0016). It is not decided here and must not be chosen to make a workflow pass: workflow W20 requires *discard* and is refused as `Unsupported` if the decision is *complete*. After-apply and response holds are unaffected, since their effect has already happened. Tracked in #125.
 
 ## Consequences
 
