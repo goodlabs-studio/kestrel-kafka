@@ -110,8 +110,20 @@ func fail(ctx context.Context, code codes.Code, detail *wire.ControlError) error
 	return status.Error(code, detail.GetMessage())
 }
 
+// internal is for what the backend could not do for its own reasons: nothing the caller can act on. A refusal
+// the caller can act on has a kind of its own (refuse, and classify for what a session or a cluster returns), so
+// that the Java side never reads it as a transport failure (#160).
 func internal(ctx context.Context, code codes.Code, format string, args ...any) error {
 	return fail(ctx, code, &wire.ControlError{Kind: wire.ControlError_KIND_INTERNAL, Message: fmt.Sprintf(format, args...)})
+}
+
+// refuse sends a refusal of the given kind. Nothing changed.
+func refuse(ctx context.Context, code codes.Code, kind wire.ControlError_Kind, format string, args ...any) error {
+	return fail(ctx, code, &wire.ControlError{Kind: kind, Message: fmt.Sprintf(format, args...)})
+}
+
+func invalid(ctx context.Context, format string, args ...any) error {
+	return refuse(ctx, codes.InvalidArgument, wire.ControlError_KIND_INVALID_ARGUMENT, format, args...)
 }
 
 func missing(ctx context.Context, e *session.MissingError) error {
@@ -119,26 +131,43 @@ func missing(ctx context.Context, e *session.MissingError) error {
 		Kind: wire.ControlError_KIND_CAPABILITY_MISSING, Message: e.Reason, MissingCapabilityIds: e.IDs})
 }
 
-// translate maps a session or registry failure to the status a client reads.
-func translate(ctx context.Context, err error) error {
+// classify maps a session, registry, engine or cluster failure to the status code and the typed detail a
+// client reads. Every refusal the backend makes on purpose has a kind of its own; only what it cannot explain is
+// KIND_INTERNAL.
+func classify(err error) (codes.Code, *wire.ControlError) {
 	var m *session.MissingError
+	detail := func(kind wire.ControlError_Kind) *wire.ControlError {
+		return &wire.ControlError{Kind: kind, Message: err.Error()}
+	}
 	switch {
 	case errors.As(err, &m):
-		return missing(ctx, m)
-	case errors.Is(err, session.ErrAborted):
-		return internal(ctx, codes.Aborted, "%v", err)
-	case errors.Is(err, session.ErrAlreadyExists), errors.Is(err, session.ErrOwnedElsewhere):
-		return internal(ctx, codes.AlreadyExists, "%v", err)
+		return codes.FailedPrecondition, &wire.ControlError{
+			Kind: wire.ControlError_KIND_CAPABILITY_MISSING, Message: m.Reason, MissingCapabilityIds: m.IDs}
+	case errors.Is(err, session.ErrAborted), errors.Is(err, cluster.ErrClosed):
+		return codes.Aborted, detail(wire.ControlError_KIND_CLOSED)
+	case errors.Is(err, session.ErrAlreadyExists), errors.Is(err, session.ErrOwnedElsewhere),
+		errors.Is(err, requestmatch.ErrDuplicateRule), errors.Is(err, cluster.ErrAlreadyExists):
+		return codes.AlreadyExists, detail(wire.ControlError_KIND_ALREADY_EXISTS)
+	case errors.Is(err, session.ErrNoSuchRule), errors.Is(err, cluster.ErrNotFound):
+		return codes.NotFound, detail(wire.ControlError_KIND_NOT_FOUND)
+	case errors.Is(err, requestmatch.ErrInvalidRule), errors.Is(err, requestmatch.ErrUnmatchable), errors.Is(err, cluster.ErrInvalid):
+		return codes.InvalidArgument, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
 	case errors.Is(err, session.ErrExhausted):
-		return internal(ctx, codes.ResourceExhausted, "%v", err)
+		return codes.ResourceExhausted, detail(wire.ControlError_KIND_RESOURCE_EXHAUSTED)
 	case errors.Is(err, cluster.ErrUnsupportedRelease):
-		return internal(ctx, codes.FailedPrecondition, "%v", err)
+		return codes.FailedPrecondition, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
 	case errors.Is(err, context.Canceled):
-		return fail(ctx, codes.Canceled, &wire.ControlError{Kind: wire.ControlError_KIND_CANCELLED, Message: err.Error()})
+		return codes.Canceled, detail(wire.ControlError_KIND_CANCELLED)
 	case errors.Is(err, context.DeadlineExceeded):
-		return fail(ctx, codes.DeadlineExceeded, &wire.ControlError{Kind: wire.ControlError_KIND_TIMEOUT, Message: err.Error()})
+		return codes.DeadlineExceeded, detail(wire.ControlError_KIND_TIMEOUT)
 	}
-	return internal(ctx, codes.Internal, "%v", err)
+	return codes.Internal, detail(wire.ControlError_KIND_INTERNAL)
+}
+
+// translate maps a session, registry or cluster failure to the status a client reads.
+func translate(ctx context.Context, err error) error {
+	code, detail := classify(err)
+	return fail(ctx, code, detail)
 }
 
 // --- negotiation and capabilities ---
@@ -163,7 +192,7 @@ func (s *Server) GetCapabilities(context.Context, *wire.GetCapabilitiesRequest) 
 func (s *Server) Preflight(ctx context.Context, req *wire.PreflightRequest) (*wire.PreflightResponse, error) {
 	spec, err := clusterSpec(req.GetSpec())
 	if err != nil {
-		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+		return nil, invalid(ctx, "%v", err)
 	}
 	if _, err := cluster.Promise(ctx, cluster.Spec{Brokers: 1, Major: spec.Major, Minor: spec.Minor}); err != nil {
 		return &wire.PreflightResponse{Supported: false, Reason: err.Error()}, nil
@@ -178,7 +207,7 @@ func (s *Server) Preflight(ctx context.Context, req *wire.PreflightRequest) (*wi
 func (s *Server) ResolveCompatibility(ctx context.Context, req *wire.ResolveCompatibilityRequest) (*wire.ResolveCompatibilityResponse, error) {
 	spec, err := clusterSpec(req.GetSpec())
 	if err != nil {
-		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+		return nil, invalid(ctx, "%v", err)
 	}
 	promised, err := cluster.Promise(ctx, spec)
 	if err != nil {
@@ -199,11 +228,11 @@ func (s *Server) ResolveCompatibility(ctx context.Context, req *wire.ResolveComp
 func (s *Server) StartSession(ctx context.Context, req *wire.StartSessionRequest) (*wire.StartSessionResponse, error) {
 	id := req.GetSessionId()
 	if id == "" {
-		return nil, internal(ctx, codes.InvalidArgument, "a session needs an id chosen by the client")
+		return nil, invalid(ctx, "a session needs an id chosen by the client")
 	}
 	spec, err := clusterSpec(req.GetSpec())
 	if err != nil {
-		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+		return nil, invalid(ctx, "%v", err)
 	}
 	sess, err := s.reg.Start(ctx, id, fingerprint(req.GetSpec()), ownerOf(ctx), func() (*session.Session, error) {
 		return session.New(ctx, id, spec, s.opts.Retention)
@@ -227,7 +256,7 @@ func (s *Server) CloseSession(_ context.Context, req *wire.CloseSessionRequest) 
 func (s *Server) open(ctx context.Context, id string) (*session.Session, error) {
 	sess, ok := s.reg.Lookup(id)
 	if !ok {
-		return nil, internal(ctx, codes.NotFound, "no session %q", id)
+		return nil, refuse(ctx, codes.NotFound, wire.ControlError_KIND_NOT_FOUND, "no session %q", id)
 	}
 	return sess, nil
 }
@@ -239,7 +268,7 @@ func (s *Server) ArmRule(ctx context.Context, req *wire.ArmRuleRequest) (*wire.A
 	}
 	rule, err := ruleOf(req.GetRule())
 	if err != nil {
-		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+		return nil, invalid(ctx, "%v", err)
 	}
 	cursor, err := sess.Arm(rule)
 	if err != nil {
@@ -247,8 +276,9 @@ func (s *Server) ArmRule(ctx context.Context, req *wire.ArmRuleRequest) (*wire.A
 		if errors.As(err, &m) {
 			return nil, missing(ctx, m)
 		}
-		// A rule the engine refuses (duplicate id, a selector that can never match) is the caller's.
-		return nil, internal(ctx, codes.InvalidArgument, "%v", err)
+		// A duplicate id is already-exists, a rule that cannot be armed is invalid-argument, and what the
+		// backend could not do for its own reasons (the recorder failed) is internal.
+		return nil, translate(ctx, err)
 	}
 	c := int64(cursor)
 	return &wire.ArmRuleResponse{ReplayCursor: &c}, nil
@@ -259,7 +289,10 @@ func (s *Server) DisarmRule(ctx context.Context, req *wire.DisarmRuleRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	sess.Disarm(req.GetRuleId())
+	if err := sess.Disarm(req.GetRuleId()); err != nil {
+		// A rule that is not armed is not-found, never a silent success.
+		return nil, translate(ctx, err)
+	}
 	return &wire.DisarmRuleResponse{}, nil
 }
 
@@ -274,13 +307,13 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 	case mut.GetMoveLeader() != nil:
 		p := mut.GetMoveLeader().GetPartition()
 		if p == nil {
-			return nil, internal(ctx, codes.InvalidArgument, "a leader move names no partition")
+			return nil, invalid(ctx, "a leader move names no partition")
 		}
 		err2 = sess.MoveLeader(p.GetTopic(), int32(p.GetPartition()), int32(mut.GetMoveLeader().GetNewLeader()))
 	case mut.GetCreateTopic() != nil:
 		t := mut.GetCreateTopic()
 		if t.GetName() == "" || t.GetPartitions() < 1 {
-			return nil, internal(ctx, codes.InvalidArgument, "topic %q needs a name and at least one partition", t.GetName())
+			return nil, invalid(ctx, "topic %q needs a name and at least one partition", t.GetName())
 		}
 		err2 = sess.CreateTopic(t.GetName(), int32(t.GetPartitions()), t.GetConfigs())
 	case mut.GetAddBroker() != nil:
@@ -288,14 +321,14 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		if mut.GetAddBroker().BrokerId != nil {
 			// Only absence selects the next id: an id that does not fit an int32 is never wrapped into one.
 			if mut.GetAddBroker().GetBrokerId() > math.MaxInt32 {
-				return nil, internal(ctx, codes.InvalidArgument, "broker id %d is not a valid broker id", mut.GetAddBroker().GetBrokerId())
+				return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetAddBroker().GetBrokerId())
 			}
 			id = int32(mut.GetAddBroker().GetBrokerId())
 		}
 		_, err2 = sess.AddBroker(id)
 	case mut.GetRemoveBroker() != nil:
 		if mut.GetRemoveBroker().GetBrokerId() > math.MaxInt32 {
-			return nil, internal(ctx, codes.InvalidArgument, "broker id %d is not a valid broker id", mut.GetRemoveBroker().GetBrokerId())
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetRemoveBroker().GetBrokerId())
 		}
 		err2 = sess.RemoveBroker(int32(mut.GetRemoveBroker().GetBrokerId()))
 	case mut.GetDeleteTopic() != nil:
@@ -303,14 +336,15 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 	case mut.GetExpandPartitions() != nil:
 		err2 = sess.ExpandPartitions(mut.GetExpandPartitions().GetTopic(), int32(mut.GetExpandPartitions().GetPartitions()))
 	default:
-		return nil, internal(ctx, codes.InvalidArgument, "the mutation names no known kind")
+		return nil, invalid(ctx, "the mutation names no known kind")
 	}
 	if err := err2; err != nil {
 		var m *session.MissingError
 		if errors.As(err, &m) {
 			return nil, missing(ctx, m)
 		}
-		return nil, internal(ctx, codes.FailedPrecondition, "%v", err)
+		// not-found, already-exists and invalid-argument for what a mutation refuses; internal for the rest.
+		return nil, translate(ctx, err)
 	}
 	return &wire.ExecuteMutationResponse{}, nil
 }
@@ -329,7 +363,7 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 	}
 	start := first.GetStart()
 	if start == nil {
-		return internal(ctx, codes.InvalidArgument, "the first message of an observation must be its start")
+		return invalid(ctx, "the first message of an observation must be its start")
 	}
 	sess, err := s.open(ctx, start.GetSessionId())
 	if err != nil {
@@ -339,13 +373,13 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 	switch p := start.GetPosition().(type) {
 	case *wire.ObserveRequest_From_:
 		if p.From.GetSequence() < 1 {
-			return internal(ctx, codes.InvalidArgument, "sequences start at 1")
+			return invalid(ctx, "sequences start at 1")
 		}
 		pos = recorder.From(uint64(p.From.GetSequence()))
 	case *wire.ObserveRequest_Live_:
 		pos = recorder.Live()
 	default:
-		return internal(ctx, codes.InvalidArgument, "an observation needs a position")
+		return invalid(ctx, "an observation needs a position")
 	}
 	sub, err := sess.Recorder().Subscribe(pos)
 	if err != nil {
@@ -370,7 +404,7 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 			}
 			c := msg.GetCredit()
 			if c == nil || c.GetEvents() == 0 {
-				credit.stop(internal(ctx, codes.InvalidArgument, "after its start an observation sends only credit, and never zero"))
+				credit.stop(invalid(ctx, "after its start an observation sends only credit, and never zero"))
 				return
 			}
 			credit.grant(uint64(c.GetEvents()))

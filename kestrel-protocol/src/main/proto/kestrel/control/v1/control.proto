@@ -616,6 +616,10 @@ message ObserveResponse {
 // The typed detail of a failed call, sent in the trailing metadata under the binary key
 // "kestrel-error-bin" next to the gRPC status. The status code alone is too coarse: the core maps
 // each kind to a different outcome and must not collapse them (BackendError).
+//
+// New kinds are additive within version 1 (ADR-0010): a receiver that does not know a kind (a number
+// outside this enum, or KIND_UNSPECIFIED) fails closed with an unrecognised failure, never as INTERNAL
+// and never as success; for a mutating call it also treats the effect as unknown.
 message ControlError {
   enum Kind {
     KIND_UNSPECIFIED = 0;
@@ -623,8 +627,27 @@ message ControlError {
     KIND_TIMEOUT = 2;
     KIND_CANCELLED = 3;
     KIND_OBSERVATION_LOST = 4;
-    // Anything else the backend could not do: reported as a transport failure by the core.
+    // Anything else the backend could not do, and nothing it refused on purpose: reported as a
+    // transport failure by the core (a mutating call that fails this way is unresolved, because the
+    // effect is unknown). A refusal the caller can act on has a kind of its own below.
     KIND_INTERNAL = 5;
+    // The session (or the owner it belongs to) is closed, so the operation cannot be done.
+    KIND_CLOSED = 6;
+    // What the call names (a session, a rule, a topic, a broker, a partition) does not exist. Refused
+    // before any change.
+    KIND_NOT_FOUND = 7;
+    // What the call would create exists already (a rule id that is armed, a topic, a broker id, a
+    // session of another connection). Refused before any change.
+    KIND_ALREADY_EXISTS = 8;
+    // An argument is not valid, alone or for the cluster as it is (a rule that cannot be armed, an id
+    // that does not fit, the last broker). Refused before any change.
+    KIND_INVALID_ARGUMENT = 9;
+    // A bound of the backend is reached (for example too many closed sessions are remembered). Refused
+    // before any change.
+    KIND_RESOURCE_EXHAUSTED = 10;
+    // The backend cannot say whether the effect of a mutating call happened. Only a mutating call ends
+    // this way. The caller reconciles by evidence (the trace), never by assuming it did not happen.
+    KIND_UNRESOLVED = 11;
   }
   Kind kind = 1;
   string message = 2;
