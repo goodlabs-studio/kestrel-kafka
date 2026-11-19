@@ -131,6 +131,26 @@ class KfakeBackendContractTest
         return Optional.of(traffic());
     }
 
+    /**
+     * kfake cannot grow a topic, elect another controller or make a broker unavailable or restart it with its
+     * state (#90, #91, #121): the sidecar says so and a scenario that needs one is refused, never simulated.
+     * {@code TopicsContract} and {@code BrokerLifecycleContract} prove the refusal; this keeps the
+     * advertisement honest from the other side.
+     */
+    @org.junit.jupiter.api.Test
+    void whatKfakeCannotDoOnTheTopologyIsNeitherAdvertisedNorSimulated() {
+        var advertised = createBackend().capabilities().supported().stream().map(c -> c.value()).toList();
+        org.assertj.core.api.Assertions.assertThat(advertised)
+                .doesNotContain("cluster.mutation.expand-partitions")
+                .noneMatch(id -> id.contains("restart") || id.contains("unavailable")
+                        || id.contains("controller-election") || id.contains("elect"));
+        try (var session = createBackend().start(sampleSpec().withBrokers(2))) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> session.mutations().execute(
+                            new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ExpandPartitions("x", 2)))
+                    .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing.class);
+        }
+    }
+
     @org.junit.jupiter.api.Test
     void theBackendDoesNotAdvertiseWhatItCannotRecord() {
         var advertised = createBackend().capabilities();

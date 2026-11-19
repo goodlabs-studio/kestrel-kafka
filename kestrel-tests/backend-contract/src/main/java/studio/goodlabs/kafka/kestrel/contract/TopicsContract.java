@@ -128,6 +128,41 @@ public interface TopicsContract extends BackendContractFixture {
     }
 
     @Test
+    default void topicIdsAreDistinctStableAndUntouchedByWhatHappensToOtherTopicsAndToTheBrokers() {
+        Assumptions.assumeTrue(
+                advertised(CoreCapabilities.TOPIC_CONFIG) || advertised(CREATE_TOPIC) || advertised(DELETE_TOPIC),
+                "topic administration is not advertised, so its contract does not apply");
+        TopicView view = requireTopicView();
+
+        try (ClusterSession session = createBackend().start(
+                oneBroker(List.of(new TopicSpec("kept", 2), new TopicSpec("other", 1), new TopicSpec("doomed", 1))))) {
+            String kept = view.describe(session, "kept").orElseThrow().topicId();
+            String other = view.describe(session, "other").orElseThrow().topicId();
+            String doomed = view.describe(session, "doomed").orElseThrow().topicId();
+            assertThat(List.of(kept, other, doomed)).as("an id per topic")
+                    .allSatisfy(id -> assertThat(id).isNotBlank()).doesNotHaveDuplicates();
+            assertThat(view.describe(session, "kept").orElseThrow().topicId()).as("stable across reads").isEqualTo(kept);
+
+            if (advertised(DELETE_TOPIC)) {
+                session.mutations().execute(new ClusterMutation.DeleteTopic("doomed"));
+                assertThat(view.describe(session, "kept").orElseThrow().topicId())
+                        .as("deleting another topic").isEqualTo(kept);
+            }
+            if (advertised(CREATE_TOPIC)) {
+                session.mutations().execute(new ClusterMutation.CreateTopic(new TopicSpec("late", 1)));
+                assertThat(view.describe(session, "kept").orElseThrow().topicId())
+                        .as("creating another topic").isEqualTo(kept);
+            }
+            if (advertised(BrokerLifecycleContract.ADD_BROKER)) {
+                session.mutations().execute(ClusterMutation.AddBroker.next());
+                assertThat(view.describe(session, "kept").orElseThrow().topicId())
+                        .as("adding a broker").isEqualTo(kept);
+                assertThat(view.describe(session, "other").orElseThrow().topicId()).isEqualTo(other);
+            }
+        }
+    }
+
+    @Test
     default void aTopicDeletedAndCreatedAgainHasANewId() {
         assumeAdvertised(DELETE_TOPIC);
         assumeAdvertised(CREATE_TOPIC);
