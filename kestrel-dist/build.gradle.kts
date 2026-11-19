@@ -330,10 +330,144 @@ val acceptConsumer by tasks.registering(GradleBuild::class) {
     )
 }
 
+// ---- pinned consumption (ADR-0008 F, #122) -------------------------------------------------------------
+//
+// A pin is a version plus the SHA-256 of ONE archive of the staged repository, with a manifest that records the
+// source revision, the platforms covered and the checksum of every file in it. It is made from the repository
+// that the checks above verified, locally; nothing here tags, releases or deploys, and a pin is not a release
+// (the release gates of pending-gates.properties still apply to any public release).
+//
+//   ./gradlew :kestrel-dist:pinnedArchive -Pkestrel.version=<fixed version>      build/pinned/kestrel-pinned-<version>.tar.gz (+ .sha256, .manifest.properties)
+//   ./gradlew :kestrel-dist:acceptPinnedConsumption                              the consumer acceptance, resolving only from the pin
+
+val pinDir = rootProject.layout.buildDirectory.dir("pinned")
+val pinMetadataDir = pinDir.map { it.dir("metadata") }
+val pinArchiveName = "kestrel-pinned-$releaseVersion.tar.gz"
+val pinScript = rootProject.file("kestrel-consumer-acceptance/pin/kestrel-pin.sh")
+// `bash` is Git Bash or the system bash; on Windows a WSL bash may come first on the PATH, so it can be named.
+val pinBash = providers.gradleProperty("kestrel.pin.bash").getOrElse("bash")
+
+fun gitOutput(vararg args: String): String {
+    val process = ProcessBuilder(listOf("git") + args).directory(rootProject.projectDir).redirectErrorStream(true).start()
+    val text = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
+    if (process.waitFor() != 0) throw GradleException("git ${args.joinToString(" ")} failed: $text")
+    return text
+}
+
+/** Everything a pin verifies except the pinned consumption itself, which needs the archive. */
+val verifiedForPinning by tasks.registering {
+    description = "What the pin depends on: the checks of verifyDistribution that do not consume the pin."
+    dependsOn(verifyVersionCoherence, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
+}
+
+val writePinManifest by tasks.registering {
+    description = "Writes the manifest of a pin: version, source revision, platforms, pending gates and the checksum of every staged file."
+    dependsOn(verifiedForPinning)
+    doLast {
+        val revision = gitOutput("rev-parse", "HEAD")
+        val dirty = gitOutput("status", "--porcelain").isNotEmpty()
+        if (dirty && !providers.gradleProperty("kestrel.pin.allowDirty").isPresent) {
+            throw GradleException("the working tree has uncommitted changes, so no revision describes these artifacts: commit first (or -Pkestrel.pin.allowDirty for a local experiment, never for a pin)")
+        }
+        val root = stagingRepo.get().asFile
+        val packaged = platforms.filter { p -> staged(sidecar).any { it.type == "jar" && it.suffix == "" && it.classifier == p } }
+        val missing = platforms - packaged.toSet()
+        if (missing.isNotEmpty()) throw GradleException("the staging repository has no sidecar jar for $missing")
+        val sums = root.walkTopDown().filter { it.isFile }
+            .map { it.relativeTo(root).invariantSeparatorsPath }.sorted()
+            .map { "${sha256(File(root, it))}  repo/$it" }.toList()
+        val out = pinMetadataDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        File(out, "PIN-FILES.sha256").writeText(sums.joinToString("\n", postfix = "\n"))
+        File(out, "PIN-MANIFEST.properties").writeText(
+            """
+            |# A KESTREL pin (ADR-0008 F, #122). Not a release: no tag, no Central deployment, the release gates still apply.
+            |format=1
+            |version=$releaseVersion
+            |source.revision=$revision
+            |source.dirty=$dirty
+            |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
+            |artifacts=${artifactIds.joinToString(",")}
+            |platforms.packaged=${packaged.joinToString(",")}
+            |platforms.exercised-by-ci=linux-amd64
+            |gates.pending=${pendingGates().joinToString(",") { "${it.id}(${it.issue},${if (it.mandatory) "mandatory" else "waivable"})" }}
+            |files=${sums.size}
+            |""".trimMargin(),
+        )
+    }
+}
+
+val pinnedArchive by tasks.registering(Tar::class) {
+    description = "Archives the verified staging repository with its manifest: the one file a consumer pins by version and SHA-256."
+    group = "distribution"
+    dependsOn(writePinManifest)
+    archiveFileName.set(pinArchiveName)
+    destinationDirectory.set(pinDir)
+    compression = Compression.GZIP
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    filePermissions { unix("rw-r--r--") }
+    dirPermissions { unix("rwxr-xr-x") }
+    from(stagingRepo) { into("repo") }
+    from(pinMetadataDir)
+    doLast {
+        val archive = archiveFile.get().asFile
+        val sum = sha256(archive)
+        File(archive.parentFile, "$pinArchiveName.sha256").writeText("$sum  $pinArchiveName\n")
+        File(archive.parentFile, "kestrel-pinned-$releaseVersion.manifest.properties").writeText(
+            File(pinMetadataDir.get().asFile, "PIN-MANIFEST.properties").readText() + "archive=$pinArchiveName\narchive.sha256=$sum\n",
+        )
+        println("pin: version=$releaseVersion sha256=$sum")
+    }
+}
+
+val consumePin by tasks.registering(Exec::class) {
+    description = "What a consuming CI job does first: obtain KESTREL by version and SHA-256 from the archive, with the pin script."
+    dependsOn(pinnedArchive)
+    doFirst {
+        val into = pinDir.get().dir("consumed").asFile
+        into.deleteRecursively()
+        val sum = File(pinDir.get().asFile, "$pinArchiveName.sha256").readText().substringBefore(" ")
+        val command = mutableListOf(pinBash, pinScript.invariantSeparatorsPath, "consume", "--archive", File(pinDir.get().asFile, pinArchiveName).invariantSeparatorsPath,
+            "--version", releaseVersion, "--sha256", sum, "--into", into.invariantSeparatorsPath)
+        if (isSnapshot) command += "--allow-snapshot"
+        commandLine(command)
+    }
+}
+
+// The consumer acceptance project is a build of its own (acceptConsumer already includes it once, and one build
+// cannot include it twice), so the pinned run starts it the way a consumer's job does: with its own wrapper
+// invocation, handed the pin and the repository the script verified, and nothing else.
+val acceptPinnedConsumption by tasks.registering(Exec::class) {
+    description = "Runs the consumer acceptance project resolving KESTREL only from the verified pin, and the pin failure scenarios."
+    group = "verification"
+    dependsOn(consumePin)
+    workingDir = rootProject.projectDir
+    doFirst {
+        val sum = File(pinDir.get().asFile, "$pinArchiveName.sha256").readText().substringBefore(" ")
+        val wrapper = listOf(pinBash, "./gradlew") // the repository ships the shell wrapper only, and the pin script needs bash anyway
+        commandLine(
+            wrapper + listOf(
+                "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
+                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest",
+                "-Pkestrel.version=$releaseVersion",
+                "-Pkestrel.staging=${pinDir.get().dir("consumed/repo").asFile.invariantSeparatorsPath}",
+                "-Pkestrel.pin.script=${pinScript.invariantSeparatorsPath}",
+                "-Pkestrel.pin.bash=$pinBash",
+                "-Pkestrel.pin.archive=${File(pinDir.get().asFile, pinArchiveName).invariantSeparatorsPath}",
+                "-Pkestrel.pin.sha256=$sum",
+                "-Pkestrel.pin.version=$releaseVersion",
+                "-Pkestrel.pin.verified=true",
+            ),
+        )
+    }
+}
+
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifyVersionCoherence, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
+    dependsOn(verifiedForPinning, acceptPinnedConsumption)
 }
 
 // ---- release gates -------------------------------------------------------------------------------------

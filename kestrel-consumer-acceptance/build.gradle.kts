@@ -86,6 +86,16 @@ tasks.test {
     // Opening a cluster launches a process and runs a client against it.
     systemProperty("kestrel.acceptance.version", kestrelVersion)
 
+    // Pinned consumption (#122): when the caller obtained KESTREL by version and SHA-256 with pin/kestrel-pin.sh,
+    // it hands the pin over, and `staging` is the repository the script verified and unpacked.
+    for (key in listOf("bash", "script", "archive", "sha256", "version", "verified")) {
+        providers.gradleProperty("kestrel.pin.$key").orNull?.let { systemProperty("kestrel.pin.$key", it) }
+    }
+    if (providers.gradleProperty("kestrel.pin.archive").isPresent) {
+        systemProperty("kestrel.pin.platform", platform)
+        systemProperty("kestrel.pin.repo", staging)
+    }
+
     // The launcher keeps the extracted sidecar in a cache under the temporary directory. This run gets a
     // temporary directory of its own, emptied first, so the sidecar can only come from the staged artifact and
     // never from an earlier run, and so what is left behind afterwards is exactly this run's.
