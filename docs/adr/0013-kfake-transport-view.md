@@ -4,7 +4,7 @@
 
 **Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused.
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
 ## Context
 

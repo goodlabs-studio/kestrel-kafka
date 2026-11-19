@@ -7,7 +7,7 @@
 **Read this before the code.**
 - Nothing here is a proposed signature or endpoint. Identifiers, field names and message shapes are **illustrative**, chosen only to make the shape of the consumer experience visible. Where an existing public type is used it is marked `existing`; everything else is `new (illustrative)`.
 - The aim is to find out whether the resource model yields a **coherent consumer experience** and which **common primitives** recur, not to fix an API. Neither surface is derived mechanically from the other.
-- ADR-0015 is a provisional baseline, pending acceptance. Several capabilities used below (holds, witnesses, richer faults) are not implemented by any backend today.
+- ADR-0015 is accepted (2026-11-19) but not implemented. Several capabilities used below (holds, witnesses, richer faults) are not implemented by any backend today.
 
 ## Journey 1: stateful fault execution (Java first, then remote)
 

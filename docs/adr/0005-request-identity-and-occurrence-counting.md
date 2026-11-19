@@ -4,7 +4,7 @@
 
 **Implementation:** Verified. The Go request-matching engine (`adapter/requestmatch`) owns identity and occurrence counting, with its own tests under the race detector.
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively (typed predicates on the request selector); nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively (typed predicates on the request selector); nothing accepted here changes.
 
 ## Context
 

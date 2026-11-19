@@ -4,7 +4,7 @@
 
 **Implementation:** Verified. Preflight, runtime negotiation and the outcome taxonomy are implemented, and `HonestyCheck` with `ContractRegistry` fails a backend that advertises a capability without its contract.
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
 ## Context
 

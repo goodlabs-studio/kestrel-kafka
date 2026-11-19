@@ -4,7 +4,7 @@
 
 **Implementation:** Verified for the kfake backend: six event types and six typed fields (#61), each advertised behind a contract that runs against the real sidecar. The typed fields and event types not yet recorded are listed under [Implementation status](#implementation-status).
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
 > **See the [proposed amendment](#proposed-amendment-133-not-accepted) (#133, not accepted)** at the end of this ADR: hold events, a witness record, frontier, mechanism and origin, connection identity, and the reconciliation of the evidence taxonomies.
 
