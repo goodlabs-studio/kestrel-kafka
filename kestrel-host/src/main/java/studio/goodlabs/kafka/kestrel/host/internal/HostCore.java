@@ -36,6 +36,8 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.host.HostLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -60,20 +62,40 @@ public final class HostCore {
     static final List<String> FEATURES = List.of(
             "sessions.v1", "operations.v1", "idempotency-key.v1", "observation.stream.v1", "await.v1", "finish.v1",
             "credential.sha-256");
+    /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
+    static final List<String> WITNESS_FEATURES = List.of(
+            "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1");
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
     private final BackendRegistry registry;
     private final Verifier principal;
     private final HostLimits limits;
+    private final boolean witnesses;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
 
-    public HostCore(BackendRegistry registry, Verifier principal, HostLimits limits) {
+    public HostCore(BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.principal = Objects.requireNonNull(principal, "principal");
         this.limits = Objects.requireNonNull(limits, "limits");
+        this.witnesses = witnesses;
+    }
+
+    /** Whether this host serves the state witness API. A host that does not is exactly the B1 surface. */
+    public boolean witnesses() {
+        return witnesses;
+    }
+
+    /** What this host implements: the B1 features, and the witness features only when it serves witnesses. */
+    public List<String> features() {
+        if (!witnesses) {
+            return FEATURES;
+        }
+        List<String> all = new ArrayList<>(FEATURES);
+        all.addAll(WITNESS_FEATURES);
+        return List.copyOf(all);
     }
 
     public String instanceId() {
@@ -110,8 +132,9 @@ public final class HostCore {
     /** Tier 3: a feature the client requires that this host lacks is refused before any change. */
     public void checkFeatures(List<String> required) {
         List<String> missing = new ArrayList<>();
+        List<String> implemented = features();
         for (String feature : required) {
-            if (!FEATURES.contains(feature)) {
+            if (!implemented.contains(feature)) {
                 missing.add(feature);
             }
         }
@@ -468,6 +491,41 @@ public final class HostCore {
             }
             return record.operation();
         }
+    }
+
+    // ---- state witnesses (B4b, Proposed) ---------------------------------------------------------------------------------
+
+    /**
+     * Reads one witness: a read, so it reserves nothing, creates no operation record and takes no conflict boundary, and
+     * repeating it is always safe. The session's own port decides what it can substantiate: a kind or a guarantee it does
+     * not advertise is refused (unsupported, with the missing ids), an unknown partition is not found, and after the
+     * release the handle is closed. What comes back is checked against the request before it is trusted: a witness that
+     * is not the answer to the question, or that gives less than was asked, is an infrastructure failure and never a
+     * weaker witness presented as the one requested.
+     */
+    public RemoteProto.StateWitness readState(HostSession session, RemoteProto.ReadStateRequest request) {
+        if (session.ended()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+        }
+        StateRequest ask = RemoteWitnesses.toDomain(request);
+        StateSnapshot snapshot;
+        try {
+            snapshot = session.handle().state().snapshot(ask);
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+        if (!snapshot.query().equals(ask.query()) || !snapshot.guarantee().satisfies(ask.minimum())) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                    "the backend answered a different question or gave a weaker guarantee than the request required ("
+                            + snapshot.guarantee().id() + " for a minimum of " + ask.minimum().id() + "); nothing is passed on");
+        }
+        RemoteProto.StateWitness witness = RemoteWitnesses.toWire(snapshot);
+        if (witness.getSerializedSize() > limits.maxWitnessBytes()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
+                    "the witness is " + witness.getSerializedSize() + " bytes, over the host limit of " + limits.maxWitnessBytes()
+                            + "; ask for less (a smaller max_records or fewer partitions). It is never shortened.");
+        }
+        return witness;
     }
 
     // ---- await --------------------------------------------------------------------------------------------------------

@@ -115,22 +115,59 @@ final class RemoteReader {
         UNRECOGNISED
     }
 
+    /**
+     * Tier 2: only a recognised answer with what it needs is a reading. Present needs a value this reader knows; a
+     * guarantee this reader does not know, or one above unordered with no frontier, makes the witness malformed.
+     */
     WitnessReading witness(RemoteProto.StateWitness witness) {
-        throw new UnsupportedOperationException("not written yet");
+        if (!knownGuarantee(witness.getGuarantee())) {
+            return WitnessReading.UNRECOGNISED;
+        }
+        if (witness.getGuarantee() != RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED && !witness.hasFrontier()) {
+            return WitnessReading.UNRECOGNISED;
+        }
+        switch (witness.getAnswerCase()) {
+            case PRESENT:
+                return witness.getPresent().getValueCase() == RemoteProto.StateValue.ValueCase.VALUE_NOT_SET
+                        ? WitnessReading.UNRECOGNISED
+                        : WitnessReading.PRESENT;
+            case UNSUPPORTED:
+                return WitnessReading.UNSUPPORTED;
+            case UNAVAILABLE:
+                return WitnessReading.UNAVAILABLE;
+            default:
+                return WitnessReading.UNRECOGNISED;
+        }
+    }
+
+    private static boolean knownGuarantee(RemoteProto.StateGuarantee guarantee) {
+        return guarantee != RemoteProto.StateGuarantee.UNRECOGNIZED
+                && guarantee != RemoteProto.StateGuarantee.STATE_GUARANTEE_UNSPECIFIED;
     }
 
     /** The frontier, or empty when it was not stated: never zero. */
     java.util.OptionalLong frontier(RemoteProto.StateWitness witness) {
-        throw new UnsupportedOperationException("not written yet");
+        return witness.hasFrontier() ? java.util.OptionalLong.of(witness.getFrontier()) : java.util.OptionalLong.empty();
     }
 
     /** Whether the witness gives at least {@code required}; an unknown guarantee or a malformed witness never does. */
     boolean meets(RemoteProto.StateWitness witness, RemoteProto.StateGuarantee required) {
-        throw new UnsupportedOperationException("not written yet");
+        if (witness(witness) == WitnessReading.UNRECOGNISED || !knownGuarantee(required)) {
+            return false;
+        }
+        return witness.getGuaranteeValue() >= required.getNumber();
     }
 
     /** The committed offset of a partition, or empty when it has none (absent is not zero). */
     java.util.OptionalLong committedOffset(RemoteProto.StateWitness witness, String topic, int partition) {
-        throw new UnsupportedOperationException("not written yet");
+        if (witness.getAnswerCase() != RemoteProto.StateWitness.AnswerCase.PRESENT) {
+            return java.util.OptionalLong.empty();
+        }
+        for (RemoteProto.CommittedOffsetsValue.Entry entry : witness.getPresent().getCommittedOffsets().getOffsetsList()) {
+            if (entry.getPartition().getTopic().equals(topic) && entry.getPartition().getPartition() == partition) {
+                return java.util.OptionalLong.of(entry.getOffset());
+            }
+        }
+        return java.util.OptionalLong.empty();
     }
 }

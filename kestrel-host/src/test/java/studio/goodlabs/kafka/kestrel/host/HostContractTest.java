@@ -1072,6 +1072,25 @@ class HostContractTest {
     }
 
     @Test
+    void aBackendThatAnswersADifferentQuestionOrGivesAWeakerGuaranteeThanAskedIsAnInfrastructureFailureNeverAWitness() {
+        String id = open("k1").getSessionId();
+        backend.stateScript = request -> snapshot(
+                request.query(), new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+        assertThat(refusedWith(() -> session.state.readState(
+                        read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))))
+                .as("a weaker witness than the one asked for").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE);
+
+        backend.stateScript = request -> snapshot(
+                new StateQuery.PartitionOffsets(Set.of(T1)),
+                new StateValue.PartitionOffsetsValue(Map.of(T1, new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+        assertThat(refusedWith(() -> session.state.readState(
+                        read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))))
+                .as("the answer to another question").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE);
+    }
+
+    @Test
     void aWitnessIsReadOnlyWithTheSessionCredentialAndAWrongOneIsTheUnknownSessionRefusal() {
         backend.stateScript = request -> {
             throw new AssertionError("an unauthorised read must not reach the backend");

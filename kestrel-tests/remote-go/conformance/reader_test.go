@@ -93,17 +93,57 @@ const (
 	witnessUnrecognised
 )
 
-func readWitness(w *remotev1.StateWitness) witnessReading { panic("not written yet") }
+// readWitness: tier 2. Only a recognised answer with what it needs is a reading. Present needs a value this reader knows; a
+// guarantee it does not know, or one above unordered with no frontier, makes the witness malformed.
+func readWitness(w *remotev1.StateWitness) witnessReading {
+	if !knownGuarantee(w.GetGuarantee()) {
+		return witnessUnrecognised
+	}
+	if w.GetGuarantee() != remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED && w.Frontier == nil {
+		return witnessUnrecognised
+	}
+	switch w.GetAnswer().(type) {
+	case *remotev1.StateWitness_Present:
+		if w.GetPresent().GetValue() == nil {
+			return witnessUnrecognised
+		}
+		return witnessPresent
+	case *remotev1.StateWitness_Unsupported:
+		return witnessUnsupported
+	case *remotev1.StateWitness_Unavailable:
+		return witnessUnavailable
+	default:
+		return witnessUnrecognised
+	}
+}
+
+func knownGuarantee(g remotev1.StateGuarantee) bool {
+	_, ok := remotev1.StateGuarantee_name[int32(g)]
+	return ok && g != remotev1.StateGuarantee_STATE_GUARANTEE_UNSPECIFIED
+}
 
 // frontierOf: the frontier, and false when it was not stated (never zero).
-func frontierOf(w *remotev1.StateWitness) (int64, bool) { panic("not written yet") }
+func frontierOf(w *remotev1.StateWitness) (int64, bool) {
+	if w.Frontier == nil {
+		return 0, false
+	}
+	return *w.Frontier, true
+}
 
 // meets: whether the witness gives at least required; an unknown guarantee or a malformed witness never does.
 func meets(w *remotev1.StateWitness, required remotev1.StateGuarantee) bool {
-	panic("not written yet")
+	if readWitness(w) == witnessUnrecognised || !knownGuarantee(required) {
+		return false
+	}
+	return int32(w.GetGuarantee()) >= int32(required)
 }
 
 // committedOffset: the committed offset of a partition, and false when it has none (absent is not zero).
 func committedOffset(w *remotev1.StateWitness, topic string, partition uint32) (int64, bool) {
-	panic("not written yet")
+	for _, e := range w.GetPresent().GetCommittedOffsets().GetOffsets() {
+		if e.GetPartition().GetTopic() == topic && e.GetPartition().GetPartition() == partition {
+			return e.GetOffset(), true
+		}
+	}
+	return 0, false
 }

@@ -11,6 +11,7 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Flow;
 import java.util.function.Supplier;
@@ -22,6 +23,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 import studio.goodlabs.kafka.kestrel.host.wire.SessionsGrpc;
+import studio.goodlabs.kafka.kestrel.host.wire.StateGrpc;
 
 /** The gRPC glue of the host: it authenticates, delegates to {@link HostCore}, and translates failures. No semantics live here. */
 public final class RemoteServices {
@@ -48,7 +50,12 @@ public final class RemoteServices {
     }
 
     public static List<BindableService> services(HostCore core) {
-        return List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core));
+        List<BindableService> services = new ArrayList<>(
+                List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core)));
+        if (core.witnesses()) {
+            services.add(new StateService(core));
+        }
+        return services;
     }
 
     private static byte[] secret() {
@@ -100,9 +107,10 @@ public final class RemoteServices {
                                 .setMaxSubscriptionsPerSession(core.limits().maxSubscriptionsPerSession())
                                 .setMaxAwaitMillis(core.limits().maxAwaitMillis())
                                 .setMaxFinishEvents(core.limits().maxFinishEvents())
-                                .setMaxFinishBytes(core.limits().maxFinishBytes()))
+                                .setMaxFinishBytes(core.limits().maxFinishBytes())
+                                .setMaxWitnessBytes(core.limits().maxWitnessBytes()))
                         .addAllBackends(core.backends())
-                        .addAllSupportedFeatures(HostCore.FEATURES);
+                        .addAllSupportedFeatures(core.features());
                 return response.build();
             });
         }
@@ -169,6 +177,25 @@ public final class RemoteServices {
                     default:
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "name a session or a creation scope");
                 }
+            });
+        }
+    }
+
+    /** B4b, Proposed: a read of one witness. Same admission as the other session calls, no key and no record. */
+    private static final class StateService extends StateGrpc.StateImplBase {
+        private final HostCore core;
+
+        StateService(HostCore core) {
+            this.core = core;
+        }
+
+        @Override
+        public void readState(RemoteProto.ReadStateRequest request, StreamObserver<RemoteProto.StateWitness> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.readState(core.authorised(request.getSessionId(), secret()), request);
             });
         }
     }
