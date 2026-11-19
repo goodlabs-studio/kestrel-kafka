@@ -245,6 +245,33 @@ Each workflow becomes, in its own slice, an **acceptance contract** (BDD, per AG
 | W12, W14 | **Remote API architecture drivers.** Designed before #54 implementation; W14's execution and workload model especially. |
 | W2, W3, W16, W17, W18 | **Advanced capability acceptance contracts.** Designed now, implemented incrementally as backend features become available. |
 
+### 5.1 Coverage by issue and ADR
+
+Where each workflow is tracked, the ADR that governs it and how far it exists. "Remote" means the proposed ADR-0017 surface, which is not implemented for any workflow. ADR-0015, ADR-0016 and ADR-0017 are Proposed. Status was checked against the ADR index and the open issues when this table was written; the issues and the ADR index are authoritative. A tracking issue may cover only part of a workflow (for example #54 covers remote delivery, not every Java capability).
+
+| Workflow | Tracking issues | Governing ADRs | Status |
+|---|---|---|---|
+| W1 lost acknowledgment | #7, #62 | 0011, 0013, 0015 | Java and kfake implemented (experimental); witness and remote planned |
+| W2 hold response, then topology | #58, #57, #64 | 0015 | Planned |
+| W3 hold request before apply | #125 | 0015 | Planned, with an open decision on connection loss |
+| W4 late subscriber | #143 | 0006, 0014 | Replay exists at the port; handle await and remote planned |
+| W5 observation loss | #54 | 0006 | Java verified; remote planned |
+| W6 negative claim | #143, #120 | 0006, 0014 | Completed-trace rule exists; handle trace finisher and connection identity planned |
+| W7 refusal at open | #54 | 0004, 0007, 0014 | Java implemented; remote planned |
+| W8 termination and cleanup | #54, #68 | 0011, 0014 | Java implemented; execution cancel and remote planned |
+| W9 repeated executions | #68, #93 | 0016 | Planned |
+| W10 two clients, unauthorised caller, crash | #131, #54 | 0016, 0017 | Design proposed |
+| W11 lost command acknowledgment | #130, #54 | 0017 | Design proposed, validated on a reference model |
+| W12 Docker host and host-side client | #55, #54 | 0011, 0017 | Endpoints implemented; remote planned |
+| W13 version skew | #54, #134 | 0010, 0017 | Backend wire negotiated; remote planned |
+| W14 non-JVM scenario | #144, #54 | 0012, 0017 | Design not yet decided |
+| W15 variants and premises | #33, #144 | 0007, 0012 | Java implemented; remote planned |
+| W16 overlapping rules | #68 | 0015 | Planned |
+| W17 topology administration | #90, #91, #57 | 0011, 0014 | Partly implemented (create, delete, add and remove broker); the rest planned |
+| W18 synthetic versus broker errors | #56, #57 | 0015 | Planned |
+| W19 attribution under ambiguity | #120 | 0006, 0013 | Fails closed today; connection identity planned |
+| **W20 independently orchestrated SUT recovery** | #54 (acceptance), #143, #125 (depends on #68, #120), #62 (committed-offset witness; a typed `OffsetFetch` offset observation would need separate ownership if kept as an alternative, since ADR-0006 extracts only `OffsetFetch` error codes) | 0014, 0015, 0016, 0017 | **Required customer acceptance workflow**; planned, needs the #125 decision |
+
 W10 and W11 are not deferred because the remote API does not exist yet: authorisation and retry ambiguity are foundational properties of a remotely accessible control service.
 
 ## 6. Not covered here (deliberately)
