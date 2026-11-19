@@ -1703,6 +1703,67 @@ class HostContractTest {
     }
 
     @Test
+    void c54_anUnsetOrUnknownWaitResultAFiredResultWithNoFireAnUnknownFaultStateAndADisarmReportThatIsNotCleanAreNeverReadAsAFireAKnownStateOrACleanDisarm() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ObservedEvent matched = RemoteProto.ObservedEvent.newBuilder()
+                .setRuleMatched(RemoteProto.ObservedEvent.RuleMatched.newBuilder().setRuleId("r1")).build();
+        RemoteProto.ObservedEvent applied = RemoteProto.ObservedEvent.newBuilder()
+                .setFaultApplied(RemoteProto.ObservedEvent.FaultApplied.newBuilder().setRuleId("r1")).build();
+        RemoteProto.ObservedEvent armedOnly = RemoteProto.ObservedEvent.newBuilder()
+                .setRuleArmed(RemoteProto.ObservedEvent.RuleArmed.newBuilder().setRuleId("r1")).build();
+        RemoteProto.WaitFaultResponse future = RemoteProto.WaitFaultResponse.newBuilder()
+                .setUnknownFields(UnknownFieldSet.newBuilder()
+                        .addField(30, UnknownFieldSet.Field.newBuilder().addLengthDelimited(ByteString.EMPTY).build()).build())
+                .build();
+
+        // A wait result: only a fired result that carries a fire is a fire.
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.getDefaultInstance())).isEqualTo(RemoteReader.FaultWaitReading.UNRECOGNISED);
+        assertThat(reader.faultWait(future)).as("a member of a newer schema").isEqualTo(RemoteReader.FaultWaitReading.UNRECOGNISED);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(RemoteProto.ObservedEvent.getDefaultInstance()).build()))
+                .as("a fired result whose event this reader cannot read").isEqualTo(RemoteReader.FaultWaitReading.UNRECOGNISED);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(armedOnly).build()))
+                .as("a RuleArmed is not a fire").isEqualTo(RemoteReader.FaultWaitReading.UNRECOGNISED);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(matched).build())).isEqualTo(RemoteReader.FaultWaitReading.FIRED);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(applied).build())).isEqualTo(RemoteReader.FaultWaitReading.FIRED);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder().setTimedOut(RemoteProto.FaultWaitTimedOut.getDefaultInstance()).build()))
+                .isEqualTo(RemoteReader.FaultWaitReading.TIMED_OUT);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder().setReleased(RemoteProto.FaultWaitReleased.getDefaultInstance()).build()))
+                .isEqualTo(RemoteReader.FaultWaitReading.RELEASED);
+        assertThat(reader.faultWait(RemoteProto.WaitFaultResponse.newBuilder()
+                        .setObservationFailed(RemoteProto.FaultObservationFailed.getDefaultInstance()).build()))
+                .isEqualTo(RemoteReader.FaultWaitReading.OBSERVATION_FAILED);
+        assertThat(reader.isFire(RemoteProto.WaitFaultResponse.getDefaultInstance())).isFalse();
+        assertThat(reader.isFire(RemoteProto.WaitFaultResponse.newBuilder().setReleased(RemoteProto.FaultWaitReleased.getDefaultInstance()).build())).isFalse();
+
+        // A state: only a state this reader knows is a reading.
+        assertThat(reader.faultState(RemoteProto.FaultStatus.getDefaultInstance())).isEqualTo(RemoteReader.FaultReading.UNRECOGNISED);
+        assertThat(reader.faultState(RemoteProto.FaultStatus.newBuilder().setStateValue(77).build())).isEqualTo(RemoteReader.FaultReading.UNRECOGNISED);
+        assertThat(reader.faultState(RemoteProto.FaultStatus.newBuilder().setState(RemoteProto.FaultState.FAULT_STATE_ARMED).build()))
+                .isEqualTo(RemoteReader.FaultReading.ARMED);
+        assertThat(reader.faultState(RemoteProto.FaultStatus.newBuilder().setState(RemoteProto.FaultState.FAULT_STATE_DISARMED).build()))
+                .isEqualTo(RemoteReader.FaultReading.DISARMED);
+
+        // A disarm report: only a plain success with no residual is a clean disarm.
+        RemoteProto.DisarmAllFaultsResult clean = RemoteProto.DisarmAllFaultsResult.newBuilder().addDisarmed("r1").build();
+        RemoteProto.DisarmAllFaultsResult residual = clean.toBuilder()
+                .addResidual(RemoteProto.ResidualFault.newBuilder().setRuleId("r2").setReason("the backend could not be reached")).build();
+        RemoteProto.Operation.Builder succeeded = RemoteProto.Operation.newBuilder().setState(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(reader.isCleanDisarm(succeeded.build().toBuilder().setDisarmAllFaults(clean).build())).isTrue();
+        assertThat(reader.isCleanDisarm(succeeded.build().toBuilder().setDisarmAllFaults(residual).build()))
+                .as("a residual is never a clean disarm, whatever the operation state says").isFalse();
+        assertThat(reader.isCleanDisarm(succeeded.build())).as("a success with no report").isFalse();
+        assertThat(reader.isCleanDisarm(RemoteProto.Operation.newBuilder().setState(RemoteProto.OperationState.UNRESOLVED).setDisarmAllFaults(clean).build())).isFalse();
+        assertThat(reader.isCleanDisarm(RemoteProto.Operation.newBuilder().setStateValue(77).setDisarmAllFaults(clean).build())).isFalse();
+        // An arm whose effect is unknown is never a success, and an unknown state is as unknown.
+        RemoteProto.Operation unknownArm = RemoteProto.Operation.newBuilder().setState(RemoteProto.OperationState.UNRESOLVED).build();
+        assertThat(reader.isSuccess(unknownArm)).isFalse();
+        assertThat(reader.effectUnknown(unknownArm)).isTrue();
+        assertThat(reader.effectUnknown(RemoteProto.Operation.newBuilder().setStateValue(77).build())).isTrue();
+        assertThat(reader.isSuccess(RemoteProto.Operation.newBuilder().setState(RemoteProto.OperationState.SUCCEEDED).build()))
+                .as("a success that carries no result is not one").isFalse();
+    }
+
+    @Test
     void aFaultHandleOutlivesTheArmCallThatCreatedItSoItsObservationIsNeverTiedToThatCallsContext() {
         // Found by the integration check against the real sidecar: a gRPC client call made while serving ArmFault inherits
         // the server call's context, so when the arm call completes the handle's subscription is cancelled and every later
