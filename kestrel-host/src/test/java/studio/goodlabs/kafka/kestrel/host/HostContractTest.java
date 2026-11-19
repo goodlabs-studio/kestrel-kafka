@@ -518,6 +518,91 @@ class HostContractTest {
         assertThat(backend.open()).as("a host that stops leaves no cluster behind").isZero();
     }
 
+    @Test
+    void c21_aLifecycleCommandThatFindsAnotherInFlightIsRefusedBusyAndCreatesNoRecord() throws Exception {
+        String id = open("k1").getSessionId();
+        backend.closeEntered = new CountDownLatch(1);
+        backend.closeGate = new CountDownLatch(1);
+        Future<RemoteProto.Operation> closing = threads.submit(() -> session.sessions.closeSession(
+                RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("a").build()));
+        assertThat(backend.closeEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(refusedWith(() -> session.sessions.finishSession(
+                        RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("b").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+        assertThat(refusedWith(() -> session.sessions.closeSession(
+                        RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+        assertThat(refusedWith(() -> session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("b").build())))
+                .as("a refusal creates no record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        // The same key is the retry: it sees the operation as it stands and never executes twice.
+        assertThat(session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("a").build()).getState())
+                .isEqualTo(RemoteProto.OperationState.PENDING);
+
+        backend.closeGate.countDown();
+        assertThat(closing.get(10, TimeUnit.SECONDS).getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.closes.get()).isEqualTo(1);
+        // Busy is retried with the same key once the boundary is free.
+        assertThat(session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("b").build()).getState())
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c22_closingAnAlreadyEndedSessionWithANewKeyAtTheCapIsAnsweredNotRefused() throws IOException {
+        startWith(HostLimits.defaults().withMaxOperationRecordsPerSession(1));
+        String id = open("k1").getSessionId();
+        session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c1").build());
+
+        RemoteProto.Operation again = session.sessions.closeSession(
+                RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c2").build());
+
+        assertThat(again.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(again.getCloseSession().getEnd()).isEqualTo(RemoteProto.SessionEnd.SESSION_END_CLOSED);
+        // The key of another command is still refused for what it is, even though the session ended.
+        assertThat(refusedWith(() -> session.sessions.finishSession(
+                        RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c1").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("c2").build()).getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c23_aFinishResultTooLargeForAMessageIsIncompleteAndStaysRetrievable() throws IOException {
+        startWith(HostLimits.defaults().withMaxFinishBytes(2_000));
+        String id = open("k1").getSessionId();
+        backend.last().largeRequest(5_000);
+
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+        RemoteProto.Operation read = session.operations.get(
+                RemoteProto.GetOperationRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(finished.getFinishSession().getTraceCase()).isEqualTo(RemoteProto.FinishSessionResult.TraceCase.INCOMPLETE);
+        assertThat(finished.getFinishSession().getIncomplete().getReason())
+                .isEqualTo(RemoteProto.IncompleteReason.INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE);
+        assertThat(finished.getSerializedSize()).as("what is carried fits the bound").isLessThan(2_000);
+        assertThat(read).isEqualTo(finished);
+    }
+
+    @Test
+    void afterAnUnresolvedCloseOnlyACloseUnderANewKeyIsAdmittedAndAFinishIsRefusedAsConflicting() {
+        String id = open("k1").getSessionId();
+        backend.failClose = true;
+        assertThat(session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("c1").build()).getState()).isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+
+        assertThat(refusedWith(() -> session.sessions.finishSession(
+                        RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        backend.failClose = false;
+        assertThat(session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("c2").build()).getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.closes.get()).isEqualTo(1);
+    }
+
     // ---- beyond the catalogue: behaviours of this host, not rows of the shared contract ---------------------------------
 
     @Test

@@ -724,3 +724,87 @@ func TestAnUnmodifiedKafkaClientReachesTheClusterTheHostOpenedAndTheHostLeavesNo
 		produce(t, opened.GetBootstrapServers()[0])
 	}
 }
+
+func TestC21_aLifecycleCommandThatFindsAnotherInFlightIsRefusedBusyAndCreatesNoRecord(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	type result struct {
+		op  *remotev1.Operation
+		err error
+	}
+	closeDone := make(chan result, 1)
+	finishDone := make(chan result, 1)
+	go func() {
+		op, err := f.clients.sessions.CloseSession(as(f.sess), &remotev1.CloseSessionRequest{SessionId: id, IdempotencyKey: "a"})
+		closeDone <- result{op, err}
+	}()
+	go func() {
+		op, err := f.clients.sessions.FinishSession(as(f.sess), &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "b"})
+		finishDone <- result{op, err}
+	}()
+	c, fin := <-closeDone, <-finishDone
+	// Either order is legal. What is not: both dispatched at once, or a refusal that is not busy, or a record behind a refusal.
+	if c.err != nil {
+		mustBeRefusedWith(t, c.err, remotev1.ErrorKind_ERROR_KIND_BUSY)
+		if _, err := f.clients.ops.Get(as(f.sess), &remotev1.GetOperationRequest{Scope: &remotev1.GetOperationRequest_SessionId{SessionId: id}, IdempotencyKey: "a"}); err == nil {
+			t.Fatalf("a busy refusal created a record")
+		}
+	} else if c.op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("close: %v", c.op)
+	}
+	if fin.err != nil {
+		mustBeRefusedWith(t, fin.err, remotev1.ErrorKind_ERROR_KIND_BUSY)
+		if _, err := f.clients.ops.Get(as(f.sess), &remotev1.GetOperationRequest{Scope: &remotev1.GetOperationRequest_SessionId{SessionId: id}, IdempotencyKey: "b"}); err == nil {
+			t.Fatalf("a busy refusal created a record")
+		}
+	} else if fin.op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("finish: %v", fin.op)
+	}
+	if c.err != nil && fin.err != nil {
+		t.Fatalf("both commands were refused: nothing ran")
+	}
+	// Busy is retried with the same key once the boundary is free, and the session ends closed.
+	op, err := f.clients.sessions.CloseSession(as(f.sess), &remotev1.CloseSessionRequest{SessionId: id, IdempotencyKey: "z"})
+	if err != nil || op.GetCloseSession().GetEnd() != remotev1.SessionEnd_SESSION_END_CLOSED {
+		t.Fatalf("the session did not end closed: %v %v", op, err)
+	}
+}
+
+func TestC22_closingAnAlreadyEndedSessionWithANewKeyAtTheCapIsAnsweredNotRefused(t *testing.T) {
+	f := newFixture(t, "--max-records", "1")
+	id := f.create(t, "k1").GetSessionId()
+	f.closeSession(t, id, "c1")
+
+	again := f.closeSession(t, id, "c2")
+
+	if again.GetState() != remotev1.OperationState_SUCCEEDED || again.GetCloseSession().GetEnd() != remotev1.SessionEnd_SESSION_END_CLOSED {
+		t.Fatalf("an ended session was not answered at the cap: %v", again)
+	}
+	_, err := f.clients.sessions.FinishSession(as(f.sess), &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "c1"})
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST)
+}
+
+func TestC23_aFinishResultTooLargeForAMessageIsIncompleteAndStaysRetrievable(t *testing.T) {
+	f := newFixture(t, "--max-finish-bytes", "300")
+	opened := f.create(t, "k1")
+	produce(t, opened.GetBootstrapServers()[0])
+
+	finished, err := f.clients.sessions.FinishSession(as(f.sess), &remotev1.FinishSessionRequest{SessionId: opened.GetSessionId(), IdempotencyKey: "f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := f.clients.ops.Get(as(f.sess), &remotev1.GetOperationRequest{
+		Scope: &remotev1.GetOperationRequest_SessionId{SessionId: opened.GetSessionId()}, IdempotencyKey: "f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inc := finished.GetFinishSession().GetIncomplete()
+	if inc == nil || inc.GetReason() != remotev1.IncompleteReason_INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE || isCompleteTrace(finished.GetFinishSession()) {
+		t.Fatalf("a trace too large was not reported incomplete: %v", finished)
+	}
+	if !proto.Equal(finished, read) {
+		t.Fatalf("the finished operation is not retrievable as it was returned")
+	}
+}

@@ -70,6 +70,8 @@ message Limits {
   uint32 max_await_millis = 6;
   // The most events a FinishSession result carries inline; a larger trace is reported Incomplete, never truncated.
   uint32 max_finish_events = 7;
+  // The most serialized bytes a FinishSession result may occupy; a larger trace is reported incomplete the same way.
+  uint32 max_finish_bytes = 8;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------

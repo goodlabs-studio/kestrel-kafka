@@ -19,6 +19,10 @@ public final class HostSession {
     private final Map<String, OperationRecord> operations = new LinkedHashMap<>();
     private final AtomicInteger subscriptions = new AtomicInteger();
     private volatile boolean ended;
+    /** The key of the lifecycle command in flight, or null: the session's lifecycle conflict boundary. Guarded by this monitor. */
+    private String lifecycleInFlight;
+    /** A lifecycle command ended with an unknown effect and no later one has succeeded. Guarded by this monitor. */
+    private boolean unresolved;
 
     HostSession(String id, ClusterHandle handle, Verifier verifier, Verifier recovery) {
         this.id = id;
@@ -46,6 +50,22 @@ public final class HostSession {
 
     Map<String, OperationRecord> operations() {
         return operations;
+    }
+
+    String lifecycleInFlight() {
+        return lifecycleInFlight;
+    }
+
+    void lifecycleInFlight(String key) {
+        lifecycleInFlight = key;
+    }
+
+    boolean unresolved() {
+        return unresolved;
+    }
+
+    void unresolved(boolean value) {
+        unresolved = value;
     }
 
     public boolean ended() {

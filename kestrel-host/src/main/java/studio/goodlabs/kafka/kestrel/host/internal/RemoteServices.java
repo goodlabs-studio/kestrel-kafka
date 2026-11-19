@@ -99,7 +99,8 @@ public final class RemoteServices {
                                 .setMaxSessionsCreatedPerPrincipal(core.limits().maxSessionsCreatedPerPrincipal())
                                 .setMaxSubscriptionsPerSession(core.limits().maxSubscriptionsPerSession())
                                 .setMaxAwaitMillis(core.limits().maxAwaitMillis())
-                                .setMaxFinishEvents(core.limits().maxFinishEvents()))
+                                .setMaxFinishEvents(core.limits().maxFinishEvents())
+                                .setMaxFinishBytes(core.limits().maxFinishBytes()))
                         .addAllBackends(core.backends())
                         .addAllSupportedFeatures(HostCore.FEATURES);
                 return response.build();

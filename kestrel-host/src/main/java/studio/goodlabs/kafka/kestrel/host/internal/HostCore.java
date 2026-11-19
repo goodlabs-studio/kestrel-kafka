@@ -319,7 +319,33 @@ public final class HostCore {
                 }
                 return existing.operation();
             }
-            boolean termination = !finish && !session.ended();
+            if (!finish && session.ended()) {
+                // The established state is answered under a new key without consuming quota: a prior key was validated above.
+                record = new OperationRecord(key, fingerprint);
+                session.operations().put(key, record);
+                return record.settle(RemoteProto.Operation.newBuilder()
+                        .setIdempotencyKey(key)
+                        .setState(RemoteProto.OperationState.SUCCEEDED)
+                        .setCloseSession(RemoteProto.CloseSessionResult.newBuilder().setEnd(RemoteProto.SessionEnd.SESSION_END_CLOSED)));
+            }
+            // The session's lifecycle conflict boundary (ADR-0017 section 7): one command at a time. A refusal creates no
+            // record, and the same key is the retry that reads the operation as it stands.
+            if (session.lifecycleInFlight() != null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY)
+                        .setRetryable(true)
+                        .setHint("lifecycle command '" + session.lifecycleInFlight() + "' is in flight on this session; "
+                                + "nothing was changed, retry with the same key")
+                        .build());
+            }
+            // After a lifecycle command whose effect is unknown only a close (a termination) is admitted: the cluster may
+            // be released or not, and a finish would ask for a trace of a state nobody knows.
+            if (finish && session.unresolved()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT,
+                        "an earlier lifecycle command of this session ended with an unknown effect; only a close under a new "
+                                + "key is admitted until one succeeds");
+            }
+            boolean termination = !finish;
             if (!termination && session.operations().size() >= limits.maxOperationRecordsPerSession()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
                         "the session holds " + session.operations().size() + " operation records, the limit; a close of an open "
@@ -327,13 +353,18 @@ public final class HostCore {
             }
             record = new OperationRecord(key, fingerprint);
             session.operations().put(key, record);
-            if (!finish && session.ended()) {
-                return record.settle(RemoteProto.Operation.newBuilder()
-                        .setIdempotencyKey(key)
-                        .setState(RemoteProto.OperationState.SUCCEEDED)
-                        .setCloseSession(RemoteProto.CloseSessionResult.newBuilder().setEnd(RemoteProto.SessionEnd.SESSION_END_CLOSED)));
+            session.lifecycleInFlight(key);
+        }
+        try {
+            return record.settle(executeLifecycle(session, key, finish));
+        } finally {
+            synchronized (session) {
+                session.lifecycleInFlight(null);
             }
         }
+    }
+
+    private RemoteProto.Operation.Builder executeLifecycle(HostSession session, String key, boolean finish) {
         RemoteProto.Operation.Builder operation = RemoteProto.Operation.newBuilder().setIdempotencyKey(key);
         try {
             if (finish) {
@@ -357,7 +388,11 @@ public final class HostCore {
                             .setUnresolvedCause(RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_BACKEND_REPORTED)
                             .setHint("releasing the cluster failed unexpectedly (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")"));
         }
-        return record.settle(operation);
+        synchronized (session) {
+            session.unresolved(operation.getState() == RemoteProto.OperationState.UNRESOLVED
+                    || (session.unresolved() && operation.getState() != RemoteProto.OperationState.SUCCEEDED));
+        }
+        return operation;
     }
 
     private RemoteProto.FinishSessionResult finishResult(FinishedTrace trace) {
@@ -371,14 +406,25 @@ public final class HostCore {
             }
             RemoteProto.CompleteTrace.Builder wire = RemoteProto.CompleteTrace.newBuilder();
             events.forEach(event -> wire.addEvents(RemoteEvents.toWire(event)));
-            return result.setComplete(wire).build();
+            RemoteProto.FinishSessionResult carried = result.setComplete(wire).build();
+            if (carried.getSerializedSize() > limits.maxFinishBytes()) {
+                // Too large to be carried and so to be read back by Operations.Get: reported as what it is, never shortened.
+                return RemoteProto.FinishSessionResult.newBuilder().setIncomplete(RemoteProto.IncompleteTrace.newBuilder()
+                        .setReason(RemoteProto.IncompleteReason.INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE)).build();
+            }
+            return carried;
         }
         FinishedTrace.Incomplete incomplete = (FinishedTrace.Incomplete) trace;
         RemoteProto.IncompleteTrace.Builder wire = RemoteProto.IncompleteTrace.newBuilder().setReason(reason(incomplete.reason()));
         if (incomplete.prefix().size() <= limits.maxFinishEvents()) {
             incomplete.prefix().forEach(event -> wire.addPrefix(RemoteEvents.toWire(event)));
         }
-        return result.setIncomplete(wire).build();
+        RemoteProto.FinishSessionResult carried = result.setIncomplete(wire).build();
+        if (carried.getSerializedSize() > limits.maxFinishBytes()) {
+            // The prefix is evidence, not the verdict: dropped whole rather than shortened, the reason kept.
+            return result.setIncomplete(wire.clearPrefix()).build();
+        }
+        return carried;
     }
 
     private static RemoteProto.IncompleteReason reason(FinishedTrace.Reason reason) {

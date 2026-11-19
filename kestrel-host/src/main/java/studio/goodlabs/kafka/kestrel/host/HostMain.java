@@ -39,6 +39,9 @@ public final class HostMain {
                 case "--max-records":
                     limits = limits.withMaxOperationRecordsPerSession(value);
                     break;
+                case "--max-finish-bytes":
+                    limits = limits.withMaxFinishBytes(value);
+                    break;
                 case "--max-finish-events":
                     limits = limits.withMaxFinishEvents(value);
                     break;
@@ -77,7 +80,7 @@ public final class HostMain {
     }
 
     private static void usage(String problem) {
-        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N]");
+        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N]");
         System.exit(2);
     }
 }

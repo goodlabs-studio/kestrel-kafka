@@ -45,6 +45,9 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     final AtomicInteger closes = new AtomicInteger();
     /** Closing a session fails with a transport failure and leaves it open. */
     volatile boolean failClose;
+    /** When set, a close signals closeEntered and then blocks until this opens: a close that is in flight. */
+    volatile java.util.concurrent.CountDownLatch closeGate;
+    volatile java.util.concurrent.CountDownLatch closeEntered;
     /** Starting a session throws, as a backend that broke would. */
     volatile boolean failStart;
 
@@ -111,6 +114,19 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             record(true);
         }
 
+        /** One request whose observation is large: it names a partition of a topic with a long name. */
+        void largeRequest(int bytes) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.RequestObserved(
+                        new EventId("e" + seq), seq, Instant.now(), new RequestId("big" + seq), KafkaApiKey.of(0), (short) 9, 1,
+                        List.of(new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
+                                new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Resolved("x".repeat(bytes)), 0)),
+                        false, Optional.empty()));
+                lock.notifyAll();
+            }
+        }
+
         private void record(boolean producer) {
             synchronized (lock) {
                 long seq = log.size() + 1;
@@ -169,6 +185,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
         @Override
         public void close() {
+            java.util.concurrent.CountDownLatch gate = closeGate;
+            if (gate != null) {
+                closeEntered.countDown();
+                try {
+                    gate.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             synchronized (lock) {
                 if (closed) {
                     return;
