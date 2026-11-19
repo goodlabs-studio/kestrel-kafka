@@ -5,8 +5,10 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get. Faults, holds, witnesses, topology and remote scenario execution are NOT here (they stay
-// Proposed). The schema is accepted as part of the B1 implementation review, not before it.
+// await, Operation.Get, and (B4b, additive, Proposed) the State service that reads a state witness. Faults, holds,
+// topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the
+// B1 implementation review, not before it; the witness messages near the end of this file are under review (ADR-0017,
+// "Decisions for review (B4b)").
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -72,6 +74,9 @@ message Limits {
   uint32 max_finish_events = 7;
   // The most serialized bytes a FinishSession result may occupy; a larger trace is reported incomplete the same way.
   uint32 max_finish_bytes = 8;
+  // The most serialized bytes a state witness may occupy; a read that would exceed it is refused RESOURCE_EXHAUSTED and
+  // never shortened (B4b, Proposed).
+  uint32 max_witness_bytes = 9;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------
@@ -536,6 +541,154 @@ message GroupMember {
   optional int32 generation = 4;
   optional int32 member_epoch = 5;
   optional int32 generation_or_member_epoch = 6;
+}
+
+// ---- State witnesses (B4b, additive and PROPOSED) --------------------------------------------------------------------
+//
+// A witness is a record of its own: it is NEVER an observation event, has no sequence and no cause, and is placed
+// against the trace by its frontier alone (ADR-0006 section 3). Reading one is a READ, not a mutation: it carries no
+// idempotency key, creates no operation record, takes no conflict boundary and is safe to repeat. It obeys everything
+// else: the session credential, required features, the host instance, and typed refusals (SESSION_ENDED once the session
+// ended, NOT_FOUND for a partition that does not exist, UNSUPPORTED with the missing capability ids for a kind or a
+// guarantee the session does not advertise, never a weaker or an empty witness).
+//
+// Representation rules (no lossy defaulting):
+//  * An entry that is absent from a value is ABSENT: a partition with no commit is simply not listed, never 0.
+//  * `frontier` and `last_stable_offset` are `optional`: not set means NOT STATED, never 0.
+//  * A record's `key` and `value` are `optional`: not set means the record has none (a null), distinct from empty bytes.
+//  * TIER 2 for a reader: an unset or unknown `answer` member, `value` member or `guarantee` is an UNRECOGNISED witness,
+//    never present, never empty, never a pass. `unsupported` and `unavailable` are answers: a reader never reads either
+//    as present, as an empty value or as zero, and never turns one into the other.
+
+service State {
+  // A unary read of one witness on an open session. Needs the session's credential.
+  rpc ReadState(ReadStateRequest) returns (StateWitness);
+}
+
+message TopicPartitionRef {
+  string topic = 1;
+  uint32 partition = 2;
+}
+
+// What a witness promises about its position against the trace (ADR-0006 section 4, ordered weakest to strongest). A
+// request states the weakest it accepts; the host never returns a weaker one and the answer states what was given.
+enum StateGuarantee {
+  STATE_GUARANTEE_UNSPECIFIED = 0;  // never valid: a request must say, and a witness must say
+  STATE_GUARANTEE_UNORDERED = 1;
+  STATE_GUARANTEE_AT_LEAST_FRONTIER = 2;
+  STATE_GUARANTEE_ATOMIC_AT_FRONTIER = 3;
+}
+
+enum ReadIsolation {
+  READ_ISOLATION_UNSPECIFIED = 0;  // never valid
+  READ_ISOLATION_READ_UNCOMMITTED = 1;
+  READ_ISOLATION_READ_COMMITTED = 2;
+}
+
+// One typed question; one witness kind each, advertised behind its own capability. The host implements the wire shape of
+// a kind when it lists `witness.query.<kind>.v1`; whether the SESSION can answer it is a capability the answer or the
+// refusal states.
+message StateQuery {
+  // An unset member is INVALID_ARGUMENT. A kind this host does not know cannot arrive set: state the feature required.
+  oneof kind {
+    CommittedOffsetsQuery committed_offsets = 1;
+    PartitionOffsetsQuery partition_offsets = 2;
+    LogReadQuery log = 3;
+  }
+}
+
+// The offsets a group committed. No partitions means every partition the group has a commit for.
+message CommittedOffsetsQuery {
+  string group = 1;
+  repeated TopicPartitionRef partitions = 2;
+}
+
+message PartitionOffsetsQuery {
+  repeated TopicPartitionRef partitions = 1;
+}
+
+message LogReadQuery {
+  TopicPartitionRef partition = 1;
+  uint32 max_records = 2;
+  ReadIsolation isolation = 3;
+}
+
+message ReadStateRequest {
+  string session_id = 1;
+  StateQuery query = 2;
+  // The weakest guarantee the caller accepts. UNSPECIFIED is INVALID_ARGUMENT, never read as unordered.
+  StateGuarantee minimum = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// One state witness: what was asked, what the backend answered, and where the answer stands against the trace.
+message StateWitness {
+  // What was asked, echoed so a witness is self describing.
+  StateQuery query = 1;
+  // TIER 2: an unset or unknown member is never `present`.
+  oneof answer {
+    StateValue present = 2;
+    // The kind is advertised but this question cannot be answered (for example a group type the backend does not model).
+    StateRefusal unsupported = 3;
+    // The backend could answer but cannot now (a transition, a timeout, a lost source); retrying may help.
+    StateRefusal unavailable = 4;
+  }
+  // The sequence N, in the backend's own sequence space, that this witness relates to. NOT SET means not stated, and a
+  // witness without one gives only STATE_GUARANTEE_UNORDERED.
+  optional int64 frontier = 5;
+  // TIER 2: what the witness gives, at least what the request asked for. An unknown value is never assumed to satisfy.
+  StateGuarantee guarantee = 6;
+  // The backend and mechanism that read the state: a simulator's own state is simulator truth, not what a real broker's
+  // administrative API would necessarily answer.
+  string provenance = 7;
+}
+
+message StateRefusal {
+  string reason = 1;
+}
+
+// TIER 2: an unset or unknown member is an unrecognised value, never an empty one.
+message StateValue {
+  oneof value {
+    CommittedOffsetsValue committed_offsets = 1;
+    PartitionOffsetsValue partition_offsets = 2;
+    LogValue log = 3;
+  }
+}
+
+// A partition with no commit is NOT listed (absent is not 0). Entries are in topic then partition order.
+message CommittedOffsetsValue {
+  message Entry {
+    TopicPartitionRef partition = 1;
+    int64 offset = 2;
+  }
+  repeated Entry offsets = 1;
+}
+
+message PartitionOffsetsValue {
+  message Entry {
+    TopicPartitionRef partition = 1;
+    int64 log_start = 2;
+    int64 high_watermark = 3;
+    // Not set when the backend does not report one.
+    optional int64 last_stable_offset = 4;
+  }
+  repeated Entry offsets = 1;
+}
+
+// A read that stopped at its bound is `complete = false`, and no negative claim (a record is missing) may be drawn from it.
+message LogValue {
+  message Record {
+    int64 offset = 1;
+    // Not set when the record has none (a null), which is not an empty byte string.
+    optional bytes key = 2;
+    optional bytes value = 3;
+  }
+  int64 log_start = 1;
+  int64 end = 2;
+  repeated Record records = 3;
+  bool complete = 4;
 }
 
 // ---- Errors ---------------------------------------------------------------------------------------------------

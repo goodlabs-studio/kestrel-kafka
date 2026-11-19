@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 import studio.goodlabs.kafka.kestrel.host.wire.SessionsGrpc;
+import studio.goodlabs.kafka.kestrel.host.wire.StateGrpc;
 
 /**
  * A consumer of the remote API as a test writes one: plain generated stubs, a bearer secret, nothing of KESTREL's. It is
@@ -31,6 +32,7 @@ final class RemoteClient {
     final OperationsGrpc.OperationsBlockingStub operations;
     final EventsGrpc.EventsBlockingStub events;
     final EventsGrpc.EventsStub eventsAsync;
+    final StateGrpc.StateBlockingStub state;
 
     RemoteClient(ManagedChannel channel, String secret) {
         Metadata headers = new Metadata();
@@ -43,6 +45,7 @@ final class RemoteClient {
         operations = OperationsGrpc.newBlockingStub(channel).withInterceptors(attach);
         events = EventsGrpc.newBlockingStub(channel).withInterceptors(attach);
         eventsAsync = EventsGrpc.newStub(channel).withInterceptors(attach);
+        state = StateGrpc.newBlockingStub(channel).withInterceptors(attach);
     }
 
     static RemoteProto.CredentialVerifier verifierOf(String secret) {

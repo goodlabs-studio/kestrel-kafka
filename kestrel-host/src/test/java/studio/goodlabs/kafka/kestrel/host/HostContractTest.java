@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
@@ -25,7 +27,15 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -55,9 +65,14 @@ class HostContractTest {
     }
 
     private void startWith(HostLimits limits) throws IOException {
+        startWith(limits, true);
+    }
+
+    private void startWith(HostLimits limits, boolean witnesses) throws IOException {
         stop();
         registry = BackendRegistry.of(List.of(backend));
-        host = KestrelHost.start(HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits));
+        host = KestrelHost.start(
+                HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits).withWitnesses(witnesses));
         channel = Grpc.newChannelBuilder(host.address(), InsecureChannelCredentials.create()).build();
         principal = new RemoteClient(channel, PRINCIPAL);
         session = new RemoteClient(channel, SESSION);
@@ -703,6 +718,374 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.IncompleteReason.INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE);
     }
 
+    // ---- C24 .. C34: state witnesses (B4b, Proposed) ---------------------------------------------------------------------
+
+    private static final TopicPartition T0 = new TopicPartition("t", 0);
+    private static final TopicPartition T1 = new TopicPartition("t", 1);
+
+    private static RemoteProto.TopicPartitionRef ref(String topic, int partition) {
+        return RemoteProto.TopicPartitionRef.newBuilder().setTopic(topic).setPartition(partition).build();
+    }
+
+    private static RemoteProto.StateQuery committed(String group, RemoteProto.TopicPartitionRef... partitions) {
+        return RemoteProto.StateQuery.newBuilder().setCommittedOffsets(
+                RemoteProto.CommittedOffsetsQuery.newBuilder().setGroup(group).addAllPartitions(List.of(partitions))).build();
+    }
+
+    private static RemoteProto.StateQuery offsets(RemoteProto.TopicPartitionRef... partitions) {
+        return RemoteProto.StateQuery.newBuilder().setPartitionOffsets(
+                RemoteProto.PartitionOffsetsQuery.newBuilder().addAllPartitions(List.of(partitions))).build();
+    }
+
+    private static RemoteProto.ReadStateRequest read(String id, RemoteProto.StateQuery query, RemoteProto.StateGuarantee minimum) {
+        return RemoteProto.ReadStateRequest.newBuilder().setSessionId(id).setQuery(query).setMinimum(minimum).build();
+    }
+
+    private static StateSnapshot snapshot(StateQuery query, StateValue value, OptionalLong frontier, ConsistencyGuarantee guarantee) {
+        return new StateSnapshot(query, new StateAnswer.Present(value), frontier, guarantee, "scripted-simulator-state");
+    }
+
+    @Test
+    void c24_readingCommittedOffsetsListsACommittedPartitionLeavesAnUncommittedOneAbsentAndStatesItsGuaranteeFrontierAndProvenance() {
+        backend.stateScript = request -> {
+            StateQuery.CommittedOffsets query = (StateQuery.CommittedOffsets) request.query();
+            Map<TopicPartition, Long> offsets = query.group().equals("g") ? Map.of(T0, 5L) : Map.of();
+            return snapshot(query, new StateValue.CommittedOffsetsValue(offsets), OptionalLong.of(3), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        };
+        String id = open("k1").getSessionId();
+        RemoteReader reader = new RemoteReader();
+
+        RemoteProto.StateWitness committedOne = session.state.readState(
+                read(id, committed("g", ref("t", 0), ref("t", 1)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.StateWitness neverCommitted = session.state.readState(
+                read(id, committed("nobody"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+
+        assertThat(reader.witness(committedOne)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(committedOne.getPresent().getCommittedOffsets().getOffsetsList()).as("only the committed partition is listed").hasSize(1);
+        assertThat(reader.committedOffset(committedOne, "t", 0)).hasValue(5);
+        assertThat(reader.committedOffset(committedOne, "t", 1)).as("no commit is absent, never zero").isEmpty();
+        assertThat(reader.frontier(committedOne)).hasValue(3);
+        assertThat(committedOne.getGuarantee()).isEqualTo(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER);
+        assertThat(committedOne.getProvenance()).isEqualTo("scripted-simulator-state");
+        assertThat(committedOne.getQuery().getCommittedOffsets().getGroup()).as("a witness is self describing").isEqualTo("g");
+        assertThat(reader.witness(neverCommitted)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(neverCommitted.getPresent().getCommittedOffsets().getOffsetsList()).as("a group with no commit is present and empty").isEmpty();
+    }
+
+    @Test
+    void c25_readingPartitionOffsetsReturnsLogStartAndHighWatermarkWithTheFrontierAndNeverAWeakerGuaranteeThanAsked() {
+        backend.stateScript = request -> {
+            ConsistencyGuarantee given = request.minimum() == ConsistencyGuarantee.UNORDERED
+                    ? ConsistencyGuarantee.UNORDERED
+                    : ConsistencyGuarantee.AT_LEAST_FRONTIER;
+            return snapshot(
+                    request.query(),
+                    new StateValue.PartitionOffsetsValue(Map.of(
+                            T0, new StateValue.PartitionOffset(0, 3, OptionalLong.empty()),
+                            T1, new StateValue.PartitionOffset(2, 9, OptionalLong.of(8)))),
+                    given == ConsistencyGuarantee.UNORDERED ? OptionalLong.empty() : OptionalLong.of(4),
+                    given);
+        };
+        String id = open("k1").getSessionId();
+        RemoteReader reader = new RemoteReader();
+
+        RemoteProto.StateWitness ordered = session.state.readState(
+                read(id, offsets(ref("t", 0), ref("t", 1)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.StateWitness unordered = session.state.readState(
+                read(id, offsets(ref("t", 0), ref("t", 1)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED));
+
+        RemoteProto.PartitionOffsetsValue.Entry zero = ordered.getPresent().getPartitionOffsets().getOffsets(0);
+        RemoteProto.PartitionOffsetsValue.Entry one = ordered.getPresent().getPartitionOffsets().getOffsets(1);
+        assertThat(zero.getPartition()).as("entries are in topic then partition order").isEqualTo(ref("t", 0));
+        assertThat(zero.getLogStart()).isZero();
+        assertThat(zero.getHighWatermark()).isEqualTo(3);
+        assertThat(zero.hasLastStableOffset()).as("a last stable offset the backend did not report is not zero").isFalse();
+        assertThat(one.getLogStart()).isEqualTo(2);
+        assertThat(one.getLastStableOffset()).isEqualTo(8);
+        assertThat(reader.meets(ordered, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)).isTrue();
+        assertThat(reader.frontier(ordered)).hasValue(4);
+        assertThat(reader.frontier(unordered)).as("a frontier the backend did not state is not stated").isEmpty();
+        assertThat(unordered.getGuarantee()).isEqualTo(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED);
+        assertThat(reader.meets(unordered, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)).isFalse();
+    }
+
+    @Test
+    void c26_aWitnessKindTheSessionDoesNotAdvertiseIsRefusedUnsupportedWithTheMissingIdsAndNeverAnEmptyWitness() {
+        backend.stateScript = request -> {
+            throw new BackendError.CapabilityMissing(Set.of(new CapabilityId("state.read.log")), "no log read");
+        };
+        String id = open("k1").getSessionId();
+        RemoteProto.StateQuery log = RemoteProto.StateQuery.newBuilder().setLog(RemoteProto.LogReadQuery.newBuilder()
+                .setPartition(ref("t", 0)).setMaxRecords(10).setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED)).build();
+
+        StatusRuntimeException refused = refusal(() -> session.state.readState(
+                read(id, log, RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)));
+
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("state.read.log");
+        assertThat(backend.last().isClosed()).as("a refused read leaves the cluster as it was").isFalse();
+    }
+
+    @Test
+    void c27_aGuaranteeTheSessionCannotGiveIsRefusedUnsupportedWithTheMissingIdsNeverAWeakerWitness() {
+        backend.stateScript = request -> {
+            throw new BackendError.CapabilityMissing(
+                    Set.of(new CapabilityId("state.guarantee.atomic-at-frontier")), "cannot be atomic at a frontier");
+        };
+        String id = open("k1").getSessionId();
+
+        StatusRuntimeException refused = refusal(() -> session.state.readState(
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_ATOMIC_AT_FRONTIER)));
+
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("state.guarantee.atomic-at-frontier");
+    }
+
+    @Test
+    void c28_aWitnessOfAPartitionThatDoesNotExistIsRefusedNotFoundNeverZeroOffsets() {
+        backend.stateScript = request -> {
+            throw new BackendError.NotFound("partition t-7 does not exist");
+        };
+        String id = open("k1").getSessionId();
+
+        assertThat(refusedWith(() -> session.state.readState(
+                        read(id, offsets(ref("t", 7)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c29_afterTheSessionEndedReadingAWitnessIsRefusedAsEnded() {
+        backend.stateScript = request -> {
+            throw new AssertionError("an ended session must not be read");
+        };
+        String id = open("k1").getSessionId();
+        session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c").build());
+
+        assertThat(refusedWith(() -> session.state.readState(
+                        read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(backend.stateReads.get()).isZero();
+    }
+
+    @Test
+    void c30_aWitnessRequestWithoutAQueryAMinimumOrWithAnUnspecifiedOrEmptyArgumentIsRefusedAndNothingIsRead() {
+        backend.stateScript = request -> {
+            throw new AssertionError("an invalid request must not reach the backend");
+        };
+        String id = open("k1").getSessionId();
+        RemoteProto.StateGuarantee any = RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED;
+        List<RemoteProto.ReadStateRequest> invalid = List.of(
+                RemoteProto.ReadStateRequest.newBuilder().setSessionId(id).setMinimum(any).build(),
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNSPECIFIED),
+                read(id, committed(""), any),
+                read(id, offsets(), any),
+                read(id, RemoteProto.StateQuery.newBuilder().setLog(RemoteProto.LogReadQuery.newBuilder()
+                        .setPartition(ref("t", 0)).setMaxRecords(10)).build(), any),
+                read(id, RemoteProto.StateQuery.newBuilder().setLog(RemoteProto.LogReadQuery.newBuilder()
+                        .setPartition(ref("t", 0)).setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED)).build(), any));
+
+        for (RemoteProto.ReadStateRequest request : invalid) {
+            assertThat(refusedWith(() -> session.state.readState(request))).as(request.toString())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(backend.stateReads.get()).isZero();
+    }
+
+    @Test
+    void c31_aClientThatRequiresAWitnessFeatureTheHostLacksOrTalksToAHostWithoutWitnessesIsRefusedBeforeAnyReadAndB1StillWorks()
+            throws IOException {
+        backend.stateScript = request -> {
+            throw new AssertionError("a refused read must not reach the backend");
+        };
+        String id = open("k1").getSessionId();
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1");
+
+        // A feature this host does not know is refused unsupported and names it.
+        StatusRuntimeException refused = refusal(() -> session.state.readState(
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).toBuilder()
+                        .addRequiredFeatures("witness.v99").build()));
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("witness.v99");
+        assertThat(backend.stateReads.get()).isZero();
+
+        // A host of the B1 surface only does not advertise the feature, refuses a client that requires it on every call,
+        // does not serve the service, and serves every B1 call to a client that does not.
+        startWith(HostLimits.defaults(), false);
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .noneMatch(feature -> feature.startsWith("witness."));
+        assertThat(refusedWith(() -> principal.host.getCapabilities(
+                        RemoteProto.GetCapabilitiesRequest.newBuilder().addRequiredFeatures("witness.v1").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> principal.sessions.createSession(
+                        RemoteClient.create("k1", SESSION).addRequiredFeatures("witness.v1").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        String b1 = open("k2").getSessionId();
+        assertThat(session.events.await(RemoteProto.AwaitRequest.newBuilder().setSessionId(b1).setFromStart(true).setTimeoutMillis(20).build())
+                        .getResultCase()).isEqualTo(RemoteProto.AwaitResponse.ResultCase.TIMED_OUT);
+        StatusRuntimeException notServed = refusal(() -> session.state.readState(
+                read(b1, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)));
+        assertThat(notServed.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.UNIMPLEMENTED);
+        assertThat(session.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder().setSessionId(b1).setIdempotencyKey("f").build())
+                        .getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c32_readingAWitnessIsAReadItCreatesNoOperationRecordAndTakesNoConflictBoundary() throws IOException {
+        startWith(HostLimits.defaults().withMaxOperationRecordsPerSession(1));
+        backend.stateScript = request -> snapshot(
+                request.query(), new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+        String id = open("k1").getSessionId();
+
+        for (int i = 0; i < 5; i++) {
+            session.state.readState(read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED));
+        }
+
+        // With a cap of one record, a finish is refused once a record has been used: reads left the one slot free.
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+        assertThat(finished.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.stateReads.get()).isEqualTo(5);
+        assertThat(refusedWith(() -> session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("read-1").build())))
+                .as("a read has no key and no record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c33_anUnsupportedOrUnavailableWitnessIsNeverReadAsPresentEmptyOrZeroAndAnUnsetOrUnknownAnswerValueOrGuaranteeIsUnrecognised() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.StateWitness unsupported = RemoteProto.StateWitness.newBuilder()
+                .setUnsupported(RemoteProto.StateRefusal.newBuilder().setReason("a group type the backend does not model"))
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setProvenance("p").build();
+        RemoteProto.StateWitness unavailable = RemoteProto.StateWitness.newBuilder()
+                .setUnavailable(RemoteProto.StateRefusal.newBuilder().setReason("a transition"))
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setProvenance("p").build();
+        RemoteProto.StateWitness noAnswer = RemoteProto.StateWitness.newBuilder()
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).build();
+        RemoteProto.StateWitness futureAnswer = RemoteProto.StateWitness.newBuilder()
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)
+                .setUnknownFields(UnknownFieldSet.newBuilder()
+                        .addField(30, UnknownFieldSet.Field.newBuilder().addLengthDelimited(ByteString.EMPTY).build()).build())
+                .build();
+        RemoteProto.StateWitness presentWithNoValue = RemoteProto.StateWitness.newBuilder()
+                .setPresent(RemoteProto.StateValue.getDefaultInstance()).setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).build();
+        RemoteProto.StateWitness futureGuarantee = RemoteProto.StateWitness.newBuilder()
+                .setPresent(RemoteProto.StateValue.newBuilder().setCommittedOffsets(RemoteProto.CommittedOffsetsValue.getDefaultInstance()))
+                .setGuaranteeValue(77).build();
+        RemoteProto.StateWitness unspecifiedGuarantee = RemoteProto.StateWitness.newBuilder()
+                .setPresent(RemoteProto.StateValue.newBuilder().setCommittedOffsets(RemoteProto.CommittedOffsetsValue.getDefaultInstance())).build();
+
+        assertThat(reader.witness(unsupported)).isEqualTo(RemoteReader.WitnessReading.UNSUPPORTED);
+        assertThat(reader.witness(unavailable)).isEqualTo(RemoteReader.WitnessReading.UNAVAILABLE);
+        assertThat(unsupported.hasPresent() || unavailable.hasPresent()).as("neither carries a value to mistake for an empty one").isFalse();
+        assertThat(reader.committedOffset(unsupported, "t", 0)).as("not zero, not absent-as-a-fact: no value at all").isEmpty();
+        for (RemoteProto.StateWitness bad : List.of(noAnswer, futureAnswer, presentWithNoValue, futureGuarantee, unspecifiedGuarantee)) {
+            assertThat(reader.witness(bad)).as(bad.toString()).isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+            assertThat(reader.meets(bad, RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).as("never satisfies " + bad).isFalse();
+        }
+        assertThat(RemoteProto.StateWitness.newBuilder().setGuaranteeValue(77).build().getGuarantee())
+                .isEqualTo(RemoteProto.StateGuarantee.UNRECOGNIZED);
+    }
+
+    @Test
+    void c34_aFrontierThatIsNotSetIsNotZeroAndGivesOnlyUnorderedAPartitionWithNoCommitIsAbsentAndANullKeyIsNotAnEmptyOne() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.StateWitness frontierless = RemoteProto.StateWitness.newBuilder()
+                .setPresent(RemoteProto.StateValue.newBuilder().setCommittedOffsets(RemoteProto.CommittedOffsetsValue.newBuilder()
+                        .addOffsets(RemoteProto.CommittedOffsetsValue.Entry.newBuilder().setPartition(ref("t", 0)).setOffset(0))))
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setProvenance("p").build();
+        RemoteProto.StateWitness frontierAtZero = frontierless.toBuilder()
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER).setFrontier(0).build();
+        RemoteProto.StateWitness claimsOrderWithoutAFrontier = frontierless.toBuilder()
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER).build();
+        RemoteProto.LogValue.Record nullKey = RemoteProto.LogValue.Record.newBuilder().setOffset(0).setValue(ByteString.copyFromUtf8("v")).build();
+        RemoteProto.LogValue.Record emptyKey = nullKey.toBuilder().setKey(ByteString.EMPTY).build();
+
+        assertThat(frontierless.hasFrontier()).isFalse();
+        assertThat(reader.frontier(frontierless)).as("not stated is not zero").isEmpty();
+        assertThat(reader.frontier(frontierAtZero)).as("a stated zero is a stated zero").hasValue(0);
+        assertThat(reader.meets(frontierless, RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).isTrue();
+        assertThat(reader.meets(frontierless, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)).isFalse();
+        assertThat(reader.meets(frontierAtZero, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)).isTrue();
+        assertThat(reader.witness(claimsOrderWithoutAFrontier)).as("an ordering claimed with no frontier is malformed")
+                .isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+        assertThat(reader.committedOffset(frontierless, "t", 0)).as("a commit of zero is a commit").hasValue(0);
+        assertThat(reader.committedOffset(frontierless, "t", 1)).as("no commit is absent, not zero").isEmpty();
+        assertThat(nullKey.hasKey()).isFalse();
+        assertThat(emptyKey.hasKey()).isTrue();
+    }
+
+    // ---- witnesses: what the catalogue does not pin because only a scripted backend can produce it -------------------------
+
+    @Test
+    void anUnsupportedOrUnavailableAnswerOfTheBackendStaysDistinctOnTheWireAndALogKeepsNullApartFromEmpty() {
+        String id = open("k1").getSessionId();
+        backend.stateScript = request -> new StateSnapshot(
+                request.query(), new StateAnswer.Unsupported("a group type the backend does not model"), OptionalLong.empty(),
+                ConsistencyGuarantee.UNORDERED, "scripted");
+        RemoteProto.StateWitness unsupported = session.state.readState(
+                read(id, committed("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED));
+        backend.stateScript = request -> new StateSnapshot(
+                request.query(), new StateAnswer.Unavailable("a transition"), OptionalLong.empty(), ConsistencyGuarantee.UNORDERED, "scripted");
+        RemoteProto.StateWitness unavailable = session.state.readState(
+                read(id, committed("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED));
+        backend.stateScript = request -> snapshot(
+                request.query(),
+                new StateValue.LogValue(0, 3, List.of(
+                        new StateValue.LogRecord(0, null, "a".getBytes()),
+                        new StateValue.LogRecord(1, new byte[0], null),
+                        new StateValue.LogRecord(2, "k".getBytes(), new byte[0])), false),
+                OptionalLong.of(1), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        RemoteProto.StateWitness log = session.state.readState(read(id, RemoteProto.StateQuery.newBuilder().setLog(
+                RemoteProto.LogReadQuery.newBuilder().setPartition(ref("t", 0)).setMaxRecords(2)
+                        .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)).build(),
+                RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+
+        assertThat(unsupported.getAnswerCase()).isEqualTo(RemoteProto.StateWitness.AnswerCase.UNSUPPORTED);
+        assertThat(unsupported.getUnsupported().getReason()).contains("group type");
+        assertThat(unavailable.getAnswerCase()).isEqualTo(RemoteProto.StateWitness.AnswerCase.UNAVAILABLE);
+        RemoteProto.LogValue value = log.getPresent().getLog();
+        assertThat(value.getComplete()).as("a read that stopped at its bound is not complete").isFalse();
+        assertThat(value.getEnd()).isEqualTo(3);
+        assertThat(value.getRecords(0).hasKey()).isFalse();
+        assertThat(value.getRecords(0).getValue().toStringUtf8()).isEqualTo("a");
+        assertThat(value.getRecords(1).hasKey()).as("an empty key is a key").isTrue();
+        assertThat(value.getRecords(1).hasValue()).as("a null value is not an empty one").isFalse();
+        assertThat(value.getRecords(2).hasValue()).isTrue();
+    }
+
+    @Test
+    void aWitnessTooLargeForAMessageIsRefusedResourceExhaustedNeverShortened() throws IOException {
+        startWith(HostLimits.defaults().withMaxWitnessBytes(200));
+        String id = open("k1").getSessionId();
+        backend.stateScript = request -> snapshot(
+                request.query(),
+                new StateValue.LogValue(0, 1, List.of(new StateValue.LogRecord(0, null, new byte[1000])), true),
+                OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+
+        assertThat(refusedWith(() -> session.state.readState(read(id, RemoteProto.StateQuery.newBuilder().setLog(
+                        RemoteProto.LogReadQuery.newBuilder().setPartition(ref("t", 0)).setMaxRecords(1)
+                                .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)).build(),
+                        RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+    }
+
+    @Test
+    void aWitnessIsReadOnlyWithTheSessionCredentialAndAWrongOneIsTheUnknownSessionRefusal() {
+        backend.stateScript = request -> {
+            throw new AssertionError("an unauthorised read must not reach the backend");
+        };
+        String id = open("k1").getSessionId();
+
+        RemoteProto.ReadStateRequest request = read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED);
+        assertThat(refusedWith(() -> principal.state.readState(request))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> new RemoteClient(channel, null).state.readState(request)))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        assertThat(refusedWith(() -> session.state.readState(request.toBuilder().setHostInstanceId("another").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test
@@ -732,7 +1115,7 @@ class HostContractTest {
         // request field bypass tier 3. Every request message that starts a command or a read carries it.
         List<String> requests = List.of(
                 "GetCapabilitiesRequest", "GetOperationRequest", "CreateSessionRequest", "CloseSessionRequest",
-                "FinishSessionRequest", "SubscribeRequest", "AwaitRequest");
+                "FinishSessionRequest", "SubscribeRequest", "AwaitRequest", "ReadStateRequest");
         for (String name : requests) {
             assertThat(RemoteProto.getDescriptor().findMessageTypeByName(name).findFieldByName("required_features"))
                     .as(name + " must state required_features").isNotNull();

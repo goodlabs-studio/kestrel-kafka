@@ -104,4 +104,33 @@ final class RemoteReader {
         return detail.getKind() != RemoteProto.ErrorKind.UNRECOGNIZED
                 && detail.getKind() != RemoteProto.ErrorKind.ERROR_KIND_UNSPECIFIED;
     }
+
+    // ---- state witnesses (B4b, Proposed): tier 2 for the answer, the value and the guarantee ---------------------------
+
+    /** What a consumer concludes about a witness it received. */
+    enum WitnessReading {
+        PRESENT,
+        UNSUPPORTED,
+        UNAVAILABLE,
+        UNRECOGNISED
+    }
+
+    WitnessReading witness(RemoteProto.StateWitness witness) {
+        throw new UnsupportedOperationException("not written yet");
+    }
+
+    /** The frontier, or empty when it was not stated: never zero. */
+    java.util.OptionalLong frontier(RemoteProto.StateWitness witness) {
+        throw new UnsupportedOperationException("not written yet");
+    }
+
+    /** Whether the witness gives at least {@code required}; an unknown guarantee or a malformed witness never does. */
+    boolean meets(RemoteProto.StateWitness witness, RemoteProto.StateGuarantee required) {
+        throw new UnsupportedOperationException("not written yet");
+    }
+
+    /** The committed offset of a partition, or empty when it has none (absent is not zero). */
+    java.util.OptionalLong committedOffset(RemoteProto.StateWitness witness, String topic, int partition) {
+        throw new UnsupportedOperationException("not written yet");
+    }
 }

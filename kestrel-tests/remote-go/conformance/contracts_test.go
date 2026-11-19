@@ -34,6 +34,7 @@ type fixture struct {
 		ops      remotev1.OperationsClient
 		events   remotev1.EventsClient
 		host     remotev1.HostClient
+		state    remotev1.StateClient
 	}
 }
 
@@ -44,6 +45,7 @@ func newFixture(t *testing.T, args ...string) *fixture {
 	f.clients.ops = remotev1.NewOperationsClient(f.h.conn)
 	f.clients.events = remotev1.NewEventsClient(f.h.conn)
 	f.clients.host = remotev1.NewHostClient(f.h.conn)
+	f.clients.state = remotev1.NewStateClient(f.h.conn)
 	return f
 }
 

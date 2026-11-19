@@ -11,6 +11,7 @@ package studio.goodlabs.kafka.kestrel.host;
  * @param maxAwaitMillis the longest an await may wait
  * @param maxFinishEvents the most events a finish result carries; a larger trace is reported incomplete, never truncated
  * @param maxFinishBytes the most serialized bytes a finish result may occupy, so a recorded operation is always retrievable
+ * @param maxWitnessBytes the most serialized bytes a state witness may occupy; a larger one is refused, never shortened (B4b)
  */
 public record HostLimits(
         int maxOperationRecordsPerSession,
@@ -18,7 +19,8 @@ public record HostLimits(
         int maxSubscriptionsPerSession,
         int maxAwaitMillis,
         int maxFinishEvents,
-        int maxFinishBytes) {
+        int maxFinishBytes,
+        int maxWitnessBytes) {
 
     public HostLimits {
         if (maxOperationRecordsPerSession < 1
@@ -26,32 +28,37 @@ public record HostLimits(
                 || maxSubscriptionsPerSession < 1
                 || maxAwaitMillis < 1
                 || maxFinishEvents < 1
-                || maxFinishBytes < 1) {
+                || maxFinishBytes < 1
+                || maxWitnessBytes < 1) {
             throw new IllegalArgumentException("every limit must be at least 1");
         }
     }
 
     public static HostLimits defaults() {
-        return new HostLimits(4096, 10_000, 8, 120_000, 50_000, 3 * 1024 * 1024);
+        return new HostLimits(4096, 10_000, 8, 120_000, 50_000, 3 * 1024 * 1024, 3 * 1024 * 1024);
     }
 
     public HostLimits withMaxSessionsCreatedPerPrincipal(int value) {
-        return new HostLimits(maxOperationRecordsPerSession, value, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, maxFinishBytes);
+        return new HostLimits(maxOperationRecordsPerSession, value, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, maxFinishBytes, maxWitnessBytes);
     }
 
     public HostLimits withMaxOperationRecordsPerSession(int value) {
-        return new HostLimits(value, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, maxFinishBytes);
+        return new HostLimits(value, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, maxFinishBytes, maxWitnessBytes);
     }
 
     public HostLimits withMaxFinishEvents(int value) {
-        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, value, maxFinishBytes);
+        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, value, maxFinishBytes, maxWitnessBytes);
     }
 
     public HostLimits withMaxFinishBytes(int value) {
-        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, value);
+        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, value, maxWitnessBytes);
     }
 
     public HostLimits withMaxSubscriptionsPerSession(int value) {
-        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, value, maxAwaitMillis, maxFinishEvents, maxFinishBytes);
+        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, value, maxAwaitMillis, maxFinishEvents, maxFinishBytes, maxWitnessBytes);
+    }
+
+    public HostLimits withMaxWitnessBytes(int value) {
+        return new HostLimits(maxOperationRecordsPerSession, maxSessionsCreatedPerPrincipal, maxSubscriptionsPerSession, maxAwaitMillis, maxFinishEvents, maxFinishBytes, value);
     }
 }

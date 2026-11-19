@@ -5,8 +5,10 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get. Faults, holds, witnesses, topology and remote scenario execution are NOT here (they stay
-// Proposed). The schema is accepted as part of the B1 implementation review, not before it.
+// await, Operation.Get, and (B4b, additive, Proposed) the State service that reads a state witness. Faults, holds,
+// topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the
+// B1 implementation review, not before it; the witness messages near the end of this file are under review (ADR-0017,
+// "Decisions for review (B4b)").
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -584,5 +586,109 @@ var Events_ServiceDesc = grpc.ServiceDesc{
 			ServerStreams: true,
 		},
 	},
+	Metadata: "kestrel/remote/v1/remote.proto",
+}
+
+const (
+	State_ReadState_FullMethodName = "/kestrel.remote.v1.State/ReadState"
+)
+
+// StateClient is the client API for State service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type StateClient interface {
+	// A unary read of one witness on an open session. Needs the session's credential.
+	ReadState(ctx context.Context, in *ReadStateRequest, opts ...grpc.CallOption) (*StateWitness, error)
+}
+
+type stateClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewStateClient(cc grpc.ClientConnInterface) StateClient {
+	return &stateClient{cc}
+}
+
+func (c *stateClient) ReadState(ctx context.Context, in *ReadStateRequest, opts ...grpc.CallOption) (*StateWitness, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StateWitness)
+	err := c.cc.Invoke(ctx, State_ReadState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// StateServer is the server API for State service.
+// All implementations must embed UnimplementedStateServer
+// for forward compatibility.
+type StateServer interface {
+	// A unary read of one witness on an open session. Needs the session's credential.
+	ReadState(context.Context, *ReadStateRequest) (*StateWitness, error)
+	mustEmbedUnimplementedStateServer()
+}
+
+// UnimplementedStateServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedStateServer struct{}
+
+func (UnimplementedStateServer) ReadState(context.Context, *ReadStateRequest) (*StateWitness, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReadState not implemented")
+}
+func (UnimplementedStateServer) mustEmbedUnimplementedStateServer() {}
+func (UnimplementedStateServer) testEmbeddedByValue()               {}
+
+// UnsafeStateServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to StateServer will
+// result in compilation errors.
+type UnsafeStateServer interface {
+	mustEmbedUnimplementedStateServer()
+}
+
+func RegisterStateServer(s grpc.ServiceRegistrar, srv StateServer) {
+	// If the following call pancis, it indicates UnimplementedStateServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&State_ServiceDesc, srv)
+}
+
+func _State_ReadState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StateServer).ReadState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: State_ReadState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StateServer).ReadState(ctx, req.(*ReadStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// State_ServiceDesc is the grpc.ServiceDesc for State service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var State_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kestrel.remote.v1.State",
+	HandlerType: (*StateServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ReadState",
+			Handler:    _State_ReadState_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "kestrel/remote/v1/remote.proto",
 }

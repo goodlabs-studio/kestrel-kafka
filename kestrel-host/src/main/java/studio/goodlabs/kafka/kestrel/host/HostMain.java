@@ -19,7 +19,8 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * </ol>
  *
  * <p>Options: {@code --max-sessions N}, {@code --max-records N} and {@code --max-finish-events N} lower the advertised
- * limits (provisional benchmarks) so an acceptance suite can reach them.
+ * limits (provisional benchmarks) so an acceptance suite can reach them. {@code --no-witnesses} starts a host of the B1
+ * surface only (no state witness API), which is what a consumer of an older host sees.
  */
 public final class HostMain {
 
@@ -27,7 +28,12 @@ public final class HostMain {
 
     public static void main(String[] args) throws IOException {
         HostLimits limits = HostLimits.defaults();
+        boolean witnesses = true;
         for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("--no-witnesses")) {
+                witnesses = false;
+                continue;
+            }
             if (i + 1 >= args.length) {
                 usage("option " + args[i] + " needs a value");
             }
@@ -58,7 +64,7 @@ public final class HostMain {
         }
         BackendRegistry registry = BackendRegistry.discover();
         int status = 0;
-        try (KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifier.trim()).withLimits(limits))) {
+        try (KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifier.trim()).withLimits(limits).withWitnesses(witnesses))) {
             System.out.println("kestrel-host-ready address=" + host.address() + " instance=" + host.hostInstanceId()
                     + " protocol=kestrel.remote.v1");
             System.out.flush();
@@ -80,7 +86,7 @@ public final class HostMain {
     }
 
     private static void usage(String problem) {
-        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N]");
+        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses]");
         System.exit(2);
     }
 }

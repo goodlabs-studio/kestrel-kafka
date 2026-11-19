@@ -33,3 +33,14 @@ C20	host	succeeded	closed	none	Closing a session releases the cluster, and the h
 C21	host	refused	closed	busy	A lifecycle command that finds another in flight on the session is refused busy and creates no record; the same key is the retry
 C22	host	succeeded	closed	none	Closing an already ended session under a new key is answered statelessly at and after the operation cap (no record, no quota; Operations.Get of that key is not found), while a recorded key of another command is still refused
 C23	host	succeeded	closed	none	A finish result too large for a message is reported incomplete (too large) and stays retrievable by Operations.Get
+C24	host	succeeded	open	none	Reading committed offsets returns a witness that lists a committed partition with its offset, leaves an uncommitted one absent (never zero), and states its guarantee, frontier and provenance (B4b, Proposed)
+C25	host	succeeded	open	none	Reading partition offsets returns each partition's log start and high watermark with the frontier and the guarantee the session gave, and never a weaker guarantee than asked (B4b, Proposed)
+C26	host	refused	open	unsupported	A witness kind the session does not advertise is refused unsupported with the missing capability ids, never answered with a weaker or an empty witness (B4b, Proposed)
+C27	host	refused	open	unsupported	A guarantee the session cannot give is refused unsupported with the missing capability ids, never answered with a weaker witness (B4b, Proposed)
+C28	host	refused	open	not-found	A witness of a partition that does not exist is refused not-found, never answered with zero offsets (B4b, Proposed)
+C29	host	refused	closed	session-ended	After the session ended, reading a witness is refused as ended (B4b, Proposed)
+C30	host	refused	open	invalid-argument	A witness request without a query, without a minimum guarantee, or with an unspecified or empty argument is refused and nothing is read (B4b, Proposed)
+C31	host	refused	open	unsupported	A client that requires a witness feature the host lacks, or that talks to a host without witnesses, gets a typed refusal before any read, and the host without them still serves every B1 call (B4b, Proposed)
+C32	host	succeeded	open	none	Reading a witness is a read: it creates no operation record and takes no conflict boundary, so any number of reads leaves the operation cap and a following close untouched (B4b, Proposed)
+C33	reader	unrecognised	unknown	unrecognised	An unsupported or unavailable witness is never read as present, empty or zero, and an unset or unknown answer, value or guarantee is unrecognised and never a pass (B4b, Proposed)
+C34	reader	absent-preserved	open	none	A frontier that is not set is not zero and gives only the unordered guarantee, a partition with no commit is absent, and a null record key is not an empty one (B4b, Proposed)

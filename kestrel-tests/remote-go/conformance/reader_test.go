@@ -81,3 +81,29 @@ func unknownField(number protowire.Number) []byte {
 	b := protowire.AppendTag(nil, number, protowire.BytesType)
 	return protowire.AppendBytes(b, []byte("x"))
 }
+
+// ---- state witnesses (B4b, Proposed): tier 2 for the answer, the value and the guarantee ---------------------------------
+
+type witnessReading int
+
+const (
+	witnessPresent witnessReading = iota
+	witnessUnsupported
+	witnessUnavailable
+	witnessUnrecognised
+)
+
+func readWitness(w *remotev1.StateWitness) witnessReading { panic("not written yet") }
+
+// frontierOf: the frontier, and false when it was not stated (never zero).
+func frontierOf(w *remotev1.StateWitness) (int64, bool) { panic("not written yet") }
+
+// meets: whether the witness gives at least required; an unknown guarantee or a malformed witness never does.
+func meets(w *remotev1.StateWitness, required remotev1.StateGuarantee) bool {
+	panic("not written yet")
+}
+
+// committedOffset: the committed offset of a partition, and false when it has none (absent is not zero).
+func committedOffset(w *remotev1.StateWitness, topic string, partition uint32) (int64, bool) {
+	panic("not written yet")
+}

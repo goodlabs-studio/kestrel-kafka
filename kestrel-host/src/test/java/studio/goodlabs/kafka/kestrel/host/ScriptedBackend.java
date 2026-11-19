@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
@@ -30,6 +31,8 @@ import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
 /**
  * A backend for the host's tests: it records events when a test says so, with a gap-free sequence, and delivers them to
@@ -50,6 +53,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch closeEntered;
     /** Starting a session throws, as a backend that broke would. */
     volatile boolean failStart;
+    /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
+    volatile Function<StateRequest, StateSnapshot> stateScript;
+    /** State reads that reached a session. */
+    final AtomicInteger stateReads = new AtomicInteger();
 
     @Override
     public String name() {
@@ -175,7 +182,19 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
         @Override
         public StateInspectionPort state() {
-            throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state");
+            return request -> {
+                Function<StateRequest, StateSnapshot> script = stateScript;
+                if (script == null) {
+                    throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state");
+                }
+                stateReads.incrementAndGet();
+                synchronized (lock) {
+                    if (closed) {
+                        throw new BackendError.Closed("state read after the session closed");
+                    }
+                }
+                return script.apply(request);
+            };
         }
 
         @Override
