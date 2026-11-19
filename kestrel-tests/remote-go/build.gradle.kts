@@ -108,7 +108,7 @@ val checkRemoteBindings by tasks.registering {
     inputs.dir(protoDir.dir("kestrel/remote"))
     inputs.dir(bindingsDir)
     doLast {
-        val scratch = layout.buildDirectory.dir("generated-remotev1").get().asFile
+        val scratch = layout.buildDirectory.dir("_generated-remotev1").get().asFile
         scratch.deleteRecursively()
         scratch.mkdirs()
         val process = ProcessBuilder(protocCommand(scratch)).directory(goDir.asFile).redirectErrorStream(true).start()
