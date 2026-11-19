@@ -4,6 +4,7 @@ import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
@@ -67,6 +68,25 @@ public interface ClusterHandle extends AutoCloseable {
     }
 
     ClusterObservationPort observations();
+
+    /**
+     * Reads state witnesses (#62, ADR-0006 section 7): the session's {@link StateInspectionPort} as it is, a composition
+     * that adds no semantics (ADR-0014). A witness is a record of its own and never an observation event; a kind or a
+     * guarantee the session does not advertise is refused with {@code BackendError.CapabilityMissing}, never answered
+     * with a weaker or empty witness. After {@link #close()} this throws {@code BackendError.Closed}. A read is not a
+     * mutation: it takes no part in the unresolved-mutation guard.
+     *
+     * <p>A default that throws, so a handle implemented outside this library keeps compiling and never pretends to
+     * read state it cannot.
+     *
+     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing if this handle
+     *     offers none
+     */
+    default StateInspectionPort state() {
+        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing(
+                java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.STATE_INSPECTION),
+                "this cluster handle offers no state inspection");
+    }
 
     /**
      * The canonical await by position (ADR-0014 amendment P1): a subscription, a filter and a bound, composed

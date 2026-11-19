@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
@@ -244,6 +245,11 @@ public final class ClusterOpeningService implements OpenCluster {
         @Override
         public ClusterObservationPort observations() {
             return open().observations();
+        }
+
+        @Override
+        public StateInspectionPort state() {
+            return open().state();
         }
 
 
