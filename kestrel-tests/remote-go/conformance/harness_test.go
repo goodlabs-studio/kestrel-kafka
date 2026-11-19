@@ -31,6 +31,9 @@ import (
 //	KESTREL_JAVA                a java launcher (Java 17 or newer)
 //	KESTREL_HOST_CLASSPATH      the host and what it needs, path-separated
 //	KESTREL_SIDECAR_EXECUTABLE  optional: an explicit sidecar executable; without it the host extracts the packaged one
+//	KESTREL_HOST_PATH           optional: the PATH the host runs with (the pinned run takes every directory holding go off it)
+//	KESTREL_HOST_TMPDIR         optional: the host's temporary directory (the pinned run hands it one nobody used, so the
+//	                            packaged sidecar can only be extracted from the artifact)
 //
 // Without them a test that needs a host fails: it never skips, so a green run means the host was exercised.
 
@@ -77,8 +80,15 @@ func startHost(t *testing.T, args ...string) *host {
 	java := requireEnv(t, "KESTREL_JAVA")
 	classpath := requireEnv(t, "KESTREL_HOST_CLASSPATH")
 	h := &host{t: t, principalSecret: secret(), done: make(chan error, 1)}
-	cmdArgs := append([]string{"-cp", classpath, "studio.goodlabs.kafka.kestrel.host.HostMain"}, args...)
+	jvmArgs := []string{}
+	if tmp := os.Getenv("KESTREL_HOST_TMPDIR"); tmp != "" {
+		jvmArgs = append(jvmArgs, "-Djava.io.tmpdir="+tmp)
+	}
+	cmdArgs := append(append(jvmArgs, "-cp", classpath, "studio.goodlabs.kafka.kestrel.host.HostMain"), args...)
 	h.cmd = exec.Command(java, cmdArgs...)
+	if path, ok := os.LookupEnv("KESTREL_HOST_PATH"); ok {
+		h.cmd.Env = append(os.Environ(), "PATH="+path)
+	}
 	h.cmd.Stderr = os.Stderr
 	stdout, err := h.cmd.StdoutPipe()
 	if err != nil {
