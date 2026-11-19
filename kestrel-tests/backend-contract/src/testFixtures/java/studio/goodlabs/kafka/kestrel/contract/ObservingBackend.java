@@ -204,6 +204,15 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_CONNECTION,
             ObservationCapabilities.CONNECTION_CLOSED_CONNECTION);
 
+    /** Everything the double can observe and everything it can say about state. */
+    public static final Set<CapabilityId> ALL_OBSERVATION_AND_STATE = unionOf(ALL_OBSERVATION, ALL_STATE);
+
+    private static Set<CapabilityId> unionOf(Set<CapabilityId> a, Set<CapabilityId> b) {
+        Set<CapabilityId> all = new java.util.HashSet<>(a);
+        all.addAll(b);
+        return Set.copyOf(all);
+    }
+
     private final Set<CapabilityId> advertised;
     private final int retention;
     private final Flaw flaw;

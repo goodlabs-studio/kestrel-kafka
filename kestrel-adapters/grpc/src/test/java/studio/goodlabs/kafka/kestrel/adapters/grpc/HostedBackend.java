@@ -24,6 +24,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 
 /**
  * A Java host of the control protocol: it serves any {@link ClusterBackend} over gRPC the way the Go
@@ -48,7 +49,7 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
     }
 
     HostedBackend(ClusterBackend backend) {
-        this(backend, "hosted-test-backend", "test", 1, 1);
+        this(backend, "hosted-test-backend", "test", 1, 2);
     }
 
     ClusterSession session(ClusterSessionId id) {
@@ -83,6 +84,21 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
             throw ControlErrors.toStatus(new BackendError.NotFound("no session " + id));
         }
         return session;
+    }
+
+    @Override
+    public void readState(ControlProto.ReadStateRequest request, StreamObserver<ControlProto.ReadStateResponse> out) {
+        respond(out, () -> {
+            // Version 2 only: the request says so, because a connection's negotiated version is not known per call.
+            if (request.getProtocolVersion() != 2) {
+                throw ControlErrors.toStatus(new BackendError.InvalidArgument(
+                        "a state read is a protocol version 2 call and the request says version " + request.getProtocolVersion()));
+            }
+            StateRequest asked = WireMapper.fromWire(request);
+            return ControlProto.ReadStateResponse.newBuilder()
+                    .setSnapshot(WireMapper.toWire(open(request.getSessionId()).state().snapshot(asked)))
+                    .build();
+        });
     }
 
     @Override

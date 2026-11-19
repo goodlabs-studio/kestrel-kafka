@@ -64,7 +64,7 @@ public final class GrpcSession implements ClusterSession {
      * that answers with another id has broken the protocol.
      */
     public static GrpcSession open(
-            Rpc rpc, String requestedId, ControlProto.StartSessionResponse response, Set<CapabilityId> notCarried) {
+            Rpc rpc, String requestedId, ControlProto.StartSessionResponse response, int protocolVersion) {
         if (!requestedId.equals(response.getSessionId())) {
             throw new BackendError.TransportFailure("control protocol violation: session " + requestedId
                     + " was started but the backend answered with session '" + response.getSessionId() + "'", null);
@@ -73,7 +73,7 @@ public final class GrpcSession implements ClusterSession {
         BootstrapEndpoints endpoints =
                 WireMapper.checked("bootstrap endpoints", () -> new BootstrapEndpoints(response.getBootstrapAddressesList()));
         Set<CapabilityId> runtime = new LinkedHashSet<>(WireMapper.capabilities(response.getRuntimeCapabilityIdsList()));
-        runtime.removeAll(notCarried);
+        runtime.removeIf(capability -> !ControlProtocol.carries(protocolVersion, capability));
         Optional<ClusterCompatibility> effective = response.hasEffectiveCompatibility()
                 ? Optional.of(WireMapper.fromWire(response.getEffectiveCompatibility()))
                 : Optional.empty();
@@ -150,9 +150,34 @@ public final class GrpcSession implements ClusterSession {
         return new StateInspectionPort() {
             @Override
             public StateSnapshot snapshot(StateRequest request) {
-                throw new BackendError.CapabilityMissing(
-                        Set.of(CoreCapabilities.STATE_INSPECTION),
-                        "state inspection is not available through the control protocol (version 1 carries no state queries)");
+                synchronized (closeLock) {
+                    if (closed) {
+                        throw new BackendError.Closed("session " + id + " is closed: state is read only while it is open");
+                    }
+                }
+                // A session refuses what it does not advertise before anything is sent: the connection may be
+                // version 1, which has no such call, and a backend never answers a weaker witness than asked.
+                Set<CapabilityId> missing = new LinkedHashSet<>();
+                for (CapabilityId needed : request.requiredCapabilities()) {
+                    if (!capabilities.supports(needed)) {
+                        missing.add(needed);
+                    }
+                }
+                if (!missing.isEmpty()) {
+                    throw new BackendError.CapabilityMissing(
+                            missing, "this session does not advertise " + missing + ", needed for a " + request.query().kind() + " witness");
+                }
+                ControlProto.ReadStateResponse response = rpc.unary("reading a " + request.query().kind() + " witness", stub ->
+                        stub.readState(ControlProto.ReadStateRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setQuery(WireMapper.toWire(request.query()))
+                                .setMinimum(WireMapper.toWire(request.minimum()))
+                                .setProtocolVersion(ControlProtocol.STATE_VERSION)
+                                .build()));
+                if (!response.hasSnapshot()) {
+                    throw WireMapper.violation("a state read was answered with no snapshot");
+                }
+                return WireMapper.fromWire(response.getSnapshot());
             }
         };
     }

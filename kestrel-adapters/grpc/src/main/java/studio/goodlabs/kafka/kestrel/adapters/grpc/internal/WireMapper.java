@@ -50,6 +50,13 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 
 /**
  * The one place domain types are mapped to and from the generated wire types (ADR-0010).
@@ -894,5 +901,254 @@ public final class WireMapper {
                     throw new IllegalArgumentException("the event has no body or one this version does not know");
             }
         });
+    }
+
+    // --- state witnesses (protocol version 2, #62) ---
+
+    public static ControlProto.ConsistencyGuarantee toWire(ConsistencyGuarantee guarantee) {
+        switch (guarantee) {
+            case UNORDERED:
+                return ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_UNORDERED;
+            case AT_LEAST_FRONTIER:
+                return ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER;
+            case ATOMIC_AT_FRONTIER:
+                return ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_ATOMIC_AT_FRONTIER;
+            default:
+                throw new IllegalStateException("unmapped consistency guarantee " + guarantee);
+        }
+    }
+
+    private static ConsistencyGuarantee fromWire(ControlProto.ConsistencyGuarantee guarantee) {
+        switch (guarantee) {
+            case CONSISTENCY_GUARANTEE_UNORDERED:
+                return ConsistencyGuarantee.UNORDERED;
+            case CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER:
+                return ConsistencyGuarantee.AT_LEAST_FRONTIER;
+            case CONSISTENCY_GUARANTEE_ATOMIC_AT_FRONTIER:
+                return ConsistencyGuarantee.ATOMIC_AT_FRONTIER;
+            default:
+                throw new IllegalArgumentException("the consistency guarantee is not a known value: " + guarantee);
+        }
+    }
+
+    private static ControlProto.PartitionRef toWire(TopicPartition partition) {
+        return ControlProto.PartitionRef.newBuilder()
+                .setTopic(partition.topic())
+                .setPartition(partition.partition())
+                .build();
+    }
+
+    private static TopicPartition fromWire(ControlProto.PartitionRef partition) {
+        return new TopicPartition(partition.getTopic(), partition.getPartition());
+    }
+
+    private static Set<TopicPartition> partitionsFromWire(List<ControlProto.PartitionRef> partitions) {
+        Set<TopicPartition> result = new LinkedHashSet<>();
+        for (ControlProto.PartitionRef partition : partitions) {
+            result.add(fromWire(partition));
+        }
+        return result;
+    }
+
+    public static ControlProto.StateQuery toWire(StateQuery query) {
+        ControlProto.StateQuery.Builder wire = ControlProto.StateQuery.newBuilder();
+        if (query instanceof StateQuery.CommittedOffsets committed) {
+            ControlProto.CommittedOffsetsQuery.Builder body =
+                    ControlProto.CommittedOffsetsQuery.newBuilder().setGroup(committed.group());
+            committed.partitions().forEach(partition -> body.addPartitions(toWire(partition)));
+            return wire.setCommittedOffsets(body).build();
+        }
+        if (query instanceof StateQuery.PartitionOffsets offsets) {
+            ControlProto.PartitionOffsetsQuery.Builder body = ControlProto.PartitionOffsetsQuery.newBuilder();
+            offsets.partitions().forEach(partition -> body.addPartitions(toWire(partition)));
+            return wire.setPartitionOffsets(body).build();
+        }
+        if (query instanceof StateQuery.LogRead read) {
+            return wire.setLogRead(ControlProto.LogReadQuery.newBuilder()
+                            .setPartition(toWire(read.partition()))
+                            .setMaxRecords(read.maxRecords())
+                            .setIsolation(read.isolation() == ReadIsolation.READ_COMMITTED
+                                    ? ControlProto.ReadIsolation.READ_ISOLATION_COMMITTED
+                                    : ControlProto.ReadIsolation.READ_ISOLATION_UNCOMMITTED))
+                    .build();
+        }
+        throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
+                + ": add it to the control protocol and to WireMapper");
+    }
+
+    public static StateQuery fromWire(ControlProto.StateQuery query) {
+        return checked("state query", () -> {
+            switch (query.getQueryCase()) {
+                case COMMITTED_OFFSETS:
+                    return new StateQuery.CommittedOffsets(
+                            query.getCommittedOffsets().getGroup(),
+                            partitionsFromWire(query.getCommittedOffsets().getPartitionsList()));
+                case PARTITION_OFFSETS:
+                    return new StateQuery.PartitionOffsets(
+                            partitionsFromWire(query.getPartitionOffsets().getPartitionsList()));
+                case LOG_READ: {
+                    ControlProto.LogReadQuery read = query.getLogRead();
+                    if (!read.hasPartition()) {
+                        throw new IllegalArgumentException("a log read names its partition");
+                    }
+                    ReadIsolation isolation;
+                    switch (read.getIsolation()) {
+                        case READ_ISOLATION_UNCOMMITTED:
+                            isolation = ReadIsolation.READ_UNCOMMITTED;
+                            break;
+                        case READ_ISOLATION_COMMITTED:
+                            isolation = ReadIsolation.READ_COMMITTED;
+                            break;
+                        default:
+                            throw new IllegalArgumentException("the read isolation is not a known value");
+                    }
+                    return new StateQuery.LogRead(fromWire(read.getPartition()), read.getMaxRecords(), isolation);
+                }
+                default:
+                    throw new IllegalArgumentException("the state query has no body or one this version does not know");
+            }
+        });
+    }
+
+    /** The request a host receives: the query and the weakest guarantee the asker accepts, both required. */
+    public static StateRequest fromWire(ControlProto.ReadStateRequest request) {
+        return checked("state request", () -> {
+            if (!request.hasQuery()) {
+                throw new IllegalArgumentException("a state read names its query");
+            }
+            return new StateRequest(fromWire(request.getQuery()), fromWire(request.getMinimum()));
+        });
+    }
+
+    public static ControlProto.StateSnapshot toWire(StateSnapshot snapshot) {
+        ControlProto.StateSnapshot.Builder wire = ControlProto.StateSnapshot.newBuilder()
+                .setQuery(toWire(snapshot.query()))
+                .setGuarantee(toWire(snapshot.guarantee()))
+                .setProvenance(snapshot.provenance());
+        snapshot.frontier().ifPresent(wire::setFrontier);
+        StateAnswer answer = snapshot.answer();
+        if (answer instanceof StateAnswer.Present present) {
+            wire.setPresent(toWire(present.value()));
+        } else if (answer instanceof StateAnswer.Unsupported unsupported) {
+            wire.setUnsupported(ControlProto.StateRefusal.newBuilder().setReason(unsupported.reason()));
+        } else if (answer instanceof StateAnswer.Unavailable unavailable) {
+            wire.setUnavailable(ControlProto.StateRefusal.newBuilder().setReason(unavailable.reason()));
+        } else {
+            throw new IllegalStateException("no wire mapping for state answer " + answer.getClass().getName());
+        }
+        return wire.build();
+    }
+
+    private static ControlProto.StateValue toWire(StateValue value) {
+        ControlProto.StateValue.Builder wire = ControlProto.StateValue.newBuilder();
+        if (value instanceof StateValue.CommittedOffsetsValue committed) {
+            ControlProto.CommittedOffsetsValue.Builder body = ControlProto.CommittedOffsetsValue.newBuilder();
+            committed.offsets().forEach((partition, offset) -> body.addOffsets(ControlProto.CommittedOffset.newBuilder()
+                    .setPartition(toWire(partition))
+                    .setOffset(offset)));
+            return wire.setCommittedOffsets(body).build();
+        }
+        if (value instanceof StateValue.PartitionOffsetsValue offsets) {
+            ControlProto.PartitionOffsetsValue.Builder body = ControlProto.PartitionOffsetsValue.newBuilder();
+            offsets.offsets().forEach((partition, offset) -> {
+                ControlProto.PartitionOffsetEntry.Builder entry = ControlProto.PartitionOffsetEntry.newBuilder()
+                        .setPartition(toWire(partition))
+                        .setLogStart(offset.logStart())
+                        .setHighWatermark(offset.highWatermark());
+                offset.lastStableOffset().ifPresent(entry::setLastStableOffset);
+                body.addOffsets(entry);
+            });
+            return wire.setPartitionOffsets(body).build();
+        }
+        if (value instanceof StateValue.LogValue log) {
+            ControlProto.LogValue.Builder body = ControlProto.LogValue.newBuilder()
+                    .setLogStart(log.logStart())
+                    .setEnd(log.end())
+                    .setComplete(log.complete());
+            for (StateValue.LogRecord record : log.records()) {
+                ControlProto.LogRecord.Builder entry = ControlProto.LogRecord.newBuilder().setOffset(record.offset());
+                byte[] key = record.key();
+                byte[] recordValue = record.value();
+                if (key != null) {
+                    entry.setKey(com.google.protobuf.ByteString.copyFrom(key));
+                }
+                if (recordValue != null) {
+                    entry.setValue(com.google.protobuf.ByteString.copyFrom(recordValue));
+                }
+                body.addRecords(entry);
+            }
+            return wire.setLog(body).build();
+        }
+        throw new IllegalStateException("no wire mapping for state value " + value.getClass().getName());
+    }
+
+    public static StateSnapshot fromWire(ControlProto.StateSnapshot snapshot) {
+        return checked("state snapshot", () -> {
+            if (!snapshot.hasQuery()) {
+                throw new IllegalArgumentException("a snapshot names the query it answers");
+            }
+            StateAnswer answer;
+            switch (snapshot.getAnswerCase()) {
+                case PRESENT:
+                    answer = new StateAnswer.Present(fromWire(snapshot.getPresent()));
+                    break;
+                case UNSUPPORTED:
+                    answer = new StateAnswer.Unsupported(snapshot.getUnsupported().getReason());
+                    break;
+                case UNAVAILABLE:
+                    answer = new StateAnswer.Unavailable(snapshot.getUnavailable().getReason());
+                    break;
+                default:
+                    throw new IllegalArgumentException("the snapshot has no answer or one this version does not know");
+            }
+            return new StateSnapshot(
+                    fromWire(snapshot.getQuery()),
+                    answer,
+                    snapshot.hasFrontier() ? java.util.OptionalLong.of(snapshot.getFrontier()) : java.util.OptionalLong.empty(),
+                    fromWire(snapshot.getGuarantee()),
+                    snapshot.getProvenance());
+        });
+    }
+
+    private static StateValue fromWire(ControlProto.StateValue value) {
+        switch (value.getValueCase()) {
+            case COMMITTED_OFFSETS: {
+                Map<TopicPartition, Long> offsets = new java.util.LinkedHashMap<>();
+                for (ControlProto.CommittedOffset entry : value.getCommittedOffsets().getOffsetsList()) {
+                    if (offsets.put(fromWire(entry.getPartition()), entry.getOffset()) != null) {
+                        throw new IllegalArgumentException("a partition is committed twice in one answer");
+                    }
+                }
+                return new StateValue.CommittedOffsetsValue(offsets);
+            }
+            case PARTITION_OFFSETS: {
+                Map<TopicPartition, StateValue.PartitionOffset> offsets = new java.util.LinkedHashMap<>();
+                for (ControlProto.PartitionOffsetEntry entry : value.getPartitionOffsets().getOffsetsList()) {
+                    StateValue.PartitionOffset offset = new StateValue.PartitionOffset(
+                            entry.getLogStart(),
+                            entry.getHighWatermark(),
+                            entry.hasLastStableOffset()
+                                    ? java.util.OptionalLong.of(entry.getLastStableOffset())
+                                    : java.util.OptionalLong.empty());
+                    if (offsets.put(fromWire(entry.getPartition()), offset) != null) {
+                        throw new IllegalArgumentException("a partition is reported twice in one answer");
+                    }
+                }
+                return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case LOG: {
+                ControlProto.LogValue log = value.getLog();
+                List<StateValue.LogRecord> records = new java.util.ArrayList<>();
+                for (ControlProto.LogRecord record : log.getRecordsList()) {
+                    records.add(new StateValue.LogRecord(
+                            record.getOffset(),
+                            record.hasKey() ? record.getKey().toByteArray() : null,
+                            record.hasValue() ? record.getValue().toByteArray() : null));
+                }
+                return new StateValue.LogValue(log.getLogStart(), log.getEnd(), records, log.getComplete());
+            }
+            default:
+                throw new IllegalArgumentException("the state value has no body or one this version does not know");
+        }
     }
 }

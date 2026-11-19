@@ -26,7 +26,7 @@ class StateContractBitesTest {
     private static final int RETENTION = 8;
 
     private static Set<CapabilityId> advertisedFor(ObservingBackend.StateFlaw flaw) {
-        Set<CapabilityId> caps = new HashSet<>(ObservingBackendContractTest.observationAndState());
+        Set<CapabilityId> caps = new HashSet<>(ObservingBackend.ALL_OBSERVATION_AND_STATE);
         if (flaw == ObservingBackend.StateFlaw.GUARANTEE_WEAKENED_NOT_REFUSED) {
             caps.remove(StateWitnessContract.AT_LEAST);
         }

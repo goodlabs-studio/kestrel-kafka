@@ -99,7 +99,7 @@ class ProtocolBehaviourTest {
             backend.start(SPEC).close();
 
             assertThat(log.calls).startsWith("Negotiate", "GetCapabilities").contains("StartSession", "CloseSession");
-            assertThat(backend.protocolVersion()).isEqualTo(1);
+            assertThat(backend.protocolVersion()).isEqualTo(2);
             assertThat(backend.backendName()).isEqualTo("hosted-test-backend");
         }
     }
@@ -112,7 +112,7 @@ class ProtocolBehaviourTest {
             assertThatThrownBy(fixture::connect)
                     .isInstanceOf(BackendError.TransportFailure.class)
                     .hasMessageContaining("incompatible control protocol")
-                    .hasMessageContaining("1..1")
+                    .hasMessageContaining("1..2")
                     .hasMessageContaining("5..6")
                     .hasMessageContaining("future-backend")
                     .hasMessageContaining("9.1");
@@ -161,31 +161,6 @@ class ProtocolBehaviourTest {
             // The in-process hosted double reports no Kafka compatibility: the default answer, carried faithfully.
             assertThat(backend.resolveCompatibility(SPEC, Set.of()))
                     .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Unsupported.class);
-        }
-    }
-
-    // --- what the wire cannot carry is never advertised ---
-
-    @Test
-    void stateInspectionIsNeverAdvertisedBecauseVersionOneCarriesNoStateQueries() {
-        Set<CapabilityId> withState = new java.util.HashSet<>(ObservingBackend.ALL_OBSERVATION);
-        withState.add(CoreCapabilities.STATE_INSPECTION);
-        try (HostedFixture fixture = new HostedFixture(new ObservingBackend(withState, 8, ObservingBackend.Flaw.NONE))) {
-            GrpcClusterBackend backend = fixture.connect();
-
-            assertThat(backend.capabilities().supports(CoreCapabilities.STATE_INSPECTION)).isFalse();
-            assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(CoreCapabilities.STATE_INSPECTION))))
-                    .isInstanceOfSatisfying(PreflightResult.Unsupported.class, unsupported -> {
-                        assertThat(unsupported.missing()).containsExactly(CoreCapabilities.STATE_INSPECTION);
-                        assertThat(unsupported.reason()).contains("cannot carry");
-                    });
-            try (ClusterSession session = backend.start(SPEC)) {
-                assertThat(session.runtimeCapabilities().supports(CoreCapabilities.STATE_INSPECTION)).isFalse();
-                assertThatThrownBy(() -> session.state().snapshot(studio.goodlabs.kafka.kestrel.domain.state.StateRequest.unordered(
-                        new StateQuery.PartitionOffsets(Set.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0))))))
-                        .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, e ->
-                                assertThat(e.missing()).containsExactly(CoreCapabilities.STATE_INSPECTION));
-            }
         }
     }
 

@@ -22,13 +22,7 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
     private static final int RETENTION = 8;
 
     private final ObservingBackend backend = new ObservingBackend(
-            observationAndState(), RETENTION, ObservingBackend.Flaw.NONE);
-
-    static Set<CapabilityId> observationAndState() {
-        Set<CapabilityId> all = new java.util.HashSet<>(ObservingBackend.ALL_OBSERVATION);
-        all.addAll(ObservingBackend.ALL_STATE);
-        return Set.copyOf(all);
-    }
+            ObservingBackend.ALL_OBSERVATION_AND_STATE, RETENTION, ObservingBackend.Flaw.NONE);
 
     @Override
     public Optional<StateTraffic> stateTraffic() {
@@ -153,7 +147,7 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
     private static final int RETENTION = 8;
 
     private final ObservingBackend backend = new ObservingBackend(
-            ObservingBackendContractTest.observationAndState(), RETENTION, ObservingBackend.Flaw.NONE, true);
+            ObservingBackend.ALL_OBSERVATION_AND_STATE, RETENTION, ObservingBackend.Flaw.NONE, true);
 
     @Override
     public Optional<StateTraffic> stateTraffic() {

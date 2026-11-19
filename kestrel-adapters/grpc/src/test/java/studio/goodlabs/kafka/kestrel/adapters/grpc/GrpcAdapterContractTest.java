@@ -11,6 +11,8 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
+import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
+import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
@@ -38,12 +40,20 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
-        ConnectionIdentityContract {
+        ConnectionIdentityContract,
+        StateWitnessContract {
 
     private static final int RETENTION = 8;
 
-    private final ObservingBackend double_ =
-            new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE);
+    private final ObservingBackend double_ = new ObservingBackend(
+            ObservingBackend.ALL_OBSERVATION_AND_STATE,
+            RETENTION,
+            ObservingBackend.Flaw.NONE);
+
+    @Override
+    public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(new HostedStateTraffic(fixture.host, double_.stateTraffic()));
+    }
     private final HostedFixture fixture = new HostedFixture(double_);
 
     @AfterEach
@@ -192,5 +202,32 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void closeConnection(ClusterSession session) {
         direct.closeConnection(hosted(session));
+    }
+}
+
+/** State traffic on the hosted double directly: ordinary clients never go through the control protocol. */
+final class HostedStateTraffic implements StateTraffic {
+
+    private final HostedBackend host;
+    private final StateTraffic direct;
+
+    HostedStateTraffic(HostedBackend host, StateTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(host.session(session.id()));
+    }
+
+    @Override
+    public void produceKeyed(ClusterSession session, java.util.List<String> keys) {
+        direct.produceKeyed(host.session(session.id()), keys);
+    }
+
+    @Override
+    public void consumeAndCommit(ClusterSession session, String group, int records) {
+        direct.consumeAndCommit(host.session(session.id()), group, records);
     }
 }
