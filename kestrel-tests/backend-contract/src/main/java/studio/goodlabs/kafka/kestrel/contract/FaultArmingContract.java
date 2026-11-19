@@ -3,7 +3,10 @@ package studio.goodlabs.kafka.kestrel.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
@@ -46,6 +49,42 @@ public interface FaultArmingContract extends ObservationFixture {
             ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
 
             assertThatCode(() -> session.faults().disarm(armed.id())).doesNotThrowAnyException();
+        }
+    }
+
+    // --- typed refusals (#160): a backend says why it refused, and never as a transport failure ---
+
+    @Test
+    default void armingARuleThatIsAlreadyArmedIsAlreadyExistsAndChangesNothing() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.FAULT_ARMING));
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
+
+            assertThatThrownBy(() -> session.faults().arm(ContractSamples.faultRule("rule-1")))
+                    .as("a duplicate rule id is already-exists, never a transport failure or an invalid argument")
+                    .isInstanceOf(BackendError.AlreadyExists.class);
+
+            assertThatCode(() -> session.faults().disarm(armed.id()))
+                    .as("the first rule is still armed, so it can be disarmed once")
+                    .doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    default void disarmingARuleThatIsNotArmedIsNotFound() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CoreCapabilities.FAULT_ARMING));
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            assertThatThrownBy(() -> session.faults().disarm(ContractSamples.faultRule("never-armed").id()))
+                    .as("an unknown rule id is not-found, never a silent success")
+                    .isInstanceOf(BackendError.NotFound.class);
+
+            ArmedRule armed = session.faults().arm(ContractSamples.faultRule("rule-1"));
+            session.faults().disarm(armed.id());
+            assertThatThrownBy(() -> session.faults().disarm(armed.id()))
+                    .as("a rule that was already disarmed is not armed")
+                    .isInstanceOf(BackendError.NotFound.class);
         }
     }
 

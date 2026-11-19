@@ -79,7 +79,8 @@ public interface ClusterMutationContract extends BackendContractFixture {
         try (ClusterSession session = createBackend().start(threeBrokers())) {
             assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.MoveLeader(
                             new TopicPartition("no-such-topic", 0), new BrokerId(0))))
-                    .isInstanceOf(BackendError.class);
+                    .as("a partition that does not exist is not-found (#160)")
+                    .isInstanceOf(BackendError.NotFound.class);
         }
     }
 }
