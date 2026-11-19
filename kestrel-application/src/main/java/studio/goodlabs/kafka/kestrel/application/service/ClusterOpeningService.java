@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
@@ -110,6 +111,16 @@ public final class ClusterOpeningService implements OpenCluster {
         private final BackendCapabilities capabilities;
         private final Optional<ClusterCompatibility> compatibility;
         private final SessionFaultLifecycle lifecycle;
+        private final UnresolvedMutations unresolved = new UnresolvedMutations();
+        private final ClusterMutationPort guardedMutations = mutation -> {
+            unresolved.refuseIfConflicting(mutation);
+            try {
+                open().mutations().execute(mutation);
+            } catch (BackendError.Unresolved effectUnknown) {
+                unresolved.record(mutation, effectUnknown);
+                throw effectUnknown;
+            }
+        };
         private volatile boolean closed;
 
         private OpenHandle(ClusterSession session) {
@@ -173,9 +184,16 @@ public final class ClusterOpeningService implements OpenCluster {
             return lifecycle;
         }
 
+        /**
+         * The session's mutations, with one guard (#160): after a mutation whose effect is unknown
+         * ({@code BackendError.Unresolved}), a mutation on the same boundary is refused here, before it is
+         * sent, until the session ends. Java has no operation to reconcile with, so the guard cannot lift
+         * itself; a caller that needs to continue opens a new cluster.
+         */
         @Override
         public ClusterMutationPort mutations() {
-            return open().mutations();
+            open();
+            return guardedMutations;
         }
 
         @Override
@@ -196,6 +214,58 @@ public final class ClusterOpeningService implements OpenCluster {
             lifecycle.disarmAll();
             session.close();
             closed = true;
+        }
+    }
+
+    /**
+     * What a handle remembers about mutations whose effect is unknown. A second change on top of an unknown one
+     * would make the state of the boundary unknowable, so the handle refuses it before it is sent. The
+     * boundary is the thing a mutation changes: a topic (its creation, deletion, growth and leader moves),
+     * or the set of brokers. A mutation of a kind this class does not know is the whole cluster, so a new kind
+     * is guarded by default and never slips past.
+     */
+    private static final class UnresolvedMutations {
+
+        private static final String CLUSTER = "the cluster";
+
+        private final java.util.Map<String, BackendError.Unresolved> byBoundary = new java.util.LinkedHashMap<>();
+
+        static String boundaryOf(ClusterMutation mutation) {
+            if (mutation instanceof ClusterMutation.CreateTopic create) {
+                return "topic " + create.topic().name();
+            }
+            if (mutation instanceof ClusterMutation.DeleteTopic delete) {
+                return "topic " + delete.topic();
+            }
+            if (mutation instanceof ClusterMutation.ExpandPartitions expand) {
+                return "topic " + expand.topic();
+            }
+            if (mutation instanceof ClusterMutation.MoveLeader move) {
+                return "topic " + move.partition().topic();
+            }
+            if (mutation instanceof ClusterMutation.AddBroker || mutation instanceof ClusterMutation.RemoveBroker) {
+                return "the brokers";
+            }
+            return CLUSTER;
+        }
+
+        synchronized void record(ClusterMutation mutation, BackendError.Unresolved effectUnknown) {
+            byBoundary.putIfAbsent(boundaryOf(mutation), effectUnknown);
+        }
+
+        synchronized void refuseIfConflicting(ClusterMutation mutation) {
+            String boundary = boundaryOf(mutation);
+            BackendError.Unresolved earlier = byBoundary.get(boundary);
+            if (earlier == null && !byBoundary.isEmpty() && (CLUSTER.equals(boundary) || byBoundary.containsKey(CLUSTER))) {
+                // The whole cluster conflicts with everything.
+                earlier = byBoundary.values().iterator().next();
+            }
+            if (earlier != null) {
+                throw new IllegalStateException("refused before it was sent: " + mutation.kind() + " changes " + boundary
+                        + ", where an earlier mutation is unresolved (" + earlier.operation()
+                        + "), and a second change on top of an unknown one would make the state unknowable. "
+                        + "Check the trace for what happened; the guard lasts until this cluster is closed.", earlier);
+            }
         }
     }
 }

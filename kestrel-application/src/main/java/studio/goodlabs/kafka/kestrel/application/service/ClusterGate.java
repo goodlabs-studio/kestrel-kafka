@@ -98,6 +98,13 @@ final class ClusterGate {
      * backend broke a promise or the operation needed something that was not required, and
      * reporting that as {@code Unsupported} would let a suite that skips unsupported scenarios hide
      * a defect.
+     *
+     * <p>Every other kind, one added later included, is an {@code InfrastructureError} whose detail starts with
+     * the kind's class name, so the kinds stay distinct (ADR-0004): {@code NotFound}, {@code AlreadyExists},
+     * {@code InvalidArgument}, {@code ResourceExhausted}, {@code Unresolved}, {@code Unrecognised},
+     * {@code Timeout}, {@code TransportFailure} and the rest. A backend's {@code InvalidArgument} during an
+     * admitted run is not {@code Invalid}: {@code Invalid} says the scenario or its configuration is wrong, which
+     * a backend cannot always tell, so it is an infrastructure error until a caller can show otherwise.
      */
     static ScenarioOutcome failed(BackendError error, Stage stage) {
         if (error instanceof BackendError.CapabilityMissing missing) {

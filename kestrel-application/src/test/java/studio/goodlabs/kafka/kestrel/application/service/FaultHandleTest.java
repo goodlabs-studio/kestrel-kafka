@@ -441,7 +441,7 @@ class FaultHandleTest {
     }
 
     @Test
-    void anArmThatThrewBeforeTheBackendInstalledAnythingIsReconciledByADisarmThatProvesAbsence() {
+    void anArmThatThrewBeforeTheBackendInstalledAnythingIsReconciledByADisarmThatProvesAbsenceOrSaysNotFound() {
         cluster.failArmOf = "e";
 
         assertThatThrownBy(() -> lifecycle.arm(error("e", 1))).isInstanceOf(BackendError.TransportFailure.class);
@@ -450,6 +450,31 @@ class FaultHandleTest {
         assertThat(lifecycle.disarmAll().clean()).isTrue();
         cluster.failArmOf = null;
         assertThat(lifecycle.arm(error("e", 1)).id()).as("the id is free again").isEqualTo(new RuleId("e"));
+    }
+
+    @Test
+    void anUnresolvedArmThatInstalledNothingIsReconciledBecauseTheBackendSaysTheRuleIsNotFound() {
+        cluster.failArmOf = "e";
+        cluster.failArmWith = new BackendError.Unresolved(
+                "arming rule e", BackendError.Unresolved.Cause.TIMEOUT, "no answer", null);
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1))).isInstanceOf(BackendError.Unresolved.class);
+
+        assertThat(lifecycle.armed()).as("not-found is the proof of absence, so nothing is left unreconciled").isEmpty();
+        assertThat(lifecycle.disarmAll().clean()).isTrue();
+        cluster.failArmOf = null;
+        assertThat(lifecycle.arm(error("e", 1)).id()).as("the id is free again").isEqualTo(new RuleId("e"));
+    }
+
+    @Test
+    void aDisarmOfARuleTheBackendDoesNotHoldIsAbsenceNotAFailureSoDisarmAllStaysClean() {
+        FaultHandle handle = lifecycle.arm(error("gone", 1));
+        session.faults().disarm(new RuleId("gone")); // the backend lost it behind the lifecycle's back
+
+        handle.disarm();
+
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(lifecycle.disarmAll().clean()).isTrue();
     }
 
     @Test

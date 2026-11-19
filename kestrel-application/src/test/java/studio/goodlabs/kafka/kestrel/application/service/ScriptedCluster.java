@@ -83,6 +83,8 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean applyOnlyFirstPerRequest;
     /** Arming the rule with this id fails with a transport failure. */
     volatile String failArmOf;
+    /** What the failing arm throws instead of a transport failure (for example an unresolved call). */
+    volatile BackendError failArmWith;
     /**
      * The rule with this id is installed (recorded and active) and then the arm fails with a transport failure
      * before it is acknowledged: the effect-unknown case, where the caller cannot tell whether the rule is active.
@@ -283,7 +285,9 @@ final class ScriptedCluster implements ClusterBackend {
                 @Override
                 public ArmedRule arm(FaultRule rule) {
                     if (failArmOf != null && failArmOf.equals(rule.id().value())) {
-                        throw new BackendError.TransportFailure("arming " + rule.id() + " failed", null);
+                        throw failArmWith != null
+                                ? failArmWith
+                                : new BackendError.TransportFailure("arming " + rule.id() + " failed", null);
                     }
                     java.util.concurrent.CountDownLatch entered = armEntered;
                     if (entered != null) {
@@ -341,8 +345,11 @@ final class ScriptedCluster implements ClusterBackend {
                         throw new BackendError.TransportFailure("disarming " + rule + " failed", null);
                     }
                     synchronized (lock) {
+                        if (!rules.removeIf(r -> r.id().equals(rule))) {
+                            // The backend contract (#160): a rule that is not armed is not found.
+                            throw new BackendError.NotFound("no rule " + rule + " is armed");
+                        }
                         operations.add("disarm:" + rule);
-                        rules.removeIf(r -> r.id().equals(rule));
                     }
                 }
             };

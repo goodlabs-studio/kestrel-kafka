@@ -113,10 +113,10 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
 
     /**
      * An arm failed, after the backend acknowledged it or by throwing (effect-unknown): the rule must not stay
-     * active behind a failure. A disarm that returns is the proof of absence (the port removes the rule, and has
-     * no typed answer for an unknown id), so it reconciles the rule; a disarm that throws, whatever the reason
-     * (including a backend that refuses an id it does not know, which cannot be told from a transport failure),
-     * is read conservatively as unreconciled.
+     * active behind a failure. A disarm that returns, or that the backend answers with {@code not-found} (it holds
+     * no such rule), is the proof of absence and reconciles the rule; a disarm that throws anything else (a
+     * timeout, a lost connection, an unresolved call) does not say that the rule is gone, and is read
+     * conservatively as unreconciled.
      * The backend is asked to disarm (the rule, and the id it acknowledged if that differs); what cannot be
      * disarmed is kept in the ledger as stranded, so {@link #armed()} and {@link #disarmAll()} still report it,
      * and the failure of the cleanup is attached to the original failure, which is what the caller sees.
@@ -139,7 +139,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         }
         for (RuleId id : toDisarm) {
             try {
-                session.faults().disarm(id);
+                Disarming.toAbsence(session.faults(), id);
             } catch (RuntimeException | Error e) {
                 original.addSuppressed(e);
                 synchronized (ledger) {
@@ -191,7 +191,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         }
         for (RuleId id : leftovers.keySet()) {
             try {
-                session.faults().disarm(id);
+                Disarming.toAbsence(session.faults(), id);
                 synchronized (ledger) {
                     stranded.remove(id);
                 }
@@ -401,7 +401,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             } finally {
                 lock.unlock();
             }
-            session.faults().disarm(id);
+            Disarming.toAbsence(session.faults(), id);
             synchronized (ledger) {
                 live.remove(id, this);
             }
