@@ -189,6 +189,8 @@ Each decision lists options, an evaluation against the workflows, a **starting h
 
 ### 2.4 E15: remote operations across retries, disconnects and restarts
 
+> **Design history.** This analysis, including evictable operation records and the sequenced-stream candidate, is superseded for design purposes by the proposed [ADR-0017](../adr/0017-remote-control-api.md) (client-supplied idempotency key, `Operation.Get`, server-side admission and conflict locks). The normative requirement quoted below still holds.
+
 **Key observation.** In this architecture a session's lifetime and the host's lifetime coincide for a launched backend: when the host restarts, its sessions are gone, and so are the effects of any command on them. The ambiguity therefore exists mainly **while the host is alive and the connection fails**, which a bounded, in-memory record can resolve. The exception is a **persistent or external backend** whose cluster state outlives the host.
 
 | Option | Description | Strengths | Weaknesses |

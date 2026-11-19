@@ -17,13 +17,15 @@ Chosen as **design directions**; final representations wait for consolidation.
 | **J3** terminal record | **Host-scoped**, indexed by session identity | The session id is never authorisation. Closing a session revokes its attachments, so recovery needs **recovery authority established *before* closure and independent of the close acknowledgment**: a read-only recovery capability issued at session creation, a client-supplied recovery verifier (the client chooses the secret and sends only a verifier, so nothing needs to survive a lost response), or a retained grant of an authenticated principal. It survives ordinary attachment revocation for a bounded period and permits **no mutation**. The **terminal record's retention and the recovery authority's expiry are coordinated**, so the host never retains a result no client can legitimately retrieve. After expiry the host distinguishes *unavailable history* from *confirmed failure* |
 | **J4** workload assertions | **Host evaluates declarative assertions** over typed, provenance-labelled workload observations, combined with trace assertions, premises and the ADR-0012 precedence | A client-reported observation is **client evidence**, not an authoritative broker witness, and keeps that provenance. A portable assertion subset is defined; more expressive Java-only `ApplicationAssertion`s are extensions and do not serialise automatically. A consumer-supplied verdict would need its own trust and evidence semantics: out of scope |
 | **J5** missing report | ADR-0012 precedence: a missing report at the deadline is `Failed(DEADLINE_EXCEEDED)` unless cancellation already won; an explicit completion with required observations missing is an `InfrastructureError`; a consumer disconnect alone is **not** a workload failure; an unrecoverable host failure gives the remote consumer an **indeterminate** answer, not an outcome | Coordination has defined ordering and retry: `ready`, `start` (authorisation), acknowledgment, `finished`. The **start signal is replayable** after reconnection, and a repeated notification never starts a second workload |
-| **J6** operation ids | **Mandatory on every remote state-changing command**, including naturally idempotent ones | A resource id identifies the *resource*; an operation id identifies one *attempt*. Uniform tracing, authorisation and audit. Session and execution creation use host scope per principal. **Normative requirement (the only part fixed now):** *a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe; deduplication guarantees are explicitly scoped and bounded; once they are unavailable the host refuses the retry or reports an indeterminate result.* **The mechanism is open** (see 5, E15-M): a sequenced command stream with epoch and fencing, server-issued admission windows, or another bounded strategy |
+| **J6** operation ids (*superseded by ADR-0017's idempotency key*) | **Mandatory on every remote state-changing command**, including naturally idempotent ones | A resource id identifies the *resource*; an operation id identifies one *attempt*. Uniform tracing, authorisation and audit. Session and execution creation use host scope per principal. **Normative requirement (the only part fixed now):** *a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe; deduplication guarantees are explicitly scoped and bounded; once they are unavailable the host refuses the retry or reports an indeterminate result.* **The mechanism is open** (see 5, E15-M): a sequenced command stream with epoch and fencing, server-issued admission windows, or another bounded strategy |
 
 ## 2. Two adversarial interaction sketches
 
 These probe the five areas not exercised by the journeys. They are not new workflows: W8, W9, W10, W13 and W17 already establish the requirements.
 
 ### 2.1 Control-plane compatibility and authorisation (version handshake, revocation, recovery)
+
+> **Design history.** The `HELLO` handshake, host sequence numbers and operation ids below are superseded for design purposes by the proposed [ADR-0017](../adr/0017-remote-control-api.md): ordinary gRPC versioning and a client-supplied idempotency key with `Operation.Get`. The properties they illustrate (version negotiation before any command, a linearised revocation point, recovery authority separate from attachments) are the intent; the exchanges are not the proposal.
 
 Illustrative exchanges.
 
@@ -49,6 +51,8 @@ client reconnects after the session closed (owner attachment revoked by the clos
 
 ### 2.2 Concurrent execution and cluster administration (topology queries, isolation, cancellation)
 
+> **Design history.** `operationId` and `seq` in these exchanges follow the superseded sequenced-operation sketch; the current proposal is ADR-0017's idempotency key. Isolation, topology sources and linearised races are unaffected.
+
 ```text
 → POST /executions {executionId:"x-5", operationId:"op-31", seq:31,
                     isolation:{scope:"session", level:"guaranteed"}, scenario:{...}}
@@ -69,6 +73,10 @@ racing commands on hold h-9:
 **Shows:** isolation is requested with a scope and a level and is enforced or refused; topology answers name their source; racing operations have a defined linearisation point and each caller gets the already-established result, observable in the trace. Cancellation of an execution is the same kind of command as every other (operation id, rights, linearisation).
 
 ## 3. Formal expressibility assessment (W1-W19)
+
+> **Historical architectural assessment.** The Java/remote expressibility conclusions remain provisional design evidence. Remote protocol mechanics in this matrix, including `HELLO` and operation sequences (`IDEM`), have been superseded by proposed ADR-0017's generated-gRPC-binding and idempotency-key model. They are not current protocol requirements.
+>
+> W20 (independently orchestrated SUT recovery) was added after this assessment and is not scored here. It is built from primitives the assessment already covers (a rule armed before traffic, observations, witness refusal) and adds the externally orchestrated ownership model of ADR-0014.
 
 Legend: **J** = Java projection, **R** = remote projection, both judged on whether shared primitives express the workflow naturally. Primitives: **AWAIT** (await by position with a typed query), **TYPED** (sealed typed results), **IDEM** (identity + fingerprint + operation id/sequence), **OPREC** (operation records and terminal records), **ATTACH** (attachments with permissions), **EVID** (labelled evidence: source, provenance, frontier, consistency), **EFFECT** (mutations returning their effect), **HOLD** (hold resource), **EXEC** (execution resource with retained result), **ISO** (isolation request with a guarantee level), **TOPO** (topology query with source label), **HELLO** (version handshake).
 

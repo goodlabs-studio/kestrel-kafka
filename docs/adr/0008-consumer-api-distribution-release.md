@@ -28,13 +28,15 @@ JUnit and the CLI are **driving adapters** over `ExecuteScenario`. Neither conta
 
 #### The consumer workflow
 
+This workflow is the **scenario-runner mode**: the engine runs the steps and invokes a caller-supplied `WorkloadDriver`. A test that manages its own system under test (its own process, stimuli and assertions) uses the **externally orchestrated mode** instead: `OpenCluster` and `ClusterHandle`, which run no steps and classify no outcome ([ADR-0014](0014-cluster-handle.md); both modes in [ARCHITECTURE.md](../ARCHITECTURE.md#customer-testing-model)). Neither replaces the other.
+
 | A developer needs to | How, as a contract |
 | --- | --- |
 | Add KESTREL to a project | Test dependencies on `kestrel-junit5` (which brings `kestrel-core`), `kestrel-backend-kfake` and, optionally, `kestrel-scenarios`, **plus the native sidecar artifact for the platform** (one declared dependency in the alpha, none once platform selection exists; see C). No Go, no Docker, no simulator installed by hand. |
 | Select a backend | By name through configuration (`BackendProvider`, discovered in the composition root, never in the core), by default the packaged kfake backend. Selecting another is one setting; a scenario never names a backend. |
 | Create and configure a scenario | Take one from the catalog (`kestrel-scenarios`) or build one with the domain types (steps, assertions, `ScenarioCompatibility`, variants), and give it a `ClusterSpecification` (brokers, topics, Kafka target). |
 | Obtain the Kafka bootstrap address | The workload receives the session `BootstrapEndpoints` (as `WorkloadDriver.run` already does). The extension may also inject them into the test. The address is valid only for that session. |
-| Start and stop the application under test | The application is a `WorkloadDriver`: the engine starts it once the first `WaitFor` is armed, bounds it with the scenario deadline, and interrupts it when the run ends (ADR-0012). The developer never starts the cluster or races it. |
+| Start and stop the application under test | *Scenario-runner mode.* The workload is a `WorkloadDriver`, a caller-supplied adapter that may drive an in-process client or coordinate an external system; KESTREL starts that adapter, never the system itself: the engine starts it once the first `WaitFor` is armed, bounds it with the scenario deadline, and interrupts it when the run ends (ADR-0012). The developer never starts the cluster or races it. |
 | Install faults and wait for observations | Declaratively, as steps (`Inject`, `WaitFor`, `Mutate`). The engine arms rules ahead of the traffic and never sits in the request path (ADR-0003). A developer does not call `faults().arm` directly. |
 | Supply workload drivers and recovery assertions | A `WorkloadDriver` plus `ApplicationAssertion`s over the `WorkloadObservations` it returns. Application knowledge stays outside the core (ADR-0012). A driver declares the Kafka client it uses (`ClientProfile`, ADR-0007) so compatibility is evaluated against it. |
 | Receive outcomes and diagnostics | A `ScenarioResult`: the outcome, and the variant that was selected with the compatibility reasoning (ADR-0007, #25; the full evidence record is #33). The JUnit adapter renders both in the failure or report. |
@@ -181,9 +183,12 @@ The publishing infrastructure follows this ADR, and chooses where it left a choi
 - **Assembling `kestrel-core`.** Merged jar or a few published modules with an `internal` marker; how its jar keeps ArchUnit's guarantees visible.
 - **Domain defaults vs the adapter.** Should `SuitePolicy.failsBuild(outcome)` (no policy given) treat `Inapplicable` as failing, so the domain and JUnit defaults agree?
 - **Native binaries.** Code signing and notarization for macOS and Windows (an unsigned binary can be quarantined); whether `darwin-amd64` and `linux-arm64` are exercised in CI or published as experimental; binary size and whether to ship an all-platforms convenience artifact.
-- **Orphan prevention.** How a locally launched sidecar learns that its owning JVM died, portably: a heartbeat from the launcher, watching its standard input, or an operating-system parent or job object. It must not be inferred from a lost control connection (see C). Proposed answer: the sidecar watches its standard input for end of file, enabled only by a launcher flag ([ADR-0014](0014-cluster-handle.md) D); that ADR is Proposed, so this stays open until it is accepted.
 - **Platform selection tooling.** Whether the beta publishes Gradle Module Metadata attributes only, or also a Gradle plugin; and the equivalent for Maven consumers (a documented profile).
 - **Java baseline.** 17 now (ADR-0002); when a consumer needs 21 for the extension.
 - **The scenario catalog.** What is versioned with the core and what can release independently; how a scenario declares the minimum core it needs.
 - **Provenance tooling.** Which attestation and SBOM tooling the release gates require, and from which release.
 - **CLI.** Scenario syntax and how a non-JVM workload supplies the "application under test" (deferred with the CLI).
+
+### Resolved
+
+- **Orphan prevention.** How a locally launched sidecar learns that its owning JVM died, portably: a heartbeat from the launcher, watching its standard input, or an operating-system parent or job object. It must not be inferred from a lost control connection (see C). Answer: the sidecar watches its standard input for end of file, enabled only by a launcher flag ([ADR-0014](0014-cluster-handle.md) D); ADR-0014 is Accepted and implements it (`--exit-on-stdin-eof`, bounded by `--shutdown-grace`, proven by killing the owning JVM). A JVM that is hung but alive does not close the pipe, which is a stated limit.

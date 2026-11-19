@@ -6,7 +6,7 @@
 - *Consumer* means either a JVM test author (Java surface) or a non-JVM test author (remote surface); a workflow states which it exercises. Unless stated, the scenario must be expressible on **both**, with the same observable semantics.
 - Faults use the ADR-0015 vocabulary as a **provisional baseline** (pending acceptance): phases, `WithholdResponse`, `HoldRequest` (#125), mechanism versus error origin.
 - "Capability" lines name what the workflow would need advertised; they are not claims that kfake provides it.
-- Tags: **Areas** are the nine areas of the audit (1 lifecycle, 2 topology, 3 scenario, 4 fault control, 5 events/sync, 6 state, 7 capabilities, 8 errors/concurrency, 9 versioning/transport). **Decisions** are E1-E15 and P1-P6. **Principles** are 1-14.
+- Tags: **Areas** are the nine areas of the audit (1 lifecycle, 2 topology, 3 scenario, 4 fault control, 5 events/sync, 6 state, 7 capabilities, 8 errors/concurrency, 9 versioning/transport). **Decisions** are E1-E15 and P1-P6. **Principles** are 1-15.
 
 ## 1. Workflows
 
@@ -161,6 +161,19 @@ Three concerns, kept separate: **workload orchestration**, **execution status** 
 - **Given** concurrent, byte-identical requests on different connections.
 - **Then** the consumer correlates observations **where the backend has sufficient evidence**; where attribution is ambiguous the API says so explicitly and refuses request-specific conclusions that depend on it. This directly feeds W6 case 4 and the connection-identity work (#120).
 
+### W20. Independently orchestrated SUT recovery
+*Areas 1, 4, 5, 6, 7. Decisions P3, E4, E6. Principles 3, 5, 6, 15. Both surfaces, subject to their lifecycle models. Foundational. Design and acceptance intent: not a claim that any of it is implemented today.*
+
+- **Given** a customer payment service that consumes payment requests with **manual offset commits and automatic commits disabled**, in a known consumer group, and a mock payment provider that records charges. The harness owns the service and the provider; KESTREL owns the Kafka session and the fault; the service has no KESTREL dependency and never touches the control plane.
+- **And** KESTREL has armed a rule that **holds** the first matching `OffsetCommit` request of that group before it is applied; arming returns only once the rule is active.
+- **When** the harness submits a payment and waits for KESTREL's confirmation that the commit is **held**, it crashes the service, and the held operation is discarded **without applying the offset**. The harness then restarts the service with the same group.
+- **Then** the payment request is redelivered, the service processes it without a duplicate charge (the mock provider shows one charge), and then processes a further payment.
+- **And** KESTREL provides evidence that the commit was held and never applied (fault observation with the matched rule and request, and the discard), and any broker-state witness of the committed offset that the backend does not offer is **refused** with a typed answer, never inferred from the redelivery.
+- **Capability contract:** the scenario requires a hold on `OffsetCommit` before application **and** a defined resolution of a hold whose client has gone (discarded, never applied). A backend that cannot guarantee both is refused at open or preflight (`Unsupported`), never run with weaker behaviour. A failed commit that the service could retry, or a hold that outlives the crashed connection and is applied later, is a different scenario and is not W20.
+- **Ownership:** "charged exactly once" and "recovered and continued" are the customer's assertions over the provider and the service's telemetry; "the fault occurred" and "the offset was not committed" are KESTREL's, with evidence of the matching kind (see the assertion ownership table in `docs/ARCHITECTURE.md`).
+- **Java, externally orchestrated:** `openCluster`, arm the rule through the handle, drive the service from the test, assert with ordinary test code, read observations from the handle (a live prefix: "never committed" is not concludable from an open handle). **Java, scenario runner:** the `WorkloadDriver` is the adapter that coordinates the service and returns `WorkloadObservations` (charges recorded); an `ApplicationAssertion` states "no duplicate charge". **Remote:** the first model only, through generated bindings; the second needs declarative assertions over reported observations (ADR-0017, not accepted).
+- **Negative control:** with nothing armed the harness cannot wait for a hold that never occurs. It instead establishes that the commit was applied (the committed offset, where a witness is offered, or the group's progress) before restarting the service, and shows the restarted service receives only the next payment. A claim that redelivery *never* occurred needs a completed observation window, which an open handle does not give. **Failure cases:** the required capability is missing at open (typed refusal, nothing provisioned); the witness is not offered (typed refusal).
+
 ## 2. Coverage matrix
 
 | Workflow | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Failure | Concurrency |
@@ -184,6 +197,7 @@ Three concerns, kept separate: **workload orchestration**, **execution status** 
 | W17 topology admin | | x | | x | | | | x | | x | x |
 | W18 synthetic vs broker | | | | x | x | | x | | | x |  |
 | W19 attribution | | | | | x | | | | | x | x |
+| W20 SUT recovery | x | | | x | x | x | x | | | x | |
 
 ## 3. Demands the workflows place on the API
 
@@ -215,7 +229,7 @@ These are **requirements on the design**, derived from the workflows. They are n
 
 1. Review: do the workflows capture what KESTREL consumers must be able to do? Add, remove or sharpen. Reviewers may also tag any workflow as *future* (beyond the first implementation slice) without removing it.
 2. For each decision E1-E15, record which workflows constrain it and what the options are; resolve decisions by their fit to the workflows, not by preference.
-3. Only then propose Java interfaces and the control API (A9), checking each against W1-W19 and listing compatibility consequences for existing public types.
+3. Only then propose Java interfaces and the control API (A9), checking each against W1-W20 and listing compatibility consequences for existing public types.
 
 Each workflow becomes, in its own slice, an **acceptance contract** (BDD, per AGENTS.md): written as a failing test against the intended public surface before the capability behind it is built.
 
@@ -223,7 +237,7 @@ Each workflow becomes, in its own slice, an **acceptance contract** (BDD, per AG
 
 | Workflows | Treatment |
 |---|---|
-| W1, W4-W11, W13, W15, W19 | **Foundational contracts.** Must influence the initial architecture, even where their full capabilities are unavailable. Contracts specify supported, unsupported and indeterminate cases so incomplete backends stay honest. |
+| W1, W4-W11, W13, W15, W19, W20 | **Foundational contracts.** Must influence the initial architecture, even where their full capabilities are unavailable. Contracts specify supported, unsupported and indeterminate cases so incomplete backends stay honest. |
 | W12, W14 | **Remote API architecture drivers.** Designed before #54 implementation; W14's execution and workload model especially. |
 | W2, W3, W16, W17, W18 | **Advanced capability acceptance contracts.** Designed now, implemented incrementally as backend features become available. |
 
