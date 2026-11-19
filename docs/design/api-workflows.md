@@ -247,9 +247,9 @@ Each workflow becomes, in its own slice, an **acceptance contract** (BDD, per AG
 
 ### 5.1 Coverage by issue and ADR
 
-Where each workflow is tracked, the ADR that governs it and how far it exists. "Remote" means the proposed ADR-0017 surface, which is not implemented for any workflow. ADR-0015, ADR-0016 and ADR-0017 are Proposed. Status was checked against the ADR index and the open issues on 2026-11-19.
+Where each workflow is tracked, the ADR that governs it and how far it exists. "Remote" means the proposed ADR-0017 surface, which is not implemented for any workflow. ADR-0015, ADR-0016 and ADR-0017 are Proposed. Status was checked against the ADR index and the open issues when this table was written; the issues and the ADR index are authoritative. A tracking issue may cover only part of a workflow (for example #54 covers remote delivery, not every Java capability).
 
-| Workflow | Owning issues | Governing ADRs | Status |
+| Workflow | Tracking issues | Governing ADRs | Status |
 |---|---|---|---|
 | W1 lost acknowledgment | #7, #62 | 0011, 0013, 0015 | Java and kfake implemented (experimental); witness and remote planned |
 | W2 hold response, then topology | #58, #57, #64 | 0015 | Planned |
@@ -270,7 +270,7 @@ Where each workflow is tracked, the ADR that governs it and how far it exists. "
 | W17 topology administration | #90, #91, #57 | 0011, 0014 | Partly implemented (create, delete, add and remove broker); the rest planned |
 | W18 synthetic versus broker errors | #56, #57 | 0015 | Planned |
 | W19 attribution under ambiguity | #120 | 0006, 0013 | Fails closed today; connection identity planned |
-| **W20 independently orchestrated SUT recovery** | #54 (acceptance), #143, #125, #62 | 0014, 0015, 0016, 0017 | **Required customer acceptance workflow**; planned, needs the #125 decision |
+| **W20 independently orchestrated SUT recovery** | #54 (acceptance), #143, #125, #62 (committed-offset witness; a typed `OffsetFetch` offset observation would need separate ownership if kept as an alternative, since ADR-0006 extracts only `OffsetFetch` error codes) | 0014, 0015, 0016, 0017 | **Required customer acceptance workflow**; planned, needs the #125 decision |
 
 W10 and W11 are not deferred because the remote API does not exist yet: authorisation and retry ambiguity are foundational properties of a remotely accessible control service.
 
