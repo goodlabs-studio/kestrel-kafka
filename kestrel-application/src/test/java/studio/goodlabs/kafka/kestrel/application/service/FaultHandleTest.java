@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
@@ -292,5 +295,113 @@ class FaultHandleTest {
         assertThat(handle.waitMatched(LONG)).isInstanceOf(FaultWait.Fired.class);
         partialLifecycle.reset();
         partialSession.close();
+    }
+
+    @Test
+    void aSubscriptionThatFailsAfterTheBackendArmedLeavesTheRuleDisarmedOnTheBackend() {
+        cluster.failSubscribe = true;
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("subscribing failed");
+
+        assertThat(session.armedRules()).as("no fault stays active behind a failed arm").isEmpty();
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(cluster.liveSubscriptions.get()).isZero();
+        assertThat(lifecycle.reset().clean()).isTrue();
+    }
+
+    @Test
+    void ifTheCleanupDisarmAlsoFailsTheOriginalFailureIsKeptAndTheRuleStaysReportedUntilItIsDisarmed() {
+        cluster.failSubscribe = true;
+        cluster.failDisarm = true;
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("subscribing failed")
+                .satisfies(thrown -> assertThat(thrown.getSuppressed())
+                        .as("the failed cleanup is attached, not swallowed")
+                        .anySatisfy(s -> assertThat(s).isInstanceOf(BackendError.TransportFailure.class)));
+
+        assertThat(session.armedRules()).as("the backend still has it").containsExactly(new RuleId("e"));
+        assertThat(lifecycle.armed()).as("so the ledger reports it").containsExactly(new RuleId("e"));
+        FaultLifecycle.Reset failed = lifecycle.reset();
+        assertThat(failed.clean()).isFalse();
+        assertThat(failed.residual()).containsKey(new RuleId("e"));
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 2)))
+                .as("an id that is still active cannot be armed again")
+                .isInstanceOf(IllegalStateException.class);
+
+        cluster.failDisarm = false;
+        FaultLifecycle.Reset retried = lifecycle.reset();
+        assertThat(retried.clean()).isTrue();
+        assertThat(retried.disarmed()).containsExactly(new RuleId("e"));
+        assertThat(session.armedRules()).isEmpty();
+        assertThat(lifecycle.armed()).isEmpty();
+    }
+
+    @Test
+    void aBackendThatAcknowledgesAnotherRuleIdIsRefusedAndWhatItArmedIsDisarmed() {
+        cluster.acknowledgeAs = "other";
+
+        assertThatThrownBy(() -> lifecycle.arm(error("e", 1))).isInstanceOf(BackendError.TransportFailure.class);
+
+        assertThat(session.armedRules()).isEmpty();
+        assertThat(lifecycle.armed()).isEmpty();
+    }
+
+    @Test
+    void aResetThatRacesAnArmInFlightWaitsForItAndLeavesNothingArmed() throws Exception {
+        cluster.armEntered = new CountDownLatch(1);
+        cluster.armGate = new CountDownLatch(1);
+        AtomicReference<Throwable> armFailure = new AtomicReference<>();
+        Thread arming = new Thread(() -> {
+            try {
+                lifecycle.arm(error("racing", 1));
+            } catch (Throwable t) {
+                armFailure.set(t);
+            }
+        });
+        arming.start();
+        assertThat(cluster.armEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+        AtomicReference<FaultLifecycle.Reset> result = new AtomicReference<>();
+        Thread resetting = new Thread(() -> result.set(lifecycle.reset()));
+        resetting.start();
+        // Either the reset is waiting for the arm, or (a defect) it has already returned without it.
+        while (resetting.getState() != Thread.State.TIMED_WAITING
+                && resetting.getState() != Thread.State.WAITING
+                && resetting.getState() != Thread.State.TERMINATED) {
+            Thread.onSpinWait();
+        }
+        cluster.armGate.countDown();
+        arming.join(10_000);
+        resetting.join(10_000);
+
+        assertThat(armFailure.get()).isNull();
+        assertThat(result.get().clean()).isTrue();
+        assertThat(session.armedRules()).as("a reset that returned clean left nothing armed").isEmpty();
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(cluster.liveSubscriptions.get()).isZero();
+    }
+
+    @Test
+    void aResetThatCannotWaitForAnArmInFlightSaysSoAndTheRuleIsVisibleOnceItLands() throws Exception {
+        SessionFaultLifecycle impatient = new SessionFaultLifecycle(session, Duration.ofMillis(50));
+        cluster.armEntered = new CountDownLatch(1);
+        cluster.armGate = new CountDownLatch(1);
+        Thread arming = new Thread(() -> impatient.arm(error("slow", 1)));
+        arming.start();
+        assertThat(cluster.armEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+        FaultLifecycle.Reset reset = impatient.reset();
+
+        assertThat(reset.clean()).as("an arm that has not finished is not reported as clean").isFalse();
+        assertThat(reset.residual()).containsKey(new RuleId("slow"));
+        cluster.armGate.countDown();
+        arming.join(10_000);
+        assertThat(impatient.armed()).containsExactly(new RuleId("slow"));
+        assertThat(impatient.reset().clean()).isTrue();
+        assertThat(session.armedRules()).isEmpty();
     }
 }

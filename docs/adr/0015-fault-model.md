@@ -4,7 +4,7 @@
 
 **Review:** amended after the A1 review (#119): the hold-resolution contract is in section 3a, the acting-rule order is settled (section 8), and the settled questions moved out of the open list. Accepting this ADR accepts the discard-on-connection-loss contract of section 3a. `acks=0` behaviour is unchanged until #56 implements section 8 and amends ADR-0011.
 
-**Implementation:** Partial. The fault lifecycle of #68 is implemented: the typed fault handle with hit counts and a bounded, race-safe wait, reset and residual checks, restoration of what a run armed, and the outcome mapping of a fault the scenario arms (ADR-0004, ADR-0012). The hold release handle and the rest of this ADR are not implemented. Today the backend honours before-apply error answers and disconnects on Produce, the loss of the acknowledgment of an applied Produce, and observe-only rules. Every other cell of the matrix below is refused with the missing capability ids, as it is now.
+**Implementation:** Partial. The fault lifecycle of #68 is implemented: the typed fault handle with hit counts and a bounded, race-safe wait, reset and residual checks (a failed arm is rolled back with a disarm or stays reported, and a reset waits, bounded, for an arm in flight), restoration of what a run armed, and the outcome mapping of a fault the scenario arms (ADR-0004, ADR-0012). The hold release handle and the rest of this ADR are not implemented. Today the backend honours before-apply error answers and disconnects on Produce, the loss of the acknowledgment of an applied Produce, and observe-only rules. Every other cell of the matrix below is refused with the missing capability ids, as it is now.
 
 ## Context
 

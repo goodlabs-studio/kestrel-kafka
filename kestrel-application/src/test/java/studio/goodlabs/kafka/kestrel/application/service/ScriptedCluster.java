@@ -85,6 +85,14 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean failDisarm;
     /** When set, a disarm blocks (uninterruptibly) until the gate opens: a backend call that does not return. */
     volatile java.util.concurrent.CountDownLatch disarmGate;
+    /** Subscribing to the event stream fails with a runtime exception, before anything is delivered. */
+    volatile boolean failSubscribe;
+    /** Counted down when an arm reaches the backend, so a test knows it is in flight. */
+    volatile java.util.concurrent.CountDownLatch armEntered;
+    /** When set, an arm blocks (uninterruptibly) in the backend, before the rule is armed, until the gate opens. */
+    volatile java.util.concurrent.CountDownLatch armGate;
+    /** Acknowledge every arm as another rule id, as a backend that contradicts itself would. */
+    volatile String acknowledgeAs;
     /** Subscriptions to the event stream that have not been cancelled or completed. */
     final AtomicInteger liveSubscriptions = new AtomicInteger();
 
@@ -247,12 +255,34 @@ final class ScriptedCluster implements ClusterBackend {
                     if (failArmOf != null && failArmOf.equals(rule.id().value())) {
                         throw new BackendError.TransportFailure("arming " + rule.id() + " failed", null);
                     }
+                    java.util.concurrent.CountDownLatch entered = armEntered;
+                    if (entered != null) {
+                        entered.countDown();
+                    }
+                    java.util.concurrent.CountDownLatch gate = armGate;
+                    if (gate != null) {
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                gate.await();
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                     synchronized (lock) {
                         operations.add("arm:" + rule.id());
                         rules.add(rule);
                         EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
                                 eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
                         long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
+                        if (acknowledgeAs != null) {
+                            return ArmedRule.acknowledged(new RuleId(acknowledgeAs));
+                        }
                         return noCursor ? ArmedRule.acknowledged(rule.id()) : new ArmedRule(rule.id(), OptionalLong.of(cursor));
                     }
                 }
@@ -325,6 +355,9 @@ final class ScriptedCluster implements ClusterBackend {
         }
 
         private void subscribe(ReplayPosition.From from, Flow.Subscriber<? super ScenarioEvent> subscriber) {
+            if (failSubscribe) {
+                throw new IllegalStateException("subscribing failed");
+            }
             Subscription subscription = new Subscription(subscriber, from.sequence());
             liveSubscriptions.incrementAndGet();
             subscriber.onSubscribe(subscription);

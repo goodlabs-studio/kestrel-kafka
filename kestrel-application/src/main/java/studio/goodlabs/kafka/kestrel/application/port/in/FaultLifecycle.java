@@ -19,6 +19,11 @@ public interface FaultLifecycle {
     /**
      * Arms {@code rule} and returns its handle once the backend has acknowledged it.
      *
+     * <p>An arm that fails after the backend acknowledged it (a refused acknowledgment, a failed
+     * subscription) is rolled back with a backend disarm, and the original failure is what is thrown, with
+     * the cleanup's failure attached as suppressed. A rule that cannot be disarmed stays in {@link #armed()}
+     * and {@link #reset()} as residual: no armed rule is abandoned silently.
+     *
      * @throws IllegalStateException if a handle for the same rule id is still armed, before the backend is asked
      */
     FaultHandle arm(FaultRule rule);
@@ -29,6 +34,10 @@ public interface FaultLifecycle {
     /**
      * Disarms every armed rule, continuing past failures. What could not be disarmed is reported and stays
      * armed in the ledger, so a repeated call can finish the job; nothing is left silently.
+     *
+     * <p>Linearizable with {@link #arm}: an arm in flight when the reset begins is waited for, for a bounded
+     * time, and then disarmed with the rest; one that has not finished by then is reported as residual (and is
+     * in {@link #armed()} once it lands). An arm that begins after the reset began is not covered by it.
      */
     Reset reset();
 

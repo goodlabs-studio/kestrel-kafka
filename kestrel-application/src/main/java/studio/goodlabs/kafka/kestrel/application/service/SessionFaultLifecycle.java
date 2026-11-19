@@ -2,14 +2,15 @@ package studio.goodlabs.kafka.kestrel.application.service;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
@@ -41,47 +42,94 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     private static final int BATCH = 128;
 
     private final ClusterSession session;
+    private final Duration resetWait;
     private final Object ledger = new Object();
     private final Map<RuleId, Handle> live = new LinkedHashMap<>();
-    private final Set<RuleId> arming = new HashSet<>();
+    /** Arms in flight, each with its ticket, so a reset waits for these arms and not for later ones. */
+    private final Map<RuleId, Long> arming = new LinkedHashMap<>();
+    /** Rules a failed arm could not disarm: still active on the backend, so still reported. */
+    private final Map<RuleId, String> stranded = new LinkedHashMap<>();
+    private long tickets;
 
     public SessionFaultLifecycle(ClusterSession session) {
+        this(session, Duration.ofSeconds(10));
+    }
+
+    SessionFaultLifecycle(ClusterSession session, Duration resetWait) {
         this.session = Objects.requireNonNull(session, "session");
+        this.resetWait = Objects.requireNonNull(resetWait, "resetWait");
     }
 
     @Override
     public FaultHandle arm(FaultRule rule) {
         Objects.requireNonNull(rule, "rule");
+        long ticket;
         synchronized (ledger) {
-            if (live.containsKey(rule.id()) || !arming.add(rule.id())) {
+            if (live.containsKey(rule.id()) || stranded.containsKey(rule.id()) || arming.containsKey(rule.id())) {
                 throw new IllegalStateException("rule " + rule.id() + " is already armed through this lifecycle");
             }
+            ticket = ++tickets;
+            arming.put(rule.id(), ticket);
         }
         Handle handle = null;
         try {
+            // An arm the backend failed to acknowledge leaves nothing to track: whether it took effect is unknown.
             ArmedRule armed = session.faults().arm(rule);
-            if (armed == null || !rule.id().equals(armed.id())) {
-                throw new BackendError.TransportFailure(
-                        "armed rule " + rule.id() + " and the backend acknowledged " + (armed == null ? "nothing" : armed.id()),
-                        null);
-            }
-            handle = new Handle(rule, armed);
-            synchronized (ledger) {
-                live.put(rule.id(), handle);
-            }
-            handle.subscribe();
-            return handle;
-        } catch (RuntimeException | Error e) {
-            if (handle != null) {
-                synchronized (ledger) {
-                    live.remove(rule.id());
+            try {
+                if (armed == null || !rule.id().equals(armed.id())) {
+                    throw new BackendError.TransportFailure(
+                            "armed rule " + rule.id() + " and the backend acknowledged "
+                                    + (armed == null ? "nothing" : armed.id()),
+                            null);
                 }
-                handle.release();
+                handle = new Handle(rule, armed);
+                synchronized (ledger) {
+                    live.put(rule.id(), handle);
+                }
+                handle.subscribe();
+                return handle;
+            } catch (RuntimeException | Error e) {
+                abandon(rule.id(), armed == null ? null : armed.id(), handle, e);
+                throw e;
             }
-            throw e;
         } finally {
             synchronized (ledger) {
-                arming.remove(rule.id());
+                arming.remove(rule.id(), ticket);
+                ledger.notifyAll();
+            }
+        }
+    }
+
+    /**
+     * An arm failed after the backend acknowledged it: the rule must not stay active behind a failure.
+     * The backend is asked to disarm (the rule, and the id it acknowledged if that differs); what cannot be
+     * disarmed is kept in the ledger as stranded, so {@link #armed()} and {@link #reset()} still report it,
+     * and the failure of the cleanup is attached to the original failure, which is what the caller sees.
+     */
+    private void abandon(RuleId rule, RuleId acknowledged, Handle handle, Throwable original) {
+        synchronized (ledger) {
+            live.remove(rule);
+        }
+        if (handle != null) {
+            try {
+                handle.release();
+            } catch (RuntimeException e) {
+                original.addSuppressed(e);
+            }
+        }
+        Set<RuleId> toDisarm = new LinkedHashSet<>();
+        toDisarm.add(rule);
+        if (acknowledged != null) {
+            toDisarm.add(acknowledged);
+        }
+        for (RuleId id : toDisarm) {
+            try {
+                session.faults().disarm(id);
+            } catch (RuntimeException | Error e) {
+                original.addSuppressed(e);
+                synchronized (ledger) {
+                    stranded.put(id, e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
             }
         }
     }
@@ -89,18 +137,34 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     @Override
     public List<RuleId> armed() {
         synchronized (ledger) {
-            return List.copyOf(live.keySet());
+            List<RuleId> ids = new ArrayList<>(live.keySet());
+            ids.addAll(stranded.keySet());
+            return List.copyOf(ids);
         }
     }
 
+    /**
+     * Linearizable with {@link #arm}: an arm that was in flight when the reset began is waited for (at most
+     * the reset wait), so it is either disarmed with the rest or, if it could not finish in time, reported
+     * as residual, and never silently missed. An arm that begins after the reset began is after it.
+     */
     @Override
     public Reset reset() {
+        Map<RuleId, String> residual = new LinkedHashMap<>();
+        Map<RuleId, Long> inFlight;
+        synchronized (ledger) {
+            inFlight = new LinkedHashMap<>(arming);
+        }
+        if (!inFlight.isEmpty()) {
+            awaitArms(inFlight, residual);
+        }
         List<Handle> handles;
+        Map<RuleId, String> leftovers;
         synchronized (ledger) {
             handles = new ArrayList<>(live.values());
+            leftovers = new LinkedHashMap<>(stranded);
         }
         List<RuleId> disarmed = new ArrayList<>();
-        Map<RuleId, String> residual = new LinkedHashMap<>();
         for (int i = handles.size() - 1; i >= 0; i--) {
             Handle handle = handles.get(i);
             try {
@@ -110,7 +174,50 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                 residual.put(handle.id(), e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         }
+        for (RuleId id : leftovers.keySet()) {
+            try {
+                session.faults().disarm(id);
+                synchronized (ledger) {
+                    stranded.remove(id);
+                }
+                disarmed.add(id);
+            } catch (RuntimeException e) {
+                residual.put(id, e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        }
         return new Reset(disarmed, residual);
+    }
+
+    /** Waits for the arms that were in flight, bounded; those still in flight afterwards go to {@code residual}. */
+    private void awaitArms(Map<RuleId, Long> inFlight, Map<RuleId, String> residual) {
+        long limit;
+        try {
+            limit = Math.addExact(System.nanoTime(), resetWait.toNanos());
+        } catch (ArithmeticException tooLong) {
+            limit = Long.MAX_VALUE;
+        }
+        boolean interrupted = false;
+        synchronized (ledger) {
+            while (true) {
+                inFlight.entrySet().removeIf(e -> !e.getValue().equals(arming.get(e.getKey())));
+                long remaining = limit - System.nanoTime();
+                if (inFlight.isEmpty() || remaining <= 0 || interrupted) {
+                    break;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(ledger, remaining);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        for (RuleId id : inFlight.keySet()) {
+            residual.put(id, "an arm of this rule was still in flight when the reset gave up waiting ("
+                    + (interrupted ? "interrupted" : resetWait) + "); it is reported by armed() once it lands");
+        }
     }
 
     private final class Handle implements FaultHandle, Flow.Subscriber<ScenarioEvent> {
