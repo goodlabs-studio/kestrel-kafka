@@ -72,7 +72,7 @@ The diagram shows module dependencies. Who drives the system under test, and whi
 | `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
 | `kestrel-bootstrap` | Discovery and wiring | Business logic |
 | `kestrel-protocol` | The control-plane schema (`.proto`, version 1), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
-| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and release gates. Nothing is published yet | Source code of its own |
+| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and release gates. Nothing is published yet; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
 | `kestrel-spikes/*` | Exploratory spikes, opt-in and excluded from the default build (a Java client against kfake) | Anything the production modules depend on |
 | `kestrel-tests/*` | Architecture rules, backend contract suite, later conformance and end-to-end | |
 
