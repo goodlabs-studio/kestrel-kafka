@@ -116,7 +116,7 @@ An API that works only from inside this repository's test fixtures would look us
 
 ## Amendment (accepted at G2, 2026-11-19)
 
-**Status of this section:** **Accepted** at the G2 review of 2026-11-19 (#54, #132), after drafting under the whole-surface policy ([API_DESIGN.md](../policy/API_DESIGN.md)). It **amends** the decision above where it says so under "What it supersedes", and nowhere else. **Implementation: Planned.** Nothing here is implemented. Names and signatures are **illustrative**, not frozen, and are fixed by the first implementing slice together with its contract; the decision is the behaviour, not the spelling. This acceptance covers the handle additions P1 to P6 only. A state witness, hold handles and the remote projection of any of this are **not** accepted by it and stay Proposed until their own sketches are reviewed. The Java and remote mapping it relies on is in [java-remote-mapping.md](../design/java-remote-mapping.md).
+**Status of this section:** **Accepted** at the G2 review of 2026-11-19 (#54, #132), after drafting under the whole-surface policy ([API_DESIGN.md](../policy/API_DESIGN.md)). It **amends** the decision above where it says so under "What it supersedes", and nowhere else. **Implementation: Planned.** Nothing here is implemented. Names and signatures are **illustrative**, not frozen, and are fixed by the first implementing slice together with its contract; the decision is the behaviour, not the spelling. This acceptance covers the handle additions P1 to P7 only (P7 is the refusal of conflicting mutations after `Unresolved`). A state witness, hold handles and the remote projection of any of this are **not** accepted by it and stay Proposed until their own sketches are reviewed. The Java and remote mapping it relies on is in [java-remote-mapping.md](../design/java-remote-mapping.md).
 
 ### P1. One canonical await, by position, with a typed query and a sealed result
 
@@ -212,5 +212,5 @@ Only: the sentence of section A beginning "It does not wait for or complete a tr
 
 - **P-a.** Is the closed `EventMatch` vocabulary enough for W16 and W19, or is a general predicate needed (J1)?
 - **P-b.** May `close()` be called from a subscriber callback? The draft promises it only after a test.
-- **P-c.** Should `finish()` be one-shot and cached, or a second call throw `Closed`? The draft guessed cached; the first implementing slice decides.
+- **P-c (resolved at G2).** A second `finish()` returns the previously recorded result (P2); it does not throw `Closed`.
 - **P-d.** Should the finisher cap the recorded prefix by a caller-supplied bound in addition to the backend's retention?
