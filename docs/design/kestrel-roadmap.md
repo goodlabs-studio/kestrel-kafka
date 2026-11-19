@@ -271,7 +271,7 @@ Items 3 to 5 are the remote projection of the fault lifecycle. A defect found he
 | #113 | E1 | Five of six criteria done (`central-published.sh`, `release-finalize.yml`, tests) | Rehearsal to the first-release checklist |
 | #114 | E1 | Not started | One home for the public-package list |
 | #118 | A4 | Findings merged (PR #123); acceptance boxes unticked | Refresh text; ORKA-repository branch unverifiable here; loopback evidence to confirm |
-| #119 | A1 | ADR-0015 merged as Proposed (PR #124) | Accept per G1; create the promised follow-up issues then |
+| #119 | A1 | ADR-0015 merged as Proposed (PR #124); Accepted after the A1 review (2026-11-19) | Done; follow-up issues per G1 |
 | #120 | B2 | Not provided | Request-lifecycle id part to #121 and #7 |
 | #121 | A3 | No ADR exists | Add hold rows |
 | #122 | A4 | Interim decisions only; no pinned consumption | ADR-0008 update; pin procedure in `docs/` |
