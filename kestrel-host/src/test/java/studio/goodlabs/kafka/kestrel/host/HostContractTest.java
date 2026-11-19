@@ -1414,6 +1414,19 @@ class HostContractTest {
                         .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE));
     }
 
+    @Test
+    void aFaultHandleOutlivesTheArmCallThatCreatedItSoItsObservationIsNeverTiedToThatCallsContext() {
+        // Found by the integration check against the real sidecar: a gRPC client call made while serving ArmFault inherits
+        // the server call's context, so when the arm call completes the handle's subscription is cancelled and every later
+        // wait is "observation failed". The handle is detached from the call that created it.
+        String id = openWithFaults("k1");
+
+        arm(id, "a1", returnsError("r1"));
+
+        assertThat(backend.lastSubscribeUnderACallContext)
+                .as("the handle's subscription must not be cancelled when the ArmFault call ends").isFalse();
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test

@@ -51,6 +51,49 @@ final class Fingerprint {
         return sha256(canonical.toString());
     }
 
+    /**
+     * The identity of an arm: the session and the whole rule. A rule is compared by what it means (a selector that does not
+     * name a topic is the same as an absent topic), never by bytes.
+     */
+    static String ofArm(String sessionId, RemoteProto.FaultRuleSpec rule) {
+        StringBuilder canonical = new StringBuilder("arm/v1\n");
+        field(canonical, "session", sessionId);
+        field(canonical, "rule", rule.getRuleId());
+        RemoteProto.FaultSelector selector = rule.getSelector();
+        field(canonical, "api", selector.hasApiKey() ? Integer.toString(selector.getApiKey()) : "unset");
+        field(canonical, "topic", selector.hasTopic() ? framed(selector.getTopic()) : "unset");
+        field(canonical, "partition", selector.hasPartition() ? Integer.toString(selector.getPartition()) : "unset");
+        field(canonical, "occurrence", Integer.toString(selector.getOccurrence()));
+        field(canonical, "scope", Integer.toString(selector.getScopeValue()));
+        field(canonical, "phase", Integer.toString(rule.getPhaseValue()));
+        RemoteProto.FaultAction action = rule.getAction();
+        String kind;
+        switch (action.getKindCase()) {
+            case RETURN_ERROR:
+                kind = "return-error:" + (action.getReturnError().hasErrorCode() ? Integer.toString(action.getReturnError().getErrorCode()) : "unset");
+                break;
+            case DISCONNECT_CONNECTION:
+                kind = "disconnect-connection";
+                break;
+            case OBSERVE:
+                kind = "observe";
+                break;
+            default:
+                kind = "unset";
+                break;
+        }
+        field(canonical, "action", kind);
+        return sha256(canonical.toString());
+    }
+
+    static String ofDisarm(String sessionId, String ruleId) {
+        return sha256("disarm/v1\n" + framed(sessionId) + framed(ruleId));
+    }
+
+    static String ofDisarmAll(String sessionId) {
+        return sha256("disarm-all/v1\n" + framed(sessionId));
+    }
+
     private static String verifier(RemoteProto.CredentialVerifier verifier) {
         return verifier.getAlgorithm() + ":" + HexFormat.of().formatHex(verifier.getDigest().toByteArray());
     }

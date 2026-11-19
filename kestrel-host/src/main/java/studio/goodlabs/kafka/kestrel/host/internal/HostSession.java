@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
 
 /**
  * One open or ended cluster as the host holds it: the handle, the verifiers that confer rights within it, and its
@@ -17,6 +18,8 @@ public final class HostSession {
     private final Verifier verifier;
     private final Verifier recovery;
     private final Map<String, OperationRecord> operations = new LinkedHashMap<>();
+    /** Every fault handle this session armed, by rule id, kept after a disarm so a stale handle can still be read. Guarded by this monitor. */
+    private final Map<String, FaultHandle> faults = new LinkedHashMap<>();
     private final AtomicInteger subscriptions = new AtomicInteger();
     private volatile boolean ended;
     /** The key of the lifecycle command in flight, or null: the session's lifecycle conflict boundary. Guarded by this monitor. */
@@ -46,6 +49,10 @@ public final class HostSession {
     /** The registered read-only recovery verifier, or null. Reading a terminal record with it is not part of B1. */
     Verifier recovery() {
         return recovery;
+    }
+
+    Map<String, FaultHandle> faults() {
+        return faults;
     }
 
     Map<String, OperationRecord> operations() {

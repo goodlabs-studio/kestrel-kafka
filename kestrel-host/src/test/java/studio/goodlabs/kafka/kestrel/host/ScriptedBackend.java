@@ -77,6 +77,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch armGate;
     volatile java.util.concurrent.CountDownLatch armEntered;
     /** Observation subscriptions opened on any session, and those cancelled or completed: a leak is the difference. */
+    /** Whether the latest subscription was made under a gRPC call context (not the root one): a stream made so dies with the call. */
+    volatile boolean lastSubscribeUnderACallContext;
     final AtomicInteger subscriptionsOpened = new AtomicInteger();
     final AtomicInteger subscriptionsEnded = new AtomicInteger();
     /** Closing a session fails with a transport failure and leaves it open. */
@@ -380,6 +382,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         }
 
         private void subscribe(ReplayPosition position, Flow.Subscriber<? super ScenarioEvent> subscriber) {
+            lastSubscribeUnderACallContext = io.grpc.Context.current() != io.grpc.Context.ROOT;
             long first;
             synchronized (lock) {
                 first = position instanceof ReplayPosition.From from ? from.sequence() : log.size() + 1L;

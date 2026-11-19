@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.host.wire.EventsGrpc;
+import studio.goodlabs.kafka.kestrel.host.wire.FaultsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -51,7 +52,8 @@ public final class RemoteServices {
 
     public static List<BindableService> services(HostCore core) {
         List<BindableService> services = new ArrayList<>(
-                List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core)));
+                List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core),
+                        new FaultsService(core)));
         if (core.witnesses()) {
             services.add(new StateService(core));
         }
@@ -74,6 +76,20 @@ public final class RemoteServices {
         } catch (RuntimeException e) {
             out.onError(RemoteErrors.refusal(
                     RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "the host failed unexpectedly: " + e.getClass().getSimpleName()));
+        }
+    }
+
+    /**
+     * Runs {@code work} outside the current call's context. A gRPC client call made under a server call's context is
+     * cancelled when that server call ends, so anything that must outlive the call (the subscription of a fault handle)
+     * is created detached.
+     */
+    private static <T> T detached(Supplier<T> work) {
+        Context previous = Context.ROOT.attach();
+        try {
+            return work.get();
+        } finally {
+            Context.ROOT.detach(previous);
         }
     }
 
@@ -196,6 +212,78 @@ public final class RemoteServices {
                 core.checkInstance(request.getHostInstanceId());
                 core.checkFeatures(request.getRequiredFeaturesList());
                 return core.readState(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+    }
+
+    /** B5, Proposed: the remote projection of the fault lifecycle. Same admission as the other session calls. */
+    private static final class FaultsService extends FaultsGrpc.FaultsImplBase {
+        private final HostCore core;
+
+        FaultsService(HostCore core) {
+            this.core = core;
+        }
+
+        @Override
+        public void armFault(RemoteProto.ArmFaultRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                HostSession session = core.authorised(request.getSessionId(), secret());
+                // The handle this creates outlives this call, so what it opens must not inherit this call's context: a
+                // gRPC client call made under it is cancelled the moment this call completes.
+                return detached(() -> core.arm(session, request));
+            });
+        }
+
+        @Override
+        public void disarmFault(RemoteProto.DisarmFaultRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.disarm(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void disarmAllFaults(RemoteProto.DisarmAllFaultsRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.disarmAll(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void waitFault(RemoteProto.WaitFaultRequest request, StreamObserver<RemoteProto.WaitFaultResponse> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.waitFault(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void getFault(RemoteProto.GetFaultRequest request, StreamObserver<RemoteProto.FaultStatus> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.faultStatus(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void listFaults(RemoteProto.ListFaultsRequest request, StreamObserver<RemoteProto.ListFaultsResponse> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.listFaults(core.authorised(request.getSessionId(), secret()));
             });
         }
     }
