@@ -49,6 +49,8 @@ final class RecordingBackend implements ClusterBackend {
     final AtomicInteger startCalls = new AtomicInteger();
     final AtomicInteger armCalls = new AtomicInteger();
     final AtomicInteger sessionsClosed = new AtomicInteger();
+    /** What happened, in the order it happened, for tests that assert an order ("close" is added when a close is confirmed). */
+    final java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     /** What a mutation does when it is executed; the default applies it. Scripted to fail in a chosen way. */
     java.util.function.Consumer<ClusterMutation> mutationScript = mutation -> {};
@@ -174,6 +176,7 @@ final class RecordingBackend implements ClusterBackend {
                 throw new BackendError.Timeout("the backend did not confirm the close");
             }
             closed = true;
+            events.add("close");
             sessionsClosed.incrementAndGet();
         }
     }

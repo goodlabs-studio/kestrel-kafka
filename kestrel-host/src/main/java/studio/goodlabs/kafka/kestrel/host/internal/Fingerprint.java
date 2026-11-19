@@ -20,7 +20,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class Fingerprint {
 
     /** Bump when the canonical form changes, so two versions never compare equal by accident. */
-    private static final String VERSION = "create/v1";
+    private static final String VERSION = "create/v2";
 
     private Fingerprint() {}
 
@@ -32,20 +32,20 @@ final class Fingerprint {
         field(canonical, "brokers", Integer.toString(spec.getBrokers()));
         List<String> topics = new ArrayList<>();
         for (RemoteProto.TopicSpec topic : spec.getTopicsList()) {
-            topics.add(topic.getName() + "#" + topic.getPartitions() + sorted(topic.getConfigsMap()));
+            topics.add(framed(topic.getName()) + topic.getPartitions() + sorted(topic.getConfigsMap()));
         }
         topics.sort(null);
-        field(canonical, "topics", String.join(";", topics));
+        field(canonical, "topics", framedAll(topics));
         field(canonical, "release", spec.getKafkaRelease().getMajor() + "." + spec.getKafkaRelease().getMinor());
         field(canonical, "settings", sorted(spec.getBrokerSettingsMap()));
         // An absent endpoints message and an empty one are the same default.
         RemoteProto.EndpointSpec endpoints = spec.getEndpoints();
         String bind = endpoints.getBindHost();
-        field(canonical, "endpoints", bind + "|" + (endpoints.getAdvertisedHost().isEmpty() ? bind : endpoints.getAdvertisedHost())
-                + "|" + endpoints.getBasePort());
+        field(canonical, "endpoints", framed(bind) + framed(endpoints.getAdvertisedHost().isEmpty() ? bind : endpoints.getAdvertisedHost())
+                + endpoints.getBasePort());
         RemoteProto.TopicAutoCreation auto = spec.getTopicAutoCreation();
         field(canonical, "auto", auto.getEnabled() ? "on#" + auto.getPartitions() : "off");
-        field(canonical, "capabilities", String.join(",", new TreeSet<>(request.getDeclaredCapabilityIdsList())));
+        field(canonical, "capabilities", framedAll(new TreeSet<>(request.getDeclaredCapabilityIdsList())));
         field(canonical, "session-verifier", verifier(request.getSessionCredentialVerifier()));
         field(canonical, "recovery-verifier", request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier()) : "none");
         return sha256(canonical.toString());
@@ -55,10 +55,21 @@ final class Fingerprint {
         return verifier.getAlgorithm() + ":" + HexFormat.of().formatHex(verifier.getDigest().toByteArray());
     }
 
+    /** Length-framed, so no choice of keys and values can read as another. Order independent: sorted by key. */
     private static String sorted(Map<String, String> map) {
         StringBuilder out = new StringBuilder("{");
-        new TreeMap<>(map).forEach((k, v) -> out.append(k).append('=').append(v).append(','));
+        new TreeMap<>(map).forEach((k, v) -> out.append(framed(k)).append(framed(v)));
         return out.append('}').toString();
+    }
+
+    private static String framed(String value) {
+        return value.length() + ":" + value + ";";
+    }
+
+    private static String framedAll(Iterable<String> values) {
+        StringBuilder out = new StringBuilder("[");
+        values.forEach(v -> out.append(framed(v)));
+        return out.append(']').toString();
     }
 
     private static void field(StringBuilder out, String name, String value) {

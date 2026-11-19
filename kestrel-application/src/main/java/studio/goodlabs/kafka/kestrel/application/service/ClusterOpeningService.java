@@ -138,19 +138,28 @@ public final class ClusterOpeningService implements OpenCluster {
         private final SessionFaultLifecycle lifecycle;
         private final UnresolvedMutations unresolved = new UnresolvedMutations();
         private final ClusterMutationPort guardedMutations = mutation -> {
-            String boundary = unresolved.reserve(mutation);
-            BackendError.Unresolved effectUnknown = null;
+            beginMutation();
             try {
-                open().mutations().execute(mutation);
-            } catch (BackendError.Unresolved e) {
-                effectUnknown = e;
-                throw e;
+                String boundary = unresolved.reserve(mutation);
+                BackendError.Unresolved effectUnknown = null;
+                try {
+                    open().mutations().execute(mutation);
+                } catch (BackendError.Unresolved e) {
+                    effectUnknown = e;
+                    throw e;
+                } finally {
+                    // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
+                    // between the end of this call and the record of its unknown effect.
+                    unresolved.release(boundary, effectUnknown);
+                }
             } finally {
-                // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
-                // between the end of this call and the record of its unknown effect.
-                unresolved.release(boundary, effectUnknown);
+                endMutation();
             }
         };
+        /** Guards {@code inFlight} and {@code closing}: a close waits for mutations in flight and refuses new ones (ADR-0014 P3). */
+        private final Object mutationLock = new Object();
+        private int inFlight;
+        private boolean closing;
         private final Duration finishDrain;
         private final Object finishLock = new Object();
         /** The recorded result of {@code finish()}; guarded by {@code finishLock}. */
@@ -472,6 +481,22 @@ public final class ClusterOpeningService implements OpenCluster {
             }
         }
 
+        private void beginMutation() {
+            synchronized (mutationLock) {
+                if (closing || closed) {
+                    throw new BackendError.Closed("the cluster " + id + " is closed");
+                }
+                inFlight++;
+            }
+        }
+
+        private void endMutation() {
+            synchronized (mutationLock) {
+                inFlight--;
+                mutationLock.notifyAll();
+            }
+        }
+
         /**
          * Closed only once the backend confirmed the release: a close that fails (a timeout, a lost
          * connection) leaves the session possibly alive, so the caller must be able to try again.
@@ -482,9 +507,32 @@ public final class ClusterOpeningService implements OpenCluster {
             if (closed) {
                 return;
             }
-            lifecycle.disarmAll();
-            session.close();
-            closed = true;
+            synchronized (mutationLock) {
+                // From here a new mutation fails Closed, and the release waits for the ones in flight: a racing mutation
+                // either completes before the release or never starts, and never reaches a released session.
+                closing = true;
+                while (inFlight > 0) {
+                    try {
+                        mutationLock.wait();
+                    } catch (InterruptedException e) {
+                        closing = false;
+                        Thread.currentThread().interrupt();
+                        throw new BackendError.Cancelled("the close was interrupted while a mutation was in flight");
+                    }
+                }
+            }
+            try {
+                lifecycle.disarmAll();
+                session.close();
+                closed = true;
+            } finally {
+                if (!closed) {
+                    // A release that failed leaves the cluster possibly alive and the handle open: mutations resume.
+                    synchronized (mutationLock) {
+                        closing = false;
+                    }
+                }
+            }
         }
     }
 
