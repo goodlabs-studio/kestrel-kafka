@@ -1,0 +1,280 @@
+package studio.goodlabs.kafka.kestrel.application.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.util.List;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultState;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultWait;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
+import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+
+/**
+ * The typed fault handle (#68): hit counts, a bounded wait that is safe against the race between the
+ * event and the call, reset and disarm that leave nothing armed, and no growth over repeated use.
+ */
+class FaultHandleTest {
+
+    private static final ClusterSpecification SPEC =
+            new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7));
+    private static final Duration LONG = Duration.ofSeconds(10);
+
+    private final ScriptedCluster cluster = new ScriptedCluster();
+    private final ScriptedCluster.Session session = (ScriptedCluster.Session) cluster.start(SPEC);
+    private final FaultLifecycle lifecycle = new SessionFaultLifecycle(session);
+
+    @AfterEach
+    void release() {
+        lifecycle.reset();
+        session.close();
+    }
+
+    private static RequestSelector produce(int nth) {
+        return RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(nth, OccurrenceScope.TOPIC_PARTITION));
+    }
+
+    private static FaultRule error(String id, int nth) {
+        return new FaultRule(
+                new RuleId(id), produce(nth), RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(new KafkaErrorCode((short) 10)));
+    }
+
+    private static FaultRule observe(String id, int nth) {
+        return new FaultRule(new RuleId(id), produce(nth), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
+    }
+
+    @Test
+    void armingReturnsAHandleThatNamesTheRuleAndCarriesTheReplayCursor() {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+
+        assertThat(handle.id()).isEqualTo(new RuleId("e"));
+        assertThat(handle.replayCursor()).isPresent();
+        assertThat(handle.state()).isEqualTo(FaultState.ARMED);
+        assertThat(handle.hits()).isZero();
+        assertThat(lifecycle.armed()).containsExactly(new RuleId("e"));
+    }
+
+    @Test
+    void aWaitSucceedsWhenTheFaultFiredBeforeTheCallWasMade() {
+        // Break it by subscribing live instead of from the cursor, or by waiting for a new event only.
+        cluster.deliveryLagMillis = 20;
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        FaultWait wait = handle.waitFired(LONG);
+
+        assertThat(wait).isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
+                assertThat(fired.event()).isInstanceOf(ScenarioEvent.FaultApplied.class));
+        assertThat(handle.state()).isEqualTo(FaultState.APPLIED);
+        assertThat(handle.hits()).isEqualTo(1);
+        assertThat(handle.applied()).isEqualTo(1);
+    }
+
+    @Test
+    void aWaitSucceedsWhenTheFaultFiresWhileItIsWaiting() throws Exception {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        Thread traffic = new Thread(() -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                return;
+            }
+            session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        });
+        traffic.start();
+
+        assertThat(handle.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        traffic.join();
+    }
+
+    @Test
+    void aWaitThatNothingSatisfiesTimesOutWithATypedResultWithinItsBound() {
+        FaultHandle handle = lifecycle.arm(error("e", 5));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        long start = System.nanoTime();
+        FaultWait wait = handle.waitFired(Duration.ofMillis(200));
+
+        assertThat(wait).isInstanceOfSatisfying(FaultWait.TimedOut.class, timedOut -> {
+            assertThat(timedOut.waited()).isEqualTo(Duration.ofMillis(200));
+            assertThat(timedOut.hits()).isZero();
+        });
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+        assertThat(handle.state()).as("a timeout is not a state change").isEqualTo(FaultState.ARMED);
+    }
+
+    @Test
+    void anObserveRuleIsFiredByItsMatchBecauseItAppliesNothing() {
+        FaultHandle handle = lifecycle.arm(observe("o", 1));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(handle.waitFired(LONG)).isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
+                assertThat(fired.event()).isInstanceOf(ScenarioEvent.RuleMatched.class));
+        assertThat(handle.state()).isEqualTo(FaultState.MATCHED);
+        assertThat(handle.applied()).isZero();
+    }
+
+    @Test
+    void waitMatchedReturnsTheMatchAndNotTheEffect() {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(handle.waitMatched(LONG)).isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
+                assertThat(fired.event()).isInstanceOf(ScenarioEvent.RuleMatched.class));
+    }
+
+    @Test
+    void aHandleCountsOnlyItsOwnRulesMatches() {
+        FaultHandle one = lifecycle.arm(error("one", 1));
+        FaultHandle two = lifecycle.arm(observe("two", 2));
+
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(one.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        assertThat(two.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        assertThat(one.hits()).isEqualTo(1);
+        assertThat(two.hits()).isEqualTo(1);
+    }
+
+    @Test
+    void aLostObservationIsReportedAsAFailedWaitNeverAsATimeoutOrAFire() {
+        cluster.loseAfter = 1;
+        FaultHandle handle = lifecycle.arm(error("e", 9));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(handle.waitFired(LONG)).isInstanceOfSatisfying(FaultWait.ObservationFailed.class, failed ->
+                assertThat(failed.cause()).isInstanceOf(BackendError.ObservationLost.class));
+    }
+
+    @Test
+    void disarmingRemovesTheRuleTheSubscriptionAndTheLedgerEntryAndIsIdempotent() {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+
+        handle.disarm();
+        handle.disarm();
+
+        assertThat(handle.state()).isEqualTo(FaultState.DISARMED);
+        assertThat(session.armedRules()).isEmpty();
+        assertThat(cluster.liveSubscriptions.get()).isZero();
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(session.operations().stream().filter(o -> o.equals("disarm:e")).count()).as("the backend is asked once").isEqualTo(1);
+    }
+
+    @Test
+    void aWaitOnADisarmedHandleThatNeverFiredSaysItWasReleased() {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        handle.disarm();
+
+        assertThat(handle.waitFired(LONG)).isInstanceOf(FaultWait.Released.class);
+    }
+
+    @Test
+    void aWaitThatIsPendingWhenTheHandleIsDisarmedEndsAsReleased() throws Exception {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+        Thread disarm = new Thread(() -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                return;
+            }
+            handle.disarm();
+        });
+        disarm.start();
+
+        assertThat(handle.waitFired(LONG)).isInstanceOf(FaultWait.Released.class);
+        disarm.join();
+    }
+
+    @Test
+    void resetLeavesNothingArmedAndNoSubscriptionOpen() {
+        lifecycle.arm(error("a", 1));
+        lifecycle.arm(observe("b", 1));
+        lifecycle.arm(error("c", 3));
+
+        FaultLifecycle.Reset reset = lifecycle.reset();
+
+        assertThat(reset.clean()).isTrue();
+        assertThat(reset.disarmed()).containsExactlyInAnyOrder(new RuleId("a"), new RuleId("b"), new RuleId("c"));
+        assertThat(session.armedRules()).as("the backend has nothing armed").isEmpty();
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(cluster.liveSubscriptions.get()).isZero();
+    }
+
+    @Test
+    void resetThatCannotDisarmSaysWhatIsResidualAndKeepsItSoARetryCanFinish() {
+        lifecycle.arm(error("a", 1));
+        lifecycle.arm(error("b", 1));
+        cluster.failDisarm = true;
+
+        FaultLifecycle.Reset failed = lifecycle.reset();
+
+        assertThat(failed.clean()).isFalse();
+        assertThat(failed.residual().keySet()).containsExactlyInAnyOrder(new RuleId("a"), new RuleId("b"));
+        assertThat(lifecycle.armed()).as("still held, so the residue is visible").hasSize(2);
+
+        cluster.failDisarm = false;
+        assertThat(lifecycle.reset().clean()).isTrue();
+        assertThat(session.armedRules()).isEmpty();
+    }
+
+    @Test
+    void repeatedScenariosDoNotGrowTheHandlesOrTheSubscriptions() {
+        for (int i = 0; i < 300; i++) {
+            try (FaultHandle handle = lifecycle.arm(error("r" + i, 1))) {
+                session.request(KnownKafkaIds.PRODUCE, "t", 0);
+                assertThat(handle.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+            }
+        }
+
+        assertThat(lifecycle.armed()).isEmpty();
+        assertThat(session.armedRules()).isEmpty();
+        assertThat(cluster.liveSubscriptions.get()).as("every handle released its subscription").isZero();
+    }
+
+    @Test
+    void aSecondLiveHandleForTheSameRuleIdIsRefusedBeforeTheBackendIsAsked() {
+        lifecycle.arm(error("dup", 1));
+        long armsBefore = session.operations().stream().filter(o -> o.equals("arm:dup")).count();
+
+        assertThatThrownBy(() -> lifecycle.arm(error("dup", 2))).isInstanceOf(IllegalStateException.class);
+
+        assertThat(session.operations().stream().filter(o -> o.equals("arm:dup")).count()).isEqualTo(armsBefore);
+    }
+
+    @Test
+    void withoutObservationTheRuleIsArmedAndAWaitIsRefusedNeverAnsweredFromNothing() {
+        cluster.noCursor = true;
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+
+        assertThat(handle.replayCursor()).isEmpty();
+        assertThatThrownBy(() -> handle.waitFired(Duration.ofMillis(50))).isInstanceOf(BackendError.CapabilityMissing.class);
+        assertThatThrownBy(handle::hits).isInstanceOf(BackendError.CapabilityMissing.class);
+        handle.disarm();
+        assertThat(session.armedRules()).isEmpty();
+    }
+
+    @Test
+    void aWaitNeedsAPositiveBound() {
+        FaultHandle handle = lifecycle.arm(error("e", 1));
+
+        assertThatThrownBy(() -> handle.waitFired(Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> handle.waitFired(Duration.ofMillis(-1))).isInstanceOf(IllegalArgumentException.class);
+    }
+}
