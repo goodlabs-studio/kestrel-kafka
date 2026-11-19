@@ -62,7 +62,7 @@ The sidecar is then verified a second time by the launcher against the checksum 
 3. The consumer's CI consumes the new pin. If any check of the table fails, the bump is rejected as it stands; nothing falls back to the old pin on its own.
 4. The previous archive may be discarded only when nothing pins it.
 
-A private Maven repository (ADR-0008 F, preferred for recurring CI, **not built**) would replace step 1's storage and step 2's checksum with a version and the repository's own verification. Until the maintainer approves a publishing step and its authentication model, nothing publishes.
+Permanent pin archives are to be stored as **release assets in a separate private repository** (ADR-0008 F, revised for GitHub Free; **not built**): a consumer downloads the asset with an authorised credential and verifies the recorded SHA-256 with `kestrel-pin.sh`. A private Maven repository is deferred. Until the maintainer approves the storage and a manually authorised publishing step, nothing publishes.
 
 ## Gates that remain unmet
 
