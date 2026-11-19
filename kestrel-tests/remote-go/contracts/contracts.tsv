@@ -31,5 +31,5 @@ C18	host	refused	none	host-restarted	A request that names another host instance 
 C19	host	refused	none	invalid-argument	A create without the session credential verifier, or with a malformed one, is refused; an unknown algorithm is unsupported
 C20	host	succeeded	closed	none	Closing a session releases the cluster, and the host leaves no session open at shutdown
 C21	host	refused	closed	busy	A lifecycle command that finds another in flight on the session is refused busy and creates no record; the same key is the retry
-C22	host	succeeded	closed	none	Closing an already ended session under a new key is answered at the operation cap, while another command's key is still refused
+C22	host	succeeded	closed	none	Closing an already ended session under a new key is answered statelessly at and after the operation cap (no record, no quota; Operations.Get of that key is not found), while a recorded key of another command is still refused
 C23	host	succeeded	closed	none	A finish result too large for a message is reported incomplete (too large) and stays retrievable by Operations.Get

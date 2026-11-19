@@ -320,13 +320,15 @@ public final class HostCore {
                 return existing.operation();
             }
             if (!finish && session.ended()) {
-                // The established state is answered under a new key without consuming quota: a prior key was validated above.
-                record = new OperationRecord(key, fingerprint);
-                session.operations().put(key, record);
-                return record.settle(RemoteProto.Operation.newBuilder()
+                // The established state is answered under a previously unseen key statelessly: no record is inserted and no
+                // quota is consumed, so repeated closes cannot grow the map past its cap. A recorded key was validated
+                // above; this key is not readable afterwards (Operation.Get is NOT_FOUND), which is the cost of not
+                // remembering it.
+                return RemoteProto.Operation.newBuilder()
                         .setIdempotencyKey(key)
                         .setState(RemoteProto.OperationState.SUCCEEDED)
-                        .setCloseSession(RemoteProto.CloseSessionResult.newBuilder().setEnd(RemoteProto.SessionEnd.SESSION_END_CLOSED)));
+                        .setCloseSession(RemoteProto.CloseSessionResult.newBuilder().setEnd(RemoteProto.SessionEnd.SESSION_END_CLOSED))
+                        .build();
             }
             // The session's lifecycle conflict boundary (ADR-0017 section 7): one command at a time. A refusal creates no
             // record, and the same key is the retry that reads the operation as it stands.

@@ -565,8 +565,24 @@ class HostContractTest {
         assertThat(refusedWith(() -> session.sessions.finishSession(
                         RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c1").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        // The answer is stateless: no record was inserted, so reading the key is NOT_FOUND, not a record.
+        assertThat(refusedWith(() -> session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                        .setSessionId(id).setIdempotencyKey("c2").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        // Repeated closes at and after the cap record nothing and spend no quota: the map does not grow.
+        for (int i = 0; i < 50; i++) {
+            String key = "again-" + i;
+            assertThat(session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder()
+                            .setSessionId(id).setIdempotencyKey(key).build()).getState())
+                    .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+            assertThat(refusedWith(() -> session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                            .setSessionId(id).setIdempotencyKey(key).build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        }
+        assertThat(backend.closes.get()).isEqualTo(1);
+        // The recorded key is still validated and answered as recorded.
         assertThat(session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
-                        .setSessionId(id).setIdempotencyKey("c2").build()).getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+                        .setSessionId(id).setIdempotencyKey("c1").build()).getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
     }
 
     @Test

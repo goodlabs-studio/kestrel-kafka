@@ -783,6 +783,25 @@ func TestC22_closingAnAlreadyEndedSessionWithANewKeyAtTheCapIsAnsweredNotRefused
 	}
 	_, err := f.clients.sessions.FinishSession(as(f.sess), &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "c1"})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST)
+	// The answer is stateless: no record was inserted, so reading the key is NOT_FOUND.
+	getOp := func(key string) error {
+		_, err := f.clients.ops.Get(as(f.sess), &remotev1.GetOperationRequest{
+			Scope: &remotev1.GetOperationRequest_SessionId{SessionId: id}, IdempotencyKey: key})
+		return err
+	}
+	mustBeRefusedWith(t, getOp("c2"), remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
+	// Repeated closes at and after the cap record nothing and spend no quota.
+	for i := 0; i < 50; i++ {
+		key := "again-" + strconv.Itoa(i)
+		if op := f.closeSession(t, id, key); op.GetState() != remotev1.OperationState_SUCCEEDED {
+			t.Fatalf("close %s: %v", key, op)
+		}
+		mustBeRefusedWith(t, getOp(key), remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
+	}
+	// The recorded key is still answered as recorded.
+	if err := getOp("c1"); err != nil {
+		t.Fatalf("the recorded close is not readable: %v", err)
+	}
 }
 
 func TestC23_aFinishResultTooLargeForAMessageIsIncompleteAndStaysRetrievable(t *testing.T) {
