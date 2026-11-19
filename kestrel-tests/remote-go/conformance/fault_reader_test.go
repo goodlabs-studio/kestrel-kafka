@@ -1,8 +1,11 @@
 package conformance
 
 import (
+	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
@@ -77,5 +80,56 @@ func TestC54_anUnsetOrUnknownWaitResultAFiredResultWithNoFireAnUnknownFaultState
 	}
 	if isSuccess(&remotev1.Operation{State: remotev1.OperationState_SUCCEEDED}) {
 		t.Fatalf("a success that carries no result is not one")
+	}
+}
+
+func TestC55_aHostStartedWithoutFaultsIsExactlyThePreviousSurfaceAndAHostWithFaultsAdvertisesTheFaultFeatures(t *testing.T) {
+	faultFeatures := []string{"fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1"}
+	with := newFixture(t)
+	capsWith, err := with.clients.host.GetCapabilities(with.h.principal(), &remotev1.GetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, feature := range faultFeatures {
+		if !contains(capsWith.GetSupportedFeatures(), feature) {
+			t.Fatalf("a host with faults advertises %s: %v", feature, capsWith.GetSupportedFeatures())
+		}
+	}
+
+	f := newFixture(t, "--no-faults")
+	caps, err := f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, feature := range caps.GetSupportedFeatures() {
+		if strings.HasPrefix(feature, "fault.") {
+			t.Fatalf("a host without faults advertises %s", feature)
+		}
+	}
+	if !contains(caps.GetSupportedFeatures(), "witness.v1") {
+		t.Fatalf("witnesses are a separate switch: %v", caps.GetSupportedFeatures())
+	}
+	_, err = f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{RequiredFeatures: []string{"fault.v1"}})
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
+	if got := errorDetail(err).GetMissingCapabilityIds(); len(got) != 1 || got[0] != "fault.v1" {
+		t.Fatalf("the refusal names the feature the host lacks: %v", got)
+	}
+	required := createRequest("k1", f.sess)
+	required.RequiredFeatures = []string{"fault.v1"}
+	_, err = f.clients.sessions.CreateSession(f.h.principal(), required)
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
+	id := f.create(t, "k2").GetSessionId()
+	// The service is not served: a standard UNIMPLEMENTED, which carries no typed detail and is read as unsupported.
+	_, err = f.armRaw(id, "a1", returnsError("r1"))
+	if status.Code(err) != codes.Unimplemented || errorDetail(err) != nil {
+		t.Fatalf("a host without faults does not serve the service: %v", err)
+	}
+	// Every earlier call is served unchanged.
+	if w, err := f.readState(id, offsetsQuery(ref("t", 0)), atLeast); err != nil || readWitness(w) != witnessPresent {
+		t.Fatalf("a witness must still be served: %v %v", w, err)
+	}
+	finished, err := f.clients.sessions.FinishSession(as(f.sess), &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "f"})
+	if err != nil || finished.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("a B1 call must still be served: %v %v", finished, err)
 	}
 }

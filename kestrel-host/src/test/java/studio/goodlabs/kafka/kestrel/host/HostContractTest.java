@@ -69,10 +69,14 @@ class HostContractTest {
     }
 
     private void startWith(HostLimits limits, boolean witnesses) throws IOException {
+        startWith(limits, witnesses, true);
+    }
+
+    private void startWith(HostLimits limits, boolean witnesses, boolean faults) throws IOException {
         stop();
         registry = BackendRegistry.of(List.of(backend));
-        host = KestrelHost.start(
-                HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits).withWitnesses(witnesses));
+        host = KestrelHost.start(HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits)
+                .withWitnesses(witnesses).withFaults(faults));
         channel = Grpc.newChannelBuilder(host.address(), InsecureChannelCredentials.create()).build();
         principal = new RemoteClient(channel, PRINCIPAL);
         session = new RemoteClient(channel, SESSION);
@@ -1700,6 +1704,41 @@ class HostContractTest {
         assertThat(finished.getDisarmAllFaults().getDisarmedList()).containsExactlyInAnyOrder("r1", "r2");
         assertThat(finished.getDisarmAllFaults().getResidualList()).isEmpty();
         assertNothingArmed(id);
+    }
+
+    @Test
+    void c55_aHostStartedWithoutFaultsIsExactlyThePreviousSurfaceAndAHostWithFaultsAdvertisesTheFaultFeatures() throws IOException {
+        List<String> faultFeatures = List.of(
+                "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .as("a host with faults advertises the wire shape of every action kind").containsAll(faultFeatures);
+
+        startWith(HostLimits.defaults(), true, false);
+        RemoteProto.GetCapabilitiesResponse capabilities = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
+
+        assertThat(capabilities.getSupportedFeaturesList()).noneMatch(feature -> feature.startsWith("fault."));
+        assertThat(capabilities.getSupportedFeaturesList()).as("witnesses are a separate switch").contains("witness.v1");
+        StatusRuntimeException requiredAtHost = refusal(() -> principal.host.getCapabilities(
+                RemoteProto.GetCapabilitiesRequest.newBuilder().addRequiredFeatures("fault.v1").build()));
+        StatusRuntimeException requiredAtCreate = refusal(() -> principal.sessions.createSession(
+                RemoteClient.create("k1", SESSION).addRequiredFeatures("fault.v1").build()));
+        assertThat(RemoteClient.kindOf(requiredAtHost)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(requiredAtHost).getMissingCapabilityIdsList()).containsExactly("fault.v1");
+        assertThat(RemoteClient.kindOf(requiredAtCreate)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(backend.sessions).as("a refused create provisioned nothing").isEmpty();
+        // The service is not served: a standard UNIMPLEMENTED, which carries no typed detail and is read as unsupported.
+        String id = openWithFaults("k2");
+        StatusRuntimeException unserved = refusal(() -> arm(id, "a1", returnsError("r1")));
+        assertThat(unserved.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.UNIMPLEMENTED);
+        assertThat(RemoteClient.detailOf(unserved)).isNull();
+        // Every earlier call is served unchanged.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 0, OptionalLong.empty()))),
+                OptionalLong.of(1), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        assertThat(session.state.readState(read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .getAnswerCase()).isEqualTo(RemoteProto.StateWitness.AnswerCase.PRESENT);
+        assertThat(stateOf(session.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("f").build()))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
     }
 
     @Test
