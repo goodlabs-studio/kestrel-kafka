@@ -108,7 +108,7 @@ class KfakeEndToEndTest {
     void theBackendNegotiatesAndReportsWhatItIs() {
         GrpcClusterBackend backend = GrpcClusterBackend.connect(sidecar.channel());
 
-        assertThat(backend.protocolVersion()).isEqualTo(1);
+        assertThat(backend.protocolVersion()).isEqualTo(2);
         assertThat(backend.backendName()).isEqualTo("kestrel-kfake");
     }
 
@@ -139,9 +139,9 @@ class KfakeEndToEndTest {
     void whatTheBackendDoesNotDoIsReportedAsUnsupportedAndNeverIgnored() {
         GrpcClusterBackend backend = GrpcClusterBackend.connect(sidecar.channel());
 
-        assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(CoreCapabilities.STATE_INSPECTION))))
+        assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG))))
                 .isInstanceOfSatisfying(PreflightResult.Unsupported.class, unsupported ->
-                        assertThat(unsupported.missing()).containsExactly(CoreCapabilities.STATE_INSPECTION));
+                        assertThat(unsupported.missing()).containsExactly(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG));
         try (ClusterSession session = backend.start(SPEC)) {
             FaultRule afterApply = produceFault("after", RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
                     new RuleAction.ReturnError(new KafkaErrorCode((short) 7)));

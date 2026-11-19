@@ -35,8 +35,8 @@ func TestIdsFollowTheJavaSchemeWithNumericKafkaIds(t *testing.T) {
 }
 
 func TestMissingNamesExactlyWhatIsNotAdvertisedOnce(t *testing.T) {
-	got := Missing([]string{FaultArming, "state.inspection", "state.inspection", "a.b"})
-	if want := []string{"a.b", "state.inspection"}; !reflect.DeepEqual(got, want) {
+	got := Missing([]string{FaultArming, "state.read.log", "state.read.log", "a.b"})
+	if want := []string{"a.b", "state.read.log"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }

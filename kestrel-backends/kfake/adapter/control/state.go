@@ -1,0 +1,155 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"sort"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/session"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
+)
+
+// ReadState serves one state witness (protocol version 2, ADR-0006 section 3, ADR-0012; #62).
+//
+// It is a read: it changes nothing, so a failure is never unresolved. The request says it is a version 2
+// request, because the version a connection negotiated is not known per call, and any other value is refused.
+// What the backend cannot substantiate (a kind or a guarantee it does not advertise) is a capability-missing
+// refusal that names it: a backend never answers a weaker witness than the one asked for.
+func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wire.ReadStateResponse, error) {
+	if req.GetProtocolVersion() != StateVersion {
+		return nil, invalid(ctx, "a state read is a protocol version %d call and the request says version %d", StateVersion, req.GetProtocolVersion())
+	}
+	query := req.GetQuery()
+	kind, partitions, group, err := parseQuery(query)
+	if err != nil {
+		return nil, invalid(ctx, "%v", err)
+	}
+	required := []string{capability.StateInspection, kind}
+	switch req.GetMinimum() {
+	case wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_UNORDERED:
+	case wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER:
+		required = append(required, capability.StateAtLeastFrontier)
+	case wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_ATOMIC_AT_FRONTIER:
+		required = append(required, capability.StateAtomicAtFrontier)
+	default:
+		return nil, invalid(ctx, "a state read states the weakest guarantee it accepts")
+	}
+	if gone := capability.Missing(required); len(gone) > 0 {
+		return nil, missing(ctx, &session.MissingError{IDs: gone, Reason: "this backend cannot substantiate the witness that was asked for"})
+	}
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &wire.StateSnapshot{
+		Query:      query,
+		Guarantee:  wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_UNORDERED,
+		Provenance: session.Provenance,
+	}
+	var at session.StateRead
+	var value *wire.StateValue
+	switch kind {
+	case capability.StateCommittedOffsets:
+		var offsets map[cluster.Partition]int64
+		offsets, at, err = sess.CommittedOffsets(group, partitions)
+		if err == nil {
+			value = committedValue(offsets)
+		}
+	case capability.StatePartitionOffsets:
+		var offsets map[cluster.Partition]cluster.PartitionOffsets
+		offsets, at, err = sess.PartitionOffsets(partitions)
+		if err == nil {
+			value = offsetsValue(offsets)
+		}
+	}
+	switch {
+	case err == nil:
+		frontier := int64(at.Frontier)
+		snapshot.Answer = &wire.StateSnapshot_Present{Present: value}
+		snapshot.Frontier = &frontier
+		snapshot.Guarantee = wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER
+	case errors.Is(err, cluster.ErrUnavailable):
+		// The state exists but could not be read now: a witness of its own, never an empty answer.
+		snapshot.Answer = &wire.StateSnapshot_Unavailable{Unavailable: &wire.StateRefusal{Reason: err.Error()}}
+	default:
+		return nil, translate(ctx, err)
+	}
+	return &wire.ReadStateResponse{Snapshot: snapshot}, nil
+}
+
+// parseQuery reads the question: the capability its kind needs, the partitions it names and the group.
+func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition, group string, err error) {
+	refs := func(in []*wire.PartitionRef) ([]cluster.Partition, error) {
+		out := make([]cluster.Partition, 0, len(in))
+		for _, r := range in {
+			if r.GetTopic() == "" || r.GetPartition() < 0 {
+				return nil, errors.New("a partition names a topic and a non-negative partition")
+			}
+			out = append(out, cluster.Partition{Topic: r.GetTopic(), Partition: r.GetPartition()})
+		}
+		return out, nil
+	}
+	switch {
+	case q.GetCommittedOffsets() != nil:
+		c := q.GetCommittedOffsets()
+		if c.GetGroup() == "" {
+			return "", nil, "", errors.New("a committed offsets query names its group")
+		}
+		partitions, err = refs(c.GetPartitions())
+		return capability.StateCommittedOffsets, partitions, c.GetGroup(), err
+	case q.GetPartitionOffsets() != nil:
+		p := q.GetPartitionOffsets()
+		if len(p.GetPartitions()) == 0 {
+			return "", nil, "", errors.New("a partition offsets query names at least one partition")
+		}
+		partitions, err = refs(p.GetPartitions())
+		return capability.StatePartitionOffsets, partitions, "", err
+	case q.GetLogRead() != nil:
+		l := q.GetLogRead()
+		if l.GetPartition() == nil || l.GetMaxRecords() < 1 {
+			return "", nil, "", errors.New("a log read names its partition and a positive bound")
+		}
+		return capability.StateLog, nil, "", nil
+	}
+	return "", nil, "", errors.New("a state read names no query, or one this version does not know")
+}
+
+func partitionRef(p cluster.Partition) *wire.PartitionRef {
+	return &wire.PartitionRef{Topic: p.Topic, Partition: p.Partition}
+}
+
+func sortedPartitions[V any](m map[cluster.Partition]V) []cluster.Partition {
+	keys := make([]cluster.Partition, 0, len(m))
+	for p := range m {
+		keys = append(keys, p)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Topic != keys[j].Topic {
+			return keys[i].Topic < keys[j].Topic
+		}
+		return keys[i].Partition < keys[j].Partition
+	})
+	return keys
+}
+
+func committedValue(offsets map[cluster.Partition]int64) *wire.StateValue {
+	body := &wire.CommittedOffsetsValue{}
+	for _, p := range sortedPartitions(offsets) {
+		body.Offsets = append(body.Offsets, &wire.CommittedOffset{Partition: partitionRef(p), Offset: offsets[p]})
+	}
+	return &wire.StateValue{Value: &wire.StateValue_CommittedOffsets{CommittedOffsets: body}}
+}
+
+func offsetsValue(offsets map[cluster.Partition]cluster.PartitionOffsets) *wire.StateValue {
+	body := &wire.PartitionOffsetsValue{}
+	for _, p := range sortedPartitions(offsets) {
+		o := offsets[p]
+		lso := o.LastStableOffset
+		body.Offsets = append(body.Offsets, &wire.PartitionOffsetEntry{
+			Partition: partitionRef(p), LogStart: o.LogStart, HighWatermark: o.HighWatermark, LastStableOffset: &lso,
+		})
+	}
+	return &wire.StateValue{Value: &wire.StateValue_PartitionOffsets{PartitionOffsets: body}}
+}

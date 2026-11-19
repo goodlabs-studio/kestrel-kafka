@@ -29,8 +29,13 @@ import (
 )
 
 const (
-	// ProtocolVersion is the only control-protocol version this backend speaks.
-	ProtocolVersion = 1
+	// MinProtocolVersion and MaxProtocolVersion are the control-protocol versions this backend speaks. Version 2
+	// adds ReadState and nothing else: every version 1 call is unchanged, so a version 1 client is served as it
+	// always was.
+	MinProtocolVersion = 1
+	MaxProtocolVersion = 2
+	// StateVersion is the first version that carries state witnesses.
+	StateVersion = 2
 	// ErrorKey is the trailing-metadata key carrying the typed error. It is part of the protocol.
 	ErrorKey = "kestrel-error-bin"
 
@@ -174,14 +179,16 @@ func translate(ctx context.Context, err error) error {
 
 func (s *Server) Negotiate(_ context.Context, req *wire.NegotiateRequest) (*wire.NegotiateResponse, error) {
 	resp := &wire.NegotiateResponse{
-		MinSupportedVersion: ProtocolVersion, MaxSupportedVersion: ProtocolVersion,
+		MinSupportedVersion: MinProtocolVersion, MaxSupportedVersion: MaxProtocolVersion,
 		BackendName: backendName, BackendVersion: s.opts.Version,
 	}
-	if req.MinProtocolVersion > ProtocolVersion || req.MaxProtocolVersion < ProtocolVersion {
+	// The highest version both sides speak.
+	chosen := min(req.MaxProtocolVersion, uint32(MaxProtocolVersion))
+	if chosen < MinProtocolVersion || chosen < req.MinProtocolVersion {
 		resp.Reason = "no control protocol version is spoken by both sides"
 		return resp, nil
 	}
-	resp.Compatible, resp.ProtocolVersion = true, ProtocolVersion
+	resp.Compatible, resp.ProtocolVersion = true, chosen
 	return resp, nil
 }
 

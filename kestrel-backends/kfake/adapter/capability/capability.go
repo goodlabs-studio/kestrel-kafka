@@ -32,6 +32,16 @@ const (
 
 	Observation = "observation.events"
 
+	// State witnesses (#62): typed reads of what kfake holds, each with the frontier it relates to. The log is
+	// deliberately not here: kfake exposes no record contents, and reading them with a client would put the read
+	// itself in the trace and in the rules' counts. The atomic guarantee is not here either: it has no contract.
+	StateInspection       = "state.inspection"
+	StateCommittedOffsets = "state.read.committed-offsets"
+	StatePartitionOffsets = "state.read.partition-offsets"
+	StateLog              = "state.read.log"
+	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
+	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
+
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
 
@@ -81,6 +91,7 @@ var ErrorCodes = []int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

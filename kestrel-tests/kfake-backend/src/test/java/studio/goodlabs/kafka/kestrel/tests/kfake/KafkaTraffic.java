@@ -23,6 +23,7 @@ import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
@@ -34,6 +35,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  */
 final class KafkaTraffic
         implements ObservationTraffic,
+                StateTraffic,
                 ClusterMutationContract.LeaderView,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -45,6 +47,50 @@ final class KafkaTraffic
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
+    }
+
+    /** One keyed record per key, from an unmodified producer that waits for every acknowledgment. */
+    @Override
+    public void produceKeyed(ClusterSession session, List<String> keys) {
+        try (KafkaProducer<byte[], byte[]> producer = producer(session)) {
+            for (String key : keys) {
+                producer.send(new ProducerRecord<>(
+                                "contract-topic", 0, key.getBytes(java.nio.charset.StandardCharsets.UTF_8), "value".getBytes()))
+                        .get(15, TimeUnit.SECONDS);
+            }
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produces did not all succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A consumer of {@code group} that reads exactly {@code records} records and commits its position. */
+    @Override
+    public void consumeAndCommit(ClusterSession session, String group, int records) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        config.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, records);
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seekToBeginning(List.of(partition));
+            int read = 0;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (read < records && System.nanoTime() < deadline) {
+                read += consumer.poll(java.time.Duration.ofMillis(300)).count();
+            }
+            if (read != records) {
+                throw new AssertionError("the consumer read " + read + " records, wanted " + records);
+            }
+            consumer.commitSync();
+        }
     }
 
     static String bootstrap(ClusterSession session) {
