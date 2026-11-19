@@ -12,6 +12,8 @@
 
 KESTREL is an experimental framework for testing how Kafka clients and applications behave when the cluster does not.
 
+KESTREL provides a controllable Kafka test environment and a scenario engine for orchestrating failures, collecting evidence, and verifying recovery behavior. Customers run their own systems under test against KESTREL-managed Kafka endpoints, while their test harnesses retain control of application lifecycle and business-specific assertions.
+
 It aims to make **Kafka failure-recovery testing precise, repeatable, and verifiable** by defining scenarios that exercise unmodified clients over the Kafka wire protocol. Scenarios are independent of the underlying backend, allowing lightweight broker simulators today and potentially real Kafka clusters in the future.
 
 The goal is not simply to make Kafka tests faster. It is to make complex failure scenarios easier to reproduce, recovery behavior easier to verify, and resilience testing a routine part of development.
@@ -43,6 +45,25 @@ KESTREL aims to address these problems through a common framework for expressing
 - **Reusable scenarios:** Define failure sequences and recovery expectations independently of individual applications and backend implementations, building toward a shared catalog of resilience tests.
 - **Explicit capabilities:** Every backend declares which behaviors it supports. A scenario requiring an unavailable capability produces `Unsupported`, never a misleading `Passed`.
 - **Replaceable backends:** Separate scenario orchestration from fault execution. Lightweight simulation enables fast, controlled tests, while the architecture leaves room for other simulators and potentially real Kafka clusters.
+
+### How KESTREL differs from broker simulators and fault proxies
+
+Tools such as [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), [krafka FakeBroker](https://docs.rs/krafka/latest/krafka/testing/struct.FakeBroker.html) and [Apache Kafka's protocol fault-injection proxy](https://issues.apache.org/jira/browse/KAFKA-21074) provide mechanisms for simulating Kafka behavior or injecting faults. They can be used directly to build resilience tests, including tests of unmodified Kafka clients.
+
+**KESTREL operates one layer above these mechanisms.** Its purpose is to provide a reusable framework for defining, coordinating and verifying Kafka failure-recovery scenarios against real applications and clients.
+
+The distinction is in how a test is constructed:
+
+- **The customer's test harness** controls the system under test (SUT), provides test stimuli, and owns application-specific expectations and assertions.
+- **KESTREL** provisions or attaches to a compatible Kafka backend, coordinates supported faults, captures evidence, and evaluates the assertions included in its scenario execution.
+- **The backend** provides Kafka-compatible endpoints and implements the requested behavior within its advertised capabilities.
+- **The SUT** communicates directly with those endpoints using the native Kafka protocol. It has no dependency on KESTREL.
+
+The customer's test harness can manage its SUT independently while using KESTREL's Java API to control the Kafka test environment. Alternatively, KESTREL's scenario runner can invoke a caller-supplied workload adapter to coordinate the test. A versioned remote control API is proposed but not implemented. See the [customer testing model](docs/ARCHITECTURE.md#customer-testing-model).
+
+KESTREL currently uses kfake as its first backend. Other simulators and real Kafka clusters are potential future backends, subject to capability support and conformance testing.
+
+The goal is not to replace Kafka simulators or fault-injection tools, but to make the resilience tests built around them easier to express, repeat and verify.
 
 ### Beyond simulation
 
@@ -84,38 +105,36 @@ KESTREL uses a Java core organised as ports and adapters (Clean Architecture): d
 
 The scenario engine coordinates scenario execution, backend lifecycle, capabilities, observations and assertions. In the current kfake backend, fault rules are evaluated locally and atomically, so the engine is never in the request path.
 
-The system under test communicates directly with Kafka protocol endpoints, independently of KESTREL's control plane.
+The harness owns the system under test; KESTREL owns scenario control and evidence; the system under test only sees Kafka.
 
 ```text
-JUnit 5 | CLI and scenario files (planned)
-                |
-                v
-           Application
-                |
-                v
-              Domain
-                ^
-                | implements port.out
-                |
-       Backend adapters
-          /          \
-   In-memory       gRPC adapter
-      stub              |
-                        | RPC (control plane)
-                        v
-                   Go kfake sidecar
-                   (first backend)
+                    Customer test harness
+                    /                   \
+           Control API                SUT lifecycle,
+          Java / gRPC*              stimuli, assertions
+              |                           |
+              v                           v
++-----------------------------+     +------------------+
+|           KESTREL           |     |   Customer SUT   |
+|                             |     |                  |
+|  Java scenario engine       |     |  Kafka producer  |
+|  Faults, evidence, outcomes |     |  and/or consumer |
+|             |               |     +------------------+
+|             v               |               |
+|  Backend SPI / internal RPC |               |
+|             |               |               |
+|             v               |               |
+|  +-----------------------+  |               |
+|  | Kafka backend         |<-----------------+
+|  | kfake first           |  |   native Kafka
+|  | Broker endpoints      |  |   wire protocol
+|  +-----------------------+  |
++-----------------------------+
 
-             Other backends (potential)
-             - Other simulators
-             - Real Kafka
-
-System under test
-        |
-        | Kafka wire protocol (TCP)
-        v
-Backend-provided Kafka endpoints
+* A versioned external gRPC API is proposed, not implemented.
 ```
+
+The module dependency diagram is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The separation between scenario definitions and backend execution is deliberate:
 
