@@ -2,6 +2,8 @@
 
 **Status:** Proposed (#121). Nothing here is accepted. It decides **per capability** how each thing kfake cannot do today is reached: upstream contribution, maintained fork, KESTREL-side wrapper, another backend, or a declared capability boundary. It builds on ADR-0011 (the backend), ADR-0013 (the transport wrapper) and ADR-0015 (the fault model, section 10 and open questions 1, 7 and 8), and it is bounded by ADR-0003 (portability), ADR-0004 (no silent pass) and ADR-0009 (conformance).
 
+**Review:** the G3 review (2026-11-19) approves the **routing policy**: capability-specific routes, the existing wrapper where proven, **no maintained fork now** (a fork is approved separately), and unverified holds stay unsupported. It does not approve unverified implementation claims. Moving the decision status to Accepted is a separate step.
+
 **Implementation:** Planned. Nothing in this ADR is implemented. It changes no code and no capability: every route below is either what the repository already does (the wrapper, the capability boundaries) or a draft that needs separate approval before anything leaves the repository.
 
 ## Context
@@ -120,7 +122,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Recommended.** **Wrapper over documented kfake controls**: `SleepControl` for the hold (documented: "Control functions are run serially unless you use SleepControl"), the `ListenFn` wrapper for connection loss (it owns the connection and the claim at stage time gives the request its connection), and a KESTREL-owned **single-resolution state machine** around both, so that release, loss and session close resolve once. Discard is realised by returning an error from the woken control, which closes the connection and never processes the request. This needs connection identity (#120) and the release handle (#68) first. It uses no new undocumented kfake property beyond the claim already in route 2.
 
-**Fail closed.** The capability is advertised only if its contract proves that a discarded request is never processed and a release after discard processes nothing. Open points to be proven by #125, not assumed: that a held control does not block unrelated requests; and the race where kfake has already read a request from a connection that closes at that instant (ADR-0013, #94: kfake can drop such a request). If either cannot be guaranteed, the capability is **refused**, an explicit boundary, never approximated by letting the request proceed.
+**Fail closed.** The capability is advertised only if its contract proves that a discarded request is never processed and a release after discard processes nothing. **Both of the following tests are required before `HoldRequest` is advertised**, and neither is assumed: (1) a held request does not block unrelated requests (a non-blocking test), and (2) loss of the SUT's data-plane connection is detected while a request is held (a connection-loss detection test). Open points to be proven by #125: that a held control does not block unrelated requests; and the race where kfake has already read a request from a connection that closes at that instant (ADR-0013, #94: kfake can drop such a request). If either cannot be guaranteed, the capability is **refused**, an explicit boundary, never approximated by letting the request proceed.
 
 ### 9. Request-triggered mutation atomicity (#57)
 
@@ -151,7 +153,7 @@ If a canary fails on a bump, in order: (1) keep the old pin (the sidecar is unch
 
 **Fork discipline, if one is ever approved.** The fork is a patch set against a recorded upstream commit, kept in this organisation, vendored or resolved through a `replace`; each patch has an upstream issue or a stated reason it will not be offered; the number of patches is bounded (a stated cap, set when the fork is approved); it is rebased on the cadence above; the BSD-3-Clause licence and copyright notice stay intact; and the release verification (ADR-0008, `verifyDistribution`) is extended to check what `go.mod` resolved. A fork that is not rebased within its cadence is withdrawn, not left to rot.
 
-**Time bound for upstream.** An upstream proposal that has had no answer after a period fixed when it is approved (this ADR proposes eight weeks) is treated as declined **for the purpose of choosing the next rung**; it is not closed, and a later upstream change replaces the local mechanism.
+**Time bound for upstream.** An upstream proposal that has had no answer after a period fixed when it is approved (eight weeks, set by the G3 review of 2026-11-19; it applies to an upstream proposal once that proposal is separately approved) is treated as declined **for the purpose of choosing the next rung**; it is not closed, and a later upstream change replaces the local mechanism.
 
 ### What needs separate approval
 
@@ -182,7 +184,7 @@ Accepting this ADR does not by itself approve any of the above.
 ## Open questions
 
 1. **Upstream receptiveness** is unknown. The order of the proposals (3 and 4a are the smallest, 1 and 2b the most useful) is a recommendation, not a plan.
-2. **The upstream time bound** (eight weeks) and the fork patch cap are proposals to be set on approval.
+2. **The fork patch cap** is set only if a fork is ever approved. The eight-week upstream time bound is set (G3 review, 2026-11-19).
 3. **Block behaviour of a held `Write`** (route 5b) and **non-blocking holds** (route 8): to be established by #58 and #125 respectively before either capability is built.
 4. **The wrapper spike for 4b**: whether it is worth running depends on whether ORKA's availability scenarios need more than what #91 offers.
 5. **`docs/ARCHITECTURE.md`** ("kfake integration strategy") is reconciled with this ADR on acceptance, not before.
