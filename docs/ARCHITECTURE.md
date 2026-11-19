@@ -153,7 +153,7 @@ The customer's test harness configures and drives the System Under Test (SUT), s
      +---- native Kafka protocol -------+   (data plane; the SUT never uses the control API)
 ```
 
-Two planes never mix. The **data plane** is native Kafka between the SUT and the backend. The **control plane** is between the harness (or KESTREL's own runner) and the backend; the SUT is not on it. A host-to-client coordination signal, such as the proposed remote `workload.start` of Journey 3, goes to the harness, which manages the SUT itself. KESTREL does not directly manage the SUT; in scenario-runner mode a caller-supplied `WorkloadDriver` may coordinate its lifecycle.
+Two planes never mix. The **control plane** runs from the customer harness through KESTREL's Java engine to the backend SPI and internal wire. The **data plane** connects the SUT directly to the KESTREL-managed backend using native Kafka. The SUT never participates in the KESTREL control plane. A host-to-client coordination signal, such as the proposed remote `workload.start` of Journey 3, goes to the harness, which manages the SUT itself. KESTREL does not directly manage the SUT; in scenario-runner mode a caller-supplied `WorkloadDriver` may coordinate its lifecycle.
 
 ### Two orchestration models
 
