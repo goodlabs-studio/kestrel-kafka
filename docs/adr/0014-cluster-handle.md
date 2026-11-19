@@ -4,6 +4,8 @@
 
 **Implementation:** Implemented. Stages 1 to 3 of #97 exist: the scenario path's negotiation outcomes are pinned by tests, the capability and preflight gate is a shared `ClusterGate` (it adds `ClusterSpecification.derivedRequirements()` itself), and the `OpenCluster` port, `ClusterRequest`, the sealed `ClusterOpening`, `ClusterHandle` and `KestrelBootstrap.openCluster` negotiate exactly as scenario execution does, proven against the recording backend. `BackendRegistry` is the lifecycle owner (stage 4A, #97): it is closeable, owns every session started through its backends and every resource a provider hands to its `ResourceScope`, and its shutdown is proven against a controllable backend (races with a start, a provider creation and a running scenario, failed cleanup reported and retried, provider resources kept while a session is unreleased, two registries independent, one `ResourceScope` per registry). The sidecar launcher exists (stage 4B, #97): the `kfake` `BackendProvider` (in `adapters.grpc`, registered through `ServiceLoader`) launches the sidecar on first use, from an explicit executable or the packaged one extracted to a cache and verified against the embedded SHA-256 immediately before it runs (the cache is created owner-only, and one that is a symbolic link, belongs to another user or is writable by group or others is refused; a cached copy that lost its executable permission is repaired, and a symbolic link is never followed), shares one process per registry among backends with the same process-affecting settings, hands it to its registry's `ResourceScope`, drains its output as a stream with at most 1,000 characters kept of any line (so a child cannot cost memory with one enormous line), bounds its shutdown (end of input, then terminate, then kill, reported if it had to go past the first), and refuses a control plane beyond loopback (a numeric loopback address, or `localhost` resolved once with every address required to be loopback and the connection made to the numeric address, so a name is never resolved a second time into somewhere else); the sidecar exits when its standard input ends (`--exit-on-stdin-eof`, bounded by `--shutdown-grace`), proven by killing the owning JVM. `kestrel-backend-kfake` now carries the gRPC channel transport as a runtime dependency. The consumer acceptance of F exists (stage 5, #97): `kestrel-consumer-acceptance` is a separate Gradle project that resolves KESTREL only from the staging repository (run by `:kestrel-dist:acceptConsumer`, part of `verifyDistribution`), with no Go on its PATH and a cache nobody has used, opens a cluster through `BackendRegistry` and `openCluster`, runs an unmodified Kafka producer and consumer in another process, adds a broker and removes another under it, observes the removal through the handle and reads the log independently, and it fails with an actionable message when the sidecar artifact is absent. The `launcher` gate is removed; `consumer-adapters` (#99) remains. Deferred, as stated above: a terminal `finish()` on the handle, the non-loopback data-plane regression test of E (#55), and the JUnit 5 adapter (#99).
 
+**Proposed amendment (not accepted):** see the final section, "Proposed amendment (not accepted)": await by position, a trace finisher and the handle's concurrency contract. Nothing in this ADR above that section is changed by it.
+
 ## Context
 
 ADR-0008 describes three ways to consume KESTREL, and all three **run a scenario**: the framework provisions a session, executes steps against it and returns a `ScenarioResult`. That fits a workload KESTREL can start for itself. It does not fit a system under test that someone else runs: a Kafka proxy, a Kafka Streams or Flink job, an application with its own process, lifecycle and assertions. That test needs the opposite arrangement. It needs **a running cluster to point at**, the ability to change it (add or remove a broker, arm a fault) and to look at it (observations) while its own test runs, and it decides for itself what passed.
@@ -110,3 +112,90 @@ An API that works only from inside this repository's test fixtures would look us
 - A terminal `finish()` that returns a complete trace or says why it cannot (deferred; see A).
 - Whether the session ports are safe for concurrent arming, mutation and observation from several threads of the caller's, which a test with its own application threads will do; if not, the handle documents or enforces it.
 - How a consumer on Windows and macOS runners is covered before the release builds for them, given that the first release is gated on the platforms it builds (ADR-0008).
+
+## Proposed amendment (not accepted)
+
+**Status of this section:** Proposed (#54, #132). It is a draft for review under the whole-surface policy ([API_DESIGN.md](../policy/API_DESIGN.md)); it does **not** change the decision above, which stays Accepted and in force, and nothing here is implemented. Names and signatures are **illustrative**, not frozen. If accepted, it supersedes only the sentences named under "What it supersedes". The Java and remote mapping it relies on is in [java-remote-mapping.md](../design/java-remote-mapping.md).
+
+### P1. One canonical await, by position, with a typed query and a sealed result
+
+A test that orchestrates its own system under test must synchronise with the cluster **by position in the trace, not by polling**: "from this position, until this match, within this bound". This is one primitive, not several special-purpose waits, and a fault wait is a use of it.
+
+```java
+// illustrative; Java 17: instanceof, no pattern-matching switch
+interface ClusterEvents {
+    ReplayPosition now();                                   // the live position, fixed when read
+    Awaited await(AwaitQuery query, Duration bound);        // the ONE canonical await
+}
+
+record AwaitQuery(ReplayPosition from, EventMatch match) {} // a closed, serialisable vocabulary, not a lambda
+
+sealed interface Awaited {
+    record Matched(ScenarioEvent event, ReplayPosition at) implements Awaited {}
+    record TimedOut(ReplayPosition lastObserved) implements Awaited {}        // says nothing about absence
+    record Lost(BackendError.ObservationLost loss) implements Awaited {}      // evidence lost, never "did not happen"
+    record Closed(ReplayPosition lastObserved) implements Awaited {}          // the handle closed during the wait
+}
+```
+
+- **`EventMatch` is a closed vocabulary**, built from the filters `EventTrace` already has (event type, request id, rule id, cause, API key, typed field values). Anything expressible in Java must be expressible remotely, so it is data, not a predicate. Whether a general predicate or a closed set of named waits is the right shape is the open question J1 of the journeys record; this draft proposes the closed vocabulary extended one filter at a time by a scenario that needs it.
+- **`from` makes a wait that starts late still succeed** if the event already happened (it replays from the position); a position the backend no longer retains is `Lost`, never a silent start from the oldest retained event (ADR-0006).
+- **`FaultHandle.waitFired(Duration)` is sugar over `await`**, defined as `await(from(armedAt), matchFaultApplied(ruleId))` and nothing else: it has no semantics of its own, no second wait implementation and no second timeout path. A fault-specific wait that is not reducible to `await` is a defect of the proposal.
+- `TimedOut` and `Closed` are **never** evidence of absence. Absence needs a completed trace (P2).
+- Compatibility: the sealed result is closed per release; consumers keep a default branch, and a case added later is a listed pre-1.0 change under ADR-0008, not an unannounced one. The additions to `ClusterHandle` are default methods that throw `BackendError.CapabilityMissing` where the session cannot do them (never a no-op), as the compatibility verification of #132 recommends; `ClusterHandle` has one implementer today.
+
+### P2. The trace finisher, and what "completes a trace" means
+
+ADR-0014 section A defers a terminal `finish()` and says what it must not do: **it can never build a completed trace from the mere fact that the session was closed**. This proposal keeps that and defines the operation.
+
+**"Completed" is exactly ADR-0006's `ObservedTrace`:** a subscription **from sequence 1** that completed normally, with continuous sequence numbers and no loss. It is the same procedure `StepScenarioRunner` follows under ADR-0012: **close the session first, then drain** and wait for the subscription to complete.
+
+```java
+FinishedTrace finish();      // closes the cluster, then drains; one-shot
+
+sealed interface FinishedTrace {
+    record Complete(ObservedTrace trace) implements FinishedTrace {}
+    record Incomplete(Reason reason, List<ScenarioEvent> prefix) implements FinishedTrace {}  // a live prefix only
+    enum Reason { LOST, GAP, NO_COMPLETION, CANCELLED, CLOSED_BEFORE_FINISH, INFRASTRUCTURE }
+}
+```
+
+- **Close-before-drain is not changed.** `finish()` opens a recording subscription **from sequence 1 before** it releases the session, then closes (releases), then waits for that subscription to complete. Closing first is still what makes completion possible; the subscription is merely guaranteed to exist. Memory is bounded by the backend's retention: a trace that outgrows it is `Incomplete(LOST)`, never a silently shortened `Complete`.
+- A `finish()` whose **close fails** throws as `close()` does and leaves the handle open (the backend may still hold the session); no trace is returned.
+- A `finish()` after a plain `close()` returns `Incomplete(CLOSED_BEFORE_FINISH)` with whatever the caller recorded: nothing was subscribed from the start, so completeness cannot be claimed. A caller who wants a negative claim and does not use `finish()` keeps the obligation ADR-0014 already states (subscribe early, keep what arrives, drain after close, check the stream completed).
+- A second `finish()` returns the same result (one-shot, recorded); it does not re-close.
+- `finish()` returns **evidence**, not a verdict: it classifies no outcome, evaluates no assertion and does not turn `Incomplete` into a failure of the caller's test. A negative claim over a `Complete` trace holds only within its declared observation scope and coverage (ADR-0016 section 7).
+
+### P3. The thread-safety and callback-executor contract
+
+ADR-0014 leaves open whether the session ports are safe for concurrent arming, mutation and observation. Proposed:
+
+- **The handle and its ports are safe for concurrent use from several threads.** Each mutating call is linearised per conflict boundary by the session adapter; **no global total order** across independent requests is promised (ADR-0006). A call racing `close()` either completes before the release or throws `BackendError.Closed`; it never returns success for a released session.
+- **`await` runs on the caller's thread** and blocks within its bound. An interrupt is cancellation (ADR-0012): the interrupt flag is preserved and the call throws `BackendError.Cancelled`.
+- **Subscriber callbacks** (`Flow.Subscriber`) are signalled per the Reactive Streams rules (serially, never concurrently for one subscriber) on an executor the adapter owns, **never on the caller's thread** and **never while holding a registry or session lock** (the registry's lock guards its own state only). Callbacks must not block on the handle's own `await` or `finish()`; calling `close()` from a callback must return and must not deadlock (to be proven by a test before this is promised; open question P-b).
+- **Uncooperative callbacks.** A subscriber that does not request or never returns is that subscriber's problem and is reported, not waited for: closing the session ends its subscription, as ADR-0012 reports an uncooperative workload.
+
+### P4. `Closed` semantics
+
+- The accessors of the ports after `close()` throw `BackendError.Closed`, as now; the values fixed when the cluster opened stay readable.
+- `await` **started** after `close()` throws `BackendError.Closed`. An `await` **in flight** when the session closes returns `Awaited.Closed(lastObserved)`: a typed result, so a test in a `finally` or a concurrent thread need not catch to learn what happened. It states nothing about absence.
+- `close()` remains idempotent and valid in any state; only a close the backend confirmed makes later closes no-ops (unchanged).
+
+### P5. How this relates to "the handle adds no semantics"
+
+The accepted text says the handle "adds no semantics" and "does not wait for or complete a trace". Read strictly, `await` and `finish()` contradict it. The proposal **refines**, not abandons, the principle:
+
+- The handle adds **no backend-visible semantics** and **no scenario semantics**: it runs no steps, evaluates no assertions and classifies no outcome, and the backend neither knows nor needs to know that `await` or `finish()` exist.
+- Every addition is a **client-side composition defined entirely in existing contracts** and states its reduction: `await` is a subscription plus a filter plus a bound (ADR-0006); `finish()` is what the scenario runner does (ADR-0012) returned as evidence; `waitFired` is `await` (P1). **A convenience without a stated reduction is not admitted.**
+- The sentence "the handle does not wait for or complete a trace" becomes "the handle does not wait for or complete a trace **unless the caller invokes `await` or `finish()`, which compose existing contracts**".
+
+### What it supersedes (if accepted)
+
+Only: the sentence of section A beginning "It does not wait for or complete a trace", the table cell for `close()` as "only releases" when `finish()` is used, the second Consequence bullet on the terminal-result convenience (deferred), and the open questions on `finish()` and on concurrent use. Section A's rule that a closed session never makes a trace complete is **kept**. ADR-0012's order of closing before draining is **kept**.
+
+### Open questions for review
+
+- **P-a.** Is the closed `EventMatch` vocabulary enough for W16 and W19, or is a general predicate needed (J1)?
+- **P-b.** May `close()` be called from a subscriber callback? The draft promises it only after a test.
+- **P-c.** Should `finish()` be one-shot and cached, or a second call throw `Closed`? The draft guesses cached.
+- **P-d.** Should the finisher cap the recorded prefix by a caller-supplied bound in addition to the backend's retention?
