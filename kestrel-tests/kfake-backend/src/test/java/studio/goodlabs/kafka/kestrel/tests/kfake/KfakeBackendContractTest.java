@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.contract.MutationCapabilityContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
@@ -63,6 +64,7 @@ class KfakeBackendContractTest
                 GroupMemberContract,
                 ResponseErrorsContract,
                 FrameBytesContract,
+                ConnectionIdentityContract,
                 AfterApplyFaultContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
