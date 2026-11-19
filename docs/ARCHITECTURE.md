@@ -175,7 +175,7 @@ A `WorkloadDriver` is a caller-supplied integration adapter. It may drive an in-
 
 ### Who owns which assertion
 
-KESTREL distinguishes customer-supplied evidence from protocol observations and from authoritative backend-state witnesses, and does not infer one from another.
+KESTREL distinguishes customer-supplied evidence from protocol observations and from authoritative backend-state witnesses, and does not infer one from another. A state witness is a record of its own (`StateSnapshot`), taken while a session is open and judged after the trace is complete; its frontier is optional and backend-supplied, its consistency guarantee is named and refusable, and unsupported, unavailable or absent evidence never becomes a pass (ADR-0006 section 7, ADR-0012).
 
 | Assertion | Owner of its meaning | Evidence provider |
 | --- | --- | --- |
@@ -198,7 +198,7 @@ The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's pub
 
 - **Supported through public API:** request matching and counting, before-apply faults, after-apply *errors* for a short allow-list of (API, error) pairs, leader changes (including atomically with a fault, and while a request is held), request holding, session isolation, and an unmodified Java client.
 - **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping the kfake listener (`ListenFn`), in production since #45 ([ADR-0013](adr/0013-kfake-transport-view.md)). It rests on undocumented behavior, so a documented upstream hook is the proper fix. Prefer narrowly scoped upstream contributions to an early fork.
-- **Partial:** state inspection (no record contents) and observation (no native event stream; events must be built from the transport layer).
+- **Partial:** state inspection (no record contents: committed offsets and partition offsets are read as witnesses, the log is not, ADR-0006 section 7) and observation (no native event stream; events must be built from the transport layer).
 - **Resolved (#5, [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model, which records `RequestObserved`, `RuleArmed` and `RuleMatched` through a backend-local recorder (`adapter/recorder`, `adapter/observe`, [ADR-0006](adr/0006-observation-contract.md)).
 
 The three request-lifecycle cases are not interchangeable and map to different mechanisms: answering **before** processing (`Fault`, `ControlKey`), changing state **then** altering the acknowledgment (`Fault` for allow-listed errors, the transport wrapper for disconnect and drop), and acting **after** a state transition. A scenario needing a stage the backend cannot honor is unsupported, and capabilities are qualified by phase, API and action so that nothing is overclaimed.

@@ -1,6 +1,6 @@
 # ADR-0010: The control protocol and the gRPC adapter
 
-**Status:** Accepted, for protocol version 1 (#35, refined in #36). Amended at the G2 review of 2026-11-19 (#54, #134): the error kinds of section "Failures" gain the additive kinds listed there; the protocol stays version 1.
+**Status:** Accepted, for protocol versions 1 and 2 (#35, refined in #36). Amended at the G2 review of 2026-11-19 (#54, #134): the error kinds of section "Failures" gain the additive kinds listed there. **Amended for B4 (#62, version 2, for review):** version 2 adds `ReadState` and the state witness messages, and nothing else (section "Version 2: state witnesses").
 
 **Implementation:** Verified. The Go sidecar implements the schema (ADR-0011), and the Java adapter passes the backend contract suite against it (`KfakeBackendContractTest`) as well as against a Java host of the protocol. The typed refusal kinds of "Failures" (#160) are implemented in the sidecar, the adapter and the Java host, and the backend contract suite requires them of every backend.
 
@@ -71,9 +71,19 @@ Unknown enum values, unset `oneof`s, absent messages the domain needs (a release
 - **Close drains.** Closing a session lets each stream drain what it still needs and then complete. A normal completion after `Subscribed` is the backend's drain finishing. A connection that breaks is never a completion, and a stream that ends before `Subscribed` is a protocol violation.
 - **Cancellation** of the Java subscription cancels the call, and the backend cancels its subscription.
 
+### Version 2: state witnesses (B4, #62)
+
+**The choice: a version bump, additive in content.** State witnesses are new capabilities, so the conservative reading of "typed domain query types first, then a protocol version" is a new negotiated version, not a silent addition to version 1. Version 2 adds one RPC, `ReadState`, and its messages (`StateQuery`, `StateSnapshot`, `StateValue`, `ConsistencyGuarantee`, `ReadIsolation`); **every version 1 message and RPC is unchanged.** The schema file keeps its `v1` package (it names the schema line, not the negotiated version) and says so.
+
+- **Negotiation.** The backend speaks 1 to 2 and chooses the highest version both sides speak; the Java adapter speaks 1 to 2. A client that states 1 to 1 negotiates 1 and is served exactly as before.
+- **A version 1 connection carries no state.** The adapter that negotiated version 1 advertises no `state.*` capability, whatever the backend lists, answers a preflight that needs one as unsupported with a reason naming the version, and refuses the port with `CapabilityMissing` before anything is sent (`StateWireTest`). A backend that speaks only version 1 is thus never asked for a state read.
+- **A state read says it is version 2.** A connection's negotiated version is not known per call, so the request carries `protocol_version = 2` and any other value is refused with `KIND_INVALID_ARGUMENT`: a client that negotiated 1 cannot slip a read past a version 2 backend, and a request that predates the field is refused, not defaulted.
+- **A read.** `ReadState` changes nothing; a failure is never `Unresolved`. A kind or guarantee the session does not advertise is `KIND_CAPABILITY_MISSING` naming it (never a weaker answer); an unknown partition is `KIND_NOT_FOUND`; a session the adapter has closed is `Closed` without a call. The snapshot echoes the query it answers; an answer is `present`, `unsupported` or `unavailable`; the frontier and the other absent things stay unset (never 0); the guarantee and the provenance are required, and a guarantee above `UNORDERED` needs a frontier. An unset oneof, an unspecified or unknown guarantee, a present answer without its value, a value of another kind than the query, a negative frontier and a missing provenance are protocol violations (`TransportFailure`), never defaults (`StateWireTest`).
+- **Compatibility tests.** A version 1 client on the version 2 backend (Go: `TestNegotiationChoosesTheHighestCommonVersionAndKeepsVersionOneClientsWorking`; Java: a raw version 1 client cannot slip a read past the host), and the version 2 adapter on a backend that speaks only version 1 (`aBackendThatSpeaksOnlyVersionOneKeepsWorking...`).
+
 ### What version 1 does not carry
 
-- **State inspection.** `StateQuery` and `StateSnapshot` are marker types with no content, so there is nothing to serialize. The adapter therefore never advertises `state.inspection`, whatever the backend says, answers a preflight that requires it as unsupported, and rejects the port with `CapabilityMissing`: a capability that cannot be exercised through the adapter is not advertised through it. State queries need their own types in the domain first, and then a protocol version.
+- **State inspection.** Version 1 carries no state queries (they came with version 2, above). A connection that negotiated version 1 therefore never advertises `state.inspection`, whatever the backend says, answers a preflight that requires it as unsupported, and rejects the port with `CapabilityMissing`: a capability that cannot be exercised through the adapter is not advertised through it.
 - **Starting or stopping the backend process, port allocation, health checking and binary distribution.** Decided in [ADR-0008](0008-consumer-api-distribution-release.md) (#30), implemented under #31 (and the process side of #36). The adapter is given a connected `Channel` and owns neither.
 - **Authentication and TLS.** The control plane is for a local sidecar on the loopback interface. A remote backend would need both before use.
 - **Backend-initiated calls.** Everything is client-initiated.
