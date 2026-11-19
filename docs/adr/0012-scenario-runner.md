@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#37). It builds on ADR-0004 (capabilities and the no-silent-pass rule), ADR-0005 (occurrence counting) and ADR-0006 (observation), and uses the ports of ADR-0003.
 
-**Implementation:** Verified. `StepScenarioRunner` (`StepScenarioRunnerTest`) runs scenarios end to end on the in-memory double and on the sidecar (`FirstVerticalSliceTest`).
+**Implementation:** Verified, including the fault lifecycle of #68 (`FaultLifecycleRunnerTest`). `StepScenarioRunner` (`StepScenarioRunnerTest`) runs scenarios end to end on the in-memory double and on the sidecar (`FirstVerticalSliceTest`).
 
 > **See the [proposed amendment](#proposed-amendment-133-not-accepted) (#133, not accepted)** at the end of this ADR: a witness step and evidence record, with close-before-drain preserved.
 
@@ -16,9 +16,15 @@
 
 Steps run in order on the thread that runs the scenario.
 
-- **`Inject`** arms the rule and continues only once the backend has acknowledged it, so a request that arrives afterwards is considered against it. An acknowledgment for a different rule is an `InfrastructureError`.
+- **`Inject`** arms the rule and continues only once the backend has acknowledged it, so a request that arrives afterwards is considered against it. An acknowledgment for a different rule is an `InfrastructureError`. A rule armed **after a `WaitFor` for a request it can select** (the same API, and topics and partitions that are not disjoint) is aimed at a request the scenario already awaited: it may have completed before the rule is acknowledged and the workload keeps running, so which request the rule counts is a race (#13). The runner refuses such a scenario as `Invalid` before anything is touched; the rule is armed before the `WaitFor`.
 - **`Mutate`** applies the mutation through the mutation port and continues once it is applied.
 - **`WaitFor`** arms an observation-only rule (`RuleAction.Observe`, ADR-0005, ADR-0006) and waits for that rule's `RuleMatched`. The engine never counts occurrences itself, and the wait never holds a request (#13). Observation was negotiated, so a rule acknowledged without a replay cursor is a backend contract violation and an `InfrastructureError`. The rule is disarmed once matched.
+
+### Faults armed by the run are restored, and judged
+
+The runner records every rule it arms (the scenario's `Inject` rules and its own `WaitFor` rules) and **disarms them however the run ends** (#68): after the workload on the normal path, while the session is still open; on a failed step (a partial injection), a deadline or a cancellation, in last-armed-first order. The disarms run on a thread of their own and the run waits at most `cleanupTimeout` (default 5 seconds) for them, because the thread of a cancelled run is interrupted, which would fail a blocking port call at once, and a backend call that never returns must not hold the run for ever. The caller's interrupt is left as it was. A restore failure never masks the original failure: if the run ended by a thrown exception it is attached as suppressed, and if it ended with an outcome it is appended to that outcome's detail. A run that would otherwise have passed or failed on its assertions but whose rules could not be restored is an `InfrastructureError`: nothing is left armed silently.
+
+On the complete trace, before the assertions, the runner checks what became of each rule the scenario injected. The mapping is recorded in ADR-0004 (the outcomes of a fault the scenario arms): a rule that matched without a recorded `FaultApplied` is an `InfrastructureError`; a premise that was violated is `Invalid` (as before); a rule that never matched, or that matched only where another acting rule executed, is `Invalid`; only then are the assertions evaluated, and failed recovery assertions are `Failed`. A lost, gapped or incomplete trace is an `InfrastructureError` before any of these, and the deadline and cancellation precedence is unchanged.
 
 ### One trace per run, from the first event
 

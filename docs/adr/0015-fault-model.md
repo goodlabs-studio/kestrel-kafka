@@ -4,7 +4,7 @@
 
 **Review:** amended after the A1 review (#119): the hold-resolution contract is in section 3a, the acting-rule order is settled (section 8), and the settled questions moved out of the open list. Accepting this ADR accepts the discard-on-connection-loss contract of section 3a. `acks=0` behaviour is unchanged until #56 implements section 8 and amends ADR-0011.
 
-**Implementation:** Planned. Nothing in this ADR is implemented. Today the backend honours before-apply error answers and disconnects on Produce, the loss of the acknowledgment of an applied Produce, and observe-only rules. Every other cell of the matrix below is refused with the missing capability ids, as it is now.
+**Implementation:** Partial. The fault lifecycle of #68 is implemented: the typed fault handle with hit counts and a bounded, race-safe wait, reset and residual checks, restoration of what a run armed, and the outcome mapping of a fault the scenario arms (ADR-0004, ADR-0012). The hold release handle and the rest of this ADR are not implemented. Today the backend honours before-apply error answers and disconnects on Produce, the loss of the acknowledgment of an applied Produce, and observe-only rules. Every other cell of the matrix below is refused with the missing capability ids, as it is now.
 
 ## Context
 
@@ -196,7 +196,8 @@ Status is for the kfake backend today. "Refused" means the ids are not advertise
 | Connection faults after delivery (close after response, half-open, truncation) | Refused | #60 |
 | `ResponseWithheld`, `ResponseReleased` | Not recorded / not advertised | #58 |
 | processing completed, `OperationApplied`, state witnesses | Not recorded / not advertised | #62 |
-| Bounded fault-fired / event wait; hold release handle | Not offered | #68 |
+| Bounded fault-fired / event wait | **Implemented** (#68): `FaultLifecycle.arm` returns a `FaultHandle` with hit counts, `waitMatched` and `waitFired` that replay from the arming cursor and end in a typed `FaultWait` | #68 |
+| Hold release handle | Not offered | #58, #125 (build on the handle) |
 
 ### 11. Worked examples
 
