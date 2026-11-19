@@ -194,6 +194,42 @@ class ControlErrorsTest {
     }
 
     @Test
+    void anUntypedCancellationOfAMutationIsUnresolvedEvenWhenTheThreadWasInterruptedBecauseTheRequestMayHaveBeenSent() {
+        Thread.currentThread().interrupt();
+        try {
+            BackendError error = ControlErrors.toMutationError(
+                    Status.CANCELLED.asRuntimeException(), "executing mutation create-topic");
+
+            assertThat(error).isInstanceOfSatisfying(BackendError.Unresolved.class,
+                    e -> assertThat(e.unresolvedCause()).isEqualTo(BackendError.Unresolved.Cause.TRANSPORT));
+        } finally {
+            Thread.interrupted(); // leave no flag behind
+        }
+    }
+
+    @Test
+    void aCancellationTheBackendReportedKeepsItsKindOnAMutationBecauseTheSidecarOnlyReportsItBeforeApplying() {
+        // adapter/control/server.go: KIND_CANCELLED comes from classify(context.Canceled). A mutating handler
+        // takes the context only to open its session, then calls session methods that take none (Arm, Disarm,
+        // CreateTopic, MoveLeader, AddBroker, ...), so a cancellation it reports happened before anything applied.
+        BackendError error = ControlErrors.toMutationError(
+                ControlErrors.toStatus(new BackendError.Cancelled("stopped before apply")), "executing mutation create-topic");
+
+        assertThat(error).isInstanceOf(BackendError.Cancelled.class);
+    }
+
+    @Test
+    void anUntypedCancellationOfAReadIsStillACancellationWhenInterrupted() {
+        Thread.currentThread().interrupt();
+        try {
+            assertThat(ControlErrors.toBackendError(Status.CANCELLED.asRuntimeException(), "observing"))
+                    .isInstanceOf(BackendError.Cancelled.class);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void aDefiniteRefusalOfAMutationKeepsItsKindAndIsNotUnresolved() {
         for (BackendError refusal : new BackendError[] {
             new BackendError.NotFound("x"),

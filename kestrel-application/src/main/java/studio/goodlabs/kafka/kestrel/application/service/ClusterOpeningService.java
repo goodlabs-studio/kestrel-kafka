@@ -113,12 +113,17 @@ public final class ClusterOpeningService implements OpenCluster {
         private final SessionFaultLifecycle lifecycle;
         private final UnresolvedMutations unresolved = new UnresolvedMutations();
         private final ClusterMutationPort guardedMutations = mutation -> {
-            unresolved.refuseIfConflicting(mutation);
+            String boundary = unresolved.reserve(mutation);
+            BackendError.Unresolved effectUnknown = null;
             try {
                 open().mutations().execute(mutation);
-            } catch (BackendError.Unresolved effectUnknown) {
-                unresolved.record(mutation, effectUnknown);
-                throw effectUnknown;
+            } catch (BackendError.Unresolved e) {
+                effectUnknown = e;
+                throw e;
+            } finally {
+                // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
+                // between the end of this call and the record of its unknown effect.
+                unresolved.release(boundary, effectUnknown);
             }
         };
         private volatile boolean closed;
@@ -249,23 +254,49 @@ public final class ClusterOpeningService implements OpenCluster {
             return CLUSTER;
         }
 
-        synchronized void record(ClusterMutation mutation, BackendError.Unresolved effectUnknown) {
-            byBoundary.putIfAbsent(boundaryOf(mutation), effectUnknown);
+        /** Boundaries with a mutation in flight: reserved from before it is sent until its outcome is recorded. */
+        private final java.util.Set<String> inFlight = new java.util.HashSet<>();
+
+        private static boolean conflicts(String a, String b) {
+            // The whole cluster conflicts with everything.
+            return a.equals(b) || CLUSTER.equals(a) || CLUSTER.equals(b);
         }
 
-        synchronized void refuseIfConflicting(ClusterMutation mutation) {
+        /**
+         * Checks and reserves the boundary of {@code mutation} in one step, so two threads can never both pass
+         * the check. A conflicting mutation is refused, never made to wait: while another is in flight on the
+         * boundary its outcome is not yet known (it may end unresolved), and a wait would hold the caller on a
+         * backend call this class does not bound. The refusal changes nothing and the caller may retry; the
+         * lock guards this state only and is never held across the backend call.
+         */
+        synchronized String reserve(ClusterMutation mutation) {
             String boundary = boundaryOf(mutation);
-            BackendError.Unresolved earlier = byBoundary.get(boundary);
-            if (earlier == null && !byBoundary.isEmpty() && (CLUSTER.equals(boundary) || byBoundary.containsKey(CLUSTER))) {
-                // The whole cluster conflicts with everything.
-                earlier = byBoundary.values().iterator().next();
+            for (java.util.Map.Entry<String, BackendError.Unresolved> entry : byBoundary.entrySet()) {
+                if (conflicts(boundary, entry.getKey())) {
+                    BackendError.Unresolved earlier = entry.getValue();
+                    throw new IllegalStateException("refused before it was sent: " + mutation.kind() + " changes " + boundary
+                            + ", where an earlier mutation is unresolved (" + earlier.operation()
+                            + "), and a second change on top of an unknown one would make the state unknowable. "
+                            + "Check the trace for what happened; the guard lasts until this cluster is closed.", earlier);
+                }
             }
-            if (earlier != null) {
-                throw new IllegalStateException("refused before it was sent: " + mutation.kind() + " changes " + boundary
-                        + ", where an earlier mutation is unresolved (" + earlier.operation()
-                        + "), and a second change on top of an unknown one would make the state unknowable. "
-                        + "Check the trace for what happened; the guard lasts until this cluster is closed.", earlier);
+            for (String busy : inFlight) {
+                if (conflicts(boundary, busy)) {
+                    throw new IllegalStateException("refused before it was sent: " + mutation.kind() + " changes " + boundary
+                            + ", where another mutation is in flight (" + busy + "); its outcome is not known yet, "
+                            + "so a second change on top of it is not sent. Nothing changed; try again once it has returned.");
+                }
             }
+            inFlight.add(boundary);
+            return boundary;
+        }
+
+        /** Records an unknown effect, if any, and releases the reservation, together. */
+        synchronized void release(String boundary, BackendError.Unresolved effectUnknown) {
+            if (effectUnknown != null) {
+                byBoundary.putIfAbsent(boundary, effectUnknown);
+            }
+            inFlight.remove(boundary);
         }
     }
 }

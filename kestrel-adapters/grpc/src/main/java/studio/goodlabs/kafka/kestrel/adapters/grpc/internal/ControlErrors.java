@@ -146,6 +146,9 @@ public final class ControlErrors {
                                 operation, BackendError.Unresolved.Cause.TIMEOUT, detail.getMessage(), failure)
                         : new BackendError.Timeout(detail.getMessage());
             case KIND_CANCELLED:
+                // Definite even for a mutation: the sidecar reports it only from the context of the call, which a
+                // mutating handler uses to open its session, before any session method that applies a change
+                // (those take no context). A cancellation that never came from the backend is the untyped case.
                 return new BackendError.Cancelled(detail.getMessage());
             case KIND_OBSERVATION_LOST:
                 return new BackendError.ObservationLost(
@@ -189,9 +192,11 @@ public final class ControlErrors {
                                 operation + " did not complete in time", failure)
                         : new BackendError.Timeout(operation + " did not complete in time");
             case CANCELLED:
-                // Untyped, it is a cancellation only if this thread was asked to stop. Otherwise the
-                // backend or the connection went away, and that is an infrastructure failure.
-                if (Thread.currentThread().isInterrupted()) {
+                // Untyped, it is a cancellation of a read only if this thread was asked to stop. Otherwise the
+                // backend or the connection went away, and that is an infrastructure failure. A mutation that
+                // was cancelled this way may already have been sent and applied (an interrupt or a client
+                // cancel does not unsend it), so it is never a definite cancellation: its effect is unknown.
+                if (!mutating && Thread.currentThread().isInterrupted()) {
                     return new BackendError.Cancelled(operation + " was cancelled");
                 }
                 return infrastructure(operation, operation + " was cancelled by the connection or the backend", failure, mutating);
