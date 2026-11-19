@@ -38,7 +38,7 @@ class PinnedConsumptionTest {
 
     /** The PATH the build had, before the Go directories were taken off it for the rest of the acceptance. */
     private static final String HOST_PATH = System.getProperty("kestrel.pin.hostPath", System.getenv("PATH"));
-    private static final String BASH = System.getProperty("kestrel.pin.bash", onHostPath("bash"));
+    private static final String BASH = onHostPath(System.getProperty("kestrel.pin.bash", "bash"));
     private static final String SCRIPT = System.getProperty("kestrel.pin.script");
     private static final String ARCHIVE = System.getProperty("kestrel.pin.archive");
     private static final String SHA256 = System.getProperty("kestrel.pin.sha256");
@@ -47,6 +47,9 @@ class PinnedConsumptionTest {
 
     /** An executable found on the host PATH, as an absolute path (the JVM resolves a bare name on its own PATH). */
     private static String onHostPath(String name) {
+        if (name.contains("/") || name.contains("\\")) {
+            return name;
+        }
         if (HOST_PATH != null) {
             for (String dir : HOST_PATH.split(java.io.File.pathSeparator)) {
                 if (dir.isEmpty()) {
