@@ -4,6 +4,7 @@ include(
     ":kestrel-domain",
     ":kestrel-application",
     ":kestrel-bootstrap",
+    ":kestrel-host",
     ":kestrel-scenarios",
     ":kestrel-adapters:compatibility-registry",
     ":kestrel-adapters:grpc",

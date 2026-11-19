@@ -1,0 +1,75 @@
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+
+/**
+ * One open or ended cluster as the host holds it: the handle, the verifiers that confer rights within it, and its
+ * operation records, which are never evicted and stay readable after the session ends. The operation map is guarded by
+ * this object's monitor.
+ */
+public final class HostSession {
+
+    private final String id;
+    private final ClusterHandle handle;
+    private final Verifier verifier;
+    private final Verifier recovery;
+    private final Map<String, OperationRecord> operations = new LinkedHashMap<>();
+    private final AtomicInteger subscriptions = new AtomicInteger();
+    private volatile boolean ended;
+
+    HostSession(String id, ClusterHandle handle, Verifier verifier, Verifier recovery) {
+        this.id = id;
+        this.handle = handle;
+        this.verifier = verifier;
+        this.recovery = recovery;
+    }
+
+    public String id() {
+        return id;
+    }
+
+    public ClusterHandle handle() {
+        return handle;
+    }
+
+    Verifier verifier() {
+        return verifier;
+    }
+
+    /** The registered read-only recovery verifier, or null. Reading a terminal record with it is not part of B1. */
+    Verifier recovery() {
+        return recovery;
+    }
+
+    Map<String, OperationRecord> operations() {
+        return operations;
+    }
+
+    public boolean ended() {
+        return ended;
+    }
+
+    void markEnded() {
+        ended = true;
+    }
+
+    /** Admits one more concurrent subscription, or says it may not. */
+    public boolean admitSubscription(int max) {
+        while (true) {
+            int current = subscriptions.get();
+            if (current >= max) {
+                return false;
+            }
+            if (subscriptions.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    public void releaseSubscription() {
+        subscriptions.decrementAndGet();
+    }
+}

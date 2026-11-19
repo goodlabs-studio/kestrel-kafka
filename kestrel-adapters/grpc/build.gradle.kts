@@ -10,6 +10,8 @@ sourceSets {
     main {
         proto {
             srcDir("../../kestrel-protocol/src/main/proto")
+            // The consumer API (ADR-0017) is compiled by kestrel-host; it is not the backend wire.
+            exclude("kestrel/remote/**")
         }
     }
 }

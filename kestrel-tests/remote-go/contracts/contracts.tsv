@@ -1,0 +1,32 @@
+# The shared consumer contract of the remote API (kestrel.remote.v1, ADR-0017, #54).
+#
+# One row per behavioural contract. The Java suite (kestrel-host, HostContractTest) and the Go suite
+# (kestrel-tests/remote-go/conformance) each implement EVERY row under the same id, so the two surfaces cannot silently
+# diverge; each suite fails if a row has no test or a test names no row. The normalised triple is what both must agree
+# on: the outcome or state, the lifecycle end state of the resource the contract is about, and the failure kind. Message
+# text, status code spelling, field order and identifiers are never compared.
+#
+# Columns (tab separated): id, subject, outcome-or-state, end-state, failure-kind, what the contract says.
+# "reader" rows are rules about how a consumer reads what the host sends (the tiered rule of java-remote-mapping.md
+# section 3); they are asserted on crafted wire messages, so an older or newer schema is represented without a second host.
+# The semantic-equivalence table is java-remote-mapping.md section 4; this file is its executable form for B1.
+C01	host	succeeded	open	none	Creating a session opens a cluster and returns its bootstrap servers and capabilities
+C02	host	succeeded	open	none	A retried create with the same key and an equal request returns the established session and creates no second one
+C03	host	refused	none	key-reused-with-different-request	The same key with a different request is refused and creates nothing
+C04	host	succeeded	open	none	Operations.Get by creation key reconciles a lost acknowledgment
+C05	host	refused	none	not-found	An unknown key and an unauthorised caller get the same refusal, so the call is no existence oracle
+C06	host	refused	none	unsupported	A required feature the host lacks is refused before any change, and creates nothing
+C07	host	refused	none	unauthenticated	A missing or wrong principal credential is refused; a wrong session credential is the unknown-session refusal
+C08	host	succeeded	open	none	The observation stream starts with Subscribed, carries typed fields that are absent rather than defaulted, and is a live prefix until the session ends
+C09	host	succeeded	open	none	Await returns an event that already happened, and a timeout says nothing about absence
+C10	host	succeeded	closed	none	FinishSession closes the cluster and returns a complete trace; a second call under the same key returns the same result
+C11	host	succeeded	closed	none	Close is valid in any state: a repeated close returns the established state, and the same key returns the recorded operation
+C12	host	refused	closed	session-ended	After the session closed, subscribing and awaiting are refused as ended
+C13	reader	ignored-and-counted	open	none	An unknown event body is ignored but counted, the cursor still advances, and a negative claim over it is undecided
+C14	reader	unrecognised	unknown	unrecognised	An unknown subscription-ending message or terminal state fails closed and is never a pass
+C15	host	succeeded	none	none	An opening the backend cannot honour is a successful operation with an unsupported result, never an error and never opened
+C16	host	refused	none	resource-exhausted	At the cap a new key is refused and every recorded key is still answered
+C17	reader	unrecognised	unknown	unrecognised	An unset or unknown operation state, opening member or error kind is never a success and, for a mutation, the effect is unknown
+C18	host	refused	none	host-restarted	A request that names another host instance is refused as a restart
+C19	host	refused	none	invalid-argument	A create without the session credential verifier, or with a malformed one, is refused; an unknown algorithm is unsupported
+C20	host	succeeded	closed	none	Closing a session releases the cluster, and the host leaves no session open at shutdown

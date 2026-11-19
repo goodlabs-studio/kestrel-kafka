@@ -1,0 +1,81 @@
+package studio.goodlabs.kafka.kestrel.host;
+
+import io.grpc.InsecureServerCredentials;
+import io.grpc.Server;
+import io.grpc.ServerInterceptors;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import studio.goodlabs.kafka.kestrel.host.internal.HostCore;
+import studio.goodlabs.kafka.kestrel.host.internal.RemoteServices;
+import studio.goodlabs.kafka.kestrel.host.internal.Verifier;
+
+/**
+ * The Java host of the remote control API ({@code kestrel.remote.v1}, ADR-0017): it serves the consumer contract over gRPC
+ * on loopback and maps it, command by command, onto the same engine the Java API uses. A host crash loses the sessions it
+ * owns by design; a restarted host has a new instance id and refuses requests that name the old one.
+ *
+ * <p>Closing the host releases every cluster it still holds open and stops the listener. The registry it was given is
+ * closed by whoever supplied it (the registry owns the sessions' lifetime, ADR-0014).
+ */
+public final class KestrelHost implements AutoCloseable {
+
+    private final HostCore core;
+    private final Server server;
+
+    private KestrelHost(HostCore core, Server server) {
+        this.core = core;
+        this.server = server;
+    }
+
+    /**
+     * Starts a host on a loopback port.
+     *
+     * @throws IllegalArgumentException if the principal's verifier is not {@code sha-256:<64 hex digits>}
+     * @throws IOException if the port cannot be bound
+     */
+    public static KestrelHost start(HostOptions options) throws IOException {
+        Objects.requireNonNull(options, "options");
+        HostCore core = new HostCore(options.registry(), Verifier.parse(options.principalVerifier()), options.limits());
+        NettyServerBuilder builder = NettyServerBuilder.forAddress(
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), options.port()), InsecureServerCredentials.create());
+        RemoteServices.services(core)
+                .forEach(service -> builder.addService(ServerInterceptors.intercept(service, RemoteServices.authentication())));
+        Server server = builder.build().start();
+        return new KestrelHost(core, server);
+    }
+
+    /** The loopback port the host listens on. */
+    public int port() {
+        return server.getPort();
+    }
+
+    /** {@code host:port} of the listener, for a client to dial. */
+    public String address() {
+        return InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getPort();
+    }
+
+    /** Changes on every start: a request that names an old one is refused as a restart. */
+    public String hostInstanceId() {
+        return core.instanceId();
+    }
+
+    @Override
+    public void close() {
+        // Sessions first, so the streams that read them end; then the listener.
+        core.releaseAll();
+        server.shutdown();
+        try {
+            if (!server.awaitTermination(5, TimeUnit.SECONDS)) {
+                server.shutdownNow();
+                server.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            server.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+}

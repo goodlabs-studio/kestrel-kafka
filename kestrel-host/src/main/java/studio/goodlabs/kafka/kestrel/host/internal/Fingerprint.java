@@ -1,0 +1,75 @@
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+/**
+ * Request equality is semantic (ADR-0017 section 6): a canonical, versioned fingerprint computed from the decoded
+ * request, with a fixed field order, normalised defaults and sorted maps and sets. It is never a comparison of serialised
+ * bytes, which differ across languages and library versions. What is not part of a request's identity (the features it
+ * states and the host instance it names) is left out, and the idempotency key is the key, not part of the comparison.
+ */
+final class Fingerprint {
+
+    /** Bump when the canonical form changes, so two versions never compare equal by accident. */
+    private static final String VERSION = "create/v1";
+
+    private Fingerprint() {}
+
+    static String ofCreate(RemoteProto.CreateSessionRequest request) {
+        StringBuilder canonical = new StringBuilder(VERSION).append('\n');
+        field(canonical, "backend", request.getBackend());
+        field(canonical, "options", sorted(request.getBackendOptionsMap()));
+        RemoteProto.ClusterSpec spec = request.getSpecification();
+        field(canonical, "brokers", Integer.toString(spec.getBrokers()));
+        List<String> topics = new ArrayList<>();
+        for (RemoteProto.TopicSpec topic : spec.getTopicsList()) {
+            topics.add(topic.getName() + "#" + topic.getPartitions() + sorted(topic.getConfigsMap()));
+        }
+        topics.sort(null);
+        field(canonical, "topics", String.join(";", topics));
+        field(canonical, "release", spec.getKafkaRelease().getMajor() + "." + spec.getKafkaRelease().getMinor());
+        field(canonical, "settings", sorted(spec.getBrokerSettingsMap()));
+        // An absent endpoints message and an empty one are the same default.
+        RemoteProto.EndpointSpec endpoints = spec.getEndpoints();
+        String bind = endpoints.getBindHost();
+        field(canonical, "endpoints", bind + "|" + (endpoints.getAdvertisedHost().isEmpty() ? bind : endpoints.getAdvertisedHost())
+                + "|" + endpoints.getBasePort());
+        RemoteProto.TopicAutoCreation auto = spec.getTopicAutoCreation();
+        field(canonical, "auto", auto.getEnabled() ? "on#" + auto.getPartitions() : "off");
+        field(canonical, "capabilities", String.join(",", new TreeSet<>(request.getDeclaredCapabilityIdsList())));
+        field(canonical, "session-verifier", verifier(request.getSessionCredentialVerifier()));
+        field(canonical, "recovery-verifier", request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier()) : "none");
+        return sha256(canonical.toString());
+    }
+
+    private static String verifier(RemoteProto.CredentialVerifier verifier) {
+        return verifier.getAlgorithm() + ":" + HexFormat.of().formatHex(verifier.getDigest().toByteArray());
+    }
+
+    private static String sorted(Map<String, String> map) {
+        StringBuilder out = new StringBuilder("{");
+        new TreeMap<>(map).forEach((k, v) -> out.append(k).append('=').append(v).append(','));
+        return out.append('}').toString();
+    }
+
+    private static void field(StringBuilder out, String name, String value) {
+        out.append(name).append(':').append(value.length()).append(':').append(value).append('\n');
+    }
+
+    private static String sha256(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required of every JVM", e);
+        }
+    }
+}
