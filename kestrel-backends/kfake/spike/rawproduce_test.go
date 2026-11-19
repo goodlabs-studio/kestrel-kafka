@@ -87,7 +87,7 @@ type rawClient struct {
 
 func dialRaw(t *testing.T, addr string) *rawClient {
 	t.Helper()
-	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	c, err := net.DialTimeout("tcp", addr, settle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func (r *rawClient) reset() {
 func connFrom(t *testing.T, n *holdNet, r *rawClient) *hconn {
 	t.Helper()
 	var hc *hconn
-	if !waitFor(3*time.Second, func() bool { hc = n.connByRemotePort(r.localPort()); return hc != nil }) {
+	if !waitFor(settle, func() bool { hc = n.connByRemotePort(r.localPort()); return hc != nil }) {
 		t.Fatalf("the wrapper never saw the connection from port %d", r.localPort())
 	}
 	return hc

@@ -23,7 +23,32 @@ import (
 // The first resolution wins and a later one learns which. The *wrapper* is the listener wrapper of
 // holdnet_test.go.
 
-const detectionLimit = 2 * time.Second
+// settle bounds every wait for something that must happen. It is only ever spent on a failure: the waits
+// return as soon as the condition holds, so the bound is generous (a loaded CI machine or the race detector
+// may stall a goroutine for seconds) and no test depends on how long anything takes.
+const settle = 30 * time.Second
+
+const detectionLimit = settle
+
+// awaitWrites waits until the wrapper has recorded the expected number of responses written to the
+// connection for the correlation id. The wrapper records a write after the bytes were handed to the
+// socket, so a client that has already read the response may run before the record exists: the count is
+// a condition to wait for, not a fact at the moment the client read.
+func awaitWrites(t *testing.T, n *holdNet, conn int, corr int32, want int, what string) {
+	t.Helper()
+	if !waitFor(settle, func() bool { return n.writesTo(conn, corr) == want }) {
+		t.Fatalf("%s: got %d, want %d", what, n.writesTo(conn, corr), want)
+	}
+}
+
+// awaitPending waits until kfake has read the connection's request frames off the socket (the wrapper
+// collects them as they are read).
+func awaitPending(t *testing.T, cn *hconn, want int) {
+	t.Helper()
+	if !waitFor(settle, func() bool { return cn.pending() == want }) {
+		t.Fatalf("kfake read %d request frames from the connection, want %d", cn.pending(), want)
+	}
+}
 
 // heldRaw sends one Produce on a raw connection to the first broker of a one-broker cluster and waits for
 // it to be held. It returns the client, the hold and the wrapper's connection.
@@ -37,7 +62,7 @@ func heldRaw(t *testing.T, c *kfake.Cluster, n *holdNet, value string, holds <-c
 			t.Fatal("the control could not find the connection that carries the held request")
 		}
 		return rc, h
-	case <-time.After(5 * time.Second):
+	case <-time.After(settle):
 		t.Fatal("the request was never held")
 		return nil, nil
 	}
@@ -80,13 +105,12 @@ func TestHoldLeavesRequestsOnOtherConnectionsServed(t *testing.T) {
 	start := time.Now()
 	mustProduce(t, b, 1, "other-partition")
 	mustProduce(t, b, 0, "same-partition-other-connection")
-	if _, err := b.Request(ctx(t, 5*time.Second), kmsg.NewPtrMetadataRequest()); err != nil {
+	if _, err := b.Request(ctx(t, settle), kmsg.NewPtrMetadataRequest()); err != nil {
 		t.Fatalf("metadata while a request is held: %v", err)
 	}
 	t.Logf("three requests on another connection took %v while one was held", time.Since(start).Round(time.Millisecond))
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("a held request slowed unrelated requests down")
-	}
+	// No elapsed-time bound: the requests completing while the hold is pending (each bounded by settle) is
+	// the proof that a hold does not block them; a wall-clock limit would only measure the machine.
 	select {
 	case err := <-aDone:
 		t.Fatalf("the held produce returned (err=%v)", err)
@@ -128,7 +152,7 @@ func TestHoldBlocksTheSameConnectionAndKeepsOrder(t *testing.T) {
 	h.release()
 	var order []int32
 	for i := 0; i < 2; i++ {
-		corr, err := rc.readResponse(5 * time.Second)
+		corr, err := rc.readResponse(settle)
 		if err != nil {
 			t.Fatalf("response %d: %v", i, err)
 		}
@@ -161,13 +185,13 @@ func TestCloseWithAHeldRequestAndOtherLiveConnectionsDoesNotHang(t *testing.T) {
 	select {
 	case <-closed:
 		t.Logf("Close returned after %v", time.Since(start).Round(time.Millisecond))
-	case <-time.After(5 * time.Second):
+	case <-time.After(settle):
 		t.Fatal("Close hung with a held request")
 	}
 	select {
 	case err := <-aDone:
 		t.Logf("the held produce ended with: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(settle):
 		t.Fatal("the client of the held request was never released")
 	}
 }
@@ -242,7 +266,7 @@ func twoBrokerHold(t *testing.T) (*kfake.Cluster, *holdNet, *rawClient, *hold, i
 			t.Fatal("no connection for the held request")
 		}
 		return c, n, rc, h, node
-	case <-time.After(5 * time.Second):
+	case <-time.After(settle):
 		t.Fatal("never held")
 		return nil, nil, nil, nil, 0
 	}
@@ -282,7 +306,7 @@ func TestBrokerRemovalAloneDoesNotEndTheConnectionOfAHeldRequest(t *testing.T) {
 	// record is not applied, but that is the cluster's doing, not the hold's.
 	expect(t, "resolution", h.resolution(), "pending")
 	h.release()
-	if _, err := rc.readResponse(5 * time.Second); err != nil {
+	if _, err := rc.readResponse(settle); err != nil {
 		t.Fatalf("the removed broker's connection did not answer the released request: %v", err)
 	}
 	t.Logf("a released request on a removed broker's connection was answered; high watermark %d",
@@ -302,7 +326,7 @@ func TestHalfOpenConnectionOfAHeldRequestIsNotDetected(t *testing.T) {
 	var h *hold
 	select {
 	case h = <-holds:
-	case <-time.After(5 * time.Second):
+	case <-time.After(settle):
 		t.Fatal("never held")
 	}
 	if h.conn == nil {
@@ -336,8 +360,8 @@ func TestPipelinedRequestBehindAHoldBlindsDetection(t *testing.T) {
 	if h.conn == nil {
 		t.Fatal("no connection for the held request")
 	}
-	// Give kfake time to read the second frame, then close the client.
-	time.Sleep(300 * time.Millisecond)
+	// Close the client only once kfake has read the second frame, so that the wrapper sees both.
+	awaitPending(t, h.conn, 2)
 	rc.closeGracefully()
 
 	select {
@@ -386,7 +410,7 @@ func TestReleaseThatWinsIsProcessedOnceEvenIfTheConnectionLaterGoes(t *testing.T
 	if st, won := h.discard("late loss"); won || st != "released" {
 		t.Fatalf("a loss after release must not undo it: %q won=%v", st, won)
 	}
-	if !waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
+	if !waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
 		t.Fatal("the released request was not applied")
 	}
 	expect(t, "log", logOf(t, c, 0), []string{"kept"})
@@ -416,7 +440,7 @@ func TestReleaseVersusConnectionLossRaceLeavesTheLogConsistent(t *testing.T) {
 		switch state {
 		case "released":
 			released++
-			if !waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark >= 1 }) {
+			if !waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark >= 1 }) {
 				t.Fatalf("round %d: released but not applied", i)
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -458,11 +482,11 @@ func TestReleasedHoldIsProcessedOnceAndItsResponseIsAttributed(t *testing.T) {
 	// connection and correlation id together, never by correlation id alone.
 	b := dialRaw(t, firstBroker(c))
 	b.send(produceFrameOf(corr, 1, "other"))
-	if got, err := b.readResponse(3 * time.Second); err != nil || got != corr {
+	if got, err := b.readResponse(settle); err != nil || got != corr {
 		t.Fatalf("other connection: corr=%d err=%v", got, err)
 	}
 	bConn := connFrom(t, n, b)
-	expect(t, "responses to the other connection", n.writesTo(bConn.id, corr), 1)
+	awaitWrites(t, n, bConn.id, corr, 1, "responses to the other connection")
 	expect(t, "held connection: responses written", n.writesTo(h.conn.id, corr), 0)
 	if !h.conn.pendingCorr(corr) {
 		t.Fatal("the frame of the held request is not pending")
@@ -471,7 +495,7 @@ func TestReleasedHoldIsProcessedOnceAndItsResponseIsAttributed(t *testing.T) {
 	// Freeze the response after processing, to look at the state between processing and the write.
 	gated.Store(true)
 	h.release()
-	if !waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
+	if !waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
 		t.Fatal("the released request was not processed")
 	}
 	if !h.conn.pendingCorr(corr) {
@@ -483,14 +507,14 @@ func TestReleasedHoldIsProcessedOnceAndItsResponseIsAttributed(t *testing.T) {
 	}
 
 	close(gateOpen)
-	if got, err := a.readResponse(3 * time.Second); err != nil || got != corr {
+	if got, err := a.readResponse(settle); err != nil || got != corr {
 		t.Fatalf("held connection response: corr=%d err=%v", got, err)
 	}
-	if !waitFor(time.Second, func() bool { return !h.conn.pendingCorr(corr) }) {
+	if !waitFor(settle, func() bool { return !h.conn.pendingCorr(corr) }) {
 		t.Fatal("the frame is still pending after its response was written")
 	}
-	expect(t, "responses written to the held connection", n.writesTo(h.conn.id, corr), 1)
-	expect(t, "responses written to the other connection", n.writesTo(bConn.id, corr), 1)
+	awaitWrites(t, n, h.conn.id, corr, 1, "responses written to the held connection")
+	awaitWrites(t, n, bConn.id, corr, 1, "responses written to the other connection")
 	expect(t, "log p0 (processed once)", logOf(t, c, 0), []string{"held"})
 	// processed counts the other connection's request and the released one.
 	expect(t, "requests past the hold", processed.Load(), 2)
@@ -517,7 +541,7 @@ func TestHeldResponseWriteStallsOnlyItsOwnConnection(t *testing.T) {
 
 	a := dialRaw(t, firstBroker(c))
 	a.send(produceFrameOf(1, 0, "a"))
-	if !waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
+	if !waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
 		t.Fatal("the request was not applied")
 	}
 	if _, err := a.readResponse(300 * time.Millisecond); err == nil {
@@ -529,7 +553,7 @@ func TestHeldResponseWriteStallsOnlyItsOwnConnection(t *testing.T) {
 	b := dialRaw(t, firstBroker(c))
 	for i := int32(1); i <= 3; i++ {
 		b.send(produceFrameOf(i, 1, "b"))
-		if got, err := b.readResponse(2 * time.Second); err != nil || got != i {
+		if got, err := b.readResponse(settle); err != nil || got != i {
 			t.Fatalf("other connection: corr=%d err=%v", got, err)
 		}
 	}
@@ -544,7 +568,7 @@ func TestHeldResponseWriteStallsOnlyItsOwnConnection(t *testing.T) {
 
 	close(release)
 	for _, want := range []int32{1, 2} {
-		if got, err := a.readResponse(3 * time.Second); err != nil || got != want {
+		if got, err := a.readResponse(settle); err != nil || got != want {
 			t.Fatalf("after release: corr=%d err=%v, want %d", got, err, want)
 		}
 	}
@@ -579,7 +603,7 @@ func TestCloseWithAHeldWriteReturns(t *testing.T) {
 			}
 			a := dialRaw(t, firstBroker(c))
 			a.send(produceFrameOf(1, 0, "a"))
-			waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 })
+			waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 })
 
 			closed := make(chan struct{})
 			start := time.Now()
@@ -587,7 +611,7 @@ func TestCloseWithAHeldWriteReturns(t *testing.T) {
 			select {
 			case <-closed:
 				t.Logf("%s: Close returned after %v", name, time.Since(start).Round(time.Millisecond))
-			case <-time.After(5 * time.Second):
+			case <-time.After(settle):
 				t.Fatalf("%s: Close hung with a held write", name)
 			}
 		})
@@ -607,7 +631,7 @@ func TestRequestReadBeforeTheConnectionClosesIsStillApplied(t *testing.T) {
 		rc := dialRaw(t, firstBroker(c))
 		rc.send(produceFrameOf(1, 0, "orphan"))
 		rc.closeGracefully()
-		if !waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
+		if !waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
 			t.Fatalf("round %d: kfake did not apply a request whose connection closed right after it", i)
 		}
 	}
@@ -641,14 +665,39 @@ func TestRequestReadBeforeTheConnectionClosesIsDiscardedByTheHold(t *testing.T) 
 			rc.send(produceFrameOf(1, 0, "orphan"))
 			rc.reset()
 		}
-		var h *hold
-		select {
-		case h = <-holds:
-		case <-time.After(700 * time.Millisecond):
+		// Whether kfake read the request before the connection ended is decided by the connection, not by
+		// the clock: once the wrapper has seen the connection end, every byte kfake read was collected, so
+		// a frame still pending is a request that will reach the control, and none means it was never read.
+		// A reset can arrive before the listener accepts the connection at all, and then the wrapper never
+		// sees it and nothing was read. That is the one case with no event to wait for, so it is bounded
+		// (and only counted as unread; the invariant checked is that nothing is applied).
+		var cn *hconn
+		if i%2 == 0 {
+			cn = connFrom(t, n, rc)
+		} else if !waitFor(2*time.Second, func() bool { cn = n.connByRemotePort(rc.localPort()); return cn != nil }) {
 			unread++
+			expect(t, "never accepted, not applied", c.PartitionInfo(topic, 0).HighWatermark, 0)
+			continue
+		}
+		select {
+		case <-cn.lost:
+		case <-time.After(settle):
+			t.Fatalf("round %d: the wrapper never saw the connection end", i)
+		}
+		var h *hold
+		if cn.pending() == 0 {
+			if i%2 == 0 {
+				t.Fatalf("round %d: a graceful close lost the request that preceded it", i)
+			}
 			// The request was reset away before kfake read it (RST discards unread data): nothing to hold.
+			unread++
 			expect(t, "unread request is not applied", c.PartitionInfo(topic, 0).HighWatermark, 0)
 			continue
+		}
+		select {
+		case h = <-holds:
+		case <-time.After(settle):
+			t.Fatalf("round %d: a request kfake read was never handed to the control", i)
 		}
 		if h.conn == nil {
 			t.Fatalf("round %d: no connection found for the request", i)
@@ -788,7 +837,7 @@ func TestOutOfOrderSameConnectionHandlesLaterRequestsWhileHeld(t *testing.T) {
 	rc, h := heldRaw(t, c, n, "first", holds)
 
 	rc.send(produceFrameOf(2, 0, "second"))
-	if !waitFor(3*time.Second, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
+	if !waitFor(settle, func() bool { return c.PartitionInfo(topic, 0).HighWatermark == 1 }) {
 		t.Fatal("with SleepOutOfOrder the second request should be applied while the first is held")
 	}
 	expect(t, "second processed past the hold", processed.Load(), 1)
@@ -798,7 +847,7 @@ func TestOutOfOrderSameConnectionHandlesLaterRequestsWhileHeld(t *testing.T) {
 	h.release()
 	var order []int32
 	for i := 0; i < 2; i++ {
-		corr, err := rc.readResponse(5 * time.Second)
+		corr, err := rc.readResponse(settle)
 		if err != nil {
 			t.Fatalf("response %d: %v", i, err)
 		}
@@ -821,7 +870,7 @@ func TestOutOfOrderPipelinedRequestDoesNotBlindDetection(t *testing.T) {
 	if h.conn == nil {
 		t.Fatal("no connection for the held request")
 	}
-	time.Sleep(300 * time.Millisecond)
+	awaitPending(t, h.conn, 2)
 	rc.closeGracefully()
 	awaitLost(t, h, time.Now())
 	waitResolved(t, h, "discarded")

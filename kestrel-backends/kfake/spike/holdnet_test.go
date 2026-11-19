@@ -401,7 +401,7 @@ type dialed struct {
 }
 
 func (d *dialed) dial(network, host string) (net.Conn, error) {
-	c, err := net.DialTimeout(network, host, 5*time.Second)
+	c, err := net.DialTimeout(network, host, settle)
 	if err != nil {
 		return nil, err
 	}
