@@ -64,7 +64,7 @@ Every other API, Produce included, keeps the strict failure above until its ambi
 - **Hardening.** The wrapper buffers request bytes and keeps frame metadata per connection without a stated bound on frame size or outstanding frames; both need a documented, tested limit before it is production-hardened.
 - **A scenario-engine run of the acknowledgment loss.** `LostAcknowledgmentRecoveryTest` drives the ports directly; running it through `ScenarioExecutionService` is the natural next test.
 - **Other clients.** Both a Java and a Go client are used in tests, but the wrapper is not "proven" until the same contracts run with more clients (#7).
-- **An upstream kfake extension** (a documented after-apply disconnect, connection identity, a request-lifecycle callback). With connection identity the attribution above would not need a claim step.
+- **An upstream kfake extension** (a documented after-apply disconnect, connection identity, a request-lifecycle callback). With connection identity the attribution above would not need a claim step. See ADR-0018 (proposed).
 
 ## Consequences
 
