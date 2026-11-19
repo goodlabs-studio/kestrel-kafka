@@ -161,7 +161,7 @@ Intent: *select a scenario variant, coordinate an external workload, synchronise
 ← {type:"preflight.done", selection:{variant:"v-classic", verdicts:[...], provenance:"..."}, requires:[...]}   # variant chosen once, unambiguously
    (refusals, before anything is provisioned:)
    {state:"terminal", outcome:{kind:"inapplicable", evidence:[...]}}    |  {kind:"unsupported", stage:"preflight", missing:[...]}
-← {type:"workload.start", endpoints:{containerNet:"...", host:"..."}, armedThrough:41}   # host: rules armed, start your workload
+← {type:"workload.start", endpoints:{containerNet:"...", host:"..."}, armedThrough:41}   # host: rules armed; goes to the harness, which starts its own workload or SUT
    … the client runs its own workload against the bootstrap endpoint …
 → POST /executions/x-3/workload/ready     (optional, earlier) / /finished {observations:{...typed...}}
 ← {type:"progress", position:57, ...}
@@ -179,7 +179,7 @@ Intent: *select a scenario variant, coordinate an external workload, synchronise
 ExecuteScenario run = KestrelBootstrap.executeScenarioOn(registry, "kfake", Map.of(), workload);   // existing
 ScenarioResult result = run.run(scenario);                                                        // existing: always returns; failures are outcomes
 ```
-The Java engine runs the `WorkloadDriver` on its own thread; the remote consumer **coordinates** its workload through two signals (`workload.start`, `workload.finished`). The **observable semantics** (variant selection, premises, trace, deadline, outcome precedence) are the same; the **mechanism** differs, as intended.
+The Java engine runs the `WorkloadDriver` (a caller-supplied adapter) on its own thread; the remote consumer **coordinates** its workload through two signals (`workload.start`, `workload.finished`). Both signals are exchanged with the **harness**, which independently manages the system under test: KESTREL does not directly manage the SUT (in scenario-runner mode a caller-supplied `WorkloadDriver` may coordinate its lifecycle), and a harness that orchestrates the SUT entirely itself needs neither (the externally orchestrated model of ADR-0014; see W20). The **observable semantics** (variant selection, premises, trace, deadline, outcome precedence) are the same; the **mechanism** differs, as intended.
 
 ### 3c. What Journey 3 shows
 

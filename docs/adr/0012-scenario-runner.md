@@ -24,7 +24,7 @@ The runner subscribes to the session's events before it arms anything, from sequ
 
 ### The workload, and when it starts
 
-The application under test is a `WorkloadDriver` supplied by the caller (a port, `port.out`): it is given the bootstrap endpoints, drives ordinary Kafka client traffic, and returns what it observed as `WorkloadObservations`, which the scenario's `ApplicationAssertion`s read. The core knows nothing about the application; protocol assertions need none.
+The workload is a `WorkloadDriver` supplied by the caller (a port, `port.out`). It is a caller-supplied integration adapter, not necessarily the application under test itself: it may drive an in-process Kafka client, or coordinate an external system that the caller's harness manages, and KESTREL implements no SUT-specific lifecycle or assertion either way. A test that runs its own system under test, stimuli and assertions without KESTREL running steps uses the cluster handle instead ([ADR-0014](0014-cluster-handle.md)); both modes are supported. The driver is given the bootstrap endpoints, drives ordinary Kafka client traffic, and returns what it observed as `WorkloadObservations`, which the scenario's `ApplicationAssertion`s read. The core knows nothing about the application; protocol assertions need none.
 
 A rule must be armed before the traffic it is meant for, and traffic is what makes an occurrence happen. So the `Inject` and `Mutate` steps listed before a scenario's first `WaitFor` run with the cluster idle, the wait's rule is armed, and only then is the workload started on its own thread; it runs while the remaining steps execute. A scenario with no `WaitFor` starts it after its steps. The run always waits for the workload to finish.
 

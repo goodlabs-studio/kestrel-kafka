@@ -39,7 +39,7 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
           v
    +-----------------------------------------------------------+
    | kestrel-application   use cases + ports                   |
-   |     port.in:  ExecuteScenario, ResetCluster               |
+   |     port.in:  ExecuteScenario, OpenCluster                |
    |     port.out: ClusterBackend, ClusterSession and its      |
    |               ports, BackendProvider                      |
    +------------------------------+----------------------------+
@@ -58,6 +58,8 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
 
    System under test ---- Kafka wire protocol (TCP) ----> simulated brokers   (never through the control plane)
 ```
+
+The diagram shows module dependencies. Who drives the system under test, and which plane carries what, is in [Customer testing model](#customer-testing-model).
 
 | Module | Owns | Does not own |
 | --- | --- | --- |
@@ -130,9 +132,59 @@ The backend must not notify the engine of a request and wait for a later command
 
 Events have separate identities: `eventId` (the observation), `ruleId` (the installed rule, when relevant), `requestId` (one Kafka request, when relevant; absent for `RuleArmed`) and `causedBy`. The per-session `sequence` records observation order only, not processing order or causality. Guarantees are per-request order, causal order and deterministic rule execution. The stream supports replay from a sequence number with bounded retention and never silently drops assertion-critical events. Details in [ADR-0003](adr/0003-backend-portability-contract.md); [ADR-0006](adr/0006-observation-contract.md) refines the event vocabulary and specifies the recorder, replay and failure semantics.
 
+## Customer testing model
+
+KESTREL provides a controllable Kafka test environment. It provisions or attaches to a compatible backend, exposes Kafka-compatible bootstrap endpoints, injects supported faults and provides observations and evidence.
+
+The customer's test harness configures and drives the System Under Test (SUT), supplies stimuli and owns application-specific expectations. The SUT communicates with the KESTREL-managed backend using the native Kafka protocol. It does not use KESTREL's control API. KESTREL does not require knowledge of the SUT's implementation, process lifecycle or business domain.
+
+```text
+   Customer test harness   (JUnit, pytest, any framework; owns the experiment and its verdict)
+     |                                  |
+     | starts, stops, configures,       | Java API now; remote gRPC proposed (ADR-0017):
+     | drives the SUT and its           | open a cluster, arm faults, read observations
+     | collaborators (mock provider)    v
+     |                          KESTREL Java engine   (application core, ports, scenario runner)
+     v                                  |
+   System under test                    | backend SPI / internal wire (ADR-0010)
+   (no KESTREL dependency)              v
+     |                          KESTREL-managed Kafka backend   (kfake first; other compatible backends later)
+     |                                  ^
+     +---- native Kafka protocol -------+   (data plane; the SUT never uses the control API)
+```
+
+Two planes never mix. The **control plane** runs from the customer harness through KESTREL's Java engine to the backend SPI and internal wire. The **data plane** connects the SUT directly to the KESTREL-managed backend using native Kafka. The SUT never participates in the KESTREL control plane. A host-to-client coordination signal, such as the proposed remote `workload.start` of Journey 3, goes to the harness, which manages the SUT itself. KESTREL does not directly manage the SUT; in scenario-runner mode a caller-supplied `WorkloadDriver` may coordinate its lifecycle.
+
+### Two orchestration models
+
+Both are supported and neither replaces the other.
+
+| | Externally orchestrated ([ADR-0014](adr/0014-cluster-handle.md)) | Scenario runner ([ADR-0008](adr/0008-consumer-api-distribution-release.md) A, [ADR-0012](adr/0012-scenario-runner.md)) |
+| --- | --- | --- |
+| Entry point | `OpenCluster` returning a `ClusterHandle` | `ExecuteScenario` over a `Scenario` |
+| Owns the SUT's lifecycle and stimuli | The harness | The caller, through a supplied `WorkloadDriver` that the engine starts once the first `WaitFor` is armed |
+| Steps, assertions, outcome | None: the handle runs no steps and classifies no outcome | KESTREL runs the steps, evaluates the assertions on a completed trace and returns a `ScenarioResult` |
+| Customer assertions | Ordinary test code over the handle's evidence and the harness's own observations | `ApplicationAssertion`s over the `WorkloadObservations` the driver returns |
+| What the result means | KESTREL's evidence supports the larger test; the harness decides what passed | A KESTREL outcome proves only the assertions included in that execution |
+
+A `WorkloadDriver` is a caller-supplied integration adapter. It may drive an in-process Kafka client, or coordinate an external SUT on the caller's behalf; KESTREL invokes it but implements no SUT-specific lifecycle or assertion. The remote surface (proposed, ADR-0017) will offer the first model directly and the second only through declarative assertions over reported observations, which are neither accepted nor implemented.
+
+### Who owns which assertion
+
+KESTREL distinguishes customer-supplied evidence from protocol observations and from authoritative backend-state witnesses, and does not infer one from another.
+
+| Assertion | Owner of its meaning | Evidence provider |
+| --- | --- | --- |
+| The specified Kafka fault occurred | KESTREL scenario contract | KESTREL observations |
+| The consumer offset was not committed | KESTREL scenario contract | Backend witness, if the backend offers one; otherwise refused, never inferred |
+| The payment was charged exactly once | Customer | The customer's mock payment provider |
+| The SUT recovered and continued processing | Customer | SUT telemetry and harness observations |
+
+The acceptance workflow that exercises all four rows is W20 in [api-workflows.md](design/api-workflows.md).
+
 ## Capabilities and outcomes
 
-Backends declare fine-grained capabilities; scenarios declare requirements. Capabilities are checked at **preflight** (static capabilities plus requested configuration, before provisioning) and again at **runtime** (what the started session supports). A scenario ends as exactly one of `Passed`, `Failed`, `Unsupported`, `Cancelled` or `InfrastructureError`, and only `Passed` is a pass. A scenario's required capabilities are derived from its steps and assertions (qualified by phase, Kafka API, action and error, using numeric Kafka ids), not trusted from what its author declared. A missing capability is `Unsupported` only while it is negotiated; any `CapabilityMissing` raised after negotiation succeeded (a backend that broke its promise, or an operation the scenario did not require) ends as `InfrastructureError`, so a suite that skips unsupported scenarios cannot hide the defect. A suite policy decides whether `Unsupported` fails the build; it never changes the status. Details in [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md).
+Backends declare fine-grained capabilities; scenarios declare requirements. Capabilities are checked at **preflight** (static capabilities plus requested configuration, before provisioning) and again at **runtime** (what the started session supports). A scenario ends as exactly one of `Passed`, `Failed`, `Unsupported`, `Inapplicable`, `Invalid`, `Cancelled` or `InfrastructureError`, and only `Passed` is a pass. A scenario's required capabilities are derived from its steps and assertions (qualified by phase, Kafka API, action and error, using numeric Kafka ids), not trusted from what its author declared. A missing capability is `Unsupported` only while it is negotiated; any `CapabilityMissing` raised after negotiation succeeded (a backend that broke its promise, or an operation the scenario did not require) ends as `InfrastructureError`, so a suite that skips unsupported scenarios cannot hide the defect. A suite policy decides whether `Unsupported` fails the build; it never changes the status. Details in [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md).
 
 Kafka compatibility (ADR-0007) is a separate axis, settled first and entirely before provisioning. A scenario's compatibility requirements (a feature in a state, an API version range, a client protocol mode) are evaluated by a pure domain function against the *declared* profile from a small verified registry and the workload's declared client profile. A target that cannot meet them is `Inapplicable`; what the registry cannot settle is put to the backend, which promises a profile or answers `Unsupported`; whatever stays unresolved is `Unsupported`, since a cluster is never provisioned to find out. A scenario may have **variants**: the shared intent and assertions stay on the scenario, and each variant adds its applicability, its steps and its runtime premises. The gate selects exactly one before provisioning (ambiguity is `Invalid`, nothing applicable is `Inapplicable`, anything unresolved is `Unsupported`; never an order or a weaker fallback), and the scenario is handed on resolved to that variant, so capabilities are derived from, and negotiated for, only the steps that will run. After start the session's *effective* profile must match the promise, and a deviation is an `InfrastructureError`, never a skippable `Unsupported`. A runtime premise the observed trace contradicts turns a pass or failure into `Invalid`. `Inapplicable` and `Invalid` are never passes, and `Invalid` always fails the build. The result records the selected variant and the verdicts behind it.
 
@@ -155,7 +207,7 @@ What conformance compares and records is defined in [ADR-0009](adr/0009-conforma
 
 ## What exists, and what is next
 
-**Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and the kfake feasibility spike (Go tests, a transport-level fault wrapper, and an opt-in Java client test). The kfake backend itself is not built.
+**Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and the kfake feasibility spike (Go tests, a transport-level fault wrapper, and an opt-in Java client test).  The kfake backend is built (ADR-0011) and, with the scenario runner, the cluster handle and the JUnit 5 adapter, is described below.
 
 Kafka compatibility profiles and their evaluation exist in the core with a first registry adapter (`kestrel-adapters/compatibility-registry`, #24); scenario variants with exact three-valued selection, runtime premises and a recorded selection exist too (#25); the conformance matrix is #26.
 
