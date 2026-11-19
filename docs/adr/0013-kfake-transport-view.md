@@ -2,9 +2,9 @@
 
 **Status:** Accepted (#45). It builds on ADR-0003 (phases, atomic local execution), ADR-0006 (`ResponseWritten`, `ConnectionClosed`) and ADR-0011 (the backend), and it promotes the `ListenFn` workaround of the feasibility spike (#3, #7) into production behind its own contracts.
 
-**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused.
+**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Connection identity on three events is advertised (#120). Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused.
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
 ## Context
 
@@ -41,6 +41,8 @@ The limit, and what happens at it: two connections whose oldest frames are byte-
 
 Every other API, Produce included, keeps the strict failure above until its ambiguity is deliberately supported. Connection identity from kfake (#7) remains the way to remove the limitation altogether; this tolerance is an intermediate step and not the end state.
 
+**Connection identity (#120, ADR-0006 section 6).** The wrapper mints an opaque id (`conn-N`) for every accepted connection before any frame is read, from a counter that only grows, so no id is reused in a session. A request is **bound** to a connection exactly when one candidate held its frame (the claimed frame's connection, immutable); `RequestObserved`, `ResponseWritten` and `ConnectionClosed` carry it, and each connection reports one close with its id and reason whatever the cause (peer, fault, `BROKER_REMOVED`, shutdown). A connection accepted before observation was attached reports nothing. This is a KESTREL-minted id: it does **not** remove fingerprint attribution, so the `ApiVersions` and `Metadata` tolerance stays exactly as above, and those requests have no binding (they are marked `responseAttributionUnknown`). Removing the claim step needs a kfake request-lifecycle id (#121, #7).
+
 ### What is recorded
 
 - `ResponseWritten`: after the **complete** frame was written and the write returned without error. It is recorded after the write, so it can trail the client's receipt of the response; a consumer of a live trace waits for the event and never infers its absence. Closing the session is the boundary after which absence means something: the transport waits for every response that reached the socket to be recorded before the recorder ends, so a completed trace holds every response a client could have read, and `neverAnswered()` is never true of a request that was answered (#81). The wait is bounded (5 seconds), so a stuck write cannot hang a close; if the bound expires with recordings outstanding the trace may be missing a delivered response, so the transport reports a defect and the observation **fails** with `ErrRecorderFailed` instead of completing. It is caused by the request's `RequestObserved`, or by the `FaultApplied` when the backend built the response (an error answered by a fault), and it reports the error code only in that second case, where the backend knows it.
@@ -64,7 +66,7 @@ Every other API, Produce included, keeps the strict failure above until its ambi
 - **Hardening.** The wrapper buffers request bytes and keeps frame metadata per connection without a stated bound on frame size or outstanding frames; both need a documented, tested limit before it is production-hardened.
 - **A scenario-engine run of the acknowledgment loss.** `LostAcknowledgmentRecoveryTest` drives the ports directly; running it through `ScenarioExecutionService` is the natural next test.
 - **Other clients.** Both a Java and a Go client are used in tests, but the wrapper is not "proven" until the same contracts run with more clients (#7).
-- **An upstream kfake extension** (a documented after-apply disconnect, connection identity, a request-lifecycle callback). With connection identity the attribution above would not need a claim step.
+- **An upstream kfake extension** (a documented after-apply disconnect, connection identity, a request-lifecycle callback). With connection identity the attribution above would not need a claim step. See ADR-0018 (proposed).
 
 ## Consequences
 

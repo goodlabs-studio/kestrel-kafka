@@ -2,9 +2,11 @@
 
 **Status:** Accepted
 
-**Implementation:** Verified for the kfake backend: six event types and six typed fields (#61), each advertised behind a contract that runs against the real sidecar. The typed fields and event types not yet recorded are listed under [Implementation status](#implementation-status).
+**Implementation:** Verified for the kfake backend: six event types and nine typed fields (#61, and connection identity on three events, #120), each advertised behind a contract that runs against the real sidecar. The typed fields and event types not yet recorded are listed under [Implementation status](#implementation-status).
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+
+> **See the [proposed amendment](#proposed-amendment-133-not-accepted) (#133, not accepted)** at the end of this ADR: hold events, a witness record, frontier, mechanism and origin, connection identity, and the reconciliation of the evidence taxonomies.
 
 ## Context
 
@@ -33,11 +35,11 @@ An event is recorded at a defined point, and **only if the backend can substanti
 | Event | Recorded when | `causedBy` | Carries |
 | --- | --- | --- | --- |
 | `RuleArmed` | The backend has installed the rule and acknowledged it. | none | `ruleId` |
-| `RequestObserved` | The request reached the backend's request-processing entry point and was given its identity. It says **nothing** about whether the request was processed. | none | `requestId`, API, version, receiving broker, the topic-partitions it addresses |
+| `RequestObserved` | The request reached the backend's request-processing entry point and was given its identity. It says **nothing** about whether the request was processed. | none | `requestId`, API, version, receiving broker, the topic-partitions it addresses, and the `connection` it arrived on where the backend advertises it (section 6; absent, never defaulted, otherwise) |
 | `RuleMatched` | A rule's count reached its Nth occurrence for a scope key (ADR-0005). The trigger fired; the action is about to execute. | the `RequestObserved` | `ruleId`, `requestId`, scope key |
 | `FaultApplied` | The rule's action **actually executed** at the declared phase. A matched rule whose action could not be executed produces no `FaultApplied`. A transport adapter matching a request is not enough. | the `RuleMatched` | `ruleId`, `requestId`, phase, action kind |
-| `ResponseWritten` | A **complete Kafka response frame** was successfully written to the backend's transport abstraction. A partial write, or a response that is merely queued, does not qualify. It does **not** mean the client received it. (Renames `ResponseDelivered`.) | the `RequestObserved`, or the `FaultApplied` when the fault produced the response | `requestId`; optionally error details (below) |
-| `ConnectionClosed` | A connection closed, with the reason: by a fault, by the peer, by shutdown, or because its broker was removed (`BROKER_REMOVED`, ADR-0011 "Broker lifecycle"). | the `FaultApplied` when a fault closed it | reason, `requestId` if tied to one |
+| `ResponseWritten` | A **complete Kafka response frame** was successfully written to the backend's transport abstraction. A partial write, or a response that is merely queued, does not qualify. It does **not** mean the client received it. (Renames `ResponseDelivered`.) | the `RequestObserved`, or the `FaultApplied` when the fault produced the response | `requestId`; optionally error details (below) and the `connection` written to (section 6) |
+| `ConnectionClosed` | A connection closed, with the reason: by a fault, by the peer, by shutdown, or because its broker was removed (`BROKER_REMOVED`, ADR-0011 "Broker lifecycle"). | the `FaultApplied` when a fault closed it | reason, `requestId` if tied to one, and the `connection` that closed (section 6) |
 
 `RuleMatched` is new. It is how a scenario waits for "the Nth occurrence was observed" without counting again, since counting is the backend's job (ADR-0005). `RequestObserved` no longer carries a matched rule: matching is reported by `RuleMatched`, once per rule and scope key, and that can be several events for one request, each correlated to the same `RequestObserved`.
 
@@ -196,7 +198,7 @@ What exists:
 What is deliberately not done, and so not advertised:
 
 - **`FaultApplied`, `ResponseWritten`, `ConnectionClosed`.** They needed fault execution and a transport-level view. The kfake backend records `FaultApplied` from its fault layer (#36) and, since #45, the other two from a wrapper over the kfake listener ([ADR-0013](0013-kfake-transport-view.md)): `ResponseWritten` after a complete frame was written (it can trail the receipt by the client, so a consumer waits for it and never infers its absence), and `ConnectionClosed` with the reason (fault, shutdown, peer). An after-apply acknowledgment loss is `RequestObserved`, `RuleMatched`, `FaultApplied`, `ConnectionClosed` and no `ResponseWritten`.
-- **Typed fields not listed above (#61).** Client or connection identity, member errors of `LeaveGroup` v3+, the member epoch of other KIP-848 requests than `ConsumerGroupHeartbeat` and the partition scopes of APIs beyond Produce and Fetch are not recorded and not advertised. Each needs its own field capability, contract and flawed-double case.
+- **Typed fields not listed above (#61).** Client identity (the Kafka `client.id` and the client software name and version: not exposed, see section 6), member errors of `LeaveGroup` v3+, the member epoch of other KIP-848 requests than `ConsumerGroupHeartbeat` and the partition scopes of APIs beyond Produce and Fetch are not recorded and not advertised. Each needs its own field capability, contract and flawed-double case.
 - **A second backend passing the observation contract.** The contract is written (below), the gRPC adapter passes it against a Java host of the control protocol (#35, [ADR-0010](0010-control-protocol.md)), and the kfake sidecar advertises `observation.events` and passes it end to end (#36, `KfakeBackendContractTest`). No other production backend exists, so nothing yet shows the contract is satisfiable by a backend with a different request pipeline.
 - **Transport.** Decided in ADR-0010: a replay position and a loss cross the control protocol as one server stream per subscription, with an explicit `Subscribed` message, a typed terminal error carrying both sequences, and gap detection by the client. In-process, a failure at subscribe time (an evicted start) is a returned error; over a stream it is a terminal error on that stream, delivered after the subscription.
 
@@ -221,3 +223,83 @@ What is deliberately not done, and so not advertised:
 How a position and a loss cross the control protocol is [ADR-0010](0010-control-protocol.md) (#35).
 
 **Consumers of a complete trace (#34).** Whoever reads a trace for a verdict, an assertion or a runtime premise (ADR-0007), must hold the run's own subscription from sequence 1 and know the backend completed it; a loss, a gap or a missing completion is an infrastructure failure, never an absent event. Events carry no client or connection identity, so what a trace says is about the session, not about one client of it; adding that identity to `RequestObserved` is an open follow-up. ADR-0012 applies this in the runner.
+
+## Proposed amendment (#133, not accepted)
+
+> **Proposed amendments (not accepted).** Everything in this section is a draft for review. **No accepted decision above changes, no status or implementation line is altered, and nothing here is implemented.** It is additive to the event contract, builds on [ADR-0015](0015-fault-model.md) (Proposed, #119) and [ADR-0016](0016-resource-model.md) (Proposed) and **cannot be accepted before them**. Owner of the drafting: #133 (part of #54). Each addition has its own owning slice, named below, and is advertised only behind its own capability and contract (ADR-0004), so nothing can be advertised before its contract exists.
+
+### 1. Reconciling the evidence taxonomies
+
+Two three-part lists exist and they are **not the same cut**. ADR-0016 section 7 classifies by *what kind of record supports a claim*: an acknowledged command, an observed effect, a state witness. The status refresh of #133 and workflow W20 (`docs/design/api-workflows.md`) classify by *who the evidence is about and who owns the claim*: fault evidence (events), broker-state evidence (witnesses), application evidence (reported by the customer). They overlap on two kinds and each has one the other lacks, so conflating them would let one kind be substituted for another.
+
+| ADR-0016 section 7 kind | #133 / W20 label | Produced by | Example in W20 | Notes |
+|---|---|---|---|---|
+| **Observed effect** (an event in the trace) | **Fault evidence** (events) | KESTREL backend | the matched `OffsetCommit` was held and discarded (`RequestHoldResolved`) | Also covers a typed observed field, such as an `OffsetFetch` response field in the pattern of #61. Weaker than a witness and never substituted for one. |
+| **State witness** (an authoritative read of broker state) | **Broker-state evidence** (witnesses) | KESTREL backend, through the state port (#62) | the group's committed offset did not advance | Carries provenance, an event frontier and a consistency guarantee. A Kafka `OffsetFetch` or `ListOffsets` response is an observed effect, **not** this. |
+| **Acknowledged command** | *(no counterpart)* | KESTREL host | arming returned; a release was acknowledged | Proves a command was admitted and what result was established, not that a request occurred or that state changed. |
+| *(no counterpart)* | **Application evidence** | The customer's harness or workload | the restarted service received the payment again; the provider shows one charge | Outside KESTREL's authority. Keeps the provenance `client-reported`. It is never a witness or an event, and KESTREL asserts only what it can substantiate. |
+
+**Normative in this proposal: ADR-0016 section 7.** It defines the three kinds *KESTREL itself produces*, which stay never substituted for each other. Application evidence is added as a **provenance label on evidence the customer supplies** (the `client-reported` source), not as a fourth kind of KESTREL evidence and not as a replacement for section 7. The #133 / W20 wording ("fault", "broker-state", "application") is kept as the **claim-ownership vocabulary** for writing a claim (whose assertion it is) and maps onto section 7 through the table above. A claim names both: the kind that supports it, and its source. Where the two vocabularies disagree, section 7 decides. If ADR-0016 is revised, this table is revised with it.
+
+### 2. Hold events
+
+ADR-0015 proposes `ResponseWithheld` and `ResponseReleased` (a withheld response and, for hold or delay, its release; positive evidence of suppression) for the response phase (#58), and a separate record for a request held at `BEFORE_APPLY`. Proposed here, additively and pending ADR-0015:
+
+| Event | Recorded when | `causedBy` (proposed) | Carries | Owner |
+|---|---|---|---|---|
+| `ResponseWithheld` | The backend has the genuine response and will not write it yet (hold, delay or drop). The content is fixed already; the state effect has happened. | the `FaultApplied` | hold id, `requestId`, release kind, whether the connection is to close | #58 (handle: #68) |
+| `ResponseReleased` | A held or delayed response was released and is about to be written (or, for a closed connection, dropped). A `ResponseWritten` follows only if a frame was written. | the `ResponseWithheld` | hold id, `requestId`, cause (signal, bound, cleanup, connection lost) | #58 |
+| `RequestHoldResolved` (name provisional, per [ADR-0015 section 3a](0015-fault-model.md)) | A request held at `BEFORE_APPLY` reached its **single terminal resolution**: *discarded* (never processed) or *released for processing*. | the `FaultApplied` | hold id, `requestId`, **connection identity**, resolution, cause (explicit release, connection lost, session close) | #125 (depends on #68, #120) |
+
+- **Resolution of a hold whose connection was lost** (restated from [ADR-0015 section 3a](0015-fault-model.md) (formerly its open question 8), which is itself a proposal and binding only when ADR-0015 is accepted). Proposed first contract: **discard**. If the SUT's Kafka data-plane connection that carried a `BEFORE_APPLY` held request is definitively lost, the request is discarded without being processed and can never be released afterwards. A harness's control connection is never such a connection. Explicit release, connection loss and session-close cleanup race atomically; exactly one terminal resolution is recorded, and a later release returns the established one. *Released for processing* is not *applied*. The guarantee begins at the recorded resolution, so a scenario that relies on non-application waits for the `RequestHoldResolved` first. *Complete* (continue processing after disconnect) is **not** proposed here; it would be a separately advertised capability. A backend that cannot detect loss reliably or guarantee non-processing does not advertise the capability.
+- **A response hold whose connection is lost is different** (#58): the effect on state has already happened, so connection loss resolves the *response* (dropped or released to a closed connection, recorded as `ResponseReleased` with cause "connection lost") and **never undoes the effect**.
+- **Ordering and causality.** The existing rule stands: ordering is per request and per rule, not a total order. Proposed additions: a hold's resolution follows its own `FaultApplied` (same request, same rule); `ResponseReleased` follows its `ResponseWithheld`; nothing a request caused follows a `RequestHoldResolved(discarded)` except `ConnectionClosed`; there is exactly one resolution per hold. No order across independent requests is promised, and the contracts assert none.
+- **Positive evidence, not inference.** A suppressed response is shown by `ResponseWithheld`, never by an absent `ResponseWritten` alone; a discarded request is shown by `RequestHoldResolved`, never by silence.
+
+### 3. Witness record, with provenance
+
+A **witness record** is a new kind of record, not an event type of a request. It is evidence of the kind "state witness" (table above), produced by the session's state port (#62) and recorded by whoever asked (the scenario runner, see the proposed amendment to [ADR-0012](0012-scenario-runner.md#proposed-amendment-133-not-accepted), or a handle caller). It carries:
+
+- **what was asked**: the typed query (the vocabulary is #62's);
+- **the answer**, with `present`, `unsupported` and `unavailable` distinguished, and absent stays absent;
+- **provenance**: the backend and the mechanism that read the state (for example a simulator's own internal state, which is a *simulator-truth* witness and not automatically what a real broker's administrative API would answer, a difference to carry into conformance, #26);
+- **an event frontier** and **a consistency and ordering guarantee** (section 4).
+
+Distinct witness kinds stay distinct (a log-end-offset witness, a physical-log inspection, a Kafka `ListOffsets` observation); an unsupported one fails closed with `CapabilityMissing` and is never inferred from weaker observations. A witness is not an event: it has no `sequence` in the backend's trace and no `causedBy`, and is placed against events by its frontier alone. An `OperationApplied` event (ADR-0015, representation decided in #62) is likewise distinct from a witness: it is not by itself proof of a particular physical-log result, and reading state afterwards cannot always establish the causal history.
+
+### 4. Event frontier and the consistency and ordering guarantee
+
+- **Frontier.** The sequence number `N` in the backend's own sequence space such that the witness reflects every event the backend had recorded up to and including `N`. It is supplied by the backend, never derived by a client. A backend may be unable to supply one, so the frontier **may be absent**, and absent means *not stated*, never defaulted: **a witness without a frontier offers no ordering guarantee**, and a consumer that asked for one is refused. A witness may still be returned without a frontier when the consumer asked for no ordering guarantee.
+- **Consistency and ordering guarantee**: one of a small stated set that a backend states per witness and a consumer may require, for example *atomic at frontier N* (the state read is exactly the state after event N), *taken after N, concurrent with later events* (it reflects at least N and possibly some later events), *unordered with respect to events*. A frontier alone does not prove atomic ordering between a snapshot and concurrent events, which is why the guarantee is stated separately. The exact set is #62's to settle; this proposal fixes only that it is **small, named, closed and refusable**. A backend that cannot substantiate what was requested **refuses that witness** and does not return a weaker one.
+- A witness taken during a hold is meaningful only with a stated guarantee relative to the hold events (W2, W3).
+- Frontiers and witnesses do not affect trace completeness: a completed trace still supports a negative claim only within its declared observation scope.
+
+### 5. Mechanism and origin
+
+Per ADR-0015 section 5, `FaultApplied` additionally records the fault's **mechanism** (response injection, transport interference, request scheduling, broker-state mutation) always, and the **error origin** (synthetic or broker) only for response injection, where the backend knows it when the rule executes. For a mutation, the broker's origin is shown by the absence of a fabricating `FaultApplied` and by the `ResponseWritten` the request causes. Both are optional typed fields in the pattern of #61: read from what the backend knows, never defaulted, **absent means not reported**, each behind its own field capability (`observation.field.fault-applied.<field>`, illustrative) and contract. Owners: #56 (response injection and its synthetic origin) and #63 (genuine broker-induced errors); the field lands with the first slice that needs it.
+
+### 6. Connection identity
+
+**Implemented (#120), as decided here.** A session-scoped, **opaque connection identity** (`ConnectionId`), stable for the life of a connection and never reused within a session, is carried on `RequestObserved`, `ResponseWritten` and `ConnectionClosed`, each behind its own field capability (`observation.field.request-observed.connection`, `observation.field.response-written.connection`, `observation.field.connection-closed.connection`) and one contract (`ConnectionIdentityContract`, with flawed-double cases and an absence test for a backend that does not advertise). `RequestHoldResolved` and other rule events carry it when #125 and the fault-model slices need it. **Absent stays absent**: an event that cannot name its connection says so, never a default.
+
+The guarantees. The id is minted by the backend when the connection is accepted, before any frame is read. A request has a connection **binding** if and only if exactly one candidate held its byte-identical oldest frame; the binding is immutable, and a request marked `responseAttributionUnknown` has none (the model refuses a request that is both). A response and a fault close are on the connection of their request (`EventTrace` refuses a trace that says otherwise). A backend that names connections reports exactly one `ConnectionClosed` per connection, whatever the cause, with its reason (`EventTrace` refuses a second).
+
+**Connection identity is not client identity.** The Kafka `client.id` and the client software name and version are **not** exposed by this change; if a scenario needs them they are separate optional typed fields with their own capabilities, in the pattern of #61. **Fingerprint attribution (ADR-0013) is not replaced**: the tolerated ambiguous `ApiVersions` and `Metadata` cases remain, because telling byte-identical requests on several connections apart needs a request-lifecycle id from kfake (#121, #7), which the transport wrapper cannot supply. `RequestFilter.connection` and `ResponseFilter.connection` are three-valued (an absent connection is not reported, never a mismatch) and `EventTrace.closesOf` answers the close of a connection. The control protocol carries it as an optional `connection_id` (additive to version 1). Hold resolution and frame retirement (ADR-0015 section 3a) are not part of it; they belong to #125.
+
+### Owner issues and the contract that would prove each part
+
+| Part | Owner | Contract that would prove it |
+|---|---|---|
+| `ResponseWithheld`, `ResponseReleased` | #58 (with #68) | `observation.event.<type>` contracts in `ObservationContract` with ordering and causality checks, run against the real sidecar; new flawed-double cases (released before withheld, a withheld response with a later `ResponseWritten` that nothing released, two resolutions). |
+| `RequestHoldResolved`, discard on connection loss | #125 (depends on #68, #120; binding only with ADR-0015) | An event contract plus a fault contract: disconnect, release and session close race with exactly one terminal resolution, a repeated release returns the established one, a discarded request is never processed (shown by a witness, not by silence). |
+| Witness record, frontier, guarantee | #62 | `state.inspection` capability contracts per query kind; a contract that a witness stating a guarantee it cannot meet fails; unsupported witnesses fail with `CapabilityMissing`; the flawed doubles include a witness with a wrong frontier. |
+| Mechanism and origin | #56, #63 | Field contracts in the pattern of #61, with flawed doubles that default the field. |
+| Connection identity | #120 | The acceptance list of #120: two connections of one client and connections of two clients told apart; identity absent, not defaulted, where unsupported; survives the protocol and gRPC adapter; filterable. |
+
+### What this amendment does NOT decide
+
+- Whether the hold events are exactly these types and names, whether processing completed and `OperationApplied` are separate events or one record with a field (#62), or any capability id spelling (all names and ids here are illustrative or provisional).
+- Whether a held request is discarded or completed when its connection is lost: that is [ADR-0015 section 3a](0015-fault-model.md) (formerly open question 8), proposed, binding only when ADR-0015 is accepted. This amendment only says how the resolution is recorded.
+- The witness query vocabulary, the exact set of consistency guarantees, whether kfake can supply a frontier or hold events without upstream support (#62, #121), the state model, or a control-protocol bump (ADR-0010 is unchanged; a version bump is a backend-wire matter).
+- Whether application evidence is ever a trace record. It is not proposed to be; it stays a provenance-labelled input to assertions (see the ADR-0012 amendment). Its transport and the remote workload path are #144.
+- Any change to existing events, their causes, the ring and replay rules, or what is advertised today. A new event or field is additive and is refused by every backend until it has its capability and contract.

@@ -28,6 +28,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureState;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureStatus;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
@@ -601,6 +602,7 @@ public final class WireMapper {
             e.groupMember().ifPresent(group -> observed.setGroupMember(toWire(group)));
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
+            e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -619,11 +621,13 @@ public final class WireMapper {
             e.error().ifPresent(error -> written.setErrorCode(error.value()));
             e.errors().ifPresent(errors -> written.setErrors(toWire(errors)));
             e.bytes().ifPresent(written::setResponseBytes);
+            e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
         } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
             ControlProto.ScenarioEvent.ConnectionClosed.Builder closed =
                     ControlProto.ScenarioEvent.ConnectionClosed.newBuilder().setReason(toWire(e.reason()));
             e.requestId().ifPresent(request -> closed.setRequestId(request.value()));
+            e.connection().ifPresent(connection -> closed.setConnectionId(connection.value()));
             builder.setConnectionClosed(closed);
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
@@ -836,6 +840,7 @@ public final class WireMapper {
                             e.hasGroupMember() ? Optional.of(groupFromWire(e.getGroupMember())) : Optional.empty(),
                             e.hasRequestBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getRequestBytes())) : java.util.OptionalInt.empty(),
                             e.getResponseAttributionUnknown(),
+                            e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }
                 case RULE_MATCHED: {
@@ -871,6 +876,7 @@ public final class WireMapper {
                             e.hasErrorCode() ? Optional.of(KafkaErrorCode.of(e.getErrorCode())) : Optional.empty(),
                             e.hasErrors() ? Optional.of(responseErrorsFromWire(e.getErrors())) : Optional.empty(),
                             e.hasResponseBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getResponseBytes())) : java.util.OptionalInt.empty(),
+                            e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }
                 case CONNECTION_CLOSED: {
@@ -881,6 +887,7 @@ public final class WireMapper {
                             timestamp,
                             fromWire(e.getReason()),
                             e.hasRequestId() ? Optional.of(new RequestId(e.getRequestId())) : Optional.empty(),
+                            e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }
                 default:

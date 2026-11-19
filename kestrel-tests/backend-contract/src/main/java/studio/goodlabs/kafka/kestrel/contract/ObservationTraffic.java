@@ -136,6 +136,18 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Runs one new Kafka client, with connections of its own that no other client shares: it sends
+     * {@code produces} ordinary Produce requests (as {@link #sendRequest}) and then closes itself, so
+     * the backend sees its connections close. Returns once the backend has handled the last Produce;
+     * the closes may trail it. Needed only by a backend that advertises one of the
+     * {@code observation.field.*.connection} capabilities, and by one whose test class implements the
+     * contract that proves their absence.
+     */
+    default void sendProducesFromClient(ClusterSession session, int produces) {
+        throw new UnsupportedOperationException("this traffic driver cannot run a client of its own");
+    }
+
+    /**
      * Opens a connection and closes it from the client side, without a fault, and returns once
      * the backend has noticed. Needed only by a backend that advertises
      * {@code observation.event.connection-closed}.

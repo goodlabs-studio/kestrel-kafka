@@ -14,6 +14,8 @@ dependencies {
 val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar")
 
 tasks.test {
+    // The Docker-network witness needs a Docker daemon, so it is opt-in (see dockerWitness below).
+    useJUnitPlatform { excludeTags("docker") }
     dependsOn(buildSidecar)
     // Resolved when the task runs, so configuring the build never needs Go.
     jvmArgumentProviders.add(
@@ -23,4 +25,64 @@ tasks.test {
     )
     // The sidecar is an external process whose source Gradle cannot see through the Java inputs.
     inputs.files(buildSidecar.get().outputs.files)
+}
+
+// The Docker-network reachability witness (#55) needs a Docker daemon, so it is not part of `test` or `build`:
+// `./gradlew :kestrel-tests:kfake-backend:dockerWitness` runs it, and it fails, never skips, when asked for
+// without Docker.
+val kfakeGo = project(":kestrel-backends:kfake")
+val dockerProbeDir = layout.buildDirectory.dir("docker-probe")
+val containerArch = when (System.getProperty("os.arch").lowercase()) {
+    "aarch64", "arm64" -> "arm64"
+    else -> "amd64"
+}
+
+// The franz-go client the container runs: the adapter/cluster test binary for Linux, static.
+val buildFranzGoProbe by tasks.registering(Exec::class) {
+    description = "Cross-compiles the franz-go container probe (the adapter/cluster test binary) for Linux."
+    dependsOn(kfakeGo.tasks.named("generateGoWire"))
+    workingDir = kfakeGo.layout.projectDirectory.asFile
+    inputs.files(kfakeGo.fileTree(kfakeGo.layout.projectDirectory) { include("**/*.go", "go.mod", "go.sum"); exclude("build/**") })
+    outputs.file(dockerProbeDir.map { it.file("cluster.test") })
+    environment("GOOS", "linux")
+    environment("GOARCH", containerArch)
+    environment("CGO_ENABLED", "0")
+    doFirst {
+        commandLine(
+            "go", "test", "-c", "-o", dockerProbeDir.get().file("cluster.test").asFile.absolutePath,
+            "./adapter/cluster",
+        )
+    }
+}
+
+// The Kafka client libraries the container's JRE runs the Java probe with.
+val stageJavaProbeLibs by tasks.registering(Sync::class) {
+    from(configurations.named("testRuntimeClasspath").map { classpath ->
+        classpath.filter { jar -> listOf("kafka-clients", "slf4j", "lz4", "snappy", "zstd").any { jar.name.contains(it) } }
+    })
+    into(dockerProbeDir.map { it.dir("libs") })
+}
+
+val dockerWitness by tasks.registering(Test::class) {
+    description = "Runs the Docker-network reachability witness (needs a Docker daemon; fails without one)."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform { includeTags("docker") }
+    dependsOn(buildSidecar, buildFranzGoProbe, stageJavaProbeLibs)
+    inputs.files(buildSidecar.get().outputs.files)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath,
+                "-Dkestrel.docker.probe.go=" + dockerProbeDir.get().file("cluster.test").asFile.absolutePath,
+                "-Dkestrel.docker.probe.libs=" + dockerProbeDir.get().dir("libs").asFile.absolutePath,
+                "-Dkestrel.docker.probe.source=" + layout.projectDirectory
+                    .file("src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/DockerProbe.java").asFile.absolutePath,
+            )
+        },
+    )
+    // never up to date: whether Docker answers is not an input Gradle can see
+    outputs.upToDateWhen { false }
+    testLogging { events("passed", "failed") }
 }

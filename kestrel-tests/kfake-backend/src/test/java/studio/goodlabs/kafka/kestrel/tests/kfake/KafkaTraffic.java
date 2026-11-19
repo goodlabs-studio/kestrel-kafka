@@ -230,6 +230,21 @@ final class KafkaTraffic
         }
     }
 
+    /** A client of its own: a new producer, whose connections nobody else shares, closed when it is done. */
+    @Override
+    public void sendProducesFromClient(ClusterSession session, int produces) {
+        try (KafkaProducer<byte[], byte[]> client = producer(session)) {
+            for (int i = 0; i < produces; i++) {
+                client.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(15, TimeUnit.SECONDS);
+            }
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the client's produces did not all succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     @Override
     public void closeConnection(ClusterSession session) {
         Properties config = new Properties();

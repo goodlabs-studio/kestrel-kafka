@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.contract.MutationCapabilityContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
@@ -63,6 +64,7 @@ class KfakeBackendContractTest
                 GroupMemberContract,
                 ResponseErrorsContract,
                 FrameBytesContract,
+                ConnectionIdentityContract,
                 AfterApplyFaultContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
@@ -129,6 +131,26 @@ class KfakeBackendContractTest
     @Override
     public Optional<MembershipView> membershipView() {
         return Optional.of(traffic());
+    }
+
+    /**
+     * kfake cannot grow a topic, elect another controller or make a broker unavailable or restart it with its
+     * state (#90, #91, #121): the sidecar says so and a scenario that needs one is refused, never simulated.
+     * {@code TopicsContract} and {@code BrokerLifecycleContract} prove the refusal; this keeps the
+     * advertisement honest from the other side.
+     */
+    @org.junit.jupiter.api.Test
+    void whatKfakeCannotDoOnTheTopologyIsNeitherAdvertisedNorSimulated() {
+        var advertised = createBackend().capabilities().supported().stream().map(c -> c.value()).toList();
+        org.assertj.core.api.Assertions.assertThat(advertised)
+                .doesNotContain("cluster.mutation.expand-partitions")
+                .noneMatch(id -> id.contains("restart") || id.contains("unavailable")
+                        || id.contains("controller-election") || id.contains("elect"));
+        try (var session = createBackend().start(sampleSpec().withBrokers(2))) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> session.mutations().execute(
+                            new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ExpandPartitions("x", 2)))
+                    .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing.class);
+        }
     }
 
     @org.junit.jupiter.api.Test

@@ -541,6 +541,12 @@ message ScenarioEvent {
     // absence of a ResponseWritten for it proves nothing. False for every request that was attributed
     // (and a backend that never tolerates ambiguity never sets it).
     bool response_attribution_unknown = 11;
+    // The connection the request arrived on (capability observation.field.request-observed.connection):
+    // opaque, minted by the backend when the connection was accepted, unique within the session. Set
+    // only when exactly one connection held the request; unset for a request marked
+    // response_attribution_unknown and for a backend that does not advertise the capability. Never a
+    // default, and an empty string is not an absent one. Additive to version 1.
+    optional string connection_id = 12;
   }
   message RuleMatched {
     string rule_id = 1;
@@ -563,10 +569,17 @@ message ScenarioEvent {
     // The size of the response frame written, in bytes, without its 4-byte length prefix (capability
     // observation.field.response-written.bytes). Unset when not reported.
     optional uint32 response_bytes = 4;
+    // The connection the frame was written to (capability observation.field.response-written.connection),
+    // the one its request is bound to. Unset when the request had no binding or the backend does not
+    // advertise the capability.
+    optional string connection_id = 5;
   }
   message ConnectionClosed {
     ConnectionCloseReason reason = 1;
     optional string request_id = 2;
+    // The connection that closed (capability observation.field.connection-closed.connection). A
+    // backend that sets it sends exactly one close per connection, with the reason, whatever the cause.
+    optional string connection_id = 3;
   }
   string event_id = 1;
   int64 sequence = 2;

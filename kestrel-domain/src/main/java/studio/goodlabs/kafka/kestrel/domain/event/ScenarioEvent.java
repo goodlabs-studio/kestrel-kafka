@@ -87,6 +87,12 @@ public sealed interface ScenarioEvent {
      * tolerated that for a request nothing can target). Its response is then neither recorded nor known
      * to be missing, so a trace must not read the absence of a {@link ResponseWritten} for it as proof
      * that there was none. It is false for every attributed request.
+     *
+     * <p>{@code connection} is the connection the request arrived on, from a backend that advertises
+     * {@code observation.field.request-observed.connection}. The binding exists only when exactly one
+     * candidate connection held the request, and is then immutable: no later event changes it. A
+     * request marked {@code responseAttributionUnknown} has none, and so does one from a backend that
+     * cannot say; absent means "not reported", never a default.
      */
     record RequestObserved(
             EventId eventId,
@@ -103,6 +109,7 @@ public sealed interface ScenarioEvent {
             Optional<GroupMember> groupMember,
             OptionalInt requestBytes,
             boolean responseAttributionUnknown,
+            Optional<ConnectionId> connection,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
@@ -114,10 +121,38 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(fetchSession, "fetchSession");
             Objects.requireNonNull(groupMember, "groupMember");
             Objects.requireNonNull(requestBytes, "requestBytes");
+            Objects.requireNonNull(connection, "connection");
             if (requestBytes.isPresent() && requestBytes.getAsInt() < 0) {
                 throw new IllegalArgumentException("requestBytes must not be negative: " + requestBytes.getAsInt());
             }
+            if (connection.isPresent() && responseAttributionUnknown) {
+                // A binding exists only when exactly one connection held the request (#120): a request
+                // several connections held identically has none, and says so with this marker.
+                throw new IllegalArgumentException("a request marked responseAttributionUnknown has no connection binding");
+            }
             partitions = List.copyOf(partitions);
+        }
+
+        /** A request that names no connection: the shape every backend without connection identity reports. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                boolean responseAttributionUnknown,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, Optional.empty(),
+                    causedBy);
         }
 
         /** A request whose responses and closes were attributed to it, which is every request but a tolerated ambiguity. */
@@ -251,6 +286,10 @@ public sealed interface ScenarioEvent {
      * from a backend that advertises {@code observation.field.response-written.bytes}. It is the size
      * of what was handed to the transport, which is not proof the client received it: whether it did
      * is what the transport events say. Absent means "not reported", never 0.
+     *
+     * <p>{@code connection} is the connection the frame was written to, from a backend that advertises
+     * {@code observation.field.response-written.connection}. It is the connection of the request's
+     * binding, never another one, and absent for a request that had no binding.
      */
     record ResponseWritten(
             EventId eventId,
@@ -260,6 +299,7 @@ public sealed interface ScenarioEvent {
             Optional<KafkaErrorCode> error,
             Optional<ResponseErrors> errors,
             OptionalInt bytes,
+            Optional<ConnectionId> connection,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public ResponseWritten {
@@ -269,9 +309,23 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(error, "error");
             Objects.requireNonNull(errors, "errors");
             Objects.requireNonNull(bytes, "bytes");
+            Objects.requireNonNull(connection, "connection");
             if (bytes.isPresent() && bytes.getAsInt() < 0) {
                 throw new IllegalArgumentException("bytes must not be negative: " + bytes.getAsInt());
             }
+        }
+
+        /** A response written without a connection, which is what a backend without connection identity reports. */
+        public ResponseWritten(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                Optional<KafkaErrorCode> error,
+                Optional<ResponseErrors> errors,
+                OptionalInt bytes,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, error, errors, bytes, Optional.empty(), causedBy);
         }
 
         /** A response written with error detail but no byte count. */
@@ -298,19 +352,39 @@ public sealed interface ScenarioEvent {
         }
     }
 
-    /** A connection closed. {@code requestId} is present when the close is tied to a specific request. */
+    /**
+     * A connection closed. {@code requestId} is present when the close is tied to a specific request.
+     *
+     * <p>{@code connection} is the connection that closed, from a backend that advertises
+     * {@code observation.field.connection-closed.connection}. Such a backend reports exactly one close
+     * per connection, whatever the cause (the peer, a fault, a removed broker, shutdown), with its
+     * {@code reason}.
+     */
     record ConnectionClosed(
             EventId eventId,
             long sequence,
             Instant timestamp,
             ConnectionCloseReason reason,
             Optional<RequestId> requestId,
+            Optional<ConnectionId> connection,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public ConnectionClosed {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             Objects.requireNonNull(reason, "reason");
             Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(connection, "connection");
+        }
+
+        /** A close that names no connection, which is what a backend without connection identity reports. */
+        public ConnectionClosed(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                ConnectionCloseReason reason,
+                Optional<RequestId> requestId,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, reason, requestId, Optional.empty(), causedBy);
         }
     }
 }

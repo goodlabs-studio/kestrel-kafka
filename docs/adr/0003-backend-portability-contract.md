@@ -4,7 +4,7 @@
 
 **Implementation:** Partial. Sessions, rules, event identity and ordering, and the transport phases are implemented and exercised by the in-memory double and the kfake backend. The portability claim itself is not proven: one request-processing backend exists, and the in-memory double tests orchestration, not Kafka request processing.
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
 ## Context
 

@@ -32,6 +32,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -75,6 +77,31 @@ final class ScriptedCluster implements ClusterBackend {
     volatile int deliveryLagMillis = 1;
     /** How long a standalone mutation takes, to model a slow backend call. */
     volatile int mutationMillis;
+    /** A matched rule whose action is not observe records RuleMatched but never executes: no FaultApplied. */
+    volatile boolean skipApply;
+    /** Like the real backend: only the first matching acting rule of a request executes (ADR-0015 defers composition). */
+    volatile boolean applyOnlyFirstPerRequest;
+    /** Arming the rule with this id fails with a transport failure. */
+    volatile String failArmOf;
+    /**
+     * The rule with this id is installed (recorded and active) and then the arm fails with a transport failure
+     * before it is acknowledged: the effect-unknown case, where the caller cannot tell whether the rule is active.
+     */
+    volatile String installThenFailArmOf;
+    /** Disarming any rule fails with a transport failure. */
+    volatile boolean failDisarm;
+    /** When set, a disarm blocks (uninterruptibly) until the gate opens: a backend call that does not return. */
+    volatile java.util.concurrent.CountDownLatch disarmGate;
+    /** Subscribing to the event stream fails with a runtime exception, before anything is delivered. */
+    volatile boolean failSubscribe;
+    /** Counted down when an arm reaches the backend, so a test knows it is in flight. */
+    volatile java.util.concurrent.CountDownLatch armEntered;
+    /** When set, an arm blocks (uninterruptibly) in the backend, before the rule is armed, until the gate opens. */
+    volatile java.util.concurrent.CountDownLatch armGate;
+    /** Acknowledge every arm as another rule id, as a backend that contradicts itself would. */
+    volatile String acknowledgeAs;
+    /** Subscriptions to the event stream that have not been cancelled or completed. */
+    final AtomicInteger liveSubscriptions = new AtomicInteger();
 
     private final Set<CapabilityId> advertised;
     final List<Session> sessions = new ArrayList<>();
@@ -121,6 +148,7 @@ final class ScriptedCluster implements ClusterBackend {
         private long nextSequence = 1;
         private int requests;
         private boolean closed;
+        private List<String> operationsAtClose = List.of();
 
         Session(String id) {
             this.id = new ClusterSessionId(id);
@@ -133,6 +161,21 @@ final class ScriptedCluster implements ClusterBackend {
             }
         }
 
+        /** The rules the cluster still has armed. */
+        List<RuleId> armedRules() {
+            synchronized (lock) {
+                return rules.stream().map(FaultRule::id).toList();
+            }
+        }
+
+        /** What had been done to the cluster when it was closed. */
+        List<String> operationsAtClose() {
+            synchronized (lock) {
+                return operationsAtClose;
+            }
+        }
+
+        /** Whether close was called on this session. */
         boolean isClosed() {
             synchronized (lock) {
                 return closed;
@@ -150,6 +193,7 @@ final class ScriptedCluster implements ClusterBackend {
                 EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
                         eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
                 Optional<KafkaErrorCode> answered = Optional.empty();
+                boolean appliedToThisRequest = false;
                 for (FaultRule rule : List.copyOf(rules)) {
                     if (!rule.selector().api().equals(api)
                             || rule.selector().topic().map(t -> !t.equals(topic)).orElse(false)
@@ -162,7 +206,9 @@ final class ScriptedCluster implements ClusterBackend {
                     }
                     EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
                             eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed)));
-                    if (!(rule.action() instanceof RuleAction.Observe)) {
+                    if (!(rule.action() instanceof RuleAction.Observe) && !skipApply
+                            && !(applyOnlyFirstPerRequest && appliedToThisRequest)) {
+                        appliedToThisRequest = true;
                         record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched)));
                         if (rule.action() instanceof RuleAction.ReturnError error) {
@@ -171,6 +217,29 @@ final class ScriptedCluster implements ClusterBackend {
                     }
                 }
                 return answered;
+            }
+        }
+
+        /**
+         * A request the rule matched before it was disarmed completes afterwards: its FaultApplied is recorded
+         * although the rule is gone (a disarm leaves matched requests unaffected).
+         */
+        void recordLateApplied(RuleId rule) {
+            synchronized (lock) {
+                RequestId request = new RequestId("late" + (++requests));
+                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false, Optional.empty()));
+                EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), rule, request, "t-0", Optional.of(observed)));
+                record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), rule, request, RequestPhase.BEFORE_APPLY, "return-error", Optional.of(matched)));
+            }
+        }
+
+        /** Every event the session recorded, for a test to read independently of any handle. */
+        List<ScenarioEvent> recordedEvents() {
+            synchronized (lock) {
+                return List.copyOf(log);
             }
         }
 
@@ -213,18 +282,64 @@ final class ScriptedCluster implements ClusterBackend {
             return new FaultInjectionPort() {
                 @Override
                 public ArmedRule arm(FaultRule rule) {
+                    if (failArmOf != null && failArmOf.equals(rule.id().value())) {
+                        throw new BackendError.TransportFailure("arming " + rule.id() + " failed", null);
+                    }
+                    java.util.concurrent.CountDownLatch entered = armEntered;
+                    if (entered != null) {
+                        entered.countDown();
+                    }
+                    java.util.concurrent.CountDownLatch gate = armGate;
+                    if (gate != null) {
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                gate.await();
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                     synchronized (lock) {
                         operations.add("arm:" + rule.id());
                         rules.add(rule);
+                        if (installThenFailArmOf != null && installThenFailArmOf.equals(rule.id().value())) {
+                            throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
+                        }
                         EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
                                 eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
                         long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
+                        if (acknowledgeAs != null) {
+                            return ArmedRule.acknowledged(new RuleId(acknowledgeAs));
+                        }
                         return noCursor ? ArmedRule.acknowledged(rule.id()) : new ArmedRule(rule.id(), OptionalLong.of(cursor));
                     }
                 }
 
                 @Override
                 public void disarm(RuleId rule) {
+                    java.util.concurrent.CountDownLatch gate = disarmGate;
+                    if (gate != null) {
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                gate.await();
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    if (failDisarm) {
+                        throw new BackendError.TransportFailure("disarming " + rule + " failed", null);
+                    }
                     synchronized (lock) {
                         operations.add("disarm:" + rule);
                         rules.removeIf(r -> r.id().equals(rule));
@@ -266,13 +381,18 @@ final class ScriptedCluster implements ClusterBackend {
                     return;
                 }
                 closed = true;
+                operationsAtClose = List.copyOf(operations);
                 closes.incrementAndGet();
                 lock.notifyAll();
             }
         }
 
         private void subscribe(ReplayPosition.From from, Flow.Subscriber<? super ScenarioEvent> subscriber) {
+            if (failSubscribe) {
+                throw new IllegalStateException("subscribing failed");
+            }
             Subscription subscription = new Subscription(subscriber, from.sequence());
+            liveSubscriptions.incrementAndGet();
             subscriber.onSubscribe(subscription);
             Thread thread = new Thread(subscription::run, "scripted-delivery");
             thread.setDaemon(true);
@@ -284,6 +404,7 @@ final class ScriptedCluster implements ClusterBackend {
             private final long first;
             private long demand;
             private boolean cancelled;
+            private boolean ended;
 
             Subscription(Flow.Subscriber<? super ScenarioEvent> subscriber, long first) {
                 this.subscriber = subscriber;
@@ -301,8 +422,20 @@ final class ScriptedCluster implements ClusterBackend {
             @Override
             public void cancel() {
                 synchronized (lock) {
+                    if (!cancelled && !ended) {
+                        liveSubscriptions.decrementAndGet();
+                    }
                     cancelled = true;
                     lock.notifyAll();
+                }
+            }
+
+            private void end() {
+                synchronized (lock) {
+                    if (!cancelled && !ended) {
+                        ended = true;
+                        liveSubscriptions.decrementAndGet();
+                    }
                 }
             }
 
@@ -330,6 +463,7 @@ final class ScriptedCluster implements ClusterBackend {
                                         lock.wait();
                                         continue;
                                     }
+                                    end();
                                     subscriber.onComplete();
                                     return;
                                 }
@@ -337,6 +471,7 @@ final class ScriptedCluster implements ClusterBackend {
                             }
                         }
                         if (loseAfter != 0 && delivered >= loseAfter) {
+                            end();
                             subscriber.onError(new BackendError.ObservationLost(next.sequence(), next.sequence() + 1));
                             return;
                         }

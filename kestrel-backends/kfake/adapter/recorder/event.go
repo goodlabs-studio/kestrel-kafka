@@ -222,6 +222,9 @@ type Event struct {
 	// ResponseAttributionUnknown marks a RequestObserved whose response and close could not be tied to
 	// it, so the absence of a ResponseWritten proves nothing.
 	ResponseAttributionUnknown bool
+	// ConnectionID is the opaque id of the connection a RequestObserved arrived on, a ResponseWritten
+	// was written to, or a ConnectionClosed closed (#120). Empty means not reported, never a default.
+	ConnectionID string
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string
@@ -282,6 +285,7 @@ func checkStructural(e *Event) error {
 	}{
 		{"RuleID", e.RuleID}, {"RequestID", e.RequestID}, {"ScopeKey", e.ScopeKey},
 		{"Phase", e.Phase}, {"ActionKind", e.ActionKind}, {"CloseReason", e.CloseReason},
+		{"ConnectionID", e.ConnectionID},
 	} {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))

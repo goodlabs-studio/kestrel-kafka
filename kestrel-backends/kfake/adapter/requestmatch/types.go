@@ -80,6 +80,9 @@ type Request struct {
 	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
 	// transport could not attribute a frame to the request. It is read from the wire, not computed.
 	Bytes *int
+	// Connection is the opaque id of the connection the request arrived on, nil unless exactly one
+	// connection held it (never for a request marked ResponseAttributionUnknown).
+	Connection *string
 	// ResponseAttributionUnknown is true when the transport could not tie any response or close on
 	// the wire to this request (several connections held it identically and it was tolerated). Its
 	// response is then neither recorded nor known to be missing.
@@ -91,6 +94,10 @@ func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
 	r.Producer = r.Producer.clone()
 	r.Group = r.Group.clone()
+	if r.Connection != nil {
+		c := *r.Connection
+		r.Connection = &c
+	}
 	if r.FetchSession != nil {
 		s := *r.FetchSession
 		r.FetchSession = &s

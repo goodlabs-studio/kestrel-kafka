@@ -178,6 +178,7 @@ func Start(spec Spec) (*Cluster, error) {
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
+	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	// kfake numbers the brokers it starts with from 0, in the order of its listeners.
 	advertised := c.ListenAddrs()

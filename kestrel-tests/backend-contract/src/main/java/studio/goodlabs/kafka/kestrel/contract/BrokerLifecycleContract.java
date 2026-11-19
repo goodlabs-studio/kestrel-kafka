@@ -96,6 +96,69 @@ public interface BrokerLifecycleContract extends ObservationFixture {
     }
 
     @Test
+    default void brokersThatStayKeepTheirIdsAndAddressesWhileOthersComeAndGo() {
+        assumeAdvertised(ADD_BROKER);
+        assumeAdvertised(REMOVE_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership start = view.membership(session);
+            int removed = start.brokers().stream().filter(id -> id != start.controller()).findFirst().orElseThrow();
+            session.mutations().execute(ClusterMutation.AddBroker.next());
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+
+            Membership after = view.membership(session);
+            start.addresses().forEach((id, address) -> {
+                if (id != removed) {
+                    assertThat(after.addresses()).as("broker %d after an add and the removal of %d", id, removed)
+                            .containsEntry(id, address);
+                }
+            });
+            assertThat(after.addresses()).as("the removed broker is not told to anyone").doesNotContainKey(removed);
+        }
+    }
+
+    @Test
+    default void theControllerIsTheSameWhileNothingChangesAndStaysWhenAnotherBrokerGoes() {
+        assumeAdvertised(REMOVE_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership first = view.membership(session);
+            for (int read = 0; read < 3; read++) {
+                assertThat(view.membership(session).controller()).as("read %d, nothing has changed", read + 2)
+                        .isEqualTo(first.controller());
+            }
+            int removed = first.brokers().stream().filter(id -> id != first.controller()).findFirst().orElseThrow();
+
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+
+            assertThat(view.membership(session).controller())
+                    .as("removing a broker that is not the controller leaves the controller where it was")
+                    .isEqualTo(first.controller());
+        }
+    }
+
+    @Test
+    default void aBrokerAddedAfterARemovalIsNotGivenTheIdOfTheRemovedOne() {
+        assumeAdvertised(ADD_BROKER);
+        assumeAdvertised(REMOVE_BROKER);
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            Membership start = view.membership(session);
+            int removed = start.brokers().stream().filter(id -> id != start.controller()).findFirst().orElseThrow();
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+
+            session.mutations().execute(ClusterMutation.AddBroker.next());
+
+            assertThat(view.membership(session).brokers())
+                    .as("a client that remembers broker %d must not meet a different broker under that id", removed)
+                    .doesNotContain(removed);
+        }
+    }
+
+    @Test
     default void aBrokerAddedWithAnIdHasThatIdAndAnIdInUseIsRefused() {
         assumeAdvertised(ADD_BROKER);
         MembershipView view = requireMembershipView();

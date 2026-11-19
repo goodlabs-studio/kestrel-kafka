@@ -2,7 +2,9 @@
 
 **Status:** Accepted (#37). It builds on ADR-0004 (capabilities and the no-silent-pass rule), ADR-0005 (occurrence counting) and ADR-0006 (observation), and uses the ports of ADR-0003.
 
-**Implementation:** Verified. `StepScenarioRunner` (`StepScenarioRunnerTest`) runs scenarios end to end on the in-memory double and on the sidecar (`FirstVerticalSliceTest`).
+**Implementation:** Verified, including the fault lifecycle of #68 (`FaultLifecycleRunnerTest`). `StepScenarioRunner` (`StepScenarioRunnerTest`) runs scenarios end to end on the in-memory double and on the sidecar (`FirstVerticalSliceTest`).
+
+> **See the [proposed amendment](#proposed-amendment-133-not-accepted) (#133, not accepted)** at the end of this ADR: a witness step and evidence record, with close-before-drain preserved.
 
 ## Context
 
@@ -14,9 +16,15 @@
 
 Steps run in order on the thread that runs the scenario.
 
-- **`Inject`** arms the rule and continues only once the backend has acknowledged it, so a request that arrives afterwards is considered against it. An acknowledgment for a different rule is an `InfrastructureError`.
+- **`Inject`** arms the rule and continues only once the backend has acknowledged it, so a request that arrives afterwards is considered against it. An acknowledgment for a different rule is an `InfrastructureError`. A rule armed **after a `WaitFor` for a request it can select** (the same API, and topics and partitions that are not disjoint) is aimed at a request the scenario already awaited: it may have completed before the rule is acknowledged and the workload keeps running, so which request the rule counts is a race (#13). The runner refuses such a scenario as `Invalid` before anything is touched; the rule is armed before the `WaitFor`.
 - **`Mutate`** applies the mutation through the mutation port and continues once it is applied.
 - **`WaitFor`** arms an observation-only rule (`RuleAction.Observe`, ADR-0005, ADR-0006) and waits for that rule's `RuleMatched`. The engine never counts occurrences itself, and the wait never holds a request (#13). Observation was negotiated, so a rule acknowledged without a replay cursor is a backend contract violation and an `InfrastructureError`. The rule is disarmed once matched.
+
+### Faults armed by the run are restored, and judged
+
+The runner records every rule it arms (the scenario's `Inject` rules and its own `WaitFor` rules) and **disarms them however the run ends** (#68): after the workload on the normal path, while the session is still open; on a failed step (a partial injection), a deadline or a cancellation, in last-armed-first order. The disarms run on a thread of their own and the run waits at most `cleanupTimeout` (default 5 seconds) for them, because the thread of a cancelled run is interrupted, which would fail a blocking port call at once, and a backend call that never returns must not hold the run for ever. The caller's interrupt is left as it was. A restore failure never masks the original failure: if the run ended by a thrown exception it is attached as suppressed, and if it ended with an outcome it is appended to that outcome's detail. A run that would otherwise have passed or failed on its assertions but whose rules could not be restored is an `InfrastructureError`: nothing is left armed silently.
+
+On the complete trace, before the assertions, the runner checks what became of each rule the scenario injected. The mapping is recorded in ADR-0004 (the outcomes of a fault the scenario arms): a rule that matched without a recorded `FaultApplied` is an `InfrastructureError`; a premise that was violated is `Invalid` (as before); a rule that never matched, or that matched only where another acting rule executed, is `Invalid`; only then are the assertions evaluated, and failed recovery assertions are `Failed`. A lost, gapped or incomplete trace is an `InfrastructureError` before any of these, and the deadline and cancellation precedence is unchanged.
 
 ### One trace per run, from the first event
 
@@ -83,6 +91,61 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 - Performance and resource bounds of the trace: `WaitFor` rescans the delivered events when it wakes, and the trace keeps every delivered event regardless of the backend's retention. Fine for the first vertical slice; large workloads need incremental rule-match indexing and a configurable trace-size limit with an explicit failure outcome.
 - A bounded termination check for the workload thread, for lifecycle diagnostics.
-- Client or connection identity on `RequestObserved`, so a premise can be attributed to the workload rather than to the session. The producer identity of #61 (ADR-0006) narrows this for a Produce, since it names the producer, but a premise is still attributed to the workload by session ownership, as the connection is not named.
+- Client or connection identity on `RequestObserved`, so a premise can be attributed to the workload rather than to the session. The producer identity of #61 (ADR-0006) narrows this for a Produce, since it names the producer, but a premise is still attributed to the workload by session ownership: connection identity (#120, ADR-0006) names a connection, which is not a client, so it does not change that.
 - A later `WaitFor` that must target something already past (needs a different barrier).
 - Whether a run should be able to keep the cluster open for state assertions once state inspection exists.
+
+## Proposed amendment (#133, not accepted)
+
+> **Proposed amendments (not accepted).** Everything in this section is a draft for review. **No accepted decision above changes, no status or implementation line is altered, and nothing here is implemented.** It cannot be accepted before [ADR-0015](0015-fault-model.md) (#119) and [ADR-0016](0016-resource-model.md) are accepted, and on remote workloads it is a boundary proposal only: ADR-0017 (Proposed) and #144 own that path. Owner: #133 (part of #54); the state model it relies on is owned by #62.
+
+### What stays unchanged
+
+- **Close-before-drain is preserved exactly.** The runner closes the session when the steps and the workload are done, waits for the subscription to complete, and only then evaluates assertions on the complete trace. A session is **not** kept open for assertions, and no assertion reads cluster state. The open question "whether a run should be able to keep the cluster open for state assertions" stays **open and unanswered** by this proposal.
+- The outcome table, the precedence (cancelled, then deadline, then verdict), the one-trace-from-sequence-1 rule, the premise checks, the reserved `kestrel-wait-` prefix, the workload start rule, and `Unsupported`/`Inapplicable` never coming from a runner.
+- A step never runs after the session is closed, and no step runs while an assertion is evaluated.
+
+### 1. A witness step and an evidence record
+
+A new step kind, **`Witness`**, joins `Inject`, `Mutate` and `WaitFor`. It runs in order on the scenario's thread **while the session is open** (during the steps, never after the runner closes the session), asks the session's state port for one typed witness (the query vocabulary is #62's), and stores the answer in the run as an **evidence record**.
+
+- **The record is run-owned evidence, not a backend event.** It carries what was asked, the backend's answer or typed refusal, the **provenance** (backend and mechanism), the **event frontier** the backend supplied (a sequence number in the backend's own sequence space) and an explicit **consistency and ordering guarantee** (the small stated set in the proposed amendment to [ADR-0006](0006-observation-contract.md#proposed-amendment-133-not-accepted)). The runner places it against the trace by that frontier. It does not mint a frontier of its own from "the last event I happened to have delivered", because that would claim an ordering the backend did not give.
+- **Assertions read the record only after the trace is complete**, exactly as they read events. A state witness is therefore a *snapshot taken during the steps*, evaluated after the drain. It states a state **as of its frontier** and says nothing about the state at close or afterwards. A scenario that needs state "at the end" takes a witness as its last step, before the session closes, and its assertion says "as of that frontier".
+- **Unsupported fails closed.** A witness a session does not advertise throws `BackendError.CapabilityMissing` from the port, and is detected at preflight because the step derives a required capability (ADR-0004: `Scenario.requiredCapabilities()` would include the witness kind and the consistency asked for). After negotiation succeeded, a `CapabilityMissing` is an `InfrastructureError`, as today. A witness is never inferred from events, from a Kafka `ListOffsets` or `OffsetFetch` observation, or from workload progress, and a refused witness is never a pass.
+- **Failure mapping (proposed, to be pinned by tests).** A witness the backend answers as `unavailable` (distinct from `unsupported` and `present`, #62) is an `InfrastructureError` when an assertion needs it. An assertion over a witness that no step took is `Invalid`.
+- **Not part of completeness.** A witness does not count toward proving a trace complete, and a trace's completeness never depends on one.
+
+#### How state is read given close-before-drain
+
+Three ways were considered. The proposal takes the first and leaves the others to later decisions.
+
+1. **Read during the steps, record, assert after the drain (proposed).** It uses the open session, adds no ordering the backend does not state, and leaves ADR-0012's sequencing verbatim.
+2. **Read through the cluster handle** ([ADR-0014](0014-cluster-handle.md)) in a test that orchestrates its own system. This needs no runner change: the handle keeps the session open and a caller reads a witness with ordinary test code. It is the other mode, not the scenario runner's, and what it reads carries the same provenance and frontier.
+3. **Keep the session open until the assertions finish (not proposed).** It changes a verified decision, weakens "assertions run on a trace the backend completed", and invites state changing under an assertion. If it is ever wanted it needs a different completeness proof and its own amendment.
+
+### 2. Host-evaluated declarative assertions over provenance-labelled observations (a boundary only)
+
+A portable assertion subset may be evaluated **by the host** over the trace, the witness records and **client-reported observations**, with the same completeness rule and precedence as today's assertions. The boundary this proposal draws:
+
+- A client-reported observation is **application evidence**. It keeps the label `client-reported` and is never presented as a broker witness or as a trace event. A declarative assertion names which kind of evidence it reads (see the table in the ADR-0006 amendment).
+- `ApplicationAssertion` over `WorkloadObservations` stays Java-only and does not serialise; the declarative subset is separate and smaller.
+- How a missing report, an explicit completion with observations missing, a consumer disconnect and an indeterminate host failure map onto the precedence is sketched in `docs/design/api-validation.md` (J4, J5) and is not decided here.
+
+**Remote workload coordination is not decided here.** The signals (ready, start, finished, a replayable start signal), who receives them (the harness, which manages the system under test), the remote scenario definition and the portable assertion vocabulary belong to **#144** and the remote-control ADR ([ADR-0017](0017-remote-control-api.md)). This amendment fixes only that host-evaluated assertions keep close-before-drain, the precedence and the provenance labels, and duplicates nothing from #144.
+
+### Owner issues and the contract that would prove it
+
+| Part | Owner | Proven by |
+|---|---|---|
+| `Witness` step, evidence record, capability derivation | #133 (drafting), #62 (state model, witness kinds) | A `StepScenarioRunnerTest` case on the scripted cluster: a witness step during the steps is recorded with its frontier; no state call is observed after `close()`; an unsupported witness is refused at preflight; a witness refused after negotiation is an `InfrastructureError`; an assertion never passes on a record the backend did not give. Plus the `state.inspection` capability contracts of #62 in `backend-contract`. |
+| Close-before-drain unchanged | #133 | The existing `StepScenarioRunnerTest` cases stay green unchanged, plus one that fails if a state call is made after the session is closed. |
+| Host-evaluated declarative assertions | #144 (vocabulary, remote), #133 (the boundary only) | Decided by #144; not specified here. |
+
+### What this amendment does NOT decide
+
+- The witness query vocabulary, the consistency guarantees a backend can offer, or whether kfake can supply a frontier (#62, #121).
+- Any change to when the session closes, or keeping a cluster open for assertions.
+- The remote scenario definition, workload coordination signals, the portable assertion vocabulary, attachment permissions, or any wire or endpoint (#144, ADR-0017).
+- Hold events, connection identity and event-side fields (the ADR-0006 amendment).
+- Capability id spelling; any id written above is illustrative.
+- Compatibility consequences of adding a `Step` variant. `Step` is sealed, so a variant is additive before 1.0 and breaking after it (ADR-0008); `docs/design/api-validation.md` section 4.1 holds the working analysis, pending #132.

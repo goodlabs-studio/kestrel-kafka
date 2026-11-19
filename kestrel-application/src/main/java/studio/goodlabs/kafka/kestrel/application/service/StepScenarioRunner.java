@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
@@ -90,8 +91,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
     /** Rule ids the runner generates for {@code WaitFor}; a scenario's own rules may not use it. */
     static final String WAIT_RULE_PREFIX = "kestrel-wait-";
 
+    /** How long the runner waits for the backend to disarm the rules a run armed, before it stops waiting and reports it. */
+    public static final Duration DEFAULT_CLEANUP_TIMEOUT = Duration.ofSeconds(5);
+
     private final WorkloadDriver workload;
     private final Duration drainTimeout;
+    private final Duration cleanupTimeout;
 
     /** A runner for scenarios that need no workload of their own: faults, mutations and protocol assertions only. */
     public static StepScenarioRunner withoutWorkload() {
@@ -104,10 +109,19 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     /** {@code workload} may be null. */
     public StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout) {
+        this(workload, drainTimeout, DEFAULT_CLEANUP_TIMEOUT);
+    }
+
+    /** {@code workload} may be null. */
+    public StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout) {
         this.workload = workload;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
+        this.cleanupTimeout = Objects.requireNonNull(cleanupTimeout, "cleanupTimeout");
         if (drainTimeout.isZero() || drainTimeout.isNegative()) {
             throw new IllegalArgumentException("drainTimeout must be positive: " + drainTimeout);
+        }
+        if (cleanupTimeout.isZero() || cleanupTimeout.isNegative()) {
+            throw new IllegalArgumentException("cleanupTimeout must be positive: " + cleanupTimeout);
         }
     }
 
@@ -143,6 +157,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         + "be taken for the other");
             }
         }
+        Optional<ScenarioOutcome> late = ruleAfterItsAwaitedRequest(scenario);
+        if (late.isPresent()) {
+            return late;
+        }
         if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
             return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
                     + "an assertion is decided on the observed trace, so it cannot be evaluated");
@@ -170,6 +188,45 @@ public final class StepScenarioRunner implements ScenarioRunner {
         return Optional.empty();
     }
 
+    /**
+     * A rule armed after a {@code WaitFor} for a request it can select is aimed at a request the scenario
+     * has already awaited (#13): by the time the rule is acknowledged the request may have completed, and
+     * the workload keeps running, so which request the rule counts is a race. A rule is armed ahead of the
+     * traffic it is for, which means before the {@code WaitFor}.
+     */
+    private static Optional<ScenarioOutcome> ruleAfterItsAwaitedRequest(Scenario scenario) {
+        List<Step> steps = scenario.steps();
+        for (int i = 0; i < steps.size(); i++) {
+            if (!(steps.get(i) instanceof Step.Inject inject)) {
+                continue;
+            }
+            for (int earlier = 0; earlier < i; earlier++) {
+                if (steps.get(earlier) instanceof Step.WaitFor waitFor
+                        && canSelectSameRequest(waitFor.selector(), inject.rule().selector())) {
+                    return invalid("rule " + inject.rule().id() + " (step " + (i + 1) + ") is armed after step "
+                            + (earlier + 1) + " already awaited a request it can select: the request may have "
+                            + "completed before the rule is acknowledged, and the workload keeps running, so which "
+                            + "request the rule counts would be a race. Arm the rule before the WaitFor "
+                            + "(a rule is armed ahead of the traffic it is for)");
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Whether one request could satisfy both selectors: the same API, and topics and partitions that are not disjoint. */
+    private static boolean canSelectSameRequest(RequestSelector awaited, RequestSelector rule) {
+        if (!awaited.api().equals(rule.api())) {
+            return false;
+        }
+        if (awaited.topic().isPresent() && rule.topic().isPresent() && !awaited.topic().equals(rule.topic())) {
+            return false;
+        }
+        return awaited.partition().isEmpty()
+                || rule.partition().isEmpty()
+                || awaited.partition().equals(rule.partition());
+    }
+
     private static Optional<ScenarioOutcome> invalid(String detail) {
         return Optional.of(new ScenarioOutcome.Invalid(detail));
     }
@@ -195,6 +252,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private Thread workloadThread;
         private CompletableFuture<WorkloadObservations> workloadResult;
         private int waits;
+        private final List<RuleId> armed = new ArrayList<>();
+        private final List<FaultRule> injected = new ArrayList<>();
 
         Run(Scenario scenario, ClusterSession session) {
             this.scenario = scenario;
@@ -204,57 +263,271 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         ScenarioOutcome execute() {
             try {
-                trace = ObservedTrace.subscribe(session, signal);
-                List<Step> steps = scenario.steps();
-                for (int i = 0; i < steps.size(); i++) {
-                    step(i + 1, steps.get(i));
-                    failIfUnreliable();
-                    requireRunning("step " + (i + 1));
+                ScenarioOutcome outcome;
+                try {
+                    outcome = body();
+                } catch (Abort abort) {
+                    outcome = abort.outcome;
+                } catch (RuntimeException | Error failure) {
+                    // Restore what was armed, and never let that mask the failure that ended the run.
+                    stopWorkload();
+                    Restoration restoration = restore(takeArmed());
+                    restoration.failures.forEach(failure::addSuppressed);
+                    throw failure;
                 }
-                startWorkload();
-                WorkloadObservations observations = awaitWorkload();
-                List<ScenarioEvent> complete = completeTrace();
-                requireRunning("the trace to complete");
-                List<String> violated = PremiseEvaluator.violations(scenario.premises(), complete);
-                requireRunning("runtime premise evaluation");
-                if (!violated.isEmpty()) {
-                    // Before any assertion: a premise failure is never reported as a failed assertion.
-                    return new ScenarioOutcome.Invalid("a runtime premise of the selected variant was violated, so "
-                            + "the run says nothing about the property under test (the workload did not do what the "
-                            + "variant assumed): " + violated);
-                }
-                ScenarioOutcome verdict = assertions(complete, observations);
-                if (Thread.currentThread().isInterrupted()) {
-                    // An assertion may swallow the interrupt and still return a result.
-                    return new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted while the assertions "
-                            + "were evaluated, so their verdict is not reported");
-                }
-                if (System.nanoTime() - deadline > 0) {
-                    List<AssertionResult> results = verdict instanceof ScenarioOutcome.Passed passed
-                            ? passed.assertions()
-                            : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
-                    return new ScenarioOutcome.Failed(
-                            FailureReason.DEADLINE_EXCEEDED,
-                            results,
-                            "the deadline of " + scenario.deadline() + " passed while the assertions were evaluated");
-                }
-                return verdict;
-            } catch (Abort abort) {
-                return abort.outcome;
+                stopWorkload();
+                Restoration leftover = restore(takeArmed());
+                return leftover.clean() ? outcome : leftover.annotate(outcome);
             } finally {
-                if (workloadThread != null) {
-                    workloadThread.interrupt();
-                }
+                stopWorkload();
                 if (trace != null) {
                     trace.cancel();
                 }
             }
         }
 
+        private ScenarioOutcome body() {
+            trace = ObservedTrace.subscribe(session, signal);
+            List<Step> steps = scenario.steps();
+            for (int i = 0; i < steps.size(); i++) {
+                step(i + 1, steps.get(i));
+                failIfUnreliable();
+                requireRunning("step " + (i + 1));
+            }
+            startWorkload();
+            WorkloadObservations observations = awaitWorkload();
+            // The faults are over: restore the cluster while it is still open, so a rule that cannot be
+            // taken away is reported instead of vanishing with the session.
+            Restoration restored = restore(takeArmed());
+            if (!restored.clean()) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError(
+                        "the rules the run armed could not be restored: " + restored.describe()));
+            }
+            List<ScenarioEvent> complete = completeTrace();
+            requireRunning("the trace to complete");
+            Optional<ScenarioOutcome> unexecuted = unexecutedFault(complete);
+            if (unexecuted.isPresent()) {
+                return unexecuted.get();
+            }
+            List<String> violated = PremiseEvaluator.violations(scenario.premises(), complete);
+            requireRunning("runtime premise evaluation");
+            if (!violated.isEmpty()) {
+                // Before any assertion: a premise failure is never reported as a failed assertion.
+                return new ScenarioOutcome.Invalid("a runtime premise of the selected variant was violated, so "
+                        + "the run says nothing about the property under test (the workload did not do what the "
+                        + "variant assumed): " + violated);
+            }
+            Optional<ScenarioOutcome> unexercised = unexercisedFault(complete);
+            if (unexercised.isPresent()) {
+                return unexercised.get();
+            }
+            ScenarioOutcome verdict = assertions(complete, observations);
+            if (Thread.currentThread().isInterrupted()) {
+                // An assertion may swallow the interrupt and still return a result.
+                return new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted while the assertions "
+                        + "were evaluated, so their verdict is not reported");
+            }
+            if (System.nanoTime() - deadline > 0) {
+                List<AssertionResult> results = verdict instanceof ScenarioOutcome.Passed passed
+                        ? passed.assertions()
+                        : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
+                return new ScenarioOutcome.Failed(
+                        FailureReason.DEADLINE_EXCEEDED,
+                        results,
+                        "the deadline of " + scenario.deadline() + " passed while the assertions were evaluated");
+            }
+            return verdict;
+        }
+
+        private void stopWorkload() {
+            if (workloadThread != null) {
+                workloadThread.interrupt();
+            }
+        }
+
+        private List<RuleId> takeArmed() {
+            List<RuleId> taken = new ArrayList<>(armed);
+            armed.clear();
+            return taken;
+        }
+
+        /**
+         * A rule that was armed and matched but whose action never executed: the backend promised a fault it
+         * did not deliver, which is an infrastructure error, not a scenario that was never exercised and not
+         * a pass. Decided only on the complete trace.
+         */
+        private Optional<ScenarioOutcome> unexecutedFault(List<ScenarioEvent> complete) {
+            for (FaultRule rule : injected) {
+                if (rule.action() instanceof RuleAction.Observe) {
+                    continue;
+                }
+                for (ScenarioEvent.RuleMatched match : matches(complete, rule.id())) {
+                    boolean executed = complete.stream().anyMatch(e -> e instanceof ScenarioEvent.FaultApplied applied
+                            && applied.requestId().equals(match.requestId()));
+                    if (!executed) {
+                        return Optional.of(new ScenarioOutcome.InfrastructureError("rule " + rule.id() + " matched "
+                                + match.requestId() + " (" + match.scopeKey() + ") and the backend recorded no "
+                                + "FaultApplied for that request: a fault the backend supports was matched and did "
+                                + "not execute as promised"));
+                    }
+                }
+            }
+            return Optional.empty();
+        }
+
+        /**
+         * A fault the scenario depends on that never took effect on the run's complete trace: the run did not
+         * exercise it, so its assertions say nothing about recovery and it is Invalid, never a pass.
+         */
+        private Optional<ScenarioOutcome> unexercisedFault(List<ScenarioEvent> complete) {
+            for (FaultRule rule : injected) {
+                List<ScenarioEvent.RuleMatched> matches = matches(complete, rule.id());
+                if (matches.isEmpty()) {
+                    return Optional.of(new ScenarioOutcome.Invalid("rule " + rule.id() + " was armed and never matched "
+                            + "a request by the end of the complete trace (" + complete.size() + " events): the run "
+                            + "did not exercise the fault, so its assertions say nothing about how the application "
+                            + "recovers from it"));
+                }
+                if (rule.action() instanceof RuleAction.Observe) {
+                    continue;
+                }
+                for (ScenarioEvent.RuleMatched match : matches) {
+                    boolean own = complete.stream().anyMatch(e -> e instanceof ScenarioEvent.FaultApplied a
+                            && a.requestId().equals(match.requestId()) && a.ruleId().equals(rule.id()));
+                    if (own) {
+                        continue;
+                    }
+                    Optional<ScenarioEvent.FaultApplied> other = complete.stream()
+                            .filter(e -> e instanceof ScenarioEvent.FaultApplied)
+                            .map(e -> (ScenarioEvent.FaultApplied) e)
+                            .filter(a -> a.requestId().equals(match.requestId()))
+                            .findFirst();
+                    if (other.isPresent()) {
+                        return Optional.of(new ScenarioOutcome.Invalid("rule " + rule.id() + " matched "
+                                + match.requestId() + " but rule " + other.get().ruleId() + " executed on it: the "
+                                + "backend applies one acting rule per request (ADR-0015 defers composition), so a "
+                                + "scenario that arms two for one request cannot be run as described"));
+                    }
+                }
+            }
+            return Optional.empty();
+        }
+
+        private List<ScenarioEvent.RuleMatched> matches(List<ScenarioEvent> complete, RuleId rule) {
+            List<ScenarioEvent.RuleMatched> matched = new ArrayList<>();
+            for (ScenarioEvent event : complete) {
+                if (event instanceof ScenarioEvent.RuleMatched m && m.ruleId().equals(rule)) {
+                    matched.add(m);
+                }
+            }
+            return matched;
+        }
+
+        /**
+         * Disarms {@code rules}, last armed first, on a thread of its own and waits at most the cleanup timeout.
+         * A thread of its own because the run's thread may be interrupted (a cancelled run is exactly the one
+         * that must still restore what it armed) and a blocking port call made with the interrupt set fails at
+         * once; bounded because a backend call that never returns must not hold the run for ever. The caller's
+         * interrupt is left as it was.
+         */
+        private Restoration restore(List<RuleId> rules) {
+            if (rules.isEmpty()) {
+                return new Restoration(List.of(), List.of(), false);
+            }
+            List<Throwable> failures = new java.util.concurrent.CopyOnWriteArrayList<>();
+            List<RuleId> remaining = new java.util.concurrent.CopyOnWriteArrayList<>(rules);
+            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            Thread cleaner = new Thread(
+                    () -> {
+                        try {
+                            for (int i = rules.size() - 1; i >= 0; i--) {
+                                try {
+                                    session.faults().disarm(rules.get(i));
+                                    remaining.remove(rules.get(i));
+                                } catch (RuntimeException e) {
+                                    failures.add(e);
+                                }
+                            }
+                        } finally {
+                            done.countDown();
+                        }
+                    },
+                    "kestrel-restore");
+            cleaner.setDaemon(true);
+            cleaner.start();
+            long limit = deadlineFrom(System.nanoTime(), cleanupTimeout);
+            boolean interrupted = false;
+            while (done.getCount() > 0) {
+                long left = limit - System.nanoTime();
+                if (left <= 0) {
+                    break;
+                }
+                try {
+                    done.await(left, java.util.concurrent.TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return new Restoration(List.copyOf(failures), List.copyOf(remaining), done.getCount() > 0);
+        }
+
+        /** What restoring the armed rules left undone. */
+        private final class Restoration {
+            final List<Throwable> failures;
+            final List<RuleId> unrestored;
+            final boolean timedOut;
+
+            Restoration(List<Throwable> failures, List<RuleId> unrestored, boolean timedOut) {
+                this.failures = failures;
+                this.unrestored = unrestored;
+                this.timedOut = timedOut;
+            }
+
+            boolean clean() {
+                return failures.isEmpty() && !timedOut && unrestored.isEmpty();
+            }
+
+            String describe() {
+                StringBuilder text = new StringBuilder("still armed: ").append(unrestored);
+                if (timedOut) {
+                    text.append("; the backend did not answer within ").append(cleanupTimeout);
+                }
+                for (Throwable failure : failures) {
+                    text.append("; ").append(failure.getClass().getSimpleName()).append(": ").append(failure.getMessage());
+                }
+                return text.toString();
+            }
+
+            /** The outcome the run reached, with the failed restoration noted; never one that reads as a pass. */
+            ScenarioOutcome annotate(ScenarioOutcome outcome) {
+                String note = "; the rules the run armed could not be restored: " + describe();
+                if (outcome instanceof ScenarioOutcome.Invalid invalid) {
+                    return new ScenarioOutcome.Invalid(invalid.detail() + note);
+                }
+                if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
+                    return new ScenarioOutcome.Cancelled(cancelled.detail() + note);
+                }
+                if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
+                    return new ScenarioOutcome.InfrastructureError(error.detail() + note);
+                }
+                if (outcome instanceof ScenarioOutcome.Failed failed) {
+                    return new ScenarioOutcome.Failed(failed.reason(), failed.assertions(), failed.detail() + note);
+                }
+                return new ScenarioOutcome.InfrastructureError("the run ended " + outcome.getClass().getSimpleName()
+                        + note);
+            }
+        }
+
         private void step(int number, Step step) {
             if (step instanceof Step.Inject inject) {
-                ArmedRule armed = session.faults().arm(inject.rule());
-                requireArmed(number, inject.rule().id(), armed);
+                // Tracked before the call: an arm that throws is effect-unknown, so restore() disarms it by its id.
+                this.armed.add(inject.rule().id());
+                ArmedRule acknowledged = session.faults().arm(inject.rule());
+                injected.add(inject.rule());
+                requireArmed(number, inject.rule().id(), acknowledged);
             } else if (step instanceof Step.Mutate mutate) {
                 session.mutations().execute(mutate.mutation());
             } else if (step instanceof Step.WaitFor waitFor) {
@@ -276,16 +549,18 @@ public final class StepScenarioRunner implements ScenarioRunner {
             RuleId id = new RuleId(WAIT_RULE_PREFIX + (++waits));
             FaultRule observe =
                     new FaultRule(id, waitFor.selector(), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
-            ArmedRule armed = session.faults().arm(observe);
-            requireArmed(number, id, armed);
-            if (armed.replayCursor().isEmpty()) {
+            this.armed.add(id);
+            ArmedRule acknowledged = session.faults().arm(observe);
+            requireArmed(number, id, acknowledged);
+            if (acknowledged.replayCursor().isEmpty()) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (WaitFor) was armed "
                         + "without a replay cursor, although observation was negotiated: a backend contract violation"));
             }
-            long cursor = armed.replayCursor().getAsLong();
+            long cursor = acknowledged.replayCursor().getAsLong();
             startWorkload();
             await("step " + number + " (WaitFor " + waitFor.selector() + ")", () -> trace.matchOf(id, cursor).orElse(null));
             session.faults().disarm(id);
+            this.armed.remove(id);
         }
 
         /**

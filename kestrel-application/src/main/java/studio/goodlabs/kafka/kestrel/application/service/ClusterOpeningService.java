@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.in.OpenCluster;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
@@ -108,6 +109,7 @@ public final class ClusterOpeningService implements OpenCluster {
         private final BootstrapEndpoints endpoints;
         private final BackendCapabilities capabilities;
         private final Optional<ClusterCompatibility> compatibility;
+        private final SessionFaultLifecycle lifecycle;
         private volatile boolean closed;
 
         private OpenHandle(ClusterSession session) {
@@ -116,6 +118,7 @@ public final class ClusterOpeningService implements OpenCluster {
             this.endpoints = session.bootstrapEndpoints();
             this.capabilities = session.runtimeCapabilities();
             this.compatibility = session.effectiveCompatibility();
+            this.lifecycle = new SessionFaultLifecycle(session);
         }
 
         /** A session that cannot be read as it opens is released, never left with nobody to close it. */
@@ -165,6 +168,12 @@ public final class ClusterOpeningService implements OpenCluster {
         }
 
         @Override
+        public FaultLifecycle faultLifecycle() {
+            open();
+            return lifecycle;
+        }
+
+        @Override
         public ClusterMutationPort mutations() {
             return open().mutations();
         }
@@ -184,6 +193,7 @@ public final class ClusterOpeningService implements OpenCluster {
             if (closed) {
                 return;
             }
+            lifecycle.disarmAll();
             session.close();
             closed = true;
         }

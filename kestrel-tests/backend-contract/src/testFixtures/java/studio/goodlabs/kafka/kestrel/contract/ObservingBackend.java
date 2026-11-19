@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
@@ -122,7 +123,17 @@ public final class ObservingBackend implements ClusterBackend {
         /** The request size is the same whatever the request carried. */
         BYTES_REQUEST_CONSTANT,
         /** A response is reported with a size of 0. */
-        BYTES_RESPONSE_ZERO
+        BYTES_RESPONSE_ZERO,
+        /** Every request is reported on a connection of its own, so one connection's events do not share an identity. */
+        CONNECTION_PER_REQUEST,
+        /** Every client is reported on the same connection, so two clients are not told apart. */
+        CONNECTION_SHARED_BY_CLIENTS,
+        /** A response is reported on another connection than its request. */
+        RESPONSE_ON_OTHER_CONNECTION,
+        /** A closed connection is reported closed twice. */
+        CLOSE_REPORTED_TWICE,
+        /** A connection is named whether or not the capability is advertised (a default). */
+        CONNECTION_NAMED_WITHOUT_CAPABILITY
     }
 
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
@@ -139,7 +150,10 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.GROUP_MEMBER,
             ObservationCapabilities.RESPONSE_ERRORS,
             ObservationCapabilities.REQUEST_BYTES,
-            ObservationCapabilities.RESPONSE_BYTES);
+            ObservationCapabilities.RESPONSE_BYTES,
+            ObservationCapabilities.REQUEST_CONNECTION,
+            ObservationCapabilities.RESPONSE_CONNECTION,
+            ObservationCapabilities.CONNECTION_CLOSED_CONNECTION);
 
     private final Set<CapabilityId> advertised;
     private final int retention;
@@ -231,6 +245,11 @@ public final class ObservingBackend implements ClusterBackend {
             }
 
             @Override
+            public void sendProducesFromClient(ClusterSession session, int produces) {
+                ((Session) session).handleClient(produces);
+            }
+
+            @Override
             public void closeConnection(ClusterSession session) {
                 ((Session) session).closeClientConnection();
             }
@@ -245,6 +264,8 @@ public final class ObservingBackend implements ClusterBackend {
         private final List<Subscription> subscriptions = new ArrayList<>();
         private long nextSequence = 1;
         private long requests;
+        private long connections; // the last connection number given out
+        private long current; // the connection the next request arrives on, 0 when there is none
         private int nextSequenceOfProducer;
         private long lastSequence;
         private boolean closed;
@@ -568,16 +589,22 @@ public final class ObservingBackend implements ClusterBackend {
             long requestNumber;
             List<FaultRule> rules;
             ProducerIdentity identity;
+            long connection;
             synchronized (lock) {
                 requestNumber = ++requests;
                 rules = List.copyOf(armedRules);
                 identity = producerIdentity(idempotent, requestNumber);
+                if (current == 0 || flaw == Flaw.CONNECTION_PER_REQUEST) {
+                    current = ++connections;
+                }
+                connection = current;
             }
             RequestId request = new RequestId("req-" + requestNumber);
             boolean disconnects = rules.stream().anyMatch(r -> r.action() instanceof RuleAction.DisconnectConnection);
             if (flaw == Flaw.CLOSE_BEFORE_REQUEST && disconnects && has(ObservationCapabilities.CONNECTION_CLOSED)) {
                 record(seq -> new ScenarioEvent.ConnectionClosed(
-                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request), Optional.empty()));
+                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                        named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection), Optional.empty()));
             }
             EventId observed = null;
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
@@ -593,6 +620,8 @@ public final class ObservingBackend implements ClusterBackend {
                         has(ObservationCapabilities.REQUEST_BYTES)
                                 ? java.util.OptionalInt.of(flaw == Flaw.BYTES_REQUEST_CONSTANT ? 200 : 100 + payload)
                                 : java.util.OptionalInt.empty(),
+                        false,
+                        named(ObservationCapabilities.REQUEST_CONNECTION, connection),
                         Optional.empty())));
             }
             EventId last = observed;
@@ -619,7 +648,11 @@ public final class ObservingBackend implements ClusterBackend {
                 if (has(ObservationCapabilities.CONNECTION_CLOSED) && flaw != Flaw.CLOSE_BEFORE_REQUEST) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
                             eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection),
                             flaw == Flaw.FAULT_CLOSE_WITHOUT_CAUSE ? Optional.empty() : Optional.of(cause)));
+                }
+                synchronized (lock) {
+                    current = 0; // the connection is gone; the next request arrives on a new one
                 }
             } else if (has(ObservationCapabilities.RESPONSE_WRITTEN) && flaw != Flaw.OMITS_RESPONSE_WRITTEN) {
                 Optional<KafkaErrorCode> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
@@ -632,7 +665,43 @@ public final class ObservingBackend implements ClusterBackend {
                         has(ObservationCapabilities.RESPONSE_BYTES)
                                 ? java.util.OptionalInt.of(flaw == Flaw.BYTES_RESPONSE_ZERO ? 0 : 60)
                                 : java.util.OptionalInt.empty(),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION,
+                                flaw == Flaw.RESPONSE_ON_OTHER_CONNECTION ? connection + 1000 : connection),
                         Optional.of(cause)));
+            }
+        }
+
+        /**
+         * The connection {@code number} as an event names it: only for a backend that advertises
+         * {@code capability} (absent stays absent), or for the flaw that names one regardless.
+         */
+        private Optional<ConnectionId> named(CapabilityId capability, long number) {
+            return has(capability) || flaw == Flaw.CONNECTION_NAMED_WITHOUT_CAPABILITY
+                    ? Optional.of(new ConnectionId("conn-" + number))
+                    : Optional.empty();
+        }
+
+        /** A new client: connections of its own, which it closes when it is done. */
+        void handleClient(int produces) {
+            synchronized (lock) {
+                current = flaw == Flaw.CONNECTION_SHARED_BY_CLIENTS ? Math.max(1, connections) : ++connections;
+                connections = Math.max(connections, current);
+            }
+            for (int i = 0; i < produces; i++) {
+                handleRequest(false);
+            }
+            long connection;
+            synchronized (lock) {
+                connection = current;
+                current = 0;
+            }
+            if (has(ObservationCapabilities.CONNECTION_CLOSED)) {
+                int closes = flaw == Flaw.CLOSE_REPORTED_TWICE ? 2 : 1;
+                for (int i = 0; i < closes; i++) {
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection), Optional.empty()));
+                }
             }
         }
 

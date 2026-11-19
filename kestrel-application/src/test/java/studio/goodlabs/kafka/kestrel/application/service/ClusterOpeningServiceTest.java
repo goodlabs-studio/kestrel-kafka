@@ -318,6 +318,7 @@ class ClusterOpeningServiceTest {
         assertThatThrownBy(handle::faults).isInstanceOf(BackendError.Closed.class);
         assertThatThrownBy(handle::mutations).isInstanceOf(BackendError.Closed.class);
         assertThatThrownBy(handle::observations).isInstanceOf(BackendError.Closed.class);
+        assertThatThrownBy(handle::faultLifecycle).isInstanceOf(BackendError.Closed.class);
         assertThat(handle.id().value()).isEqualTo("recording-session");
         assertThat(handle.bootstrapEndpoints().addresses()).containsExactly("localhost:0");
     }

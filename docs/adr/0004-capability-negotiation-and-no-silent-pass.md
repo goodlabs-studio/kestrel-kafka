@@ -4,7 +4,7 @@
 
 **Implementation:** Verified. Preflight, runtime negotiation and the outcome taxonomy are implemented, and `HonestyCheck` with `ContractRegistry` fails a backend that advertises a capability without its contract.
 
-> **Refined by [ADR-0015](0015-fault-model.md) (proposed, #119).** The fault model extends this ADR additively; nothing accepted here changes.
+> **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
 ## Context
 
@@ -71,6 +71,20 @@ The same holds for what a runner *returns* (#17). Support and applicability are 
 | `InfrastructureError` | The backend could not start, run or reliably observe the scenario. A backend timeout or transport failure is this, not a scenario deadline |
 
 No outcome other than `Passed` can become a pass.
+
+#### Outcomes of a fault the scenario arms (review of 2026-11-19, #68)
+
+A scenario that arms a fault (an `Inject` step) depends on that fault having happened, so what became of it is part of the verdict, decided only on the run's **complete** trace and after a lost, gapped or incomplete trace has already been an `InfrastructureError`:
+
+| What the complete trace shows | Outcome |
+| --- | --- |
+| The rule never matched a request: the run did not exercise the fault | `Invalid`. An unexercised scenario says nothing about how the application recovers, so it is neither `Passed` nor `Failed` |
+| The rule matched and the backend, which supports the fault, recorded no `FaultApplied` for that request: it could not execute as promised | `InfrastructureError`. The backend broke a promise; it is not the scenario's fault and is never `Unsupported` |
+| The rule matched but another acting rule executed on the same request: the backend applies one acting rule per request, composition being deferred (ADR-0015) | `Invalid`. The scenario cannot be run as described |
+| The fault executed and the recovery assertions fail | `Failed(ASSERTION_FAILED)`, carrying every result |
+| The fault executed and every assertion holds | `Passed` |
+
+Deadline and cancellation keep their precedence (cancelled, then deadline exceeded, then the verdict). The two `Invalid` cases never turn into a pass or a failed assertion.
 
 ### Suite policy
 

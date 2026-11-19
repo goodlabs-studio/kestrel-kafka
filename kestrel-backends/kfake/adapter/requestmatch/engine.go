@@ -28,6 +28,9 @@ type Engine struct {
 	// attribution says whether the request being handled could not be tied to a connection, set once
 	// before traffic.
 	attribution func() bool
+	// connector says which connection the request being handled arrived on, when exactly one held it,
+	// set once before traffic.
+	connector func() (string, bool)
 
 	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
 }
@@ -45,6 +48,14 @@ func (e *Engine) SetRequestSizer(f func() (int, bool)) {
 func (e *Engine) SetAttributionProbe(f func() bool) {
 	e.mu.Lock()
 	e.attribution = f
+	e.mu.Unlock()
+}
+
+// SetConnectionProbe sets how the engine learns the connection the request being handled arrived on,
+// which only the transport can know. ok is false when none is bound. Call it before traffic.
+func (e *Engine) SetConnectionProbe(f func() (string, bool)) {
+	e.mu.Lock()
+	e.connector = f
 	e.mu.Unlock()
 }
 
@@ -157,11 +168,20 @@ func (e *Engine) Arm(r Rule) error {
 func (e *Engine) Disarm(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// The rule is dropped, not just marked: a session that arms and disarms for its whole life must
+	// not keep every rule it ever held (and its counts), nor match each request against them.
+	kept := e.rules[:0]
 	for _, a := range e.rules {
 		if a.rule.ID == id {
 			a.disarmed = true
+			continue
 		}
+		kept = append(kept, a)
 	}
+	for i := len(kept); i < len(e.rules); i++ {
+		e.rules[i] = nil
+	}
+	e.rules = kept
 }
 
 // Subscribe registers fn to be called, in the request loop, for every observed request,
@@ -188,8 +208,15 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	e.mu.Lock()
 	sizer := e.sizer
 	probe := e.attribution
+	connector := e.connector
 	e.mu.Unlock()
 	unattributed := probe != nil && probe()
+	var connection *string
+	if connector != nil && !unattributed {
+		if id, ok := connector(); ok {
+			connection = &id
+		}
+	}
 	if sizer != nil {
 		if n, ok := sizer(); ok {
 			bytes = &n
@@ -208,6 +235,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		FetchSession: fetchSession,
 		Group:        group,
 		Bytes:        bytes,
+		Connection:   connection,
 
 		ResponseAttributionUnknown: unattributed,
 	}

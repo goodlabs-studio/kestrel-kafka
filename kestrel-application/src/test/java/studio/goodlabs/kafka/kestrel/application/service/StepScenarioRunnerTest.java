@@ -182,7 +182,8 @@ class StepScenarioRunnerTest {
         assertThat(cluster.only().operations())
                 .as("steps in order, each applied while the cluster was idle, then the wait, then traffic")
                 .containsExactly(
-                        "arm:first", "mutate:move-leader", "arm:kestrel-wait-1", "request", "request", "disarm:kestrel-wait-1");
+                        "arm:first", "mutate:move-leader", "arm:kestrel-wait-1", "request", "request", "disarm:kestrel-wait-1",
+                        "disarm:first");
     }
 
     @Test

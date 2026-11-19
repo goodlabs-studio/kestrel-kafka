@@ -1,0 +1,74 @@
+# Pinned consumption of KESTREL
+
+How a consumer's CI obtains KESTREL by a **version and a SHA-256**, with the same bytes on every run, without Maven Central, without KESTREL source and without a Go toolchain. The decision and its alternatives are ADR-0008 F (#122). This is a procedure, not a release.
+
+## What a pin is and is not
+
+- A pin is **one archive** of the staged repository (`kestrel-pinned-<version>.tar.gz`) and the two values a consumer records: the **version** and the **SHA-256 of that archive**. Inside are `repo/` (a Maven repository with the four artifacts and every platform's sidecar), `PIN-MANIFEST.properties` and `PIN-FILES.sha256`.
+- The manifest records the version, the **source revision** the artifacts were built from, the Java minimum, the platforms packaged, the platforms KESTREL's CI exercises (`linux-amd64` only), the release gates that are still pending, and the number of files. `PIN-FILES.sha256` holds the SHA-256 of every file.
+- A pin is **not a release**. Producing one creates no tag, no GitHub Release and no Central deployment, and it is not signed. **Every release gate still applies to any public release**: today `real-kafka-conformance` (#26, waivable only by a pre-release) is pending in `kestrel-dist/pending-gates.properties`, and `:kestrel-dist:releaseGates` reports it. A pin must not be described as a release or as evidence that a gate is met.
+- A pin makes **no platform claim** beyond `linux-amd64`. The archive carries the sidecar of every platform the build cross-compiles; only `linux-amd64` is exercised by KESTREL's CI. That the `windows-amd64` sidecar ran (packaged, checksum-verified launch, no Go) on one Windows 11 machine during the integration spike (#118) is **observed evidence, not support**.
+- The consumer needs `bash`, `tar`, `sha256sum` or `shasum`, and a **Java runtime at the declared minimum** (17 today; the manifest says). It does not need KESTREL source, Go, Docker or network access to Maven Central for KESTREL.
+
+## Producing a pin
+
+From a clean checkout of the commit to pin, with Go on the `PATH` (the build cross-compiles the sidecar):
+
+```text
+./gradlew :kestrel-dist:verifyDistribution :kestrel-dist:pinnedArchive -Pkestrel.version=<fixed version>
+```
+
+- Use a **fixed version** (for example `0.1.0-pin.1`) on the command line; `gradle.properties` is not edited. A `-SNAPSHOT` is republished under new timestamps on every build, so it is not a pin, and the consuming script refuses one unless it is told otherwise.
+- The tree must be clean: the manifest records `git rev-parse HEAD`, and the build refuses uncommitted changes (`-Pkestrel.pin.allowDirty` exists for a local experiment and is never for a pin).
+- `verifyDistribution` includes `acceptPinnedConsumption`, which consumes the archive just built exactly as a consumer does and runs the scenarios from it, so a pin that is produced has already passed its own consumption. `pinnedArchive` alone repeats every other check (version coherence, import graph, reproducible sidecar, consumer acceptance from the staged repository).
+- The build runs the pin script, so it needs `bash` and `tar`. On Windows a WSL `bash` can come first on the `PATH`; name Git Bash with `-Pkestrel.pin.bash=<path to bash.exe>`. Windows is observed only (below).
+- Output in `build/pinned/`: `kestrel-pinned-<version>.tar.gz`, `kestrel-pinned-<version>.tar.gz.sha256` and `kestrel-pinned-<version>.manifest.properties` (the manifest with the archive name and checksum added, for a person to read without unpacking). The build prints `pin: version=<version> sha256=<hex>`.
+- **Store the archive once.** The pin is the bytes: the build is not promised to reproduce the archive bit for bit (the sidecar is reproducible, the Maven metadata and timestamps in the repository are not), so a pin is made once and the archive is kept (a private release asset or an Actions artifact with a retention the consumer can live with, or the consumer's own cache). Recording the revision and the checksum in the consumer's repository is the pin; the archive is how those bytes reach CI. Where the archive is kept is the maintainer's decision, and nothing here uploads it.
+
+## Consuming a pin
+
+The consumer vendors `kestrel-consumer-acceptance/pin/kestrel-pin.sh` and records the version and the SHA-256 (two values, changed together):
+
+```text
+bash kestrel-pin.sh consume --archive kestrel-pinned-0.1.0-pin.1.tar.gz \
+  --version 0.1.0-pin.1 --sha256 <64 hex digits> --into build/kestrel
+```
+
+The last line it prints is `repo=build/kestrel/repo`. The consuming build resolves `studio.goodlabs.kafka.kestrel:*` from that directory **only** (as a file Maven repository restricted to that group), declaring the core, the backend, the JUnit adapter if used, and the sidecar of its platform as `kestrel-backend-kfake-sidecar:<version>:<platform>`; see `kestrel-consumer-acceptance/build.gradle.kts`, which is the reference for a Gradle consumer. A non-JVM consumer (ORKA's Go tests) starts the JVM that does the orchestrating from that repository's jars; how it does is the supported interface of #54, not this document.
+
+The script does, in this order, and stops at the first failure, leaving nothing in `--into`:
+
+| Check | Failure (exit status) |
+| --- | --- |
+| The archive exists and its SHA-256 equals the pin, before anything is read from it | archive not found, or "does not match the pin", naming both checksums (11) |
+| The archive has no absolute path, parent directory or link entry | (12) |
+| It is a pin (manifest, file list, `repo/`), and its version is the one asked for; a SNAPSHOT needs `--allow-snapshot` | (13, 14) |
+| A Java is usable at the manifest's minimum (`JAVA_HOME` if set, never replaced by another Java silently; else the `java` on the `PATH`) | no java, version unreadable, or "needs Java 17 or newer, found Java N" (16) |
+| Every file is the one `PIN-FILES.sha256` lists, none is missing, none extra | "does not match the manifest", "is missing", "not listed in the manifest", naming the file (13) |
+| The sidecar of this platform is in the pin (`KESTREL_PIN_PLATFORM` overrides detection) | "no sidecar for platform X in this pin: it covers ..." (15) |
+
+The sidecar is then verified a second time by the launcher against the checksum embedded in the backend jar, before every launch. A tampered extracted executable is never run (pinned by `PackagedBackendFailuresTest`).
+
+## Verifying a pin
+
+- **A consumer** verifies by consuming: the script above is the verification, and a changed archive fails before anything is used. A consumer that wants a second opinion compares `source.revision` in `PIN-MANIFEST.properties` with the commit it expects.
+- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, with no Go on the `PATH`, and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT, a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked.
+- Not covered: a missing Java is tested through `JAVA_HOME` (nonexistent, too old, unreadable); the case of no `java` on the `PATH` and no `JAVA_HOME` is the same code path with a different message and is not run. Only `linux-amd64` is exercised by CI; the script and `acceptPinnedConsumption` have been run on Windows 11 with Git Bash, and the script on Linux under WSL 2, by hand: observation, not support. In the plain `acceptConsumer` run `PinnedConsumptionTest` is skipped (no pin is handed to it); the pinned run is `acceptPinnedConsumption`.
+
+## Bumping a pin
+
+1. Produce the new pin (above) from the commit the consumer should move to.
+2. In the consumer's repository change the **version and the SHA-256 together**, in one reviewed change, and note the `source.revision` of the manifest in the change description.
+3. The consumer's CI consumes the new pin. If any check of the table fails, the bump is rejected as it stands; nothing falls back to the old pin on its own.
+4. The previous archive may be discarded only when nothing pins it.
+
+Permanent pin archives are to be stored as **release assets in a separate private repository** (ADR-0008 F, revised for GitHub Free; **not built**): a consumer downloads the asset with an authorised credential and verifies the recorded SHA-256 with `kestrel-pin.sh`. A private Maven repository is deferred. Until the maintainer approves the storage and a manually authorised publishing step, nothing publishes.
+
+## Gates that remain unmet
+
+Reported by `./gradlew :kestrel-dist:releaseGates` and listed in `kestrel-dist/pending-gates.properties`:
+
+- `real-kafka-conformance` (#26, waivable): no outcome has been compared against real Kafka. A pre-release may accept it explicitly; a stable release cannot.
+- No mandatory gate is pending, but the first alpha has not been released: a pin does not satisfy any release step (signing, Central handoff, the draft and its finalization, `docs/RELEASING.md`).
+
+Using a pin in a consumer's CI does not weaken, bypass or satisfy any of them, and all of them still apply to a public release.

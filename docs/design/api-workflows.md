@@ -4,7 +4,7 @@
 
 **Conventions**
 - *Consumer* means either a JVM test author (Java surface) or a non-JVM test author (remote surface); a workflow states which it exercises. Unless stated, the scenario must be expressible on **both**, with the same observable semantics.
-- Faults use the ADR-0015 vocabulary as a **provisional baseline** (pending acceptance): phases, `WithholdResponse`, `HoldRequest` (#125), mechanism versus error origin.
+- Faults use the ADR-0015 vocabulary as an **accepted baseline** (ADR-0015, 2026-11-19; not implemented): phases, `WithholdResponse`, `HoldRequest` (#125), mechanism versus error origin.
 - "Capability" lines name what the workflow would need advertised; they are not claims that kfake provides it.
 - Tags: **Areas** are the nine areas of the audit (1 lifecycle, 2 topology, 3 scenario, 4 fault control, 5 events/sync, 6 state, 7 capabilities, 8 errors/concurrency, 9 versioning/transport). **Decisions** are E1-E15 and P1-P6. **Principles** are 1-15.
 

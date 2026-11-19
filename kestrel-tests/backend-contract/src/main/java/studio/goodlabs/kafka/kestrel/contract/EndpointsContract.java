@@ -159,6 +159,62 @@ public interface EndpointsContract extends BackendContractFixture {
     }
 
     @Test
+    default void theAddressesTheSessionReportsAreTheAddressesMetadataAdvertises() {
+        assumeEndpointsAdvertised();
+        BrokerView view = requireBrokerView();
+
+        try (ClusterSession session =
+                createBackend().start(threeBrokers(BrokerEndpoints.advertising("127.0.0.1", "localhost")))) {
+            List<String> advertised = new ArrayList<>();
+            view.brokers(session).forEach(broker -> advertised.add(broker.hostPort()));
+
+            assertThat(session.bootstrapEndpoints().addresses())
+                    .as("what a harness is told to connect to is what a client is told by the brokers")
+                    .containsExactlyInAnyOrderElementsOf(advertised);
+        }
+    }
+
+    @Test
+    default void anAdvertisedNameThatIsNotTheBindHostIsWhatTheClientIsToldWhileTheSocketsStayOnTheBindHost() {
+        assumeEndpointsAdvertised();
+        String advertisedName = "kestrel-advertised.invalid";
+
+        try (ClusterSession session =
+                createBackend().start(threeBrokers(BrokerEndpoints.advertising("127.0.0.1", advertisedName)))) {
+            List<String> reported = session.bootstrapEndpoints().addresses();
+
+            assertThat(reported).as("the advertised name, never the bind host")
+                    .allSatisfy(address -> assertThat(address).startsWith(advertisedName + ":"));
+            assertThat(reported).as("the sockets are bound to the bind host at the ports that are advertised")
+                    .allSatisfy(address -> assertThat(reachable("127.0.0.1", portOf(address))).isTrue());
+        }
+    }
+
+    @Test
+    default void everyNodeIdKeepsItsAddressForTheLifeOfTheSession() {
+        assumeEndpointsAdvertised();
+        BrokerView view = requireBrokerView();
+
+        try (ClusterSession session =
+                createBackend().start(threeBrokers(BrokerEndpoints.advertising("127.0.0.1", "localhost")))) {
+            java.util.Map<Integer, String> first = addressesByNode(view.brokers(session));
+            for (int read = 0; read < 3; read++) {
+                assertThat(addressesByNode(view.brokers(session)))
+                        .as("read %d of the brokers", read + 2)
+                        .isEqualTo(first);
+            }
+            assertThat(first).as("three brokers at three distinct addresses").hasSize(3);
+            assertThat(first.values()).doesNotHaveDuplicates();
+        }
+    }
+
+    private static java.util.Map<Integer, String> addressesByNode(List<BrokerAddress> brokers) {
+        java.util.Map<Integer, String> byNode = new java.util.TreeMap<>();
+        brokers.forEach(broker -> byNode.put(broker.nodeId(), broker.hostPort()));
+        return byNode;
+    }
+
+    @Test
     default void pinnedPortsMapEveryNodeIdToTheSameAddressEveryTime() {
         assumeEndpointsAdvertised();
         BrokerView view = requireBrokerView();

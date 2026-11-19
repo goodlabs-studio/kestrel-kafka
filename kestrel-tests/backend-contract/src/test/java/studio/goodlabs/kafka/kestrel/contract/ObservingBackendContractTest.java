@@ -15,7 +15,8 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         FetchSessionContract,
         GroupMemberContract,
         ResponseErrorsContract,
-        FrameBytesContract {
+        FrameBytesContract,
+        ConnectionIdentityContract {
 
     private static final int RETENTION = 8;
 
@@ -44,7 +45,8 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
  * covered by {@link InMemoryStubContractTest} and {@link ArmingOnlyContractTest}.
  */
 class PartialObservingBackendContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
-        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract {
+        ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
+        ConnectionIdentityContract {
 
     private static final int RETENTION = 8;
 
@@ -132,7 +134,8 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
         FetchSessionContract,
         GroupMemberContract,
         ResponseErrorsContract,
-        FrameBytesContract {
+        FrameBytesContract,
+        ConnectionIdentityContract {
 
     private static final int RETENTION = 8;
 

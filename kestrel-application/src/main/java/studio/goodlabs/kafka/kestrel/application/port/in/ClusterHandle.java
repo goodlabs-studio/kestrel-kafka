@@ -38,9 +38,31 @@ public interface ClusterHandle extends AutoCloseable {
     /** The Kafka compatibility the session presents, per broker; empty when nothing was negotiated. */
     Optional<ClusterCompatibility> compatibility();
 
+    /**
+     * The raw fault port. Rules armed through it are not tracked: {@link #faultLifecycle()}'s ledger,
+     * {@code armed()} and {@code disarmAll()} know only what was armed through the lifecycle, so arm through
+     * {@link #faultLifecycle()} when a rule must be reported and removed, and disarm raw rules yourself.
+     */
     FaultInjectionPort faults();
 
     ClusterMutationPort mutations();
+
+    /**
+     * Arms faults through typed handles with hit counts, bounded waits and a disarm-all that leaves nothing armed through the lifecycle
+     * (#68). The same lifecycle for the life of the handle; {@link #close()} still releases the cluster, and
+     * with it every rule.
+     *
+     * <p>A default that throws, so a handle implemented outside this library keeps compiling and never
+     * pretends to have a lifecycle it does not have.
+     *
+     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing if this handle
+     *     offers none
+     */
+    default FaultLifecycle faultLifecycle() {
+        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing(
+                java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.FAULT_ARMING),
+                "this cluster handle offers no fault lifecycle");
+    }
 
     ClusterObservationPort observations();
 
