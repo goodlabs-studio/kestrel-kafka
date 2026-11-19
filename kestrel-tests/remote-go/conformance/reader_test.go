@@ -147,3 +147,69 @@ func committedOffset(w *remotev1.StateWitness, topic string, partition uint32) (
 	}
 	return 0, false
 }
+
+// ---- faults (B5, Proposed): tier 2 for a wait result, a fault state and a disarm report ----------------------------------
+
+type faultWaitReading int
+
+const (
+	faultWaitFired faultWaitReading = iota
+	faultWaitTimedOut
+	faultWaitReleased
+	faultWaitObservationFailed
+	faultWaitUnrecognised
+)
+
+// readFaultWait: tier 2. Only a fired result that carries a fire (a match or an applied fault) is a fire. An unset or unknown
+// member, a fired result whose event this reader cannot read and a RuleArmed (which is not a fire) are unrecognised.
+func readFaultWait(r *remotev1.WaitFaultResponse) faultWaitReading {
+	switch r.GetResult().(type) {
+	case *remotev1.WaitFaultResponse_Fired:
+		if e := r.GetFired(); e.GetRuleMatched() != nil || e.GetFaultApplied() != nil {
+			return faultWaitFired
+		}
+		return faultWaitUnrecognised
+	case *remotev1.WaitFaultResponse_TimedOut:
+		return faultWaitTimedOut
+	case *remotev1.WaitFaultResponse_Released:
+		return faultWaitReleased
+	case *remotev1.WaitFaultResponse_ObservationFailed:
+		return faultWaitObservationFailed
+	default:
+		return faultWaitUnrecognised
+	}
+}
+
+// isFire: only a fire says the rule fired; a timeout, a release and a failed observation say nothing about absence.
+func isFire(r *remotev1.WaitFaultResponse) bool { return readFaultWait(r) == faultWaitFired }
+
+type faultStateReading int
+
+const (
+	faultStateArmed faultStateReading = iota
+	faultStateMatched
+	faultStateApplied
+	faultStateDisarmed
+	faultStateUnrecognised
+)
+
+func readFaultState(s *remotev1.FaultStatus) faultStateReading {
+	switch s.GetState() {
+	case remotev1.FaultState_FAULT_STATE_ARMED:
+		return faultStateArmed
+	case remotev1.FaultState_FAULT_STATE_MATCHED:
+		return faultStateMatched
+	case remotev1.FaultState_FAULT_STATE_APPLIED:
+		return faultStateApplied
+	case remotev1.FaultState_FAULT_STATE_DISARMED:
+		return faultStateDisarmed
+	default:
+		return faultStateUnrecognised
+	}
+}
+
+// isCleanDisarm: a plain success that carries the report, with no residual. A residual, an unresolved or unknown state and a
+// success with no report are never a clean disarm: the operation state alone says only that the command ran.
+func isCleanDisarm(op *remotev1.Operation) bool {
+	return op.GetState() == remotev1.OperationState_SUCCEEDED && op.GetDisarmAllFaults() != nil && len(op.GetDisarmAllFaults().GetResidual()) == 0
+}

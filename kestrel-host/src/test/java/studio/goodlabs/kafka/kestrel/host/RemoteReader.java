@@ -145,6 +145,78 @@ final class RemoteReader {
                 && guarantee != RemoteProto.StateGuarantee.STATE_GUARANTEE_UNSPECIFIED;
     }
 
+    // ---- faults (B5, Proposed): tier 2 for a wait result, a fault state and a disarm report ---------------------------------
+
+    /** What a consumer concludes about a wait on a fault. */
+    enum FaultWaitReading {
+        FIRED,
+        TIMED_OUT,
+        RELEASED,
+        OBSERVATION_FAILED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a fired result that carries a fire (a match or an applied fault) is a fire. An unset or unknown member, a
+     * fired result whose event this reader cannot read and a RuleArmed (which is not a fire) are unrecognised.
+     */
+    FaultWaitReading faultWait(RemoteProto.WaitFaultResponse response) {
+        switch (response.getResultCase()) {
+            case FIRED:
+                RemoteProto.ObservedEvent.BodyCase body = response.getFired().getBodyCase();
+                return body == RemoteProto.ObservedEvent.BodyCase.RULE_MATCHED || body == RemoteProto.ObservedEvent.BodyCase.FAULT_APPLIED
+                        ? FaultWaitReading.FIRED
+                        : FaultWaitReading.UNRECOGNISED;
+            case TIMED_OUT:
+                return FaultWaitReading.TIMED_OUT;
+            case RELEASED:
+                return FaultWaitReading.RELEASED;
+            case OBSERVATION_FAILED:
+                return FaultWaitReading.OBSERVATION_FAILED;
+            default:
+                return FaultWaitReading.UNRECOGNISED;
+        }
+    }
+
+    /** Only a fire says the rule fired; a timeout, a release and a failed observation say nothing about absence. */
+    boolean isFire(RemoteProto.WaitFaultResponse response) {
+        return faultWait(response) == FaultWaitReading.FIRED;
+    }
+
+    /** What a consumer concludes about a fault's state. */
+    enum FaultReading {
+        ARMED,
+        MATCHED,
+        APPLIED,
+        DISARMED,
+        UNRECOGNISED
+    }
+
+    FaultReading faultState(RemoteProto.FaultStatus status) {
+        switch (status.getState()) {
+            case FAULT_STATE_ARMED:
+                return FaultReading.ARMED;
+            case FAULT_STATE_MATCHED:
+                return FaultReading.MATCHED;
+            case FAULT_STATE_APPLIED:
+                return FaultReading.APPLIED;
+            case FAULT_STATE_DISARMED:
+                return FaultReading.DISARMED;
+            default:
+                return FaultReading.UNRECOGNISED;
+        }
+    }
+
+    /**
+     * A plain success that carries the report, with no residual. A residual, an unresolved or unknown state and a success
+     * with no report are never a clean disarm: the operation state alone says only that the command ran.
+     */
+    boolean isCleanDisarm(RemoteProto.Operation operation) {
+        return operation.getState() == RemoteProto.OperationState.SUCCEEDED
+                && operation.getResultCase() == RemoteProto.Operation.ResultCase.DISARM_ALL_FAULTS
+                && operation.getDisarmAllFaults().getResidualCount() == 0;
+    }
+
     /** The frontier, or empty when it was not stated: never zero. */
     java.util.OptionalLong frontier(RemoteProto.StateWitness witness) {
         return witness.hasFrontier() ? java.util.OptionalLong.of(witness.getFrontier()) : java.util.OptionalLong.empty();
