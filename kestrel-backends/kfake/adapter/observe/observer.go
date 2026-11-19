@@ -116,6 +116,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		FetchSession:      fetchSessionRef(req.FetchSession),
 		Group:             groupRef(req.Group),
 		Bytes:             req.Bytes,
+		ConnectionID:      deref(req.Connection),
 
 		ResponseAttributionUnknown: req.ResponseAttributionUnknown,
 	})
@@ -176,7 +177,7 @@ func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind strin
 // FaultApplied that produced the response (cause, if not 0), otherwise the request own
 // RequestObserved. A response whose request has no recorded RequestObserved would break ADR-0006
 // causes, so it fails the recorder instead of being recorded without one.
-func (o *Observer) RecordResponseWritten(requestID string, errorCode *int16, errs *recorder.ResponseErrorsRef, bytes int, cause uint64) {
+func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode *int16, errs *recorder.ResponseErrorsRef, bytes int, cause uint64) {
 	if cause == 0 {
 		o.mu.Lock()
 		observed, known := o.observed[requestID]
@@ -187,13 +188,20 @@ func (o *Observer) RecordResponseWritten(requestID string, errorCode *int16, err
 		}
 		cause = observed
 	}
-	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, Errors: errs, Bytes: &bytes, CausedBy: cause})
+	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, Errors: errs, Bytes: &bytes, ConnectionID: connection, CausedBy: cause})
 }
 
 // RecordConnectionClosed records a closed connection. requestID and cause are set for a close a
 // fault caused, and then name that request and its FaultApplied.
-func (o *Observer) RecordConnectionClosed(requestID, reason string, cause uint64) {
-	o.record(recorder.Event{Kind: recorder.KindConnectionClosed, RequestID: requestID, CloseReason: reason, CausedBy: cause})
+func (o *Observer) RecordConnectionClosed(requestID, connection, reason string, cause uint64) {
+	o.record(recorder.Event{Kind: recorder.KindConnectionClosed, RequestID: requestID, ConnectionID: connection, CloseReason: reason, CausedBy: cause})
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // Fail fails the recorder, which fails every subscription loudly.

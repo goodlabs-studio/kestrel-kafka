@@ -50,6 +50,11 @@ const (
 	ResponseErrors   = "observation.field.response-written.errors"
 	RequestBytes     = "observation.field.request-observed.bytes"
 	ResponseBytes    = "observation.field.response-written.bytes"
+
+	// The connection an event concerns (#120): an opaque id minted at accept, never reused in a session.
+	RequestConnection        = "observation.field.request-observed.connection"
+	ResponseConnection       = "observation.field.response-written.connection"
+	ConnectionClosedIdentity = "observation.field.connection-closed.connection"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
@@ -79,6 +84,7 @@ func Advertised() []string {
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
+		RequestConnection, ResponseConnection, ConnectionClosedIdentity,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.

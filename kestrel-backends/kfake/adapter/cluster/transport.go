@@ -37,6 +37,14 @@ import (
 // version and encoded body). Two connections whose oldest frames are byte-identical cannot be told
 // apart, and the wrapper does not guess: it claims nothing and reports a defect, which fails the
 // session's observation. A response it cannot attribute is a defect too.
+//
+// Every accepted connection is given an opaque id (conn-N) at accept, before a frame is read, from a
+// counter that only grows, so no id is reused in a session (#120). A request is bound to a connection
+// exactly when one candidate held its frame; the binding is the claimed frame's connection and never
+// changes. The tolerated ambiguities (ApiVersions, Metadata) have none and are recorded without one:
+// fingerprint attribution is unchanged, and replacing it needs an id from kfake itself (#121).
+// ResponseWritten carries the connection of the frame it answers, and each connection reports one
+// ConnectionClosed with its id, whatever closed it.
 
 // CloseReason says why the transport saw a connection close.
 type CloseReason int
@@ -60,10 +68,10 @@ type TransportObserver interface {
 	// cause is the sequence of the FaultApplied that produced the response, or 0.
 	// errs is what the decoded response reports, nil for an API whose errors are not extracted.
 	// bytes is the size of the frame written without its 4-byte length prefix.
-	ResponseWritten(requestID string, errorCode *int16, errs *ResponseErrors, bytes int, cause uint64)
+	ResponseWritten(requestID, connection string, errorCode *int16, errs *ResponseErrors, bytes int, cause uint64)
 	// ConnectionClosed reports a closed connection. requestID is set when the close is tied to a
 	// request (a fault); cause is the FaultApplied that closed it, or 0.
-	ConnectionClosed(requestID string, reason CloseReason, cause uint64)
+	ConnectionClosed(requestID, connection string, reason CloseReason, cause uint64)
 	// Defect reports that the transport could not attribute something it must have been able to.
 	Defect(err error)
 }
@@ -75,6 +83,7 @@ type Transport struct {
 	byRequest map[string]*frame
 	obs       TransportObserver
 	shutdown  bool
+	nextConn  uint64 // the last connection number minted (#120)
 
 	resolve TopicResolver // names topic ids in responses; set once before traffic
 
@@ -127,6 +136,20 @@ func newTransport() *Transport {
 	}
 	t.writeCond = sync.NewCond(&t.writeMu)
 	return t
+}
+
+// mintConnectionIDLocked returns the next connection id of the session. Call with t.mu held. The
+// counter only grows, so an id is never reused, whatever happens to the connection that had it. The
+// text is opaque to consumers: only its distinctness is a promise.
+func (t *Transport) mintConnectionIDLocked() string {
+	t.nextConn++
+	return fmt.Sprintf("conn-%d", t.nextConn)
+}
+
+func (t *Transport) mintConnectionID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.mintConnectionIDLocked()
 }
 
 func (t *Transport) beginWrite() {
@@ -255,7 +278,8 @@ func (l *listener) Accept() (net.Conn, error) {
 	// A connection accepted before an observer was attached (the backend's own probes while the
 	// session starts) is never reported: the stream holds what the system under test did.
 	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
-	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port}
+	// The id is minted here, before a frame is read, and never handed out again in this session (#120).
+	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: l.t.mintConnectionIDLocked()}
 	l.t.conns[tc] = struct{}{}
 	return tc, nil
 }
@@ -272,6 +296,9 @@ type tconn struct {
 	t        *Transport
 	observed bool
 	port     string // the port of the broker's listener this connection was accepted on
+	// id is the opaque, session-scoped identity of the connection, minted at accept (#120). It is
+	// reported only for an observed connection.
+	id string
 
 	mu       sync.Mutex
 	buf      []byte
@@ -391,7 +418,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 				// reported nothing, so the session fails instead.
 				obs.Defect(derr)
 			}
-			obs.ResponseWritten(f.requestID, f.responseError, errs, len(p)-4, f.responseCause)
+			obs.ResponseWritten(f.requestID, c.id, f.responseError, errs, len(p)-4, f.responseCause)
 		}
 	}
 	return n, err
@@ -461,13 +488,13 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	if obs != nil && c.observed {
 		switch {
 		case cause != nil && cause.reason != 0:
-			obs.ConnectionClosed(cause.requestID, cause.reason, cause.seq)
+			obs.ConnectionClosed(cause.requestID, c.id, cause.reason, cause.seq)
 		case cause != nil:
-			obs.ConnectionClosed(cause.requestID, CloseFault, cause.seq)
+			obs.ConnectionClosed(cause.requestID, c.id, CloseFault, cause.seq)
 		case shutdown && !gone:
-			obs.ConnectionClosed("", CloseShutdown, 0)
+			obs.ConnectionClosed("", c.id, CloseShutdown, 0)
 		default:
-			obs.ConnectionClosed("", ClosePeer, 0)
+			obs.ConnectionClosed("", c.id, ClosePeer, 0)
 		}
 	}
 	return err
@@ -759,6 +786,20 @@ func (t *Transport) CurrentRequestBytes() (int, bool) {
 		return 0, false
 	}
 	return t.current.size, true
+}
+
+// CurrentRequestConnection is the connection the request the request loop is handling arrived on, when
+// exactly one candidate held it: the binding of #120. It is valid in the same place as
+// CurrentRequestBytes. ok is false when no frame was claimed (a tolerated ambiguity, or nothing held
+// the request) and for a connection that is not observed: no identity is reported then, never a
+// default.
+func (t *Transport) CurrentRequestConnection() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current == nil || !t.current.conn.observed {
+		return "", false
+	}
+	return t.current.conn.id, true
 }
 
 // SetTopicResolver sets how topic ids in responses are named. Call it before traffic.

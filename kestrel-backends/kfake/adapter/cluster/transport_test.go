@@ -22,8 +22,8 @@ type defects struct {
 	list []error
 }
 
-func (d *defects) ResponseWritten(string, *int16, *ResponseErrors, int, uint64) {}
-func (d *defects) ConnectionClosed(string, CloseReason, uint64)                 {}
+func (d *defects) ResponseWritten(string, string, *int16, *ResponseErrors, int, uint64) {}
+func (d *defects) ConnectionClosed(string, string, CloseReason, uint64)                 {}
 func (d *defects) Defect(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -64,7 +64,7 @@ func observedConn(t *testing.T, tr *Transport) *tconn {
 	near, far := net.Pipe()
 	go func() { _, _ = io.Copy(io.Discard, far) }()
 	t.Cleanup(func() { _ = near.Close(); _ = far.Close() })
-	tc := &tconn{Conn: near, t: tr, observed: true}
+	tc := &tconn{Conn: near, t: tr, observed: true, id: tr.mintConnectionID()}
 	tr.mu.Lock()
 	tr.conns[tc] = struct{}{}
 	tr.mu.Unlock()
@@ -227,7 +227,7 @@ type recordingObserver struct {
 	responses []string
 }
 
-func (r *recordingObserver) ResponseWritten(requestID string, _ *int16, _ *ResponseErrors, _ int, _ uint64) {
+func (r *recordingObserver) ResponseWritten(requestID, _ string, _ *int16, _ *ResponseErrors, _ int, _ uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.responses = append(r.responses, requestID)
@@ -592,10 +592,10 @@ func newBlockedObserver() *blockedObserver {
 	return &blockedObserver{entered: make(chan struct{}), release: make(chan struct{})}
 }
 
-func (b *blockedObserver) ResponseWritten(requestID string, e *int16, errs *ResponseErrors, n int, cause uint64) {
+func (b *blockedObserver) ResponseWritten(requestID, conn string, e *int16, errs *ResponseErrors, n int, cause uint64) {
 	b.once.Do(func() { close(b.entered) }) // the socket write has returned: the client could read it now
 	<-b.release
-	b.recordingObserver.ResponseWritten(requestID, e, errs, n, cause)
+	b.recordingObserver.ResponseWritten(requestID, conn, e, errs, n, cause)
 }
 
 // unblock ends the recording and is safe to call twice, so a test can release early and still clean up.

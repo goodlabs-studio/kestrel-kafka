@@ -217,8 +217,8 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 // transportObserver records what the transport reports.
 type transportObserver struct{ obs *observe.Observer }
 
-func (t transportObserver) ResponseWritten(requestID string, errorCode *int16, errs *cluster.ResponseErrors, bytes int, cause uint64) {
-	t.obs.RecordResponseWritten(requestID, errorCode, responseErrorsRef(errs), bytes, cause)
+func (t transportObserver) ResponseWritten(requestID, connection string, errorCode *int16, errs *cluster.ResponseErrors, bytes int, cause uint64) {
+	t.obs.RecordResponseWritten(requestID, connection, errorCode, responseErrorsRef(errs), bytes, cause)
 }
 
 // responseErrorsRef is the recorder's form of what a response reported.
@@ -247,7 +247,7 @@ func responseErrorsRef(errs *cluster.ResponseErrors) *recorder.ResponseErrorsRef
 	return out
 }
 
-func (t transportObserver) ConnectionClosed(requestID string, reason cluster.CloseReason, cause uint64) {
+func (t transportObserver) ConnectionClosed(requestID, connection string, reason cluster.CloseReason, cause uint64) {
 	name := "peer"
 	switch reason {
 	case cluster.CloseFault:
@@ -257,7 +257,7 @@ func (t transportObserver) ConnectionClosed(requestID string, reason cluster.Clo
 	case cluster.CloseBrokerRemoved:
 		name = "broker-removed"
 	}
-	t.obs.RecordConnectionClosed(requestID, name, cause)
+	t.obs.RecordConnectionClosed(requestID, connection, name, cause)
 }
 
 func (t transportObserver) Defect(err error) { t.obs.Fail(err) }

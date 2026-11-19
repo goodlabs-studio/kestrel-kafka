@@ -591,6 +591,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		ro.FetchSession = fetchSessionOf(e.FetchSession)
 		ro.GroupMember = groupMemberOf(e.Group)
 		ro.ResponseAttributionUnknown = e.ResponseAttributionUnknown
+		if e.ConnectionID != "" {
+			ro.ConnectionId = &e.ConnectionID
+		}
 		if e.Bytes != nil {
 			n := uint32(*e.Bytes)
 			ro.RequestBytes = &n
@@ -609,6 +612,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			rw.ErrorCode = &code
 		}
 		rw.Errors = responseErrorsOf(e.Errors)
+		if e.ConnectionID != "" {
+			rw.ConnectionId = &e.ConnectionID
+		}
 		if e.Bytes != nil {
 			n := uint32(*e.Bytes)
 			rw.ResponseBytes = &n
@@ -618,6 +624,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}
 		if e.RequestID != "" {
 			cc.RequestId = &e.RequestID
+		}
+		if e.ConnectionID != "" {
+			cc.ConnectionId = &e.ConnectionID
 		}
 		out.Body = &wire.ScenarioEvent_ConnectionClosed_{ConnectionClosed: cc}
 	}
