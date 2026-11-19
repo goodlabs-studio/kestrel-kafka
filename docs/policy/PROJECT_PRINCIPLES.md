@@ -1,0 +1,35 @@
+# KESTREL Project Principles
+
+**Status:** Normative project policy  
+**Scope:** Durable goals, constraints, and engineering priorities. Specific accepted ADRs define detailed contracts; proposals do not.
+
+## Mission and boundaries
+
+KESTREL (Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab) is a general-purpose framework for repeatable tests of Kafka protocol, failure, and recovery behavior using lightweight, programmable backends. It complements, rather than replaces, testing against real Kafka clusters.
+
+- KESTREL owns generic scenario semantics, orchestration, capability negotiation, observations, and outcomes.
+- KESTREL must not depend on ORKA concepts, fixtures, proxy internals, or product-specific assertions. ORKA is a consumer, not an architectural constraint.
+- The initial kfake sidecar is one backend implementation, not the definition of KESTREL's public model.
+- Portability across backends is a design goal, **not a claim of verified parity**. Do not claim real-Kafka conformance without evidence.
+
+## Non-negotiable principles
+
+1. **Correctness over convenience.** Explicitly reject unsupported, ambiguous, or unprovable behavior. Never convert uncertainty into a passing test.
+2. **Behavior before mechanics.** Define observable semantics independently of backend, transport, process boundaries, and testing framework.
+3. **Evidence must justify claims.** Distinguish observed facts from inference. Preserve causality and request/connection identity where the contract requires them; represent unknown attribution explicitly.
+4. **Repeatability.** Prefer deterministic scenario behavior, controlled fault activation, reproducible outcomes, and diagnosable traces. Exact thread or event interleavings need not be identical unless part of a contract.
+5. **Backend independence.** Advertise capabilities precisely; refuse unsupported operations. Do not emulate a feature by silently weakening its semantics.
+6. **Coherent public contracts.** Design an API surface as a whole before implementing it incrementally. Do not add one-off public operations solely to unblock a ticket.
+7. **Minimal justified abstraction.** Support extensibility through explicit contracts and realistic workflows, not speculative frameworks or features without a use case.
+8. **Architectural continuity.** Preserve established ownership and dependency boundaries. A locally convenient change is not grounds to bypass an accepted decision.
+
+## What we optimize for
+
+Optimize for **correctness and architectural coherence**, then for **low context overhead and effective AI-agent autonomy**, **complete behaviorally meaningful increments**, **efficient review**, and **traceability**. Small issue or PR size is not a goal in itself. Prefer a larger, self-contained vertical slice to many context-heavy, half-integrated changes.
+
+## Decision discipline
+
+- This document states long-lived policy; the [ADR index](../adr/README.md) records specific decisions and their status.
+- Distinguish an ADR's **decision status** from its **implementation status**. Proposed designs are not binding contracts and must not be described as implemented.
+- If a new requirement conflicts with a principle or accepted ADR, surface the conflict and seek an explicit decision. Do not quietly redefine the contract in code, tests, or an issue.
+- When a discussion establishes a lasting rule, persist it in this document or an ADR rather than relying on chat history.

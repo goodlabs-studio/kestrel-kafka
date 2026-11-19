@@ -1,0 +1,35 @@
+# KESTREL Architecture and Invariants
+
+**Status:** Normative architectural map  
+**Scope:** Ownership, boundaries, dependency direction, and invariants. Detailed behavior remains in accepted ADRs and executable contracts.
+
+## Architecture at a glance
+
+| Boundary | Responsibility | Constraint |
+| --- | --- | --- |
+| Java domain/application core | Scenarios, steps, semantic faults, capabilities, observations, outcomes, and execution orchestration | Must not depend on Go/kfake, gRPC, ORKA, or infrastructure-specific types |
+| Public Java consumer API | In-JVM access to the Java execution engine | Expresses domain semantics; not a façade over kfake internals |
+| Versioned external consumer control API | Intended non-JVM access to the **same Java engine** | Design as a first-class consumer surface; do not confuse with the backend wire protocol or assume its proposed form is accepted |
+| Backend SPI / ports | Session-scoped contracts between Java orchestration and pluggable backends | Backend mechanics stay behind ports; unsupported capabilities are explicit |
+| Go kfake sidecar and backend wire | Initial programmable backend, including internal control transport | Internal implementation boundary, not the public consumer API |
+| Kafka data plane | Connections from Kafka clients to advertised broker endpoints | Native Kafka protocol; not tunneled through per-request consumer-control calls |
+
+The public Java and future external APIs are **consumer boundaries**. The Java-to-sidecar protocol is a **backend boundary**. Similar transport technology does not make these the same API.
+
+## Dependency and ownership rules
+
+1. **Domain inward, infrastructure outward.** Core behavior must not import adapter, RPC, or backend implementation details. Infrastructure implements ports; composition/bootstrap selects implementations.
+2. **Java owns orchestration and results.** A sidecar may execute backend-local actions but does not determine KESTREL's public scenario semantics or fabricate success.
+3. **Backend-local atomicity stays local.** Fault matching/application and wire-level mechanics must respect the backend's actual capabilities. Do not add synchronous cross-process callbacks to the Kafka request path as a substitute for an atomic local rule.
+4. **Capability declarations are contracts.** Qualify support at the needed phase, API, or action granularity; reject behavior outside advertised support. Compatibility/variant selection and capability negotiation are different concerns.
+5. **Observations are evidence, not decoration.** Preserve substantiated request, response, fault, connection, and causal relationships. Unknown attribution remains unknown; sequence/order does not by itself prove causality.
+6. **Lifecycle is explicit.** Model session and broker ownership, endpoint reachability, closure/cleanup, and concurrent activity consistently. Maintain existing close-before-drain semantics until an accepted ADR changes them.
+7. **No product leakage.** ORKA-specific assertions and fixtures remain in ORKA test repositories; KESTREL exposes reusable generic constructs.
+
+## Contract and change control
+
+Consult the [ADR index](../adr/README.md), especially ADRs covering observations (0006), compatibility/variant selection (0007), consumer API/distribution (0008), endpoints/topics (0010/0011), step execution (0012), and response attribution (0013). The index and the ADR texts, not this abbreviated list, determine their current authority and implementation state.
+
+Do **not** promote unresolved proposals—such as consumer API details, launcher design, or the fault-model work in ADR-0015—into architectural facts. In particular, ADR-0015 being proposed does not itself authorize a change to existing `acks=0` semantics. Amend the authoritative ADR and obtain acceptance before changing such a contract.
+
+For a new design, describe which boundary owns each operation and which accepted contract authorizes its behavior. If these cannot be answered, resolve the architecture before implementation.
