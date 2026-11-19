@@ -59,7 +59,7 @@ The distinction is in how a test is constructed:
 - **The backend** provides Kafka-compatible endpoints and implements the requested behavior within its advertised capabilities.
 - **The SUT** communicates directly with those endpoints using the native Kafka protocol. It has no dependency on KESTREL.
 
-A test can orchestrate its own system under test through KESTREL's Java API (a versioned remote API is proposed, not implemented), or use the scenario runner with a caller-supplied workload adapter. See the [customer testing model](docs/ARCHITECTURE.md#customer-testing-model).
+The customer's test harness can manage its SUT independently while using KESTREL's Java API to control the Kafka test environment. Alternatively, KESTREL's scenario runner can invoke a caller-supplied workload adapter to coordinate the test. A versioned remote control API is proposed but not implemented. See the [customer testing model](docs/ARCHITECTURE.md#customer-testing-model).
 
 KESTREL currently uses kfake as its first backend. Other simulators and real Kafka clusters are potential future backends, subject to capability support and conformance testing.
 
