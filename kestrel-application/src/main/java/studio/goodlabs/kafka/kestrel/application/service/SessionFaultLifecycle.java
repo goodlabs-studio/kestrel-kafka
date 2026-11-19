@@ -20,7 +20,9 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -160,6 +162,16 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             }
         }
 
+        /** A wait for an event type the session does not record could only ever time out, so it is refused. */
+        private void requireEvent(CapabilityId event) {
+            if (!session.runtimeCapabilities().supports(event)) {
+                throw new BackendError.CapabilityMissing(
+                        Set.of(event),
+                        "the session does not record " + event + ", so waiting for it on rule " + id
+                                + " could never succeed");
+            }
+        }
+
         @Override
         public FaultState state() {
             lock.lock();
@@ -214,6 +226,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                 throw new IllegalArgumentException("a wait needs a positive bound: " + timeout);
             }
             requireObservation();
+            requireEvent(effect ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RULE_MATCHED);
             long limit;
             try {
                 limit = Math.addExact(System.nanoTime(), timeout.toNanos());

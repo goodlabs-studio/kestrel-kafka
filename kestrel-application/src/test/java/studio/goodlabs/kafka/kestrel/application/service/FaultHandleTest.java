@@ -277,4 +277,20 @@ class FaultHandleTest {
         assertThatThrownBy(() -> handle.waitFired(Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> handle.waitFired(Duration.ofMillis(-1))).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void aWaitForAnEventTheSessionDoesNotRecordIsRefusedInsteadOfTimingOut() {
+        java.util.Set<studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId> withoutApplied = new java.util.HashSet<>(ScriptedCluster.EVERYTHING);
+        withoutApplied.remove(studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities.FAULT_APPLIED);
+        ScriptedCluster partial = new ScriptedCluster(withoutApplied);
+        ScriptedCluster.Session partialSession = (ScriptedCluster.Session) partial.start(SPEC);
+        FaultLifecycle partialLifecycle = new SessionFaultLifecycle(partialSession);
+        FaultHandle handle = partialLifecycle.arm(error("e", 1));
+        partialSession.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThatThrownBy(() -> handle.waitFired(Duration.ofMillis(50))).isInstanceOf(BackendError.CapabilityMissing.class);
+        assertThat(handle.waitMatched(LONG)).isInstanceOf(FaultWait.Fired.class);
+        partialLifecycle.reset();
+        partialSession.close();
+    }
 }
