@@ -1105,6 +1105,315 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
     }
 
+    // ---- C35 .. C55: faults (B5, Proposed) ----------------------------------------------------------------------------------
+
+    /** A before-apply rule on the first Produce of t-0 that answers MESSAGE_TOO_LARGE, the one the real sidecar proves. */
+    private static RemoteProto.FaultRuleSpec returnsError(String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder()
+                        .setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(10)))
+                .build();
+    }
+
+    /** The loss of the acknowledgment of an applied Produce: a disconnect after the request was applied. */
+    private static RemoteProto.FaultRuleSpec losesTheAcknowledgment(String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE)
+                .setAction(RemoteProto.FaultAction.newBuilder()
+                        .setDisconnectConnection(RemoteProto.DisconnectConnectionAction.getDefaultInstance()))
+                .build();
+    }
+
+    private static RemoteProto.FaultRuleSpec observes(String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setObserve(RemoteProto.ObserveAction.getDefaultInstance()))
+                .build();
+    }
+
+    private static RemoteProto.FaultSelector produceOfT0() {
+        return RemoteProto.FaultSelector.newBuilder()
+                .setApiKey(0).setTopic("t").setPartition(0).setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER)
+                .build();
+    }
+
+    private RemoteProto.Operation arm(String sessionId, String key, RemoteProto.FaultRuleSpec rule) {
+        return session.faults.armFault(
+                RemoteProto.ArmFaultRequest.newBuilder().setSessionId(sessionId).setIdempotencyKey(key).setRule(rule).build());
+    }
+
+    private RemoteProto.Operation disarm(String sessionId, String key, String ruleId) {
+        return session.faults.disarmFault(RemoteProto.DisarmFaultRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setRuleId(ruleId).build());
+    }
+
+    private RemoteProto.Operation disarmAll(String sessionId, String key) {
+        return session.faults.disarmAllFaults(
+                RemoteProto.DisarmAllFaultsRequest.newBuilder().setSessionId(sessionId).setIdempotencyKey(key).build());
+    }
+
+    private RemoteProto.WaitFaultResponse waitFor(
+            String sessionId, String ruleId, RemoteProto.FaultWaitKind kind, long millis) {
+        return session.faults.waitFault(RemoteProto.WaitFaultRequest.newBuilder()
+                .setSessionId(sessionId).setRuleId(ruleId).setKind(kind).setTimeoutMillis((int) millis).build());
+    }
+
+    private RemoteProto.FaultStatus statusOf(String sessionId, String ruleId) {
+        return session.faults.getFault(RemoteProto.GetFaultRequest.newBuilder().setSessionId(sessionId).setRuleId(ruleId).build());
+    }
+
+    private List<String> armedIn(String sessionId) {
+        return session.faults.listFaults(RemoteProto.ListFaultsRequest.newBuilder().setSessionId(sessionId).build())
+                .getArmedRuleIdsList();
+    }
+
+    /** A session of a backend that honours the Produce faults of the real sidecar. */
+    private String openWithFaults(String key) {
+        backend.faultsAdvertised = true;
+        return open(key).getSessionId();
+    }
+
+    private static RemoteProto.OperationState stateOf(RemoteProto.Operation operation) {
+        return operation.getState();
+    }
+
+    @Test
+    void c35_armingAFaultReturnsItsRuleIdAndAReplayCursorAndTheBackendHoldsExactlyTheRuleThatWasSent() throws Exception {
+        String id = openWithFaults("k1");
+
+        RemoteProto.Operation armed = arm(id, "a1", returnsError("r1"));
+
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(armed.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.ARM_FAULT);
+        assertThat(armed.getArmFault().getRuleId()).isEqualTo("r1");
+        assertThat(armed.getArmFault().getReplayCursor()).as("observation was negotiated").isNotEmpty();
+        // The backend holds the rule exactly as it was sent: nothing weaker, nothing defaulted.
+        var held = backend.last().ruleOf("r1");
+        assertThat(held).isNotNull();
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(10)));
+        assertThat(held.selector().api().value()).isZero();
+        assertThat(held.selector().topic()).contains("t");
+        assertThat(held.selector().partition()).contains(0);
+        assertThat(held.selector().occurrence().nth()).isEqualTo(1);
+        // It is in the ledger, armed, with nothing seen yet.
+        assertThat(armedIn(id)).containsExactly("r1");
+        RemoteProto.FaultStatus status = statusOf(id, "r1");
+        assertThat(status.getState()).isEqualTo(RemoteProto.FaultState.FAULT_STATE_ARMED);
+        assertThat(status.getHits()).isZero();
+        assertThat(status.getApplied()).isZero();
+        // The cursor names the rule's RuleArmed event: a subscription from it delivers that event first.
+        RemoteClient.Stream stream = new RemoteClient.Stream();
+        session.eventsAsync.subscribe(RemoteProto.SubscribeRequest.newBuilder()
+                .setSessionId(id).setResumeCursor(armed.getArmFault().getReplayCursor()).build(), stream.observer());
+        assertThat(stream.next(5000).getMessageCase()).isEqualTo(RemoteProto.SubscribeResponse.MessageCase.SUBSCRIBED);
+        RemoteProto.SubscribeResponse first = stream.next(5000);
+        assertThat(first.getEvent().getType()).isEqualTo("rule-armed");
+        assertThat(first.getEvent().getRuleArmed().getRuleId()).isEqualTo("r1");
+    }
+
+    @Test
+    void c36_aRetriedArmWithTheSameKeyAndRequestReturnsTheRecordedOperationAndArmsOnceAndADifferentRequestIsRefused() {
+        String id = openWithFaults("k1");
+
+        RemoteProto.Operation first = arm(id, "a1", returnsError("r1"));
+        RemoteProto.Operation retry = session.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("a1").setRule(returnsError("r1"))
+                .addRequiredFeatures("fault.v1").setHostInstanceId(host.hostInstanceId()).build());
+        RemoteProto.Operation reconciled = session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("a1").build());
+
+        assertThat(retry).isEqualTo(first);
+        assertThat(reconciled).as("Operation.Get reconciles a lost acknowledgment").isEqualTo(first);
+        assertThat(backend.arms.get()).as("the retry never executed twice").isEqualTo(1);
+        assertThat(refusedWith(() -> arm(id, "a1", losesTheAcknowledgment("r1"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> disarm(id, "a1", "r1")))
+                .as("another command's key is not reusable").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(backend.arms.get()).isEqualTo(1);
+        assertThat(backend.disarms.get()).isZero();
+    }
+
+    @Test
+    void c37_waitingForAFaultFindsAnEventThatPrecededTheCallAndOneThatArrivesDuringIt() throws Exception {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+        backend.last().matchedAndApplied("r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-error");
+
+        // It fired BEFORE the wait was issued: the wait replays from the arming cursor and finds it.
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.WaitFaultResponse matched = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_MATCHED, 10_000);
+
+        assertThat(fired.getResultCase()).isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.FIRED);
+        assertThat(fired.getFired().getType()).isEqualTo("fault-applied");
+        assertThat(fired.getFired().getFaultApplied().getRuleId()).isEqualTo("r1");
+        assertThat(fired.getFired().getFaultApplied().getPhase()).isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY);
+        assertThat(matched.getResultCase()).isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.FIRED);
+        assertThat(matched.getFired().getType()).isEqualTo("rule-matched");
+        RemoteProto.FaultStatus status = statusOf(id, "r1");
+        assertThat(status.getState()).isEqualTo(RemoteProto.FaultState.FAULT_STATE_APPLIED);
+        assertThat(status.getHits()).isEqualTo(1);
+        assertThat(status.getApplied()).isEqualTo(1);
+
+        // It fires DURING a wait on a second rule: nothing is lost whichever side of the call the event falls on.
+        arm(id, "a2", returnsError("r2"));
+        Future<RemoteProto.WaitFaultResponse> waiting = threads.submit(
+                () -> waitFor(id, "r2", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000));
+        backend.last().matchedAndApplied("r2", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-error");
+        assertThat(waiting.get(15, TimeUnit.SECONDS).getResultCase()).isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.FIRED);
+    }
+
+    @Test
+    void c38_aWaitThatTimesOutSaysNothingAboutAbsenceAndOnlyACompleteTraceShowsTheRuleNeverMatched() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+        backend.last().request();
+
+        RemoteProto.WaitFaultResponse waited = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 200);
+
+        assertThat(waited.getResultCase()).as("a timeout is not a fire, and it is not a pass").isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+        assertThat(waited.getTimedOut().getHits()).isZero();
+        assertThat(statusOf(id, "r1").getState()).as("nothing was seen, which is not 'never'").isEqualTo(RemoteProto.FaultState.FAULT_STATE_ARMED);
+        // The negative claim rests on the completed trace: the rule was armed, and nothing of it matched or applied.
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+        assertThat(finished.getFinishSession().getTraceCase()).isEqualTo(RemoteProto.FinishSessionResult.TraceCase.COMPLETE);
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).anyMatch(e -> e.hasRuleArmed() && e.getRuleArmed().getRuleId().equals("r1"));
+        assertThat(events).noneMatch(e -> e.hasRuleMatched() && e.getRuleMatched().getRuleId().equals("r1"));
+        assertThat(events).noneMatch(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("r1"));
+    }
+
+    @Test
+    void c39_anObserveOnlyRuleIsMatchedNeverAppliedAndItsFiredWaitIsSatisfiedByTheMatch() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", observes("r1"));
+        backend.last().matched("r1");
+
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+
+        assertThat(fired.getResultCase()).isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.FIRED);
+        assertThat(fired.getFired().getType()).isEqualTo("rule-matched");
+        RemoteProto.FaultStatus status = statusOf(id, "r1");
+        assertThat(status.getState()).as("nothing was applied, so it is never APPLIED").isEqualTo(RemoteProto.FaultState.FAULT_STATE_MATCHED);
+        assertThat(status.getHits()).isEqualTo(1);
+        assertThat(status.getApplied()).isZero();
+    }
+
+    @Test
+    void c40_disarmingARuleRemovesItFromTheBackendAndTheLedgerAndIsIdempotent() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+
+        RemoteProto.Operation disarmed = disarm(id, "d1", "r1");
+
+        assertThat(stateOf(disarmed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(disarmed.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.DISARM_FAULT);
+        assertThat(disarmed.getDisarmFault().getRuleId()).isEqualTo("r1");
+        assertThat(backend.last().armedRules()).isEmpty();
+        assertThat(armedIn(id)).isEmpty();
+        assertThat(statusOf(id, "r1").getState()).isEqualTo(RemoteProto.FaultState.FAULT_STATE_DISARMED);
+        assertThat(disarm(id, "d1", "r1")).as("the same key returns the record").isEqualTo(disarmed);
+        assertThat(stateOf(disarm(id, "d2", "r1"))).as("a disarm once it has succeeded is idempotent")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.disarms.get()).as("the backend was asked once").isEqualTo(1);
+    }
+
+    @Test
+    void c41_disarmingEverythingLeavesNothingArmedAndReportsWhatItDisarmedWithNoResidual() {
+        String id = openWithFaults("k1");
+        arm(id, "a1", returnsError("r1"));
+        arm(id, "a2", losesTheAcknowledgment("r2"));
+        arm(id, "a3", observes("r3"));
+
+        RemoteProto.Operation all = disarmAll(id, "x1");
+
+        assertThat(stateOf(all)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(all.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.DISARM_ALL_FAULTS);
+        assertThat(all.getDisarmAllFaults().getDisarmedList()).containsExactlyInAnyOrder("r1", "r2", "r3");
+        assertThat(all.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(backend.last().armedRules()).isEmpty();
+        assertThat(armedIn(id)).isEmpty();
+        // A second one, under a new key, has nothing to do and says so.
+        RemoteProto.Operation again = disarmAll(id, "x2");
+        assertThat(again.getDisarmAllFaults().getDisarmedList()).isEmpty();
+        assertThat(again.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(disarmAll(id, "x1")).as("the same key returns the record").isEqualTo(all);
+    }
+
+    @Test
+    void c42_aBeforeApplyFaultIsArmedFiresIsWitnessedAsNotAppliedAndTheFinishedTraceShowsItsWholeLifeAndNothingStaysArmed() {
+        String id = openWithFaults("k1");
+        // The log of t-0 stays empty: the request was refused before it was applied.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 0, OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        arm(id, "a1", returnsError("r1"));
+        // The workload's Produce arrives: the rule matches it and answers before the request is applied.
+        backend.last().matchedAndApplied("r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-error");
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(fired.getResultCase()).isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.FIRED);
+        assertThat(witness.getPresent().getPartitionOffsets().getOffsets(0).getHighWatermark())
+                .as("not applied: the log did not grow").isZero();
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(backend.last().armedRules()).as("nothing is left armed").isEmpty();
+        assertThat(finished.getFinishSession().getTraceCase()).isEqualTo(RemoteProto.FinishSessionResult.TraceCase.COMPLETE);
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).anyMatch(e -> e.hasRuleArmed() && e.getRuleArmed().getRuleId().equals("r1"));
+        assertThat(events).anyMatch(e -> e.hasRuleMatched() && e.getRuleMatched().getRuleId().equals("r1"));
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("r1"))
+                .singleElement().satisfies(e -> assertThat(e.getFaultApplied().getPhase())
+                        .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY));
+        assertThat(witness.hasFrontier()).isTrue();
+        assertThat(witness.getFrontier()).as("the witness is placed against the trace by its frontier").isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    void c43_anAfterApplyLossOfTheAcknowledgmentIsWitnessedAsAppliedAndTheFinishedTraceShowsTheAfterApplyPhase() {
+        String id = openWithFaults("k1");
+        // The request was applied before its acknowledgment was lost: the log of t-0 holds the record.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        arm(id, "a1", losesTheAcknowledgment("r1"));
+        backend.last().matchedAndApplied(
+                "r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "disconnect-connection");
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(fired.getFired().getFaultApplied().getPhase())
+                .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE);
+        assertThat(witness.getPresent().getPartitionOffsets().getOffsets(0).getHighWatermark())
+                .as("applied: the log holds the record whose acknowledgment was lost").isEqualTo(1);
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(backend.last().armedRules()).isEmpty();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("r1"))
+                .singleElement().satisfies(e -> assertThat(e.getFaultApplied().getPhase())
+                        .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE));
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test

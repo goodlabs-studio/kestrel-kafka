@@ -9,6 +9,12 @@ import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.LinkedHashMap;
+import java.util.OptionalLong;
+import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
@@ -44,8 +50,35 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     static final Set<CapabilityId> ADVERTISED =
             Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED);
 
+    /** What a backend that honours faults advertises on top of observation (B5): the Produce rules the real sidecar proves. */
+    static final Set<CapabilityId> FAULTS = Set.of(
+            CoreCapabilities.FAULT_ARMING,
+            ObservationCapabilities.RULE_ARMED,
+            ObservationCapabilities.RULE_MATCHED,
+            ObservationCapabilities.FAULT_APPLIED,
+            new CapabilityId("fault.before-apply.error.api-0.code-10"),
+            new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
+            new CapabilityId("fault.observe.api-0"));
+
     final List<Session> sessions = new ArrayList<>();
     final AtomicInteger closes = new AtomicInteger();
+    /** Whether the backend advertises fault arming and the Produce rules of {@link #FAULTS}; set before a session opens. */
+    volatile boolean faultsAdvertised;
+    /** Arms that reached a session's fault port, and disarms, whatever they ended in. */
+    final AtomicInteger arms = new AtomicInteger();
+    final AtomicInteger disarms = new AtomicInteger();
+    /** When set, an arm throws this after it has been counted and (if {@link #armApplies}) installed: a call that cannot say. */
+    volatile java.util.function.Supplier<RuntimeException> armFailure;
+    /** Whether a failing arm had installed the rule before it failed (the effect the caller cannot know). */
+    volatile boolean armApplies;
+    /** When set, a disarm throws this instead of removing the rule. */
+    volatile java.util.function.Supplier<RuntimeException> disarmFailure;
+    /** When set, an arm signals armEntered and blocks until this opens: an arm that is in flight. */
+    volatile java.util.concurrent.CountDownLatch armGate;
+    volatile java.util.concurrent.CountDownLatch armEntered;
+    /** Observation subscriptions opened on any session, and those cancelled or completed: a leak is the difference. */
+    final AtomicInteger subscriptionsOpened = new AtomicInteger();
+    final AtomicInteger subscriptionsEnded = new AtomicInteger();
     /** Closing a session fails with a transport failure and leaves it open. */
     volatile boolean failClose;
     /** When set, a close signals closeEntered and then blocks until this opens: a close that is in flight. */
@@ -73,7 +106,13 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     @Override
     public BackendCapabilities capabilities() {
-        return new BackendCapabilities(ADVERTISED);
+        if (!faultsAdvertised) {
+            return new BackendCapabilities(ADVERTISED);
+        }
+        Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
+        all.addAll(ADVERTISED);
+        all.addAll(FAULTS);
+        return new BackendCapabilities(all);
     }
 
     @Override
@@ -106,9 +145,72 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         private final List<ScenarioEvent> log = new ArrayList<>();
         private boolean closed;
         private int requests;
+        /** The rules the backend holds, by id. Guarded by {@code lock}. */
+        private final Map<RuleId, FaultRule> armed = new LinkedHashMap<>();
+        private final BackendCapabilities capabilities;
 
         Session(String id) {
             this.id = new ClusterSessionId(id);
+            this.capabilities = ScriptedBackend.this.capabilities();
+        }
+
+        /** The ids of the rules the backend holds now. */
+        Set<RuleId> armedRules() {
+            synchronized (lock) {
+                return new java.util.TreeSet<>(java.util.Comparator.comparing(RuleId::value)) {
+                    {
+                        addAll(armed.keySet());
+                    }
+                };
+            }
+        }
+
+        /** The rule as the backend received it, or null. */
+        FaultRule ruleOf(String rule) {
+            synchronized (lock) {
+                return armed.get(new RuleId(rule));
+            }
+        }
+
+        /** A Produce request reaches the cluster and the rule's trigger fires on it: a RequestObserved and a RuleMatched. */
+        void matched(String rule) {
+            synchronized (lock) {
+                recordMatched(rule);
+                lock.notifyAll();
+            }
+        }
+
+        /** A Produce request matches the rule and the backend records that it executed the action. */
+        void matchedAndApplied(String rule, RequestPhase phase, String actionKind) {
+            synchronized (lock) {
+                EventId matched = recordMatched(rule);
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.FaultApplied(
+                        new EventId("e" + seq), seq, Instant.now(), new RuleId(rule), new RequestId("r" + requests), phase, actionKind,
+                        Optional.of(matched)));
+                lock.notifyAll();
+            }
+        }
+
+        private EventId recordMatched(String rule) {
+            long seq = log.size() + 1;
+            RequestId request = new RequestId("r" + (++requests));
+            EventId observed = new EventId("e" + seq);
+            log.add(new ScenarioEvent.RequestObserved(
+                    observed, seq, Instant.now(), request, KafkaApiKey.of(0), (short) 9, 1, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
+            long matchedSeq = seq + 1;
+            EventId matched = new EventId("e" + matchedSeq);
+            log.add(new ScenarioEvent.RuleMatched(
+                    matched, matchedSeq, Instant.now(), new RuleId(rule), request, "cluster", Optional.of(observed)));
+            return matched;
+        }
+
+        /** Events recorded so far, for a test that asserts what the backend saw. */
+        List<ScenarioEvent> events() {
+            synchronized (lock) {
+                return List.copyOf(log);
+            }
         }
 
         /** One request reaches the cluster and is observed, with no typed field reported. */
@@ -167,12 +269,63 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
         @Override
         public BackendCapabilities runtimeCapabilities() {
-            return capabilities();
+            return capabilities;
         }
 
         @Override
         public FaultInjectionPort faults() {
-            throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.FAULT_ARMING), "no faults");
+            if (!capabilities.supports(CoreCapabilities.FAULT_ARMING)) {
+                throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.FAULT_ARMING), "no faults");
+            }
+            return new FaultInjectionPort() {
+                @Override
+                public ArmedRule arm(FaultRule rule) {
+                    arms.incrementAndGet();
+                    java.util.concurrent.CountDownLatch gate = armGate;
+                    if (gate != null) {
+                        armEntered.countDown();
+                        try {
+                            gate.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    synchronized (lock) {
+                        if (closed) {
+                            throw new BackendError.Closed("arming after the session closed");
+                        }
+                        if (armed.containsKey(rule.id())) {
+                            throw new BackendError.AlreadyExists("rule " + rule.id() + " is armed");
+                        }
+                        java.util.function.Supplier<RuntimeException> failure = armFailure;
+                        if (failure != null) {
+                            if (armApplies) {
+                                armed.put(rule.id(), rule);
+                            }
+                            throw failure.get();
+                        }
+                        armed.put(rule.id(), rule);
+                        long seq = log.size() + 1;
+                        log.add(new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                        lock.notifyAll();
+                        return new ArmedRule(rule.id(), OptionalLong.of(seq));
+                    }
+                }
+
+                @Override
+                public void disarm(RuleId rule) {
+                    disarms.incrementAndGet();
+                    synchronized (lock) {
+                        java.util.function.Supplier<RuntimeException> failure = disarmFailure;
+                        if (failure != null) {
+                            throw failure.get();
+                        }
+                        if (armed.remove(rule) == null) {
+                            throw new BackendError.NotFound("no rule " + rule + " is armed");
+                        }
+                    }
+                }
+            };
         }
 
         @Override
@@ -243,10 +396,20 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             private long next;
             private long demand;
             private boolean cancelled;
+            private boolean counted;
 
             Delivery(Flow.Subscriber<? super ScenarioEvent> subscriber, long first) {
                 this.subscriber = subscriber;
                 this.next = first;
+                subscriptionsOpened.incrementAndGet();
+            }
+
+            /** Counts the end of this subscription once, however it ends. Called with {@code lock} held. */
+            private void end() {
+                if (!counted) {
+                    counted = true;
+                    subscriptionsEnded.incrementAndGet();
+                }
             }
 
             @Override
@@ -261,6 +424,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             public void cancel() {
                 synchronized (lock) {
                     cancelled = true;
+                    end();
                     lock.notifyAll();
                 }
             }
@@ -281,6 +445,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                                     break;
                                 }
                                 if (closed && next > log.size()) {
+                                    end();
                                     subscriber.onComplete();
                                     return;
                                 }

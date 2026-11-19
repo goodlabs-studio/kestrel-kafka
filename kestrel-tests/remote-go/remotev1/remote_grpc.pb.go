@@ -5,10 +5,11 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get, and (B4b, additive, Proposed) the State service that reads a state witness. Faults, holds,
-// topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the
-// B1 implementation review, not before it; the witness messages near the end of this file are under review (ADR-0017,
-// "Decisions for review (B4b)").
+// await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
+// service that arms a fault, waits for it, reads its counts and releases it (B5). Holds, topology and remote scenario
+// execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
+// (B4b)" and "Decisions for review (B5)").
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -687,6 +688,310 @@ var State_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadState",
 			Handler:    _State_ReadState_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "kestrel/remote/v1/remote.proto",
+}
+
+const (
+	Faults_ArmFault_FullMethodName        = "/kestrel.remote.v1.Faults/ArmFault"
+	Faults_DisarmFault_FullMethodName     = "/kestrel.remote.v1.Faults/DisarmFault"
+	Faults_DisarmAllFaults_FullMethodName = "/kestrel.remote.v1.Faults/DisarmAllFaults"
+	Faults_WaitFault_FullMethodName       = "/kestrel.remote.v1.Faults/WaitFault"
+	Faults_GetFault_FullMethodName        = "/kestrel.remote.v1.Faults/GetFault"
+	Faults_ListFaults_FullMethodName      = "/kestrel.remote.v1.Faults/ListFaults"
+)
+
+// FaultsClient is the client API for Faults service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type FaultsClient interface {
+	// Arms one rule. A mutation: key, record, conflict boundary on the rule id.
+	ArmFault(ctx context.Context, in *ArmFaultRequest, opts ...grpc.CallOption) (*Operation, error)
+	// Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
+	DisarmFault(ctx context.Context, in *DisarmFaultRequest, opts ...grpc.CallOption) (*Operation, error)
+	// Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+	DisarmAllFaults(ctx context.Context, in *DisarmAllFaultsRequest, opts ...grpc.CallOption) (*Operation, error)
+	// A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
+	WaitFault(ctx context.Context, in *WaitFaultRequest, opts ...grpc.CallOption) (*WaitFaultResponse, error)
+	// What the handle has seen: its state and counts. A read. Counts are delivered so far, never a proof of absence.
+	GetFault(ctx context.Context, in *GetFaultRequest, opts ...grpc.CallOption) (*FaultStatus, error)
+	// The rules armed through this service and not known to be disarmed. A read.
+	ListFaults(ctx context.Context, in *ListFaultsRequest, opts ...grpc.CallOption) (*ListFaultsResponse, error)
+}
+
+type faultsClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewFaultsClient(cc grpc.ClientConnInterface) FaultsClient {
+	return &faultsClient{cc}
+}
+
+func (c *faultsClient) ArmFault(ctx context.Context, in *ArmFaultRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Faults_ArmFault_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) DisarmFault(ctx context.Context, in *DisarmFaultRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Faults_DisarmFault_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) DisarmAllFaults(ctx context.Context, in *DisarmAllFaultsRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Faults_DisarmAllFaults_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) WaitFault(ctx context.Context, in *WaitFaultRequest, opts ...grpc.CallOption) (*WaitFaultResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WaitFaultResponse)
+	err := c.cc.Invoke(ctx, Faults_WaitFault_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) GetFault(ctx context.Context, in *GetFaultRequest, opts ...grpc.CallOption) (*FaultStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FaultStatus)
+	err := c.cc.Invoke(ctx, Faults_GetFault_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) ListFaults(ctx context.Context, in *ListFaultsRequest, opts ...grpc.CallOption) (*ListFaultsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListFaultsResponse)
+	err := c.cc.Invoke(ctx, Faults_ListFaults_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FaultsServer is the server API for Faults service.
+// All implementations must embed UnimplementedFaultsServer
+// for forward compatibility.
+type FaultsServer interface {
+	// Arms one rule. A mutation: key, record, conflict boundary on the rule id.
+	ArmFault(context.Context, *ArmFaultRequest) (*Operation, error)
+	// Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
+	DisarmFault(context.Context, *DisarmFaultRequest) (*Operation, error)
+	// Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+	DisarmAllFaults(context.Context, *DisarmAllFaultsRequest) (*Operation, error)
+	// A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
+	WaitFault(context.Context, *WaitFaultRequest) (*WaitFaultResponse, error)
+	// What the handle has seen: its state and counts. A read. Counts are delivered so far, never a proof of absence.
+	GetFault(context.Context, *GetFaultRequest) (*FaultStatus, error)
+	// The rules armed through this service and not known to be disarmed. A read.
+	ListFaults(context.Context, *ListFaultsRequest) (*ListFaultsResponse, error)
+	mustEmbedUnimplementedFaultsServer()
+}
+
+// UnimplementedFaultsServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedFaultsServer struct{}
+
+func (UnimplementedFaultsServer) ArmFault(context.Context, *ArmFaultRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ArmFault not implemented")
+}
+func (UnimplementedFaultsServer) DisarmFault(context.Context, *DisarmFaultRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DisarmFault not implemented")
+}
+func (UnimplementedFaultsServer) DisarmAllFaults(context.Context, *DisarmAllFaultsRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DisarmAllFaults not implemented")
+}
+func (UnimplementedFaultsServer) WaitFault(context.Context, *WaitFaultRequest) (*WaitFaultResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WaitFault not implemented")
+}
+func (UnimplementedFaultsServer) GetFault(context.Context, *GetFaultRequest) (*FaultStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetFault not implemented")
+}
+func (UnimplementedFaultsServer) ListFaults(context.Context, *ListFaultsRequest) (*ListFaultsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListFaults not implemented")
+}
+func (UnimplementedFaultsServer) mustEmbedUnimplementedFaultsServer() {}
+func (UnimplementedFaultsServer) testEmbeddedByValue()                {}
+
+// UnsafeFaultsServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to FaultsServer will
+// result in compilation errors.
+type UnsafeFaultsServer interface {
+	mustEmbedUnimplementedFaultsServer()
+}
+
+func RegisterFaultsServer(s grpc.ServiceRegistrar, srv FaultsServer) {
+	// If the following call pancis, it indicates UnimplementedFaultsServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Faults_ServiceDesc, srv)
+}
+
+func _Faults_ArmFault_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ArmFaultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).ArmFault(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_ArmFault_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).ArmFault(ctx, req.(*ArmFaultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_DisarmFault_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisarmFaultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).DisarmFault(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_DisarmFault_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).DisarmFault(ctx, req.(*DisarmFaultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_DisarmAllFaults_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisarmAllFaultsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).DisarmAllFaults(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_DisarmAllFaults_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).DisarmAllFaults(ctx, req.(*DisarmAllFaultsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_WaitFault_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WaitFaultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).WaitFault(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_WaitFault_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).WaitFault(ctx, req.(*WaitFaultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_GetFault_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetFaultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).GetFault(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_GetFault_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).GetFault(ctx, req.(*GetFaultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_ListFaults_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListFaultsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).ListFaults(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_ListFaults_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).ListFaults(ctx, req.(*ListFaultsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Faults_ServiceDesc is the grpc.ServiceDesc for Faults service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Faults_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kestrel.remote.v1.Faults",
+	HandlerType: (*FaultsServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ArmFault",
+			Handler:    _Faults_ArmFault_Handler,
+		},
+		{
+			MethodName: "DisarmFault",
+			Handler:    _Faults_DisarmFault_Handler,
+		},
+		{
+			MethodName: "DisarmAllFaults",
+			Handler:    _Faults_DisarmAllFaults_Handler,
+		},
+		{
+			MethodName: "WaitFault",
+			Handler:    _Faults_WaitFault_Handler,
+		},
+		{
+			MethodName: "GetFault",
+			Handler:    _Faults_GetFault_Handler,
+		},
+		{
+			MethodName: "ListFaults",
+			Handler:    _Faults_ListFaults_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

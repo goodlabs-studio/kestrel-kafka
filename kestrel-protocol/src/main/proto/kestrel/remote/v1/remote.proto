@@ -5,10 +5,11 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get, and (B4b, additive, Proposed) the State service that reads a state witness. Faults, holds,
-// topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the
-// B1 implementation review, not before it; the witness messages near the end of this file are under review (ADR-0017,
-// "Decisions for review (B4b)").
+// await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
+// service that arms a fault, waits for it, reads its counts and releases it (B5). Holds, topology and remote scenario
+// execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
+// (B4b)" and "Decisions for review (B5)").
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -93,6 +94,10 @@ message Operation {
     CreateSessionResult create_session = 10;
     CloseSessionResult close_session = 11;
     FinishSessionResult finish_session = 12;
+    // B5, Proposed: the results of the fault commands (the Faults service).
+    ArmFaultResult arm_fault = 13;
+    DisarmFaultResult disarm_fault = 14;
+    DisarmAllFaultsResult disarm_all_faults = 15;
   }
   // Set when state is FAILED, or UNRESOLVED (the cause).
   ErrorDetail error = 3;
@@ -689,6 +694,233 @@ message LogValue {
   int64 end = 2;
   repeated Record records = 3;
   bool complete = 4;
+}
+
+// ---- Faults (B5, additive and PROPOSED) -------------------------------------------------------------------------------
+//
+// The remote projection of the Java fault lifecycle (FaultLifecycle, FaultHandle, DisarmReport; ADR-0015, ADR-0012). A
+// rule is self describing and executes atomically inside the backend at one phase of one request; the host is never in
+// the request path. Arming, disarming and disarming everything are MUTATIONS: each carries an idempotency key, creates
+// one Operation record (counted against the session's cap), and takes a conflict boundary (the rule, or for the disarm of
+// everything the session's faults). Waiting for a rule, reading its counts and listing what is armed are READS: no key, no
+// record, no boundary, safe to repeat.
+//
+// What a fault claims, and what it does not:
+//  * A rule that FIRED (a FaultApplied for it, or for an observe-only rule its match) is evidence that the backend executed
+//    the action. Whether the application saw the effect is for the client's own evidence and for a state witness.
+//  * A wait that TIMED OUT, was RELEASED or whose observation FAILED says nothing about absence: only a completed trace
+//    (FinishSession) supports "never matched". A handle that stopped listening is not evidence that nothing happened.
+//  * An arm whose effect is UNKNOWN (Operation.state = UNRESOLVED) is never success. The host keeps that rule's conflict
+//    boundary until the session ends: another arm or disarm of the same rule id is refused UNRESOLVED_CONFLICT. DisarmAll
+//    is still admitted and reports what it could not disarm.
+//  * The ledger knows only the rules armed through this service: a clean DisarmAllFaultsResult (no residual) speaks for
+//    those and for no others.
+//
+// Representation rules: no lossy defaulting (api_key and error_code are `optional`: 0 is a real value, not set is refused),
+// every enum has UNSPECIFIED = 0 which is never valid, and TIER 2 applies to a reader: an unset or unknown member of a wait
+// response is never `fired`, an unknown fault state is unrecognised, and a non-empty `residual` is never a clean disarm.
+//
+// Features (TIER 3): `fault.v1` (the service) and `fault.action.<kind>.v1` for the wire shape of each action kind. Whether
+// the SESSION can honour a rule is a capability the refusal names (fault.arming, fault.<phase>.error.<api>.<code>, ...).
+
+service Faults {
+  // Arms one rule. A mutation: key, record, conflict boundary on the rule id.
+  rpc ArmFault(ArmFaultRequest) returns (Operation);
+  // Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
+  rpc DisarmFault(DisarmFaultRequest) returns (Operation);
+  // Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+  rpc DisarmAllFaults(DisarmAllFaultsRequest) returns (Operation);
+  // A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
+  rpc WaitFault(WaitFaultRequest) returns (WaitFaultResponse);
+  // What the handle has seen: its state and counts. A read. Counts are delivered so far, never a proof of absence.
+  rpc GetFault(GetFaultRequest) returns (FaultStatus);
+  // The rules armed through this service and not known to be disarmed. A read.
+  rpc ListFaults(ListFaultsRequest) returns (ListFaultsResponse);
+}
+
+enum OccurrenceScope {
+  OCCURRENCE_SCOPE_UNSPECIFIED = 0;  // never valid
+  OCCURRENCE_SCOPE_CLUSTER = 1;
+  OCCURRENCE_SCOPE_BROKER = 2;
+  OCCURRENCE_SCOPE_TOPIC_PARTITION = 3;
+}
+
+// Which request a rule applies to (ADR-0005): an API, optionally narrowed to a topic and partition, and which occurrence.
+message FaultSelector {
+  // REQUIRED. 0 is Produce, so the field is `optional`: not set is refused.
+  optional int32 api_key = 1;
+  optional string topic = 2;
+  // Only together with a topic.
+  optional uint32 partition = 3;
+  // The nth (1-based) matching request within `scope`; 0 is refused.
+  uint32 occurrence = 4;
+  OccurrenceScope scope = 5;
+}
+
+// TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.
+message FaultAction {
+  oneof kind {
+    ReturnErrorAction return_error = 1;
+    DisconnectConnectionAction disconnect_connection = 2;
+    // Count and record a match, apply nothing (the trigger behind a barrier). Its phase is BEFORE_APPLY.
+    ObserveAction observe = 3;
+  }
+}
+
+message ReturnErrorAction {
+  // The numeric Kafka error code; `optional` because 0 is a real code and not set is refused.
+  optional int32 error_code = 1;
+}
+message DisconnectConnectionAction {}
+message ObserveAction {}
+
+message FaultRuleSpec {
+  // Chosen by the client and unique among the rules armed in the session.
+  string rule_id = 1;
+  FaultSelector selector = 2;
+  // Where in the processing of the request the action executes. UNSPECIFIED is refused.
+  RequestPhase phase = 3;
+  FaultAction action = 4;
+}
+
+message ArmFaultRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  FaultRuleSpec rule = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// The result of a SUCCEEDED arm: the backend acknowledged the rule and a request that arrives after this is considered
+// against it.
+message ArmFaultResult {
+  string rule_id = 1;
+  // The position of the rule's RuleArmed event, as a cursor naming the event itself (Subscribe from it delivers RuleArmed
+  // first). Empty when observation was not negotiated: then counts and waits are refused UNSUPPORTED.
+  bytes replay_cursor = 2;
+}
+
+message DisarmFaultRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  string rule_id = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+message DisarmFaultResult {
+  string rule_id = 1;
+}
+
+message DisarmAllFaultsRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+// The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
+// "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
+// is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.
+message DisarmAllFaultsResult {
+  repeated string disarmed = 1;
+  repeated ResidualFault residual = 2;
+}
+
+message ResidualFault {
+  string rule_id = 1;
+  // Why it is still armed or possibly still armed.
+  string reason = 2;
+}
+
+enum FaultWaitKind {
+  FAULT_WAIT_KIND_UNSPECIFIED = 0;  // never valid
+  // Until the rule's trigger fired (a RuleMatched).
+  FAULT_WAIT_KIND_MATCHED = 1;
+  // Until the rule fired: for an acting rule its action was recorded as executed (FaultApplied); for an observe-only rule
+  // its match.
+  FAULT_WAIT_KIND_FIRED = 2;
+}
+
+message WaitFaultRequest {
+  string session_id = 1;
+  string rule_id = 2;
+  FaultWaitKind kind = 3;
+  // Positive, and at most Limits.max_await_millis.
+  uint32 timeout_millis = 4;
+  repeated string required_features = 5;
+  string host_instance_id = 6;
+}
+
+message WaitFaultResponse {
+  // TIER 2: an unset or unknown member is never `fired`.
+  oneof result {
+    // The event happened, whether it preceded the call or arrived during it.
+    ObservedEvent fired = 1;
+    // The bound passed. Says nothing about absence.
+    FaultWaitTimedOut timed_out = 2;
+    // The observation the handle reads failed, so whether the event happened is not known.
+    FaultObservationFailed observation_failed = 3;
+    // The handle stopped listening (it was disarmed, or the stream ended with the session). It does NOT say the event did
+    // not happen: only a completed trace supports "never".
+    FaultWaitReleased released = 4;
+  }
+}
+
+message FaultWaitTimedOut {
+  // How many matches the handle had seen.
+  uint32 hits = 1;
+}
+
+message FaultObservationFailed {
+  // Empty means not known.
+  bytes requested_cursor = 1;
+  bytes oldest_retained_cursor = 2;
+  string detail = 3;
+}
+
+message FaultWaitReleased {}
+
+message GetFaultRequest {
+  string session_id = 1;
+  string rule_id = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+// What one handle has evidence for, read from the observed events, never inferred. There is deliberately no "effective" or
+// "restored" state: whether the effect reached the client is for the traffic and a witness.
+enum FaultState {
+  FAULT_STATE_UNSPECIFIED = 0;  // never valid
+  // Acknowledged by the backend; no match observed.
+  FAULT_STATE_ARMED = 1;
+  // The trigger fired at least once; the action, if any, has not been seen to execute.
+  FAULT_STATE_MATCHED = 2;
+  // The action was recorded as executed at least once.
+  FAULT_STATE_APPLIED = 3;
+  // The backend was asked to remove the rule and did. Requests it matched earlier can still be applied.
+  FAULT_STATE_DISARMED = 4;
+}
+
+message FaultStatus {
+  string rule_id = 1;
+  // TIER 2: an unknown state is unrecognised, never assumed armed or disarmed.
+  FaultState state = 2;
+  // Matches (RuleMatched) and executions (FaultApplied) the handle has seen so far.
+  uint32 hits = 3;
+  uint32 applied = 4;
+  bytes replay_cursor = 5;
+}
+
+message ListFaultsRequest {
+  string session_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+// The ledger of this service only: a rule armed by any other route is invisible here.
+message ListFaultsResponse {
+  repeated string armed_rule_ids = 1;
 }
 
 // ---- Errors ---------------------------------------------------------------------------------------------------
