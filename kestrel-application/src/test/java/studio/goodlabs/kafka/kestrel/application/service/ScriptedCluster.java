@@ -40,7 +40,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
 /**
@@ -104,6 +104,10 @@ final class ScriptedCluster implements ClusterBackend {
     volatile java.util.concurrent.CountDownLatch armGate;
     /** Acknowledge every arm as another rule id, as a backend that contradicts itself would. */
     volatile String acknowledgeAs;
+    /** How the session answers a state read; null leaves state inspection unscripted (the port refuses). */
+    volatile java.util.function.Function<StateRequest, StateSnapshot> stateScript;
+    /** Set when a state read reached the session after it had closed. */
+    volatile boolean stateReadAfterClose;
     /** Subscriptions to the event stream that have not been cancelled or completed. */
     final AtomicInteger liveSubscriptions = new AtomicInteger();
 
@@ -378,8 +382,19 @@ final class ScriptedCluster implements ClusterBackend {
 
         @Override
         public StateInspectionPort state() {
-            return (StateQuery query) -> {
-                throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state");
+            return (StateRequest request) -> {
+                synchronized (lock) {
+                    operations.add("state:" + request.query().kind());
+                    if (closed) {
+                        stateReadAfterClose = true;
+                        throw new BackendError.Closed("state read after the session closed");
+                    }
+                }
+                java.util.function.Function<StateRequest, StateSnapshot> script = stateScript;
+                if (script == null) {
+                    throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state scripted");
+                }
+                return script.apply(request);
             };
         }
 

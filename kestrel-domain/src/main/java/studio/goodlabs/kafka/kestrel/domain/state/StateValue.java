@@ -1,0 +1,111 @@
+package studio.goodlabs.kafka.kestrel.domain.state;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.OptionalLong;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+
+/** The state a {@link StateAnswer.Present} carries; one value type per {@link StateQuery} kind. */
+public sealed interface StateValue {
+
+    /** Whether this value is the answer to {@code query}'s kind. */
+    boolean answers(StateQuery query);
+
+    /** The committed offset of each partition the group has one for; a partition without a commit is absent. */
+    record CommittedOffsetsValue(Map<TopicPartition, Long> offsets) implements StateValue {
+        public CommittedOffsetsValue {
+            offsets = Map.copyOf(offsets);
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.CommittedOffsets;
+        }
+    }
+
+    /** Where a partition's log starts and ends. {@code lastStableOffset} is absent when the backend does not report one. */
+    record PartitionOffset(long logStart, long highWatermark, OptionalLong lastStableOffset) {
+        public PartitionOffset {
+            Objects.requireNonNull(lastStableOffset, "lastStableOffset");
+            if (logStart < 0 || highWatermark < logStart) {
+                throw new IllegalArgumentException(
+                        "offsets are not a log: start " + logStart + ", high watermark " + highWatermark);
+            }
+        }
+    }
+
+    record PartitionOffsetsValue(Map<TopicPartition, PartitionOffset> offsets) implements StateValue {
+        public PartitionOffsetsValue {
+            offsets = Map.copyOf(offsets);
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.PartitionOffsets;
+        }
+    }
+
+    /** One record of a log read. {@code key} and {@code value} are null when the record has none (not the empty array). */
+    record LogRecord(long offset, byte[] key, byte[] value) {
+        public LogRecord {
+            if (offset < 0) {
+                throw new IllegalArgumentException("offset must be non-negative: " + offset);
+            }
+            key = key == null ? null : key.clone();
+            value = value == null ? null : value.clone();
+        }
+
+        @Override
+        public byte[] key() {
+            return key == null ? null : key.clone();
+        }
+
+        @Override
+        public byte[] value() {
+            return value == null ? null : value.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof LogRecord that
+                    && offset == that.offset
+                    && Arrays.equals(key, that.key)
+                    && Arrays.equals(value, that.value);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * Long.hashCode(offset) + Arrays.hashCode(key)) + Arrays.hashCode(value);
+        }
+
+        @Override
+        public String toString() {
+            return "LogRecord[offset=" + offset + ", key=" + (key == null ? "null" : key.length + " bytes")
+                    + ", value=" + (value == null ? "null" : value.length + " bytes") + "]";
+        }
+    }
+
+    /**
+     * The records read from the log start: {@code logStart} is where the log begins, {@code end} is the offset
+     * one past the last record the read was entitled to see (the high watermark, or the last stable offset under
+     * read-committed), and {@code complete} says the records cover everything the isolation shows between them.
+     * A read that stopped at its bound is {@code complete == false}, and no negative claim (a record is missing)
+     * may be drawn from it. Records of aborted transactions and control records are not returned under
+     * read-committed, so their offsets leave gaps in {@code records}.
+     */
+    record LogValue(long logStart, long end, List<LogRecord> records, boolean complete) implements StateValue {
+        public LogValue {
+            records = List.copyOf(records);
+            if (logStart < 0 || end < logStart) {
+                throw new IllegalArgumentException("not a log: start " + logStart + ", end " + end);
+            }
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.LogRead;
+        }
+    }
+}

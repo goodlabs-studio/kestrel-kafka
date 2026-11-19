@@ -22,7 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
 /**
@@ -149,7 +149,7 @@ public final class GrpcSession implements ClusterSession {
     public StateInspectionPort state() {
         return new StateInspectionPort() {
             @Override
-            public StateSnapshot snapshot(StateQuery query) {
+            public StateSnapshot snapshot(StateRequest request) {
                 throw new BackendError.CapabilityMissing(
                         Set.of(CoreCapabilities.STATE_INSPECTION),
                         "state inspection is not available through the control protocol (version 1 carries no state queries)");

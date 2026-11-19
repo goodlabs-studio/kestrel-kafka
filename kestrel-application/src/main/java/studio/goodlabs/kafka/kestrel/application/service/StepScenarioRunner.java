@@ -14,7 +14,10 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionEvidenceException;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
+import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
@@ -30,6 +33,8 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PremiseEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
 /**
  * Executes a scenario's steps in order against a session, then evaluates its assertions on the
@@ -165,11 +170,19 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
                     + "an assertion is decided on the observed trace, so it cannot be evaluated");
         }
+        java.util.Set<String> witnessNames = new java.util.HashSet<>();
+        for (Step step : scenario.steps()) {
+            if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
+                return invalid("witness " + witness.name() + " is taken twice: the later record would hide the "
+                        + "earlier one, so an assertion could not say which state it read");
+            }
+        }
         if (workload == null) {
             for (Assertion assertion : scenario.assertions()) {
-                if (assertion instanceof ApplicationAssertion) {
-                    return invalid("assertion " + assertion.name() + " is an application assertion and the run has "
-                            + "no workload to observe");
+                if (assertion instanceof ApplicationAssertion
+                        || assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload()) {
+                    return invalid("assertion " + assertion.name() + " reads what the workload reports and the run has "
+                            + "no workload to observe (no workload)");
                 }
             }
             for (Step step : scenario.steps()) {
@@ -254,6 +267,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private int waits;
         private final List<RuleId> armed = new ArrayList<>();
         private final List<FaultRule> injected = new ArrayList<>();
+        /** The state witnesses taken so far, by step name, in the order taken. */
+        private final java.util.Map<String, StateSnapshot> witnesses = new java.util.LinkedHashMap<>();
+        /** Witness steps that wait for the workload to finish. */
+        private final List<Step.Witness> afterWorkload = new ArrayList<>();
 
         Run(Scenario scenario, ClusterSession session) {
             this.scenario = scenario;
@@ -296,6 +313,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
             startWorkload();
             WorkloadObservations observations = awaitWorkload();
+            // State is read while the session is still open, now that the workload has finished: the
+            // session is never read after it closes (ADR-0012, #133).
+            for (Step.Witness deferred : afterWorkload) {
+                takeWitness(deferred);
+                requireRunning("witness " + deferred.name());
+            }
             // The faults are over: restore the cluster while it is still open, so a rule that cannot be
             // taken away is reported instead of vanishing with the session.
             Restoration restored = restore(takeArmed());
@@ -532,10 +555,77 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 session.mutations().execute(mutate.mutation());
             } else if (step instanceof Step.WaitFor waitFor) {
                 waitFor(number, waitFor);
+            } else if (step instanceof Step.Witness witness) {
+                if (witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD) {
+                    afterWorkload.add(witness);
+                } else {
+                    takeWitness(witness);
+                }
             } else {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " has a kind the runner "
                         + "does not know: " + step.getClass().getName()));
             }
+        }
+
+        /**
+         * Reads one witness on the open session and keeps it. The record is the backend's answer as given: the
+         * runner places nothing against the trace by a frontier of its own. An answer that is not what was
+         * asked (another kind of query, or a weaker guarantee than the step required) is a backend defect, and
+         * a refusal propagates as the typed error it is.
+         */
+        private void takeWitness(Step.Witness step) {
+            StateSnapshot snapshot = session.state().snapshot(step.request());
+            if (snapshot == null) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError(
+                        "witness " + step.name() + ": the backend answered nothing, which is neither a state nor a refusal"));
+            }
+            if (!snapshot.query().equals(step.request().query())) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("witness " + step.name() + ": the backend answered a "
+                        + snapshot.query().kind() + " query to a " + step.request().query().kind() + " request"));
+            }
+            if (!snapshot.guarantee().satisfies(step.request().minimum())) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("witness " + step.name() + ": the backend answered with a "
+                        + "weaker guarantee (" + snapshot.guarantee() + ") than the step required ("
+                        + step.request().minimum() + "); a backend refuses what it cannot substantiate and does not weaken it"));
+            }
+            witnesses.put(step.name(), snapshot);
+        }
+
+        /**
+         * What an evidence assertion needs of the witnesses, checked on the complete run before any assertion is
+         * evaluated. Evidence that is missing, refused or too weak is never an absence of the thing it would show:
+         * a witness that was unavailable is an infrastructure error, the rest cannot be verified as described.
+         */
+        private Optional<ScenarioOutcome> evidenceProblem(List<Assertion> assertions) {
+            Optional<ScenarioOutcome> invalid = Optional.empty();
+            for (Assertion assertion : assertions) {
+                if (!(assertion instanceof EvidenceAssertion evidence)) {
+                    continue;
+                }
+                for (EvidenceAssertion.WitnessRequirement need : evidence.witnesses()) {
+                    StateSnapshot taken = witnesses.get(need.name());
+                    String who = "assertion " + assertion.name() + " reads witness " + need.name();
+                    if (taken == null) {
+                        invalid = invalid.or(() -> Optional.of(new ScenarioOutcome.Invalid(who + " and no step took it")));
+                    } else if (!taken.query().kind().equals(need.kind())) {
+                        invalid = invalid.or(() -> Optional.of(new ScenarioOutcome.Invalid(who + " as a " + need.kind()
+                                + ", but the step took a " + taken.query().kind())));
+                    } else if (taken.answer() instanceof StateAnswer.Unavailable unavailable) {
+                        return Optional.of(new ScenarioOutcome.InfrastructureError(who + ", which the backend answered "
+                                + "unavailable (" + unavailable.reason() + "): the state could not be established, so the "
+                                + "assertion cannot be decided"));
+                    } else if (taken.answer() instanceof StateAnswer.Unsupported unsupported) {
+                        invalid = invalid.or(() -> Optional.of(new ScenarioOutcome.Invalid(who + ", which the backend "
+                                + "answered unsupported (" + unsupported.reason() + "): the scenario cannot be verified as described")));
+                    } else if (!taken.guarantee().satisfies(need.minimum())) {
+                        invalid = invalid.or(() -> Optional.of(new ScenarioOutcome.Invalid(who + " with at least the ordering "
+                                + need.minimum() + ", but the witness gives " + taken.guarantee()
+                                + (taken.frontier().isEmpty() ? " (the backend supplied no frontier)" : "")
+                                + ": it cannot be placed against the trace as the assertion needs")));
+                    }
+                }
+            }
+            return invalid;
         }
 
         private void requireArmed(int number, RuleId expected, ArmedRule armed) {
@@ -702,15 +792,24 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private ScenarioOutcome assertions(List<ScenarioEvent> trace, WorkloadObservations observations) {
+            Optional<ScenarioOutcome> problem = evidenceProblem(scenario.assertions());
+            if (problem.isPresent()) {
+                return problem.get();
+            }
             List<AssertionResult> results = new ArrayList<>();
             for (Assertion assertion : scenario.assertions()) {
                 AssertionResult result;
                 try {
                     if (assertion instanceof ProtocolAssertion protocol) {
                         result = protocol.evaluate(trace);
+                    } else if (assertion instanceof EvidenceAssertion evidence) {
+                        result = evidence.evaluate(new Evidence(trace, witnesses, Optional.ofNullable(observations)));
                     } else {
                         result = ((ApplicationAssertion) assertion).evaluate(trace, observations);
                     }
+                } catch (AssertionEvidenceException e) {
+                    return new ScenarioOutcome.Invalid("assertion " + assertion.name() + " cannot decide on the evidence: "
+                            + e.getMessage());
                 } catch (RuntimeException e) {
                     return new ScenarioOutcome.Invalid("assertion " + assertion.name() + " could not be evaluated: "
                             + e.getClass().getSimpleName() + ": " + e.getMessage());

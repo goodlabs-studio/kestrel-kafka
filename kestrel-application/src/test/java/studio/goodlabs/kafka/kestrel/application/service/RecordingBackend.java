@@ -21,8 +21,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
-import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -167,7 +166,11 @@ final class RecordingBackend implements ClusterBackend {
 
         @Override
         public StateInspectionPort state() {
-            return (StateQuery query) -> new StateSnapshot() {};
+            return (StateRequest request) -> {
+                throw new BackendError.CapabilityMissing(
+                        java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.STATE_INSPECTION),
+                        "no state");
+            };
         }
 
         @Override

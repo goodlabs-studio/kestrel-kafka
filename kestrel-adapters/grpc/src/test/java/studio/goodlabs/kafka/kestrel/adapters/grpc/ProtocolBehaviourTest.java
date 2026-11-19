@@ -181,7 +181,8 @@ class ProtocolBehaviourTest {
                     });
             try (ClusterSession session = backend.start(SPEC)) {
                 assertThat(session.runtimeCapabilities().supports(CoreCapabilities.STATE_INSPECTION)).isFalse();
-                assertThatThrownBy(() -> session.state().snapshot(new StateQuery() {}))
+                assertThatThrownBy(() -> session.state().snapshot(studio.goodlabs.kafka.kestrel.domain.state.StateRequest.unordered(
+                        new StateQuery.PartitionOffsets(Set.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0))))))
                         .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, e ->
                                 assertThat(e.missing()).containsExactly(CoreCapabilities.STATE_INSPECTION));
             }

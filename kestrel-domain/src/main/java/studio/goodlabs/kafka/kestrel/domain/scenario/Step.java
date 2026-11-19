@@ -8,6 +8,7 @@ import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 
 /** One step of a scenario. Barriers and composition are added when a scenario needs them. */
 public sealed interface Step {
@@ -64,6 +65,39 @@ public sealed interface Step {
         @Override
         public Set<CapabilityId> requiredCapabilities() {
             return mutation.requiredCapabilities();
+        }
+    }
+
+    /** When a {@link Witness} step reads state. */
+    enum WitnessTiming {
+        /** In the order of the steps, where it is written: the workload may still be running. */
+        WHEN_REACHED,
+        /**
+         * After the workload has finished and before the session closes: the state at the end of the run, which
+         * is what an assertion about the outcome of the workload needs.
+         */
+        AFTER_WORKLOAD
+    }
+
+    /**
+     * Take one state witness while the session is open (ADR-0012, amended by #133) and keep it in the run as
+     * evidence under {@code name}. An assertion reads the record only after the trace is complete, and it says
+     * what the state was when the witness was taken, "as of its frontier" only if the backend supplied one. The
+     * session is never read after it has closed.
+     */
+    record Witness(String name, StateRequest request, WitnessTiming timing) implements Step {
+        public Witness {
+            Objects.requireNonNull(name, "name");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("a witness step needs a name");
+            }
+            Objects.requireNonNull(request, "request");
+            Objects.requireNonNull(timing, "timing");
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return request.requiredCapabilities();
         }
     }
 }
