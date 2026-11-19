@@ -97,7 +97,7 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 ## Proposed amendment (#133, not accepted)
 
-> **Proposed amendments (not accepted).** Everything in this section is a draft for review. **No accepted decision above changes, no status or implementation line is altered, and nothing here is implemented.** Its prerequisites [ADR-0015](0015-fault-model.md) (#119) and [ADR-0016](0016-resource-model.md) (as the foundation) are now accepted, but its own acceptance remains a separate decision, and on remote workloads it is a boundary proposal only: ADR-0017 (foundation accepted, G2 review of 2026-11-20; remote scenario execution not decided) and #144 own that path. Owner: #133 (part of #54); the state model it relies on is owned by #62.
+> **Proposed amendments (not accepted).** Everything in this section is a draft for review. **No accepted decision above changes, no status or implementation line is altered, and nothing here is implemented.** Its prerequisites [ADR-0015](0015-fault-model.md) (#119) and [ADR-0016](0016-resource-model.md) (as the foundation) are now accepted, but its own acceptance remains a separate decision, and on remote workloads it is a boundary proposal only: ADR-0017 (foundation accepted, G2 review of 2026-11-19; remote scenario execution not decided) and #144 own that path. Owner: #133 (part of #54); the state model it relies on is owned by #62.
 
 ### What stays unchanged
 

@@ -1,6 +1,6 @@
 # KESTREL development roadmap
 
-**Status:** working plan (v4), not a decision record. Nothing here changes an accepted ADR. [ADR-0015](../adr/0015-fault-model.md) was accepted at G1 (#119). [ADR-0016](../adr/0016-resource-model.md) and [ADR-0017](../adr/0017-remote-control-api.md) were **accepted as the foundation** at the G2 review of 2026-11-20 (see "G2: the API design" below); the remote surfaces for faults, holds, witnesses, topology and scenario execution, and the minimum releasable profile, remain **Proposed**. Sections of this plan written before those decisions are historical where they say otherwise.
+**Status:** working plan (v4), not a decision record. Nothing here changes an accepted ADR. [ADR-0015](../adr/0015-fault-model.md) was accepted at G1 (#119). [ADR-0016](../adr/0016-resource-model.md) and [ADR-0017](../adr/0017-remote-control-api.md) were **accepted as the foundation** at the G2 review of 2026-11-19 (see "G2: the API design" below); the remote surfaces for faults, holds, witnesses, topology and scenario execution, and the minimum releasable profile, remain **Proposed**. Sections of this plan written before those decisions are historical where they say otherwise.
 
 **Basis:** every open issue on `goodlabs-studio/kestrel-kafka` at `main` 70e75de (40 issues), read in full with its comments and checked against the code and ADRs (backlog reconciliation A0). A claim marked *verified* was checked against `main`; everything else is the reading of the issue text.
 
@@ -52,7 +52,7 @@ Defined by observable capabilities and the automated acceptance that proves each
 | M9 | Pinned consumption: the consumer fetches by version and checksum, with no Go toolchain | Negative tests: corrupted archive, missing platform artifact, missing JRE each fail before any scenario | A4 | Must work |
 | M10 | Outcome honesty over both surfaces: only `Passed` is a pass, and an unrecognised outcome or event is never read as a pass | Shared contract suite in Java and Go | A2, B1 | Must work |
 
-**Status of the profile and of M8.** The MRCP stays **proposed**: the G2 review of 2026-11-20 accepted a foundation, not this profile. M8 in particular is not CI-enforced: the Docker-network witness (`DockerReachabilityWitness`) is **opt-in**, so the "must work" commitment for Docker reachability has no automated gate until one exists, and nothing may claim it is verified by CI.
+**Status of the profile and of M8.** The MRCP stays **proposed**: the G2 review of 2026-11-19 accepted a foundation, not this profile. M8 in particular is not CI-enforced: the Docker-network witness (`DockerReachabilityWitness`) is **opt-in**, so the "must work" commitment for Docker reachability has no automated gate until one exists, and nothing may claim it is verified by CI.
 
 **Not in the profile** (post-release unless G2 decides otherwise): D1 to D10b, B6 (shared host) unless the first release requires it. The "required hardening" D10a is in the profile only for lifting the *experimental* label of M3's acknowledgment loss; without it M3 ships with that label.
 
@@ -148,7 +148,7 @@ Risks this closes: a held frame otherwise stays "oldest unanswered" and a byte-i
 
 ### G2: the API design
 
-**Decided at the G2 review of 2026-11-20, narrowly.** The foundation was accepted, the whole surface was not. Per [API_DESIGN.md](../policy/API_DESIGN.md) (review the whole surface, then slice) nothing accepted calls the result a coherent Java and remote API.
+**Decided at the G2 review of 2026-11-19, narrowly.** The foundation was accepted, the whole surface was not. Per [API_DESIGN.md](../policy/API_DESIGN.md) (review the whole surface, then slice) nothing accepted calls the result a coherent Java and remote API.
 
 Accepted as the foundation:
 
@@ -205,7 +205,7 @@ Not drafted. #121 is wholly open. The decisions it must make, per limitation: af
 | Gate or item | Decision |
 |---|---|
 | **G1** | Accept ADR-0015, including discard on connection loss, **after** the frame-lifecycle wording of section 3a is corrected: hold resolution and transport-frame retirement are distinguished (a released hold's frame stays until its response is handled or the connection ends; a discarded hold's bookkeeping is retired safely). The acceptance is a separate change after the amendments PR. `acks=0` behaviour is preserved until #56 implements the approved change and amends ADR-0011. |
-| **G2** | **Foundation accepted, narrowly, at the review of 2026-11-20** (items 1 to 9 of "G2: the API design"). The whole surface is **not** accepted as a coherent Java and remote API; remote faults, holds, witnesses, topology and scenario execution stay Proposed until their sketches are reviewed. The policies were imported and the review made against them. Earlier text here, "Not passed", is superseded. |
+| **G2** | **Foundation accepted, narrowly, at the review of 2026-11-19** (items 1 to 9 of "G2: the API design"). The whole surface is **not** accepted as a coherent Java and remote API; remote faults, holds, witnesses, topology and scenario execution stay Proposed until their sketches are reviewed. The policies were imported and the review made against them. Earlier text here, "Not passed", is superseded. |
 | **G3** | Approve the routing policy: capability-specific routes, keep the existing wrapper where proven, **no maintained fork now** (any fork is approved separately). Unverified holds stay unsupported. Both the non-blocking request-hold test and the connection-loss detection test are required before `HoldRequest` is advertised. An eight-week upstream-response window is set for any upstream proposal. |
 | **#122** | Revised for GitHub Free (review of 2026-11-19): **defer the private Maven repository** (the pin archive already holds a complete staged Maven repository and consumption is verified; this avoids the 500 MB package storage and monthly transfer quotas). Store permanent pin archives as **GitHub Release assets in a separate private repository** (not Actions artifacts, which expire and share the 500 MB allowance with packages, and not committed binaries); consumers download with an authorised credential and verify the recorded SHA-256 (the default `GITHUB_TOKEN` of another repository does not grant access to a different private repository). Keep pin publishing separate from the public release pipeline, manually authorised, and do not depend on paid features: GitHub Free private repositories have no deployment environments with required reviewers or secrets and no protected branches or required reviews. Building it needs its own approval. |
 
@@ -274,7 +274,7 @@ Items 3 to 5 are the remote projection of the fault lifecycle. A defect found he
 | #121 | A3 | No ADR exists | Add hold rows |
 | #122 | A4 | Interim decisions only; no pinned consumption | ADR-0008 update; pin procedure in `docs/` |
 | #125 | C2 | Proposed only (ADR-0015 open question 8) | Add dependencies #56 and #62 |
-| #130 | A2 | Investigation done (ADR-0017 sections 6 and 7); foundation accepted at G2 (2026-11-20), remote scenario, fault, hold, witness and topology surfaces open | AC-01 to AC-26 as Java contract tests belong to #54 |
+| #130 | A2 | Investigation done (ADR-0017 sections 6 and 7); foundation accepted at G2 (2026-11-19), remote scenario, fault, hold, witness and topology surfaces open | AC-01 to AC-26 as Java contract tests belong to #54 |
 | #131 | A2 | Transport, hosting and authorisation settled in principle | Remote scenario model transferred to #144 |
 | #132 | A2 | Register entirely unverified | Verification run before G2 |
 | #133 | A2 (amendments drafted, kept Proposed) | Not drafted | #144 owns remote workload coordination |

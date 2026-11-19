@@ -226,7 +226,7 @@ How a position and a loss cross the control protocol is [ADR-0010](0010-control-
 
 ## Proposed amendment (#133, not accepted)
 
-> **Proposed amendments (not accepted).** Everything in this section is a draft for review. **No accepted decision above changes, no status or implementation line is altered, and nothing here is implemented.** It is additive to the event contract, builds on [ADR-0015](0015-fault-model.md) (Accepted, #119) and [ADR-0016](0016-resource-model.md) (Accepted as the foundation, G2 review of 2026-11-20), so the condition that it cannot be accepted before them is now met; **its own acceptance remains a separate decision**. Owner of the drafting: #133 (part of #54). Each addition has its own owning slice, named below, and is advertised only behind its own capability and contract (ADR-0004), so nothing can be advertised before its contract exists.
+> **Proposed amendments (not accepted).** Everything in this section is a draft for review. **No accepted decision above changes, no status or implementation line is altered, and nothing here is implemented.** It is additive to the event contract, builds on [ADR-0015](0015-fault-model.md) (Accepted, #119) and [ADR-0016](0016-resource-model.md) (Accepted as the foundation, G2 review of 2026-11-19), so the condition that it cannot be accepted before them is now met; **its own acceptance remains a separate decision**. Owner of the drafting: #133 (part of #54). Each addition has its own owning slice, named below, and is advertised only behind its own capability and contract (ADR-0004), so nothing can be advertised before its contract exists.
 
 ### 1. Reconciling the evidence taxonomies
 
