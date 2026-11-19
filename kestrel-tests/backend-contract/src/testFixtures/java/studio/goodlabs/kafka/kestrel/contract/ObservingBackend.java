@@ -35,6 +35,16 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -140,6 +150,41 @@ public final class ObservingBackend implements ClusterBackend {
         CONNECTION_NAMED_WITHOUT_CAPABILITY
     }
 
+    /** One deliberate departure from the state witness contract (#62): each must be caught by {@link StateWitnessContract}. */
+    public enum StateFlaw {
+        NONE,
+        /** A group that never committed is reported with offset 0 instead of no offset. */
+        COMMIT_DEFAULTS_TO_ZERO,
+        /** Every group sees the commit of the last one that committed. */
+        COMMITS_SHARED_BETWEEN_GROUPS,
+        /** The high watermark is one more than what was produced. */
+        HIGH_WATERMARK_OFF_BY_ONE,
+        /** A partition that does not exist is answered with zero offsets instead of not-found. */
+        UNKNOWN_PARTITION_ZEROED,
+        /** A log read that stopped at its bound says it is complete. */
+        BOUNDED_LOG_SAYS_COMPLETE,
+        /** A log read leaves out the first record. */
+        LOG_DROPS_FIRST_RECORD,
+        /** The frontier is one event behind what the witness reflects: events it claims to include are not there. */
+        FRONTIER_BEHIND,
+        /** A guarantee the backend does not advertise is answered with a weaker witness instead of refused. */
+        GUARANTEE_WEAKENED_NOT_REFUSED,
+        /** A witness kind the backend does not advertise is answered instead of refused. */
+        UNADVERTISED_KIND_ANSWERED,
+        /** The state of a closed session can still be read. */
+        READ_AFTER_CLOSE_WORKS,
+        /** A session reads the state of every session of the backend. */
+        STATE_SHARED_BETWEEN_SESSIONS
+    }
+
+    /** Everything the double can say about state: inspection, the three kinds and the at-least-frontier guarantee. */
+    public static final Set<CapabilityId> ALL_STATE = Set.of(
+            CoreCapabilities.STATE_INSPECTION,
+            StateWitnessContract.COMMITTED,
+            StateWitnessContract.PARTITION_OFFSETS,
+            StateWitnessContract.LOG,
+            StateWitnessContract.AT_LEAST);
+
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
             CoreCapabilities.FAULT_ARMING,
             CoreCapabilities.OBSERVATION,
@@ -163,6 +208,9 @@ public final class ObservingBackend implements ClusterBackend {
     private final int retention;
     private final Flaw flaw;
     private final boolean asynchronousDelivery;
+    private final StateFlaw stateFlaw;
+    /** The state every session shares when the double is flawed that way. */
+    private final StateModel sharedState = new StateModel();
     private final AtomicLong sessions = new AtomicLong();
     private final List<Session> started = new ArrayList<>();
 
@@ -175,10 +223,51 @@ public final class ObservingBackend implements ClusterBackend {
      *     backend behind a control protocol would, so the contracts cannot rely on synchronous delivery
      */
     public ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery) {
+        this(advertised, retention, flaw, asynchronousDelivery, StateFlaw.NONE);
+    }
+
+    private ObservingBackend(
+            Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery, StateFlaw stateFlaw) {
         this.advertised = Set.copyOf(advertised);
         this.retention = retention;
         this.flaw = flaw;
         this.asynchronousDelivery = asynchronousDelivery;
+        this.stateFlaw = stateFlaw;
+    }
+
+    /** The same double, with this deliberate departure from the state witness contract. */
+    public ObservingBackend withStateFlaw(StateFlaw stateFlaw) {
+        return new ObservingBackend(advertised, retention, flaw, asynchronousDelivery, stateFlaw);
+    }
+
+    /** The log and the commits of one session: what a witness reads. */
+    private static final class StateModel {
+        final List<StateValue.LogRecord> log = new ArrayList<>();
+        final Map<String, Long> commits = new HashMap<>();
+    }
+
+    private static final TopicPartition STATE_PARTITION = new TopicPartition("contract-topic", 0);
+
+    /** What a backend's test class supplies so the double holds state a witness can read. */
+    public StateTraffic stateTraffic() {
+        return new StateTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public void produceKeyed(ClusterSession session, List<String> keys) {
+                for (String key : keys) {
+                    ((Session) session).produceRecord(key);
+                }
+            }
+
+            @Override
+            public void consumeAndCommit(ClusterSession session, String group, int records) {
+                ((Session) session).commit(group, records);
+            }
+        };
     }
 
     @Override
@@ -352,11 +441,109 @@ public final class ObservingBackend implements ClusterBackend {
             return this::publisher;
         }
 
+        private final StateModel ownState = new StateModel();
+
+        private StateModel stateModel() {
+            return stateFlaw == StateFlaw.STATE_SHARED_BETWEEN_SESSIONS ? sharedState : ownState;
+        }
+
+        /** One acknowledged Produce of a record keyed by {@code key}: the request is observed and the record is in the log. */
+        void produceRecord(String key) {
+            handleRequest(false);
+            StateModel model = stateModel();
+            synchronized (model) {
+                model.log.add(new StateValue.LogRecord(
+                        model.log.size(), key.getBytes(StandardCharsets.UTF_8), new byte[] {1}));
+            }
+        }
+
+        void commit(String group, long offset) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                model.commits.put(group, offset);
+            }
+        }
+
         @Override
         public StateInspectionPort state() {
-            return query -> {
-                throw missing(CoreCapabilities.STATE_INSPECTION);
-            };
+            return this::readState;
+        }
+
+        private StateSnapshot readState(StateRequest request) {
+            synchronized (lock) {
+                if (closed && stateFlaw != StateFlaw.READ_AFTER_CLOSE_WORKS) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+            }
+            for (CapabilityId needed : request.requiredCapabilities()) {
+                if (advertised.contains(needed)) {
+                    continue;
+                }
+                boolean leniently = (stateFlaw == StateFlaw.UNADVERTISED_KIND_ANSWERED
+                                && needed.equals(request.query().capability()))
+                        || (stateFlaw == StateFlaw.GUARANTEE_WEAKENED_NOT_REFUSED
+                                && needed.equals(request.minimum().capability()));
+                if (!leniently) {
+                    throw missing(needed);
+                }
+            }
+            boolean ordered = advertised.contains(StateWitnessContract.AT_LEAST);
+            long frontier = stateFlaw == StateFlaw.FRONTIER_BEHIND ? Math.max(0, lastRecorded() - 1) : lastRecorded();
+            StateAnswer answer = new StateAnswer.Present(valueFor(request.query()));
+            return new StateSnapshot(
+                    request.query(),
+                    answer,
+                    ordered ? OptionalLong.of(frontier) : OptionalLong.empty(),
+                    ordered ? ConsistencyGuarantee.AT_LEAST_FRONTIER : ConsistencyGuarantee.UNORDERED,
+                    "observing double (in-memory model)");
+        }
+
+        private StateValue valueFor(StateQuery query) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                if (query instanceof StateQuery.CommittedOffsets committed) {
+                    Map<TopicPartition, Long> offsets = new HashMap<>();
+                    boolean asked = committed.partitions().isEmpty() || committed.partitions().contains(STATE_PARTITION);
+                    Long offset = model.commits.get(committed.group());
+                    if (stateFlaw == StateFlaw.COMMITS_SHARED_BETWEEN_GROUPS && offset == null && !model.commits.isEmpty()) {
+                        offset = model.commits.values().iterator().next();
+                    }
+                    if (stateFlaw == StateFlaw.COMMIT_DEFAULTS_TO_ZERO && offset == null) {
+                        offset = 0L;
+                    }
+                    if (asked && offset != null) {
+                        offsets.put(STATE_PARTITION, offset);
+                    }
+                    return new StateValue.CommittedOffsetsValue(offsets);
+                }
+                if (query instanceof StateQuery.PartitionOffsets partitions) {
+                    Map<TopicPartition, StateValue.PartitionOffset> offsets = new HashMap<>();
+                    for (TopicPartition partition : partitions.partitions()) {
+                        if (!partition.equals(STATE_PARTITION)) {
+                            if (stateFlaw == StateFlaw.UNKNOWN_PARTITION_ZEROED) {
+                                offsets.put(partition, new StateValue.PartitionOffset(0, 0, OptionalLong.empty()));
+                                continue;
+                            }
+                            throw new BackendError.NotFound("no partition " + partition);
+                        }
+                        long end = model.log.size() + (stateFlaw == StateFlaw.HIGH_WATERMARK_OFF_BY_ONE ? 1 : 0);
+                        offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(end)));
+                    }
+                    return new StateValue.PartitionOffsetsValue(offsets);
+                }
+                StateQuery.LogRead read = (StateQuery.LogRead) query;
+                if (!read.partition().equals(STATE_PARTITION)) {
+                    throw new BackendError.NotFound("no partition " + read.partition());
+                }
+                int size = model.log.size();
+                int take = Math.min(size, read.maxRecords());
+                List<StateValue.LogRecord> records = new ArrayList<>(model.log.subList(0, take));
+                if (stateFlaw == StateFlaw.LOG_DROPS_FIRST_RECORD && !records.isEmpty()) {
+                    records.remove(0);
+                }
+                boolean complete = take == size || stateFlaw == StateFlaw.BOUNDED_LOG_SAYS_COMPLETE;
+                return new StateValue.LogValue(0, size, records, complete);
+            }
         }
 
         @Override

@@ -29,6 +29,11 @@ public final class ContractRegistry {
         contracts.put(TopicsContract.CREATE_TOPIC, TopicsContract.class);
         contracts.put(TopicsContract.DELETE_TOPIC, TopicsContract.class);
         contracts.put(TopicsContract.EXPAND_PARTITIONS, TopicsContract.class);
+        contracts.put(CoreCapabilities.STATE_INSPECTION, StateWitnessContract.class);
+        contracts.put(StateWitnessContract.COMMITTED, StateWitnessContract.class);
+        contracts.put(StateWitnessContract.PARTITION_OFFSETS, StateWitnessContract.class);
+        contracts.put(StateWitnessContract.LOG, StateWitnessContract.class);
+        contracts.put(StateWitnessContract.AT_LEAST, StateWitnessContract.class);
         contracts.put(CoreCapabilities.OBSERVATION, ObservationContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class);
         contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);

@@ -45,6 +45,15 @@ public final class HonestyCheck {
                         + "': a mutation needs the general capability as well as its own kind");
             }
         }
+        // A witness kind or a guarantee is read through state inspection, so neither can be used alone (#62).
+        boolean state = backend.capabilities().supports(CoreCapabilities.STATE_INSPECTION);
+        for (CapabilityId capability : backend.capabilities().supported()) {
+            if ((capability.value().startsWith("state.read.") || capability.value().startsWith("state.guarantee."))
+                    && !state) {
+                violations.add("advertises '" + capability + "' without '" + CoreCapabilities.STATE_INSPECTION
+                        + "': a witness kind or a guarantee is read through state inspection");
+            }
+        }
         return violations;
     }
 }
