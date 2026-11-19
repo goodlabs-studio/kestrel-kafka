@@ -133,6 +133,7 @@ final class ScriptedCluster implements ClusterBackend {
         private long nextSequence = 1;
         private int requests;
         private boolean closed;
+        private List<String> operationsAtClose = List.of();
 
         Session(String id) {
             this.id = new ClusterSessionId(id);
@@ -149,6 +150,13 @@ final class ScriptedCluster implements ClusterBackend {
         List<RuleId> armedRules() {
             synchronized (lock) {
                 return rules.stream().map(FaultRule::id).toList();
+            }
+        }
+
+        /** What had been done to the cluster when it was closed. */
+        List<String> operationsAtClose() {
+            synchronized (lock) {
+                return operationsAtClose;
             }
         }
 
@@ -310,7 +318,7 @@ final class ScriptedCluster implements ClusterBackend {
                     return;
                 }
                 closed = true;
-                operations.add("close");
+                operationsAtClose = List.copyOf(operations);
                 closes.incrementAndGet();
                 lock.notifyAll();
             }

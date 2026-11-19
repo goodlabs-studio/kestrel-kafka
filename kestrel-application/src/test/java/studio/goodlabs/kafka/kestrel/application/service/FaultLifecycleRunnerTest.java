@@ -280,9 +280,7 @@ class FaultLifecycleRunnerTest {
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
-        List<String> operations = cluster.only().operations();
-        assertThat(operations).contains("disarm:fires");
-        assertThat(operations.indexOf("disarm:fires")).isLessThan(operations.indexOf("close"));
+        assertThat(cluster.only().operationsAtClose()).as("restored while the session was still open").contains("disarm:fires");
         assertThat(cluster.only().armedRules()).isEmpty();
     }
 
