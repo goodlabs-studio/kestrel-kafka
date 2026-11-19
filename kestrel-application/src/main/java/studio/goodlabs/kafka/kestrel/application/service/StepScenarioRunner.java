@@ -90,8 +90,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
     /** Rule ids the runner generates for {@code WaitFor}; a scenario's own rules may not use it. */
     static final String WAIT_RULE_PREFIX = "kestrel-wait-";
 
+    /** How long the runner waits for the backend to disarm the rules a run armed, before it stops waiting and reports it. */
+    public static final Duration DEFAULT_CLEANUP_TIMEOUT = Duration.ofSeconds(5);
+
     private final WorkloadDriver workload;
     private final Duration drainTimeout;
+    private final Duration cleanupTimeout;
 
     /** A runner for scenarios that need no workload of their own: faults, mutations and protocol assertions only. */
     public static StepScenarioRunner withoutWorkload() {
@@ -104,10 +108,19 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     /** {@code workload} may be null. */
     public StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout) {
+        this(workload, drainTimeout, DEFAULT_CLEANUP_TIMEOUT);
+    }
+
+    /** {@code workload} may be null. */
+    public StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout) {
         this.workload = workload;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
+        this.cleanupTimeout = Objects.requireNonNull(cleanupTimeout, "cleanupTimeout");
         if (drainTimeout.isZero() || drainTimeout.isNegative()) {
             throw new IllegalArgumentException("drainTimeout must be positive: " + drainTimeout);
+        }
+        if (cleanupTimeout.isZero() || cleanupTimeout.isNegative()) {
+            throw new IllegalArgumentException("cleanupTimeout must be positive: " + cleanupTimeout);
         }
     }
 
