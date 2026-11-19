@@ -2,10 +2,12 @@ package studio.goodlabs.kafka.kestrel.domain.assertion;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 
 /**
@@ -52,17 +54,16 @@ public non-sealed interface EvidenceAssertion extends Assertion {
     }
 
     /** What an assertion needs of one witness. */
-    record WitnessRequirement(String name, String kind, studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee minimum) {
+    record WitnessRequirement(String name, String kind, ConsistencyGuarantee minimum) {
         public WitnessRequirement {
-            java.util.Objects.requireNonNull(name, "name");
-            java.util.Objects.requireNonNull(kind, "kind");
-            java.util.Objects.requireNonNull(minimum, "minimum");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(minimum, "minimum");
         }
 
         /** A witness of {@code kind} with no ordering against the trace. */
         public static WitnessRequirement unordered(String name, String kind) {
-            return new WitnessRequirement(
-                    name, kind, studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.UNORDERED);
+            return new WitnessRequirement(name, kind, ConsistencyGuarantee.UNORDERED);
         }
 
         Set<CapabilityId> requiredCapabilities() {
