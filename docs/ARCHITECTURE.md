@@ -21,9 +21,9 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0012](adr/0012-scenario-runner.md): The scenario runner
 - [ADR-0013](adr/0013-kfake-transport-view.md): The transport view of the kfake backend
 - [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test (accepted; the shared gate, `OpenCluster` and `ClusterHandle` exist, the registry owns and shuts down what it starts, and the kfake provider launches and stops the sidecar; accepted from the staged artifacts by a separate consumer project)
-- [ADR-0015](adr/0015-fault-model.md): The fault model (accepted, not yet implemented: the four dimensions, phase guarantees, one withholding family, fault mechanism versus error origin, the evidence each record may prove; #119)
-- [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API (proposed, design only: resources, evidence, identity, lifetimes, retry-safety invariant; #54)
-- [ADR-0017](adr/0017-remote-control-api.md): The remote control API (proposed, design only: hosting, gRPC transport usable directly through generated bindings, attachment-based authorisation, idempotency-key retry safety; #130, #131)
+- [ADR-0015](adr/0015-fault-model.md): The fault model (accepted, partly implemented: the fault lifecycle of #68 exists, the rest is planned; the four dimensions, phase guarantees, one withholding family, fault mechanism versus error origin, the evidence each record may prove; #119)
+- [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API (accepted as the foundation at the G2 review of 2026-11-20, not implemented: resources, evidence, identity, lifetimes, retry-safety invariant; #54)
+- [ADR-0017](adr/0017-remote-control-api.md): The remote control API (foundation accepted at the G2 review of 2026-11-20, not implemented: hosting, gRPC transport usable directly through generated bindings, attachment-based authorisation, idempotency-key retry safety, the tiered rule for unknown items; the remote surfaces for faults, holds, witnesses, topology and scenario execution remain proposed; #130, #131)
 
 ## Context
 
@@ -143,7 +143,7 @@ The customer's test harness configures and drives the System Under Test (SUT), s
 ```text
    Customer test harness   (JUnit, pytest, any framework; owns the experiment and its verdict)
      |                                  |
-     | starts, stops, configures,       | Java API now; remote gRPC proposed (ADR-0017):
+     | starts, stops, configures,       | Java API now; remote gRPC not built (foundation accepted, ADR-0017):
      | drives the SUT and its           | open a cluster, arm faults, read observations
      | collaborators (mock provider)    v
      |                          KESTREL Java engine   (application core, ports, scenario runner)
