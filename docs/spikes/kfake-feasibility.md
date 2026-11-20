@@ -219,3 +219,13 @@ kfake does not drop such a request: in 25 of 25 rounds a Produce sent and follow
 ### Not established
 
 Linux behavior (the spike was run on Windows only); `ResponseWritten` attribution through the production transport and request-id engine; holds on APIs other than Produce (a Fetch hold interacts with kfake's own long-poll waiting; OffsetCommit needs #56); more than one hold in flight at once; behavior under load; a platform-level liveness probe (TCP keepalive or a peek on the socket) that might detect a half-open peer; TLS or SASL connections.
+
+## Addendum: the holds, now on the production transport (C2, #125, #58)
+
+The hold addendum above was shown on the spike wrapper. C2 re-proves each verdict that decides advertising on the production transport (`adapter/cluster/transport.go`, the engine, the recorder) with real Kafka clients and the control protocol, and records what differed:
+
+- **Both tests ADR-0018 requires pass in production code:** a held request does not block unrelated requests (`TestAHeldRequestDoesNotBlockUnrelatedRequests`; `HoldContract.aRequestIsServedWhileAnotherIsHeld` with an unmodified Kafka producer and consumer), and the loss of the data-plane connection is detected while a request is held, with the connection closed or reset and with a request pipelined behind the held one (`SleepOutOfOrder`).
+- **A difference the spike did not show:** the production transport attributed a request to the connection's oldest frame, so a request pipelined behind a held one failed the recorder closed (the spike wrapper had no engine). The claim is now the oldest frame no earlier request claimed (`TestARequestBehindAHeldOneOnItsConnectionIsAttributedToItsOwnFrame`).
+- **The race the spike left open** (a request kfake read from a connection that closed at that instant) is covered with the production recorder: held as lost, discarded, never applied, and not a defect. Repeating the test under the race detector found one real race in the first implementation (a bound request's frame vanished between the connection's close forgetting it and the lost set learning it); it is fixed and pinned by `TestARequestBoundBeforeItsConnectionClosedIsStillFoundByAHoldAsLost`.
+- **Response retention** stalls only its own connection and survives the close (the session discards first, which wakes the blocked write); a released response is attributed to its request (`ResponseWritten` names it, on the same connection).
+- **Still not shown:** Linux (Windows 11 only), TLS or SASL, a Fetch hold, many holds at once, load, and a half-open peer (not detectable).

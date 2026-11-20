@@ -150,3 +150,15 @@ None are made by this ADR.
 - The cap on records per session is a real, advertised bound; hitting it refuses rather than weakens the guarantee.
 - A host crash loses all KESTREL-owned state by design; the API says so.
 - The foundation is accepted without an implementation, as the acceptance-versus-verification paragraph says; verification is the host-level and conformance suites. The remote surfaces for faults, holds, witnesses, topology and scenario execution are not accepted by it.
+
+## Decisions for review (C2, #125, #58, #143)
+
+**Not done on the remote side, deliberately.** C2 implements holds in the Java ports and the sidecar (ADR-0015, ADR-0018) and stops there. The remote surface of holds is **not** added to `kestrel.remote.v1`: the hold action and the hold events would extend the B5 `Faults` service, the host's event mapping (`RemoteEvents` still names the original six types and fails on one it does not know, which cannot occur because no remote action arms a hold) and both catalogues (`HostContractTest` and `contracts.tsv`), and the foundation accepted at G2 says holds on the remote side stay Proposed until their own sketch is reviewed. Doing it half-way (an action without its events, or a release without its operation record) would break the rule that a remote client sees what the Java one sees. The proposal for that sketch, which composes with B5 as it stands:
+
+1. **Feature `fault.hold.v1`** (and `fault.action.hold-request.v1`, `fault.action.withhold-response.v1`), gated by `--no-faults` exactly like the rest of the service.
+2. **Release is a mutation** with key, operation record and the existing per-rule conflict boundary: `ReleaseFault(rule)` returning the established outcome of every hold the rule made; a repeated release with the same key replays, a different key returns the established outcome, never an error (ADR-0015 section 3a rule 2).
+3. **Waiting for a resolution is a read:** `WaitFault` gains `RESOLVED`, answered from the trace like `FIRED`.
+4. **Events** `request-hold-resolved`, `response-withheld`, `response-released` added to the observed-event types with typed fields and the optional-absent rule; a client that does not know them is the tier-1 case of section 3.
+5. **Rows** in both catalogues, including an end-to-end row with an unmodified Kafka client against the real sidecar (the Java `HoldContract` shape: hold, no effect, release, applied once; loss, discarded, never applied).
+
+Open for the review: whether release belongs in `Faults` or in a `Holds` service of its own; whether `ReleaseFault` of a rule that holds nothing yet is not-found (as in Java) or a wait.
