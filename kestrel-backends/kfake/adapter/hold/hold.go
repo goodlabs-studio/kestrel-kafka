@@ -227,6 +227,16 @@ func (r *Registry) Armed(rule string, gen uint64) {
 // end of the session. The caller records the events that begin it and then calls Establish, even if recording
 // failed.
 func (r *Registry) Begin(rule string, gen uint64, request, connection string, kind Kind) *Hold {
+	return r.BeginLost(rule, gen, request, connection, kind, nil)
+}
+
+// BeginLost is Begin for a hold whose connection may already be definitively lost: lost is the connection's loss
+// signal (nil if there is none). A connection that was lost before the hold began is a fact the hold is born with,
+// not a race it must win later: the hold is discarded (connection lost) from the first instant it is reachable, so
+// a release that arrives while the hold is being announced can never resolve it as released, and the request is
+// never processed (ADR-0015 section 3a, "held as lost"). Like a late hold, it is recorded at Establish, after its
+// own announcement.
+func (r *Registry) BeginLost(rule string, gen uint64, request, connection string, kind Kind, lost <-chan struct{}) *Hold {
 	r.mu.Lock()
 	r.next++
 	h := &Hold{

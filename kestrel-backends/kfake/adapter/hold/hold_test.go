@@ -323,3 +323,82 @@ func TestAReleaseOfARuleWhoseLatestArmingHeldNothingIsNotFoundWhateverAnEarlierO
 		t.Fatal("the refused release touched the earlier hold")
 	}
 }
+
+// Given a request whose connection was definitively lost before the hold on it began (kfake read it before the
+// loss and handled it after), when a release arrives while the hold is being announced, then the hold is
+// discarded (connection lost) and never released: the request is never processed. The loss is a fact the hold
+// is born with, so no release can win a race against it (ADR-0015 section 3a, "held as lost").
+func TestAHoldBegunOnAnAlreadyLostConnectionIsDiscardedWhateverRacesIt(t *testing.T) {
+	var resolutions []hold.Resolution
+	var mu sync.Mutex
+	r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
+		mu.Lock()
+		resolutions = append(resolutions, res)
+		mu.Unlock()
+	})
+	gen := arm(r, "rule")
+	lost := make(chan struct{})
+	close(lost)
+
+	h := r.BeginLost("rule", gen, "req-1", "conn-1", hold.KindRequest, lost)
+	// The release comes between the hold's beginning and its announcement, as it does when a caller releases the
+	// rule while the request is being handled: the hold is reachable by it, and not yet established.
+	released := make(chan []hold.Resolved, 1)
+	go func() {
+		out, _ := r.Release("rule")
+		released <- out
+	}()
+	h.Establish(7)
+
+	select {
+	case out := <-released:
+		if len(out) != 1 || out[0].Resolution != (hold.Resolution{State: hold.Discarded, Cause: hold.CauseConnectionLost}) {
+			t.Fatalf("a release of a hold on a lost connection reports the discard, got %+v", out)
+		}
+	case <-time.After(settle):
+		t.Fatal("the release did not return")
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(settle):
+		t.Fatal("the hold was never resolved")
+	}
+	res, decided := h.Current()
+	if !decided || res.State != hold.Discarded || res.Cause != hold.CauseConnectionLost {
+		t.Fatalf("discarded for the lost connection, got %v (decided %v)", res, decided)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(resolutions) != 1 || resolutions[0].State != hold.Discarded {
+		t.Fatalf("exactly one resolution, a discard, recorded: %v", resolutions)
+	}
+}
+
+// However a release is scheduled against the beginning and the announcement of a hold on a connection that was
+// already lost, it never wins: the loss preceded the hold.
+func TestAReleaseNeverWinsAgainstALossThatPrecededTheHold(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		r := newRegistry(t, nil)
+		gen := arm(r, "rule")
+		lost := make(chan struct{})
+		close(lost)
+		var out []hold.Resolved
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				var err error
+				if out, err = r.Release("rule"); err == nil {
+					return
+				}
+			}
+		}()
+		h := r.BeginLost("rule", gen, "req-1", "conn-1", hold.KindRequest, lost)
+		h.Establish(1)
+		wg.Wait()
+		if res, _ := h.Current(); res.State != hold.Discarded || out[0].Resolution.State != hold.Discarded {
+			t.Fatalf("iteration %d: a hold on a lost connection was %v (release reported %v)", i, res, out[0].Resolution)
+		}
+	}
+}
