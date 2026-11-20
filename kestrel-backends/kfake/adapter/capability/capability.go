@@ -52,6 +52,13 @@ const (
 	ResponseWritten  = "observation.event.response-written"
 	ConnectionClosed = "observation.event.connection-closed"
 
+	// The hold events (#125, #58): a request held before apply reached its terminal resolution; a genuine response
+	// is withheld; a withheld response was released or dropped. Each is advertised with the hold capability that
+	// records it and the contract that proves it.
+	RequestHoldResolved = "observation.event.request-hold-resolved"
+	ResponseWithheld    = "observation.event.response-withheld"
+	ResponseReleased    = "observation.event.response-released"
+
 	// ProducerIdentity is a typed field of RequestObserved, advertised with its contract
 	// (ADR-0006).
 	ProducerIdentity = "observation.field.request-observed.producer-identity"
@@ -71,7 +78,14 @@ const (
 const (
 	PhaseBeforeApply = "before-apply"
 	PhaseAfterApply  = "after-apply-before-response"
+	PhaseBeforeSend  = "before-send"
 )
+
+// HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the two with a
+// witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets), proven by the hold
+// contract. ApiVersions and Metadata are not here by design: their connection cannot be attributed, and a request
+// without a binding is never held (ADR-0015 section 3a).
+var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI}
 
 // ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
 const (
@@ -114,6 +128,7 @@ func Advertised() []string {
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
+		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
@@ -124,6 +139,9 @@ func Advertised() []string {
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.
 		DisconnectID(PhaseAfterApply, ProduceAPI),
+	}
+	for _, api := range HoldAPIs {
+		ids = append(ids, HoldID(api), WithholdID(api))
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
@@ -145,8 +163,21 @@ func DisconnectID(phase string, api int16) string {
 	return fmt.Sprintf("fault.%s.disconnect.api-%d", phase, api)
 }
 
+// HoldID is the capability to hold a request of api before it is applied until it is released on signal.
+func HoldID(api int16) string {
+	return fmt.Sprintf("fault.%s.hold.api-%d.signal", PhaseBeforeApply, api)
+}
+
+// WithholdID is the capability to withhold the genuine response of a request of api, after it was processed,
+// until it is released on signal.
+func WithholdID(api int16) string {
+	return fmt.Sprintf("fault.%s.withhold.api-%d.signal", PhaseBeforeSend, api)
+}
+
 // MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.
-func MatchID(api int16, predicate string) string { return fmt.Sprintf("fault.match.api-%d.%s", api, predicate) }
+func MatchID(api int16, predicate string) string {
+	return fmt.Sprintf("fault.match.api-%d.%s", api, predicate)
+}
 
 // ObserveID is the capability to count and record a match for api, applying nothing.
 func ObserveID(api int16) string { return fmt.Sprintf("fault.observe.api-%d", api) }

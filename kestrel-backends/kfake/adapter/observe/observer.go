@@ -197,6 +197,45 @@ func (o *Observer) RecordConnectionClosed(requestID, connection, reason string, 
 	o.record(recorder.Event{Kind: recorder.KindConnectionClosed, RequestID: requestID, ConnectionID: connection, CloseReason: reason, CausedBy: cause})
 }
 
+// RecordRequestHoldResolved records that a request held before apply reached its terminal resolution, caused by
+// the FaultApplied that established the hold (cause). A zero cause means that event was not recorded, and then
+// nothing is recorded as its consequence either. It returns the sequence of the event, or 0.
+func (o *Observer) RecordRequestHoldResolved(holdID, ruleID, requestID, connection, state, cause string, applied uint64) uint64 {
+	if applied == 0 {
+		return 0
+	}
+	ev, _ := o.record(recorder.Event{
+		Kind: recorder.KindRequestHoldResolved, RuleID: ruleID, RequestID: requestID, ConnectionID: connection,
+		HoldID: holdID, HoldState: state, HoldCause: cause, CausedBy: applied,
+	})
+	return ev.Seq
+}
+
+// RecordResponseWithheld records that the genuine response of requestID is retained, caused by the FaultApplied
+// that did it. It returns the sequence of the event, or 0.
+func (o *Observer) RecordResponseWithheld(holdID, ruleID, requestID string, applied uint64) uint64 {
+	if applied == 0 {
+		return 0
+	}
+	ev, _ := o.record(recorder.Event{
+		Kind: recorder.KindResponseWithheld, RuleID: ruleID, RequestID: requestID, HoldID: holdID, CausedBy: applied,
+	})
+	return ev.Seq
+}
+
+// RecordResponseReleased records that a withheld response was released (to be written) or dropped, caused by its
+// ResponseWithheld. It returns the sequence of the event, or 0.
+func (o *Observer) RecordResponseReleased(holdID, requestID, state, cause string, withheld uint64) uint64 {
+	if withheld == 0 {
+		return 0
+	}
+	ev, _ := o.record(recorder.Event{
+		Kind: recorder.KindResponseReleased, RequestID: requestID, HoldID: holdID, HoldState: state, HoldCause: cause,
+		CausedBy: withheld,
+	})
+	return ev.Seq
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return ""

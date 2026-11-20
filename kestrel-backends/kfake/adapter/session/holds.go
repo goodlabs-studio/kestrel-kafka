@@ -1,0 +1,93 @@
+package session
+
+import (
+	"fmt"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
+)
+
+// Request holds and response holds (ADR-0015 section 3a, #125, #58).
+//
+// A request hold sleeps the request in kfake's control with its documented SleepControl, so kfake keeps serving
+// every other connection (and, with SleepOutOfOrder, later requests on this one, whose responses wait for the
+// held one's). It ends in exactly one terminal state, decided by one compare-and-set (package hold): released
+// (kfake then processes the request as if nothing had happened) or discarded (the control answers with an error,
+// so kfake never processes it and closes the connection). The discard is triggered by the loss of the connection
+// the request arrived on, detected by the transport whether or not kfake is reading it, or by the close of the
+// session. A request without a binding to exactly one observed connection is never held: it fails the session's
+// observation, because a hold on it would watch nothing.
+//
+// A response hold lets the request be processed and retains the genuine response in the connection's writer. It
+// ends the same way: released (the response is written) or discarded (it is dropped: the effect already happened
+// and is never undone).
+
+// holdRequest establishes a hold on the request the executor is handling. It runs in kfake's request loop.
+func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.Decision {
+	target, err := tr.HoldTarget(p.request)
+	if err != nil {
+		// Fail closed: not held, not applied, and the run is told why. Never a hold that watches nothing.
+		s.obs.Fail(fmt.Errorf("rule %s: the request cannot be held: %w", p.rule, err))
+		return cluster.Decision{Kind: cluster.Disconnect}
+	}
+	// The hold is begun before it is announced, so that a release that follows its FaultApplied finds it; the
+	// resolution is recorded only after the announcement (Establish), whatever races it.
+	h := s.holds.Begin(p.rule, p.request, target.Connection, hold.KindRequest)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched)
+	h.Establish(applied)
+	go func() {
+		select {
+		case <-target.Lost:
+			h.Resolve(hold.Discarded, hold.CauseConnectionLost)
+		case <-h.Done():
+		}
+	}()
+	return cluster.Decision{
+		Kind: cluster.Hold,
+		Wait: func() { <-h.Done() },
+		Released: func() bool {
+			res, _ := h.Current()
+			if res.State != hold.Released {
+				// It will never be answered: its bookkeeping is retired at once.
+				target.Retire()
+				return false
+			}
+			return true
+		},
+	}
+}
+
+// withholdResponse runs in the writer of the connection of the request, when its response is about to be written,
+// and returns whether the response is to be written.
+func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn string) bool {
+	h := s.holds.Begin(p.rule, p.request, conn, hold.KindResponse)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched)
+	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied)
+	h.Establish(withheld)
+	select {
+	case <-h.Done():
+	case <-lost:
+		h.Resolve(hold.Discarded, hold.CauseConnectionLost)
+		<-h.Done()
+	}
+	res, _ := h.Current()
+	return res.State == hold.Released
+}
+
+// holdResolved records a resolution, once, before the hold's waiters wake.
+func (s *Session) holdResolved(h *hold.Hold, res hold.Resolution) {
+	state, cause := res.State.String(), string(res.Cause)
+	switch h.Kind() {
+	case hold.KindRequest:
+		s.obs.RecordRequestHoldResolved(h.ID(), h.Rule(), h.Request(), h.Connection(), state, cause, h.Cause())
+	case hold.KindResponse:
+		s.obs.RecordResponseReleased(h.ID(), h.Request(), state, cause, h.Cause())
+	}
+}
+
+// Release releases what the rule holds now and returns the established resolution of every hold the rule has made,
+// in order. A rule that has held nothing is hold.ErrNoSuchHold. Release is repeatable and never processes a hold
+// that was discarded.
+func (s *Session) Release(rule string) ([]hold.Resolved, error) {
+	return s.holds.Release(rule)
+}

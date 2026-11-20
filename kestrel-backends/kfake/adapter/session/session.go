@@ -15,6 +15,7 @@ import (
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/observe"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
@@ -36,6 +37,12 @@ const (
 	ActionReturnError
 	ActionDisconnect
 	ActionApplyMutation
+	// ActionHoldRequest delays the request before it is applied until it is released or its connection is lost
+	// (ADR-0015 section 3a). Only at before-apply.
+	ActionHoldRequest
+	// ActionWithholdResponse retains the genuine response, after the request was processed, until it is released or
+	// its connection is lost. Only at before-send.
+	ActionWithholdResponse
 )
 
 // Rule is a fault rule in backend vocabulary.
@@ -67,6 +74,12 @@ func (r Rule) Required() ([]string, error) {
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
 	case ActionApplyMutation:
 		ids = append(ids, fmt.Sprintf("fault.%s.mutation.api-%d.move-leader", r.Phase, r.API))
+	case ActionHoldRequest:
+		// A hold exists only at before-apply and a withheld response only at before-send: another phase is not
+		// moved to the neighbour, it is not a rule (Arm refuses it).
+		ids = append(ids, capability.HoldID(r.API))
+	case ActionWithholdResponse:
+		ids = append(ids, capability.WithholdID(r.API))
 	default:
 		return nil, fmt.Errorf("unknown action %d", r.Action)
 	}
@@ -82,6 +95,8 @@ type Session struct {
 	effective map[int32][]cluster.APIRange
 
 	done chan struct{} // closed by Close
+
+	holds *hold.Registry // the requests held and the responses withheld, resolved once each
 
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
@@ -119,6 +134,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	rec := recorder.New(opts...)
 	s := &Session{id: id, cl: cl, rec: rec, effective: effective, done: make(chan struct{})}
 	s.obs = observe.New(cl.Engine(), rec)
+	s.holds = hold.NewRegistry(s.holdResolved)
 	// Attached after the probe above, so the backend own connections are never reported.
 	cl.Transport().Observe(transportObserver{s.obs})
 	// The executor for Produce, registered after the engine's controls so it runs after the request
@@ -143,6 +159,12 @@ func (s *Session) Recorder() *recorder.Recorder { return s.rec }
 // Arm installs r and returns the sequence of its RuleArmed event. It returns only after the rule is
 // active: a request that arrives afterwards is counted against it.
 func (s *Session) Arm(r Rule) (uint64, error) {
+	switch {
+	case r.Action == ActionHoldRequest && r.Phase != capability.PhaseBeforeApply:
+		return 0, fmt.Errorf("%w: a request is held before it is applied, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
+		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	}
 	required, err := r.Required()
 	if err != nil {
 		return 0, err
@@ -215,6 +237,13 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+	case ActionHoldRequest:
+		return s.holdRequest(tr, p)
+	case ActionWithholdResponse:
+		// The request proceeds and is processed. Its response is retained when it is about to be written, which is
+		// where the fault is recorded, only if there is a response to retain.
+		tr.HoldResponse(p.request, func(lost <-chan struct{}, conn string) bool { return s.withholdResponse(p, lost, conn) })
+		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionDisconnect:
 		if p.phase == capability.PhaseAfterApply {
 			// The request proceeds and is applied. Its acknowledgment is what is lost: the transport
@@ -353,6 +382,10 @@ func (s *Session) Close() {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	// Whatever is still held is discarded, and recorded, before the cluster goes: the resolution is the evidence a
+	// discarded request was never processed, and the recorder ends only after it. A held request or a blocked write
+	// is woken by it, so releasing the cluster cannot hang on one.
+	s.holds.DiscardAll(hold.CauseSessionClosed)
 	s.cl.Close()
 	s.rec.Close()
 	close(s.done)

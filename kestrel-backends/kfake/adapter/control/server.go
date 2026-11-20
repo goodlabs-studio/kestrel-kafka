@@ -22,6 +22,7 @@ import (
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/session"
@@ -153,7 +154,7 @@ func classify(err error) (codes.Code, *wire.ControlError) {
 	case errors.Is(err, session.ErrAlreadyExists), errors.Is(err, session.ErrOwnedElsewhere),
 		errors.Is(err, requestmatch.ErrDuplicateRule), errors.Is(err, cluster.ErrAlreadyExists):
 		return codes.AlreadyExists, detail(wire.ControlError_KIND_ALREADY_EXISTS)
-	case errors.Is(err, session.ErrNoSuchRule), errors.Is(err, cluster.ErrNotFound):
+	case errors.Is(err, session.ErrNoSuchRule), errors.Is(err, cluster.ErrNotFound), errors.Is(err, hold.ErrNoSuchHold):
 		return codes.NotFound, detail(wire.ControlError_KIND_NOT_FOUND)
 	case errors.Is(err, requestmatch.ErrInvalidRule), errors.Is(err, requestmatch.ErrUnmatchable), errors.Is(err, cluster.ErrInvalid):
 		return codes.InvalidArgument, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
@@ -301,6 +302,59 @@ func (s *Server) DisarmRule(ctx context.Context, req *wire.DisarmRuleRequest) (*
 		return nil, translate(ctx, err)
 	}
 	return &wire.DisarmRuleResponse{}, nil
+}
+
+// ReleaseHold releases what a hold rule holds now and reports the established resolution of every hold the rule has
+// made (ADR-0015 section 3a). It is repeatable: a hold that was released earlier, or discarded by a lost connection or
+// a closed session, reports what happened to it and is not touched again.
+func (s *Server) ReleaseHold(ctx context.Context, req *wire.ReleaseHoldRequest) (*wire.ReleaseHoldResponse, error) {
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := sess.Release(req.GetRuleId())
+	if err != nil {
+		return nil, translate(ctx, err)
+	}
+	out := &wire.ReleaseHoldResponse{}
+	for _, r := range resolved {
+		out.Holds = append(out.Holds, &wire.HoldResolution{
+			HoldId: r.Hold.ID(), RequestId: r.Hold.Request(), State: holdStateEnum(r.Resolution.State), Cause: holdCauseEnum(r.Resolution.Cause),
+		})
+	}
+	return out, nil
+}
+
+func holdStateEnum(s hold.State) wire.HoldState {
+	switch s {
+	case hold.Released:
+		return wire.HoldState_HOLD_STATE_RELEASED
+	case hold.Discarded:
+		return wire.HoldState_HOLD_STATE_DISCARDED
+	}
+	return wire.HoldState_HOLD_STATE_UNSPECIFIED
+}
+
+func holdStateToken(token string) wire.HoldState {
+	switch token {
+	case hold.Released.String():
+		return wire.HoldState_HOLD_STATE_RELEASED
+	case hold.Discarded.String():
+		return wire.HoldState_HOLD_STATE_DISCARDED
+	}
+	return wire.HoldState_HOLD_STATE_UNSPECIFIED
+}
+
+func holdCauseEnum(c hold.Cause) wire.HoldCause {
+	switch c {
+	case hold.CauseRelease:
+		return wire.HoldCause_HOLD_CAUSE_RELEASE_REQUESTED
+	case hold.CauseConnectionLost:
+		return wire.HoldCause_HOLD_CAUSE_CONNECTION_LOST
+	case hold.CauseSessionClosed:
+		return wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED
+	}
+	return wire.HoldCause_HOLD_CAUSE_UNSPECIFIED
 }
 
 func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationRequest) (*wire.ExecuteMutationResponse, error) {
@@ -661,6 +715,16 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			rw.ResponseBytes = &n
 		}
 		out.Body = &wire.ScenarioEvent_ResponseWritten_{ResponseWritten: rw}
+	case recorder.KindRequestHoldResolved:
+		out.Body = &wire.ScenarioEvent_RequestHoldResolved_{RequestHoldResolved: &wire.ScenarioEvent_RequestHoldResolved{
+			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID, ConnectionId: e.ConnectionID,
+			State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+	case recorder.KindResponseWithheld:
+		out.Body = &wire.ScenarioEvent_ResponseWithheld_{ResponseWithheld: &wire.ScenarioEvent_ResponseWithheld{
+			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID}}
+	case recorder.KindResponseReleased:
+		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
+			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
 	case recorder.KindConnectionClosed:
 		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}
 		if e.RequestID != "" {
@@ -772,6 +836,16 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		rule.Action = session.ActionObserve
 	case *wire.RuleAction_ApplyMutation_:
 		rule.Action = session.ActionApplyMutation
+	case *wire.RuleAction_HoldRequest_:
+		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY {
+			return session.Rule{}, errors.New("a request is held before it is applied: HoldRequest is valid only at the before-apply phase")
+		}
+		rule.Action = session.ActionHoldRequest
+	case *wire.RuleAction_WithholdResponse_:
+		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
+			return session.Rule{}, errors.New("a response is withheld before it is sent: WithholdResponse is valid only at the before-send phase")
+		}
+		rule.Action = session.ActionWithholdResponse
 	default:
 		return session.Rule{}, errors.New("the rule names no action")
 	}

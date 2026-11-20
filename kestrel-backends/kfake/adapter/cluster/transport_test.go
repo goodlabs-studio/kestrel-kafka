@@ -64,7 +64,7 @@ func observedConn(t *testing.T, tr *Transport) *tconn {
 	near, far := net.Pipe()
 	go func() { _, _ = io.Copy(io.Discard, far) }()
 	t.Cleanup(func() { _ = near.Close(); _ = far.Close() })
-	tc := &tconn{Conn: near, t: tr, observed: true, id: tr.mintConnectionID()}
+	tc := &tconn{Conn: near, t: tr, observed: true, id: tr.mintConnectionID(), lost: make(chan struct{})}
 	tr.mu.Lock()
 	tr.conns[tc] = struct{}{}
 	tr.mu.Unlock()
