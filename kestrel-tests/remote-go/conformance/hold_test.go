@@ -408,6 +408,23 @@ func TestC63_aReleaseResolvesOnlyTheHoldsOfTheArmingItGoesThroughAndAnEarlierArm
 		old[0].GetRequestHoldResolved().GetCause() != remotev1.HoldCause_HOLD_CAUSE_SESSION_CLOSED {
 		t.Fatalf("the earlier arming's hold was not released: the close discarded it: %v", old)
 	}
+	// Every rule-bound event states the generation of its arming, so the two armings of the id are told apart.
+	var armings []uint64
+	for _, e := range eventsWhere(events, func(e *remotev1.ObservedEvent) bool { return e.GetRuleArmed().GetRuleId() == "h1" }) {
+		armings = append(armings, e.GetRuleArmed().GetArming())
+	}
+	if len(armings) != 2 || armings[0] != 1 || armings[1] != 2 {
+		t.Fatalf("the armings of the rule are generations 1 and 2: %v", armings)
+	}
+	if old[0].GetRequestHoldResolved().GetArming() != 1 {
+		t.Fatalf("the earlier hold's resolution, recorded after the second arming began, states the first: %v", old[0])
+	}
+	later1 := eventsWhere(events, func(e *remotev1.ObservedEvent) bool {
+		return e.GetRequestHoldResolved().GetRequestId() == second.GetRequestId()
+	})
+	if len(later1) != 1 || later1[0].GetRequestHoldResolved().GetArming() != 2 {
+		t.Fatalf("the new arming's resolution states the second: %v", later1)
+	}
 }
 
 func TestC64_afterTheSessionEndedAReleaseAndAResolvedWaitAreRefusedAsEndedAndARecordedReleaseKeyIsStillAnswered(t *testing.T) {

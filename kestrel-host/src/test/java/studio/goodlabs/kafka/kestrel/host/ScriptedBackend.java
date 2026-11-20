@@ -60,6 +60,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             ObservationCapabilities.RULE_ARMED,
             ObservationCapabilities.RULE_MATCHED,
             ObservationCapabilities.FAULT_APPLIED,
+            ObservationCapabilities.RULE_ARMING,
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
             new CapabilityId("fault.observe.api-0"));
@@ -176,6 +177,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         private final BackendCapabilities capabilities;
         /** The latest arming of each rule id, and the holds made so far: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new LinkedHashMap<>();
+
+        /** The generation of the arming a rule-bound event of {@code rule} belongs to: this backend stamps every one. */
+        private OptionalLong stamp(RuleId rule) {
+            return stampArming(armings.getOrDefault(rule, 0));
+        }
+
+        private OptionalLong stampArming(int arming) {
+            return arming > 0 ? OptionalLong.of(arming) : OptionalLong.empty();
+        }
         private final List<Held> holds = new ArrayList<>();
         private int holdsMade;
 
@@ -207,7 +217,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 EventId applied = new EventId("e" + seq);
                 log.add(new ScenarioEvent.FaultApplied(
                         applied, seq, Instant.now(), new RuleId(rule), request, RequestPhase.BEFORE_APPLY, "hold-request",
-                        Optional.of(matched)));
+                        Optional.of(matched), stamp(new RuleId(rule))));
                 Held held = new Held(new RuleId(rule), request, false);
                 held.cause = applied;
                 holds.add(held);
@@ -225,11 +235,11 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 EventId applied = new EventId("e" + seq);
                 log.add(new ScenarioEvent.FaultApplied(
                         applied, seq, Instant.now(), new RuleId(rule), request, RequestPhase.BEFORE_SEND, "withhold-response",
-                        Optional.of(matched)));
+                        Optional.of(matched), stamp(new RuleId(rule))));
                 Held held = new Held(new RuleId(rule), request, true);
                 EventId withheld = new EventId("e" + (seq + 1));
                 log.add(new ScenarioEvent.ResponseWithheld(
-                        withheld, seq + 1, Instant.now(), held.id, held.rule, request, Optional.of(applied)));
+                        withheld, seq + 1, Instant.now(), held.id, held.rule, request, Optional.of(applied), stamp(held.rule)));
                 held.cause = withheld;
                 holds.add(held);
                 lock.notifyAll();
@@ -261,7 +271,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 log.add(new ScenarioEvent.RequestHoldResolved(
                         new EventId("e" + seq), seq, Instant.now(), held.id, held.rule, held.request,
                         new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("conn-1"), state, cause,
-                        Optional.of(held.cause)));
+                        Optional.of(held.cause), stampArming(held.arming)));
             }
             return held.outcome;
         }
@@ -304,7 +314,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.FaultApplied(
                         new EventId("e" + seq), seq, Instant.now(), new RuleId(rule), new RequestId("r" + requests), phase, actionKind,
-                        Optional.of(matched)));
+                        Optional.of(matched), stamp(new RuleId(rule))));
                 lock.notifyAll();
             }
         }
@@ -321,7 +331,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             long matchedSeq = seq + 1;
             EventId matched = new EventId("e" + matchedSeq);
             log.add(new ScenarioEvent.RuleMatched(
-                    matched, matchedSeq, Instant.now(), new RuleId(rule), request, "cluster", Optional.of(observed)));
+                    matched, matchedSeq, Instant.now(), new RuleId(rule), request, "cluster", Optional.of(observed), stamp(new RuleId(rule))));
             return matched;
         }
 
@@ -426,7 +436,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                         armed.put(rule.id(), rule);
                         armings.merge(rule.id(), 1, Integer::sum);
                         long seq = log.size() + 1;
-                        log.add(new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                        log.add(new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
                         lock.notifyAll();
                         return new ArmedRule(rule.id(), OptionalLong.of(seq));
                     }

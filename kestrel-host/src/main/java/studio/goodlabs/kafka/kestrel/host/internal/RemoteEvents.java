@@ -86,7 +86,10 @@ final class RemoteEvents {
                 .setCursor(Cursors.of(event.sequence() + 1));
         event.causedBy().ifPresent(cause -> builder.setCausedBy(cause.value()));
         if (event instanceof ScenarioEvent.RuleArmed e) {
-            builder.setRuleArmed(RemoteProto.ObservedEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value()));
+            RemoteProto.ObservedEvent.RuleArmed.Builder armed =
+                    RemoteProto.ObservedEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value());
+            e.arming().ifPresent(armed::setArming);
+            builder.setRuleArmed(armed);
         } else if (event instanceof ScenarioEvent.RequestObserved e) {
             RemoteProto.ObservedEvent.RequestObserved.Builder observed =
                     RemoteProto.ObservedEvent.RequestObserved.newBuilder()
@@ -109,16 +112,20 @@ final class RemoteEvents {
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
-            builder.setRuleMatched(RemoteProto.ObservedEvent.RuleMatched.newBuilder()
+            RemoteProto.ObservedEvent.RuleMatched.Builder matched = RemoteProto.ObservedEvent.RuleMatched.newBuilder()
                     .setRuleId(e.ruleId().value())
                     .setRequestId(e.requestId().value())
-                    .setScopeKey(e.scopeKey()));
+                    .setScopeKey(e.scopeKey());
+            e.arming().ifPresent(matched::setArming);
+            builder.setRuleMatched(matched);
         } else if (event instanceof ScenarioEvent.FaultApplied e) {
-            builder.setFaultApplied(RemoteProto.ObservedEvent.FaultApplied.newBuilder()
+            RemoteProto.ObservedEvent.FaultApplied.Builder applied = RemoteProto.ObservedEvent.FaultApplied.newBuilder()
                     .setRuleId(e.ruleId().value())
                     .setRequestId(e.requestId().value())
                     .setPhase(toWire(e.phase()))
-                    .setActionKind(e.actionKind()));
+                    .setActionKind(e.actionKind());
+            e.arming().ifPresent(applied::setArming);
+            builder.setFaultApplied(applied);
         } else if (event instanceof ScenarioEvent.ResponseWritten e) {
             RemoteProto.ObservedEvent.ResponseWritten.Builder written =
                     RemoteProto.ObservedEvent.ResponseWritten.newBuilder().setRequestId(e.requestId().value());
@@ -134,18 +141,23 @@ final class RemoteEvents {
             e.connection().ifPresent(connection -> closed.setConnectionId(connection.value()));
             builder.setConnectionClosed(closed);
         } else if (event instanceof ScenarioEvent.RequestHoldResolved e) {
-            builder.setRequestHoldResolved(RemoteProto.ObservedEvent.RequestHoldResolved.newBuilder()
-                    .setHoldId(e.holdId().value())
-                    .setRuleId(e.ruleId().value())
-                    .setRequestId(e.requestId().value())
-                    .setConnectionId(e.connection().value())
-                    .setState(RemoteFaults.toWire(e.state()))
-                    .setCause(RemoteFaults.toWire(e.cause())));
+            RemoteProto.ObservedEvent.RequestHoldResolved.Builder resolved =
+                    RemoteProto.ObservedEvent.RequestHoldResolved.newBuilder()
+                            .setHoldId(e.holdId().value())
+                            .setRuleId(e.ruleId().value())
+                            .setRequestId(e.requestId().value())
+                            .setConnectionId(e.connection().value())
+                            .setState(RemoteFaults.toWire(e.state()))
+                            .setCause(RemoteFaults.toWire(e.cause()));
+            e.arming().ifPresent(resolved::setArming);
+            builder.setRequestHoldResolved(resolved);
         } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
-            builder.setResponseWithheld(RemoteProto.ObservedEvent.ResponseWithheld.newBuilder()
+            RemoteProto.ObservedEvent.ResponseWithheld.Builder withheld = RemoteProto.ObservedEvent.ResponseWithheld.newBuilder()
                     .setHoldId(e.holdId().value())
                     .setRuleId(e.ruleId().value())
-                    .setRequestId(e.requestId().value()));
+                    .setRequestId(e.requestId().value());
+            e.arming().ifPresent(withheld::setArming);
+            builder.setResponseWithheld(withheld);
         } else if (event instanceof ScenarioEvent.ResponseReleased e) {
             builder.setResponseReleased(RemoteProto.ObservedEvent.ResponseReleased.newBuilder()
                     .setHoldId(e.holdId().value())

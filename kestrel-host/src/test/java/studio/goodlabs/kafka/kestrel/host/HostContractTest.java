@@ -2124,6 +2124,13 @@ class HostContractTest {
         assertThat(events).filteredOn(e -> e.hasRequestHoldResolved() && e.getRequestHoldResolved().getRequestId().equals(later.value()))
                 .singleElement().satisfies(e -> assertThat(e.getRequestHoldResolved().getState())
                         .isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED));
+        // Every rule-bound event states the generation of its arming, so the two armings of the id are told apart on the wire.
+        assertThat(events).filteredOn(e -> e.hasRuleArmed() && e.getRuleArmed().getRuleId().equals("h1"))
+                .extracting(e -> e.getRuleArmed().hasArming() ? e.getRuleArmed().getArming() : -1L).containsExactly(1L, 2L);
+        assertThat(events).filteredOn(e -> e.hasRequestHoldResolved() && e.getRequestHoldResolved().getRequestId().equals(earlier.value()))
+                .singleElement().satisfies(e -> assertThat(e.getRequestHoldResolved().getArming()).as("the earlier arming's").isEqualTo(1));
+        assertThat(events).filteredOn(e -> e.hasRequestHoldResolved() && e.getRequestHoldResolved().getRequestId().equals(later.value()))
+                .singleElement().satisfies(e -> assertThat(e.getRequestHoldResolved().getArming()).isEqualTo(2));
     }
 
     @Test
