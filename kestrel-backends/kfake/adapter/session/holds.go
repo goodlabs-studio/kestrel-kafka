@@ -32,7 +32,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 	}
 	// The hold is begun before it is announced, so that a release that follows its FaultApplied finds it; the
 	// resolution is recorded only after the announcement (Establish), whatever races it.
-	h := s.holds.Begin(p.rule, p.request, target.Connection, hold.KindRequest)
+	h := s.holds.Begin(p.rule, p.gen, p.request, target.Connection, hold.KindRequest)
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched)
 	h.Establish(applied)
 	go func() {
@@ -60,7 +60,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 // withholdResponse runs in the writer of the connection of the request, when its response is about to be written,
 // and returns whether the response is to be written.
 func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn string) bool {
-	h := s.holds.Begin(p.rule, p.request, conn, hold.KindResponse)
+	h := s.holds.Begin(p.rule, p.gen, p.request, conn, hold.KindResponse)
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched)
 	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied)
 	h.Establish(withheld)
@@ -86,7 +86,9 @@ func (s *Session) holdResolved(h *hold.Hold, res hold.Resolution) {
 }
 
 // Release releases what the rule holds now and returns the established resolution of every hold the rule has made,
-// in order. A rule that has held nothing is hold.ErrNoSuchHold. Release is repeatable and never processes a hold
+// in order, of its latest arming: a hold an earlier arming of the same rule id made is never released through a
+// later one and stays held until its connection is lost or the session closes. A rule whose latest arming has held
+// nothing is hold.ErrNoSuchHold. Release is repeatable and never processes a hold
 // that was discarded.
 func (s *Session) Release(rule string) ([]hold.Resolved, error) {
 	return s.holds.Release(rule)

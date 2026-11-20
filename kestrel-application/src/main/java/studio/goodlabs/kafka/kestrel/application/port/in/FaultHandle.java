@@ -70,7 +70,12 @@ public interface FaultHandle extends AutoCloseable {
      * evidence to reconcile by. {@code disarm()} never releases or discards a hold already made: an unreleased hold
      * ends with the session, which discards it and records it.
      *
-     * @throws IllegalStateException if this handle's rule is not a hold rule
+     * <p>A handle is the lifetime of one arming of its rule. Each arming of a rule id is a distinct generation: a
+     * release resolves only what the latest arming made, a hold an earlier arming made stays held until its
+     * connection is lost or the session closes, and a handle that was disarmed never releases (fail closed: the same
+     * id may be armed again, and a release by id must not reach that arming's holds).
+     *
+     * @throws IllegalStateException if this handle's rule is not a hold rule, or if this handle was disarmed
      */
     List<HoldOutcome> release();
 

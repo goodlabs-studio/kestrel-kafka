@@ -114,6 +114,26 @@ class HoldLifecycleTest {
     }
 
     @Test
+    void aDisarmedHandleNeverReleasesAndASecondArmingOfTheSameIdHoldsAndReleasesOnlyItsOwn() {
+        FaultHandle first = lifecycle.arm(hold("h"));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        assertThat(first.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        first.disarm();
+
+        // The handle is the lifetime of one arming: after it, it is not asked to release anything, so it can never
+        // release what a later arming of the same id holds.
+        assertThatThrownBy(first::release)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("disarmed");
+
+        FaultHandle second = lifecycle.arm(hold("h"));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        assertThat(second.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        assertThat(second.release()).singleElement().satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
+        assertThatThrownBy(first::release).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void onlyAHoldRuleCanBeReleased() {
         FaultHandle handle = lifecycle.arm(new FaultRule(
                 new RuleId("o"), produce(1), RequestPhase.BEFORE_APPLY, new RuleAction.Observe()));

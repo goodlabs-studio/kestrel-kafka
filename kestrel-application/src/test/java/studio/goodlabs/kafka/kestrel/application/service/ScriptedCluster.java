@@ -175,6 +175,8 @@ final class ScriptedCluster implements ClusterBackend {
         private final List<ScenarioEvent> log = new ArrayList<>();
         private final List<FaultRule> rules = new ArrayList<>();
         private final Map<RuleId, Integer> counts = new HashMap<>();
+        /** The latest arming of each rule id: a hold belongs to the arming that made it. */
+        private final Map<RuleId, Integer> armings = new HashMap<>();
         private final List<String> operations = new ArrayList<>();
         private long nextSequence = 1;
         private int requests;
@@ -222,6 +224,7 @@ final class ScriptedCluster implements ClusterBackend {
             final HoldId id;
             final boolean response;
             final EventId cause;
+            final int arming;
             HoldOutcome outcome;
 
             Held(RuleId rule, RequestId request, HoldId id, boolean response, EventId cause) {
@@ -230,6 +233,7 @@ final class ScriptedCluster implements ClusterBackend {
                 this.id = id;
                 this.response = response;
                 this.cause = cause;
+                this.arming = armings.getOrDefault(rule, 0);
             }
 
             /** Resolves once: the first call decides, a later one returns what was decided. Call with the lock held. */
@@ -414,6 +418,8 @@ final class ScriptedCluster implements ClusterBackend {
                     synchronized (lock) {
                         operations.add("arm:" + rule.id());
                         rules.add(rule);
+                        counts.remove(rule.id()); // a new arming counts from nothing
+                        armings.merge(rule.id(), 1, Integer::sum);
                         if (installThenFailArmOf != null && installThenFailArmOf.equals(rule.id().value())) {
                             throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
                         }
@@ -431,7 +437,9 @@ final class ScriptedCluster implements ClusterBackend {
                 public List<HoldOutcome> release(RuleId rule) {
                     synchronized (lock) {
                         operations.add("release:" + rule);
-                        List<Held> mine = held.stream().filter(h -> h.rule.equals(rule)).toList();
+                        List<Held> mine = held.stream()
+                                .filter(h -> h.rule.equals(rule) && h.arming == armings.getOrDefault(rule, 0))
+                                .toList();
                         if (mine.isEmpty()) {
                             throw new BackendError.NotFound("rule " + rule + " holds nothing");
                         }

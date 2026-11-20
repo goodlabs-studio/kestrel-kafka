@@ -237,7 +237,9 @@ public final class ObservingBackend implements ClusterBackend {
         /** Releasing a rule that holds nothing succeeds with no outcome instead of being not-found. */
         UNKNOWN_RELEASE_IS_SILENT,
         /** A hold on a cell the backend does not advertise is armed instead of refused. */
-        UNADVERTISED_CELL_ARMED
+        UNADVERTISED_CELL_ARMED,
+        /** A release through a new arming of a rule id also releases the holds an earlier arming made. */
+        RELEASE_CROSSES_ARMINGS
     }
 
     /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
@@ -555,6 +557,8 @@ public final class ObservingBackend implements ClusterBackend {
                                     : new BackendError.AlreadyExists("rule " + rule.id() + " is already armed");
                         }
                         armedRules.add(rule);
+                        armings.merge(rule.id(), 1, Integer::sum);
+                        holdCounts.remove(rule.id()); // a new arming counts from nothing
                     }
                     if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
                         return ArmedRule.acknowledged(rule.id());
@@ -1045,6 +1049,8 @@ public final class ObservingBackend implements ClusterBackend {
         private final Map<RuleId, Integer> holdCounts = new HashMap<>();
         private final List<Runnable> blocked = new ArrayList<>();
         private int holdNumber;
+        /** The latest arming of each rule id: a hold belongs to the arming that made it. */
+        private final Map<RuleId, Integer> armings = new HashMap<>();
 
         /** One hold: a request held before apply, or a response withheld after its request was applied. */
         private final class Held {
@@ -1054,6 +1060,7 @@ public final class ObservingBackend implements ClusterBackend {
             final boolean response;
             final HoldTraffic.Api api;
             final long connection;
+            final int arming;
             final Pending pending;
             final EventId matched;
             final EventId observed;
@@ -1067,6 +1074,7 @@ public final class ObservingBackend implements ClusterBackend {
                 this.response = response;
                 this.api = api;
                 this.connection = connection;
+                this.arming = rule == null ? 0 : armings.getOrDefault(rule.id(), 0);
                 this.pending = pending;
                 this.matched = matched;
                 this.observed = observed;
@@ -1296,7 +1304,10 @@ public final class ObservingBackend implements ClusterBackend {
 
         private List<HoldOutcome> releaseHolds(RuleId rule) {
             synchronized (lock) {
-                List<Held> mine = holds.stream().filter(h -> h.rule.id().equals(rule)).toList();
+                List<Held> mine = holds.stream()
+                        .filter(h -> h.rule.id().equals(rule))
+                        .filter(h -> holdFlaw == HoldFlaw.RELEASE_CROSSES_ARMINGS || h.arming == armings.getOrDefault(rule, 0))
+                        .toList();
                 if (mine.isEmpty()) {
                     if (holdFlaw == HoldFlaw.UNKNOWN_RELEASE_IS_SILENT) {
                         return List.of();

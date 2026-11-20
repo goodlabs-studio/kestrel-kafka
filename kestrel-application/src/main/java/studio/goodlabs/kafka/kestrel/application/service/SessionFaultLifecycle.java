@@ -367,6 +367,19 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         @Override
         public List<HoldOutcome> release() {
             requireHold();
+            // A handle is the lifetime of one arming. Once it was disarmed it asks the backend for nothing: the backend
+            // resolves a release by rule id, and the same id may by now be armed again, so a release from here could
+            // reach the holds of that later arming. The holds this one made end with their connection or the session.
+            lock.lock();
+            try {
+                if (released) {
+                    throw new IllegalStateException("rule " + id + " was disarmed through this handle: a release is "
+                            + "made through the handle of the arming that holds, and what this arming held ends "
+                            + "with its connection or the session");
+                }
+            } finally {
+                lock.unlock();
+            }
             // A mutating call: what the backend answers is the established outcome, and a failure that does not say
             // whether it took effect stays the typed Unresolved the port raises. Nothing is retried here.
             return session.faults().release(id);

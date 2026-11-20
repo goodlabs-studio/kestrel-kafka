@@ -412,6 +412,53 @@ public interface HoldContract extends ObservationFixture {
     }
 
     @Test
+    default void aReleaseThroughANewArmingNeverReleasesAnEarlierArmingsHold() {
+        Set<HoldTraffic.Api> apis = apisOf(REQUEST_HOLD);
+        Assumptions.assumeFalse(apis.isEmpty(), "no request hold is advertised");
+        HoldTraffic.Api api = apis.iterator().next();
+        requireEvidence(api, false);
+        HoldTraffic traffic = requireHoldTraffic();
+        FaultRule rule = requestHold(api, "hold-rearmed");
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().arm(rule);
+            HoldTraffic.PendingRequest earlier = traffic.start(session, api);
+            ScenarioEvent.FaultApplied first = await(probe, ScenarioEvent.FaultApplied.class, api + ": the first hold");
+
+            // The rule is disarmed and armed again under the same id: a new arming, with a hold of its own.
+            session.faults().disarm(rule.id());
+            session.faults().arm(rule);
+            HoldTraffic.PendingRequest later = traffic.start(session, api);
+            assertThat(probe.awaitMatching(
+                            events -> events.stream().filter(e -> e instanceof ScenarioEvent.FaultApplied).count() == 2,
+                            observationTimeout()))
+                    .as("%s: the new arming holds its own request", api)
+                    .isTrue();
+
+            List<HoldOutcome> outcomes = session.faults().release(rule.id());
+
+            assertThat(outcomes)
+                    .as("%s: a release resolves only what the arming it goes through holds", api)
+                    .singleElement()
+                    .satisfies(o -> {
+                        assertThat(o.state()).isEqualTo(HoldState.RELEASED);
+                        assertThat(o.request()).isNotEqualTo(first.requestId());
+                    });
+            assertThat(later.awaitOutcome(observationTimeout())).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
+            assertThat(earlier.outcome())
+                    .as("%s: the earlier arming's request is still held, not answered", api)
+                    .isEmpty();
+            assertThat(effect(session, api))
+                    .as("%s: only the new arming's request was applied: the earlier one is still not applied", api)
+                    .isEqualTo(applied(api));
+            assertThat(probe.events().stream()
+                            .filter(e -> e instanceof ScenarioEvent.RequestHoldResolved r && r.requestId().equals(first.requestId())))
+                    .as("%s: the earlier hold has no resolution yet", api)
+                    .isEmpty();
+        }
+    }
+
+    @Test
     default void theHoldIsReleasedAndWaitedForThroughTheTypedHandle() {
         Set<HoldTraffic.Api> apis = apisOf(REQUEST_HOLD);
         Assumptions.assumeFalse(apis.isEmpty(), "no request hold is advertised");

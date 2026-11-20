@@ -990,3 +990,54 @@ func (tl *tail) snapshotErr() error {
 	defer tl.mu.Unlock()
 	return tl.err
 }
+
+// Given a held request of one arming of a rule, when the rule is disarmed and armed again under the same id and
+// held again, then a release releases only what the new arming holds: the earlier request stays held (not
+// applied, no response) until its connection is lost or the session closes, where it is discarded and recorded
+// once. A release never crosses the lifetime of an arming (ADR-0015 section 3a, arm generations).
+func TestAReleaseAfterAReArmResolvesOnlyTheHoldsOfTheNewArming(t *testing.T) {
+	h, tl, old, addrs, _ := heldProduce(t)
+	oldHold := tl.await("the first hold", isApplied).GetFaultApplied()
+
+	if err, _ := h.tryDisarm("hold", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	h.arm("s1", produceRule("hold", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdRequestAction()))
+	fresh := dialRaw(t, addrs[0])
+	fresh.send(rawProduceFrame(1, "second"))
+	tl.await("the second hold", func(ev *wire.ScenarioEvent) bool {
+		a := ev.GetFaultApplied()
+		return a != nil && a.RequestId != oldHold.RequestId
+	})
+
+	resp := h.mustRelease("s1", "hold")
+	if len(resp.Holds) != 1 || resp.Holds[0].RequestId == oldHold.RequestId ||
+		resp.Holds[0].State != wire.HoldState_HOLD_STATE_RELEASED {
+		t.Fatalf("a release names only the hold of the new arming, released: %v (old request %s)", resp, oldHold.RequestId)
+	}
+	if corr, err := fresh.response(holdSettle); err != nil || corr != 1 {
+		t.Fatalf("the new arming's request is answered: %d %v", corr, err)
+	}
+	awaitHighWatermark(t, addrs, 1, "only the new arming's request was applied")
+	if _, err := old.response(300 * time.Millisecond); err == nil {
+		t.Fatal("the earlier arming's request was released by a release of the new arming")
+	}
+	if got := highWatermark(t, addrs); got != 1 {
+		t.Fatalf("the earlier request is still held and unapplied: the end offset is %d", got)
+	}
+
+	// It is resolved at the session's end, once.
+	events := h.closeAndCollect("s1", func() {})
+	var discards int
+	for _, ev := range events {
+		if r := ev.GetRequestHoldResolved(); r != nil && r.RequestId == oldHold.RequestId {
+			discards++
+			if r.State != wire.HoldState_HOLD_STATE_DISCARDED || r.Cause != wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED {
+				t.Fatalf("the earlier hold is discarded by the session close: %v", r)
+			}
+		}
+	}
+	if discards != 1 {
+		t.Fatalf("the earlier hold is resolved exactly once at the close, got %d: %v", discards, summary(events))
+	}
+}

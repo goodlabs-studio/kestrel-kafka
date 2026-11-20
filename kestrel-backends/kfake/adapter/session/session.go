@@ -110,6 +110,7 @@ type pendingFault struct {
 	action  ActionKind
 	code    int16
 	matched uint64 // sequence of the RuleMatched event
+	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
 }
 
 // New starts a session on a fresh cluster. retention is the recorder's event capacity (0 for the default).
@@ -178,10 +179,13 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		Nth:      r.Nth,
 		Scope:    r.Scope,
 	}
-	cursor, err := s.obs.ArmWithAction(rule, func(m requestmatch.Match, matched uint64) { s.matched(r, m, matched) })
+	// Each arming is a distinct generation: the holds it makes are released only through it (ADR-0015 3a).
+	gen := s.holds.NextGeneration(r.ID)
+	cursor, err := s.obs.ArmWithAction(rule, func(m requestmatch.Match, matched uint64) { s.matched(r, gen, m, matched) })
 	if err != nil {
 		return 0, err
 	}
+	s.holds.Armed(r.ID, gen)
 	return cursor, nil
 }
 
@@ -201,7 +205,7 @@ func (s *Session) Disarm(id string) error {
 // its RuleMatched is the whole effect. A faulting rule hands its action to the executor, which runs
 // next for the same request. Only one fault is applied to a request: a second matching rule is
 // recorded as matched (visible in the stream) and applies nothing.
-func (s *Session) matched(r Rule, m requestmatch.Match, matched uint64) {
+func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint64) {
 	if r.Action == ActionObserve {
 		return
 	}
@@ -210,7 +214,7 @@ func (s *Session) matched(r Rule, m requestmatch.Match, matched uint64) {
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched, gen: gen}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.

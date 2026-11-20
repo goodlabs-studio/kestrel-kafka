@@ -83,6 +83,7 @@ var ErrNoSuchHold = errors.New("no hold")
 type Hold struct {
 	id         string
 	rule       string
+	gen        uint64 // the arming of the rule that made the hold
 	request    string
 	connection string
 	kind       Kind
@@ -186,6 +187,7 @@ type Registry struct {
 	mu     sync.Mutex
 	next   uint64
 	byRule map[string][]*Hold
+	gens   map[string]uint64 // the latest arming of each rule that took effect
 	all    []*Hold
 	closed bool
 }
@@ -193,18 +195,39 @@ type Registry struct {
 // NewRegistry returns a registry. onResolved, if set, is called exactly once per hold, by the racer that won, with
 // the hold established and before the hold's waiters wake; it must be quick and must not call back into the hold.
 func NewRegistry(onResolved func(*Hold, Resolution)) *Registry {
-	return &Registry{onResolved: onResolved, byRule: map[string][]*Hold{}}
+	return &Registry{onResolved: onResolved, byRule: map[string][]*Hold{}, gens: map[string]uint64{}}
 }
 
-// Begin starts a hold of kind for request on connection, made by rule. The hold is held until it is resolved. A
+// NextGeneration is the generation the next arming of rule will have. Each arming of a rule is a distinct
+// generation, so that a release made through a later arming never reaches a hold an earlier one made (a rule id
+// can be armed again after it was disarmed). The caller arms the rule with it and, only if the arming took
+// effect, calls Armed.
+func (r *Registry) NextGeneration(rule string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gens[rule] + 1
+}
+
+// Armed says the arming of rule with generation gen took effect: it is now the generation a Release resolves.
+// The holds of an earlier generation are not touched: they stay held until their connection is lost or the
+// session closes (DiscardAll reaches every hold).
+func (r *Registry) Armed(rule string, gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if gen > r.gens[rule] {
+		r.gens[rule] = gen
+	}
+}
+
+// Begin starts a hold of kind for request on connection, made by the arming gen of rule. The hold is held until it is resolved. A
 // hold begun after DiscardAll is discarded (session closed) as soon as it is established: nothing can hold past the
 // end of the session. The caller records the events that begin it and then calls Establish, even if recording
 // failed.
-func (r *Registry) Begin(rule, request, connection string, kind Kind) *Hold {
+func (r *Registry) Begin(rule string, gen uint64, request, connection string, kind Kind) *Hold {
 	r.mu.Lock()
 	r.next++
 	h := &Hold{
-		id: fmt.Sprintf("hold-%d", r.next), rule: rule, request: request, connection: connection, kind: kind,
+		id: fmt.Sprintf("hold-%d", r.next), rule: rule, gen: gen, request: request, connection: connection, kind: kind,
 		reg: r, established: make(chan struct{}), done: make(chan struct{}),
 	}
 	h.lateClose = r.closed
@@ -220,13 +243,19 @@ type Resolved struct {
 	Resolution Resolution
 }
 
-// Release releases every hold the rule made that is still held and returns, in the order the holds began, the
-// established resolution of every hold the rule made: a hold that was already resolved (released earlier, or
+// Release releases every hold the latest arming of the rule made that is still held and returns, in the order the
+// holds began, the established resolution of every hold that arming made: a hold that was already resolved (released earlier, or
 // discarded by a lost connection or a closed session) reports what happened to it and is not touched. It returns
-// ErrNoSuchHold for a rule that has made no hold.
+// ErrNoSuchHold for a rule whose latest arming has made no hold (an earlier arming's holds are not its own: they
+// are never released through a later arming, and stay held until their connection is lost or the session closes).
 func (r *Registry) Release(rule string) ([]Resolved, error) {
 	r.mu.Lock()
-	holds := append([]*Hold(nil), r.byRule[rule]...)
+	var holds []*Hold
+	for _, h := range r.byRule[rule] {
+		if h.gen == r.gens[rule] {
+			holds = append(holds, h)
+		}
+	}
 	r.mu.Unlock()
 	if len(holds) == 0 {
 		return nil, fmt.Errorf("rule %q: %w", rule, ErrNoSuchHold)

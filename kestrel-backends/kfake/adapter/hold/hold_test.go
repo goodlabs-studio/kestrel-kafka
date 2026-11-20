@@ -23,9 +23,21 @@ func newRegistry(t *testing.T, onResolved func(*hold.Hold, hold.Resolution)) *ho
 	return hold.NewRegistry(onResolved)
 }
 
+// arm takes the next arming of rule, as the session does when a rule is armed.
+func arm(r *hold.Registry, rule string) uint64 {
+	gen := r.NextGeneration(rule)
+	r.Armed(rule, gen)
+	return gen
+}
+
+// begin holds request under the latest arming of rule, arming it first if it never was.
 func begin(t *testing.T, r *hold.Registry, rule, request string) *hold.Hold {
 	t.Helper()
-	h := r.Begin(rule, request, "conn-1", hold.KindRequest)
+	gen := r.NextGeneration(rule) - 1
+	if gen == 0 {
+		gen = arm(r, rule)
+	}
+	h := r.Begin(rule, gen, request, "conn-1", hold.KindRequest)
 	h.Establish(7)
 	return h
 }
@@ -92,7 +104,7 @@ func TestEveryHoldRacedByReleaseLossAndCloseHasExactlyOneResolution(t *testing.T
 		mu.Unlock()
 	})
 	for i := 0; i < rounds; i++ {
-		h := r.Begin(fmt.Sprintf("rule-%d", i), "req", "conn-1", hold.KindRequest)
+		h := r.Begin(fmt.Sprintf("rule-%d", i), 1, "req", "conn-1", hold.KindRequest)
 		h.Establish(1)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -178,7 +190,7 @@ func TestALoserReturnsOnlyAfterTheWinnerRecorded(t *testing.T) {
 func TestAResolutionIsRecordedOnlyAfterTheHoldWasEstablished(t *testing.T) {
 	var sawCause atomic.Uint64
 	r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) { sawCause.Store(h.Cause()) })
-	h := r.Begin("rule", "req-1", "conn-1", hold.KindRequest)
+	h := r.Begin("rule", 1, "req-1", "conn-1", hold.KindRequest)
 	done := make(chan struct{})
 	go func() { h.Resolve(hold.Discarded, hold.CauseConnectionLost); close(done) }()
 	select {
@@ -220,7 +232,7 @@ func TestClosingTheSessionDiscardsUnresolvedHoldsAndALateHold(t *testing.T) {
 	if res, _ := b.Current(); res.State != hold.Released {
 		t.Fatalf("a resolved hold is not touched by the close, got %v", res)
 	}
-	late := r.Begin("late", "req-3", "conn-1", hold.KindRequest)
+	late := r.Begin("late", 1, "req-3", "conn-1", hold.KindRequest)
 	late.Establish(1)
 	if res, ok := late.Current(); !ok || res.State != hold.Discarded || res.Cause != hold.CauseSessionClosed {
 		t.Fatalf("a hold begun after the close is discarded, got %v %v", res, ok)
@@ -256,11 +268,58 @@ func TestHoldIDsAreDistinctAndOpaque(t *testing.T) {
 	r := newRegistry(t, nil)
 	seen := map[string]bool{}
 	for i := 0; i < 50; i++ {
-		h := r.Begin("rule", "req", "conn-1", hold.KindRequest)
+		h := r.Begin("rule", 1, "req", "conn-1", hold.KindRequest)
 		h.Establish(1)
 		if h.ID() == "" || seen[h.ID()] {
 			t.Fatalf("hold id %q is empty or reused", h.ID())
 		}
 		seen[h.ID()] = true
+	}
+}
+
+// Each arming of a rule is a distinct generation: a release resolves only what the latest arming made, an earlier
+// arming's hold stays held (and is still reached by the close of the session), and a rule whose latest arming has
+// held nothing is not found, whatever an earlier arming held.
+func TestAReleaseResolvesOnlyTheHoldsOfTheLatestArming(t *testing.T) {
+	var recorded []string
+	r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) { recorded = append(recorded, h.ID()+":"+res.State.String()) })
+	first := r.Begin("rule", arm(r, "rule"), "req-1", "conn-1", hold.KindRequest)
+	first.Establish(1)
+
+	if _, err := r.Release("rule"); err != nil {
+		t.Fatal(err) // the latest arming made one hold, whether or not the rule is still armed
+	}
+	again := r.Begin("rule", arm(r, "rule"), "req-2", "conn-1", hold.KindRequest)
+	again.Establish(2)
+	stale := r.Begin("rule", 1, "req-3", "conn-1", hold.KindRequest) // a request matched under the first arming
+	stale.Establish(3)
+
+	res, err := r.Release("rule")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Hold != again || res[0].Resolution.State != hold.Released {
+		t.Fatalf("only the new arming's hold is released: %v", res)
+	}
+	if cur, done := stale.Current(); done {
+		t.Fatalf("a hold of an earlier arming is not released by the new one: %v", cur)
+	}
+
+	r.DiscardAll(hold.CauseSessionClosed)
+	if cur, done := stale.Current(); !done || cur.State != hold.Discarded || cur.Cause != hold.CauseSessionClosed {
+		t.Fatalf("the earlier hold is still reached by the close of the session: %v %v", cur, done)
+	}
+}
+
+func TestAReleaseOfARuleWhoseLatestArmingHeldNothingIsNotFoundWhateverAnEarlierOneHeld(t *testing.T) {
+	r := newRegistry(t, nil)
+	h := r.Begin("rule", arm(r, "rule"), "req-1", "conn-1", hold.KindRequest)
+	h.Establish(1)
+	arm(r, "rule")
+	if _, err := r.Release("rule"); !errors.Is(err, hold.ErrNoSuchHold) {
+		t.Fatalf("the new arming holds nothing yet: %v", err)
+	}
+	if _, done := h.Current(); done {
+		t.Fatal("the refused release touched the earlier hold")
 	}
 }
