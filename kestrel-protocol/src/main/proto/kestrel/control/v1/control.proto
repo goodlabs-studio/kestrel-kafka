@@ -349,6 +349,11 @@ message RequestSelector {
   // in the scope named (ADR-0005).
   uint32 occurrence_nth = 4;
   OccurrenceScope occurrence_scope = 5;
+  // Selects only requests that carry this consumer group id (exact match). Absent selects any group.
+  // Additive within version 2 (#56): a rule that sets it requires the capability
+  // fault.match.api-N.group, so a backend that predates the field is refused at preflight and can never
+  // ignore it and match every group.
+  optional string group = 6;
 }
 
 message RuleAction {

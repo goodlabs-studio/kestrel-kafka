@@ -441,9 +441,13 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 	})
 }
 
-// answerWithError builds the response to r that carries code for every entity r addresses. Only
-// Produce is supported; nil means r cannot be answered.
+// answerWithError builds the response to r that carries code for every entity r addresses. Produce and
+// OffsetCommit are supported; nil means r cannot be answered. An OffsetCommit answered this way is not
+// applied: kfake never sees it, so no committed offset moves.
 func answerWithError(r kmsg.Request, code int16) kmsg.Response {
+	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
+		return answerOffsetCommit(commit, code)
+	}
 	req, ok := r.(*kmsg.ProduceRequest)
 	if !ok {
 		return nil
@@ -459,6 +463,26 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 			rp.Partition = p.Partition
 			rp.ErrorCode = code
 			rp.BaseOffset = -1
+			rt.Partitions = append(rt.Partitions, rp)
+		}
+		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerOffsetCommit answers every partition of an OffsetCommit with code, in the shape of the request's version
+// (a topic by name, or by id from version 10).
+func answerOffsetCommit(req *kmsg.OffsetCommitRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.OffsetCommitResponse)
+	resp.SetVersion(req.GetVersion())
+	for _, t := range req.Topics {
+		rt := kmsg.NewOffsetCommitResponseTopic()
+		rt.Topic = t.Topic
+		rt.TopicID = t.TopicID
+		for _, p := range t.Partitions {
+			rp := kmsg.NewOffsetCommitResponseTopicPartition()
+			rp.Partition = p.Partition
+			rp.ErrorCode = code
 			rt.Partitions = append(rt.Partitions, rp)
 		}
 		resp.Topics = append(resp.Topics, rt)

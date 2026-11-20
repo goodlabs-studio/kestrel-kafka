@@ -44,6 +44,7 @@ type Rule struct {
 	API       int16
 	Topic     string // "" for any
 	Partition *int32 // nil for any
+	Group     string // "" for any; only requests that carry a consumer group id
 	Nth       int
 	Scope     requestmatch.Scope
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
@@ -54,6 +55,9 @@ type Rule struct {
 // Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
 func (r Rule) Required() ([]string, error) {
 	ids := []string{capability.FaultArming}
+	if r.Group != "" {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchGroup))
+	}
 	switch r.Action {
 	case ActionObserve:
 		ids = append(ids, capability.ObserveID(r.API))
@@ -120,6 +124,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	// The executor for Produce, registered after the engine's controls so it runs after the request
 	// was counted and its matches were reported.
 	cl.Execute(capability.ProduceAPI, s.decide)
+	cl.Execute(capability.OffsetCommitAPI, s.decide)
 	return s, nil
 }
 
@@ -147,7 +152,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,
-		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition},
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group},
 		Nth:      r.Nth,
 		Scope:    r.Scope,
 	}

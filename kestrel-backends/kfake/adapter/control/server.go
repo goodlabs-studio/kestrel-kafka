@@ -736,6 +736,12 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		p := int32(sel.GetPartition())
 		rule.Partition = &p
 	}
+	if sel.Group != nil {
+		if sel.GetGroup() == "" {
+			return session.Rule{}, errors.New("a group selector must name a group")
+		}
+		rule.Group = sel.GetGroup()
+	}
 	switch sel.GetOccurrenceScope() {
 	case wire.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER:
 		rule.Scope = requestmatch.ScopeCluster

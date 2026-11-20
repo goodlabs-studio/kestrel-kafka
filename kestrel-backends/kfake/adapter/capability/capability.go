@@ -73,8 +73,14 @@ const (
 	PhaseAfterApply  = "after-apply-before-response"
 )
 
-// ProduceAPI is the only API whose faults are advertised so far.
-const ProduceAPI int16 = 0
+// ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
+const (
+	ProduceAPI      int16 = 0
+	OffsetCommitAPI int16 = 8
+)
+
+// MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
+const MatchGroup = "group"
 
 // ErrorCodes are the Kafka error codes a Produce can be answered with before it is applied. The set is
 // a finite, deliberately chosen list: every id advertised must be proven, and an unbounded family
@@ -87,6 +93,20 @@ var ErrorCodes = []int16{
 	10, // MESSAGE_TOO_LARGE (non-retriable, so a client sees it)
 }
 
+// OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
+// every partition of the request carrying the code and the commit not applied (#56). Each was driven through an
+// unmodified Kafka client by the offset-commit fault contract: 12 and 29 and 30 surface to the application as an
+// exception, 15 and 16 are retriable so the client retries and the next commit succeeds. The set is finite and
+// proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
+// concern a member of a group, which no contract drives yet.
+var OffsetCommitErrorCodes = []int16{
+	12, // OFFSET_METADATA_TOO_LARGE
+	15, // COORDINATOR_NOT_AVAILABLE
+	16, // NOT_COORDINATOR
+	29, // TOPIC_AUTHORIZATION_FAILED
+	30, // GROUP_AUTHORIZATION_FAILED
+}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -97,12 +117,19 @@ func Advertised() []string {
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
+		ObserveID(OffsetCommitAPI),
+		// Matching an OffsetCommit by the group it carries; topic and partition stay under ADR-0005's extractor
+		// refusal and have no ids.
+		MatchID(OffsetCommitAPI, MatchGroup),
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.
 		DisconnectID(PhaseAfterApply, ProduceAPI),
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	for _, code := range OffsetCommitErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetCommitAPI, code))
 	}
 	sort.Strings(ids)
 	return ids
@@ -117,6 +144,9 @@ func ErrorID(phase string, api int16, code int16) string {
 func DisconnectID(phase string, api int16) string {
 	return fmt.Sprintf("fault.%s.disconnect.api-%d", phase, api)
 }
+
+// MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.
+func MatchID(api int16, predicate string) string { return fmt.Sprintf("fault.match.api-%d.%s", api, predicate) }
 
 // ObserveID is the capability to count and record a match for api, applying nothing.
 func ObserveID(api int16) string { return fmt.Sprintf("fault.observe.api-%d", api) }

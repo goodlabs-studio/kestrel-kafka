@@ -60,3 +60,24 @@ func TestOnlyTheAfterApplyFaultTheTransportProvesIsAdvertised(t *testing.T) {
 		}
 	}
 }
+
+func TestOffsetCommitFaultsAreAdvertisedOnlyBeforeApplyAndForTheProvenCodes(t *testing.T) {
+	got := map[string]bool{}
+	for _, id := range Advertised() {
+		got[id] = true
+	}
+	for _, code := range OffsetCommitErrorCodes {
+		if id := ErrorID(PhaseBeforeApply, OffsetCommitAPI, code); !got[id] {
+			t.Errorf("%s is proven by the offset-commit contract and must be advertised", id)
+		}
+		if id := ErrorID(PhaseAfterApply, OffsetCommitAPI, code); got[id] {
+			t.Errorf("%s has no contract (kfake cannot patch a response) and must not be advertised", id)
+		}
+	}
+	if id := MatchID(OffsetCommitAPI, MatchGroup); !got[id] || id != "fault.match.api-8.group" {
+		t.Errorf("matching by group is advertised as fault.match.api-8.group, got %s", id)
+	}
+	if got[MatchID(ProduceAPI, MatchGroup)] {
+		t.Error("a Produce carries no group, so it cannot be matched by one")
+	}
+}
