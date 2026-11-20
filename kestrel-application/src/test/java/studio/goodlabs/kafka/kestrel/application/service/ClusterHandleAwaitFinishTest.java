@@ -75,6 +75,21 @@ class ClusterHandleAwaitFinishTest {
         return AwaitQuery.fromStart(EventMatch.ofType(type));
     }
 
+    // ---- finish --------------------------------------------------------------------------------
+
+    @Test
+    void givenABackendThatEstablishesASubscriptionLate_whenTheTraceIsFinished_thenTheClusterIsNotClosedUntilTheSubscriptionIsEstablished() {
+        open();
+        session().request(KnownKafkaIds.PRODUCE, "t", 0);
+        cluster.subscribeLatencyMillis = 300; // the subscription is registered long after the call that asked for it returned
+
+        FinishedTrace finished = handle.finish();
+
+        assertThat(finished).as("a subscription that the backend registered after the close would be answered NotFound")
+                .isInstanceOfSatisfying(FinishedTrace.Complete.class,
+                        complete -> assertThat(complete.trace().events()).hasSize(1));
+    }
+
     // ---- await -----------------------------------------------------------------------------
 
     @Test
