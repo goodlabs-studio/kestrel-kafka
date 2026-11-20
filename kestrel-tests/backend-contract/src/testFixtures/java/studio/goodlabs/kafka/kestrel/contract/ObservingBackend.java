@@ -23,6 +23,10 @@ import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -31,6 +35,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
@@ -200,6 +205,59 @@ public final class ObservingBackend implements ClusterBackend {
         MATCHES_EVERY_RULE
     }
 
+    /**
+     * One deliberate departure from the hold contract (#125, #58): each must be caught by {@link HoldContract}.
+     */
+    public enum HoldFlaw {
+        NONE,
+        /** A request held before apply is applied at once, while it is held. */
+        APPLIES_WHILE_HELD,
+        /** The client is answered while its request is held. */
+        CLIENT_ANSWERED_WHILE_HELD,
+        /** A repeated release records a second resolution. */
+        RELEASE_RECORDS_AGAIN,
+        /** A request discarded by a lost connection is applied all the same. */
+        DISCARD_STILL_APPLIES,
+        /** A release after a discard turns the discard into a release and processes the request. */
+        RELEASE_AFTER_DISCARD_PROCESSES,
+        /** Closing the session leaves an unresolved hold unresolved and unrecorded. */
+        CLOSE_DOES_NOT_DISCARD,
+        /** While a request is held, no other request is served. */
+        BLOCKS_OTHER_REQUESTS,
+        /** The effect of a request whose response is withheld is applied only when the response is released. */
+        RESPONSE_HOLD_WITHHOLDS_THE_EFFECT,
+        /** The loss of the connection of a withheld response undoes the effect. */
+        LOSS_UNDOES_THE_EFFECT,
+        /** A resolution is caused by the match, not by the fault that established the hold. */
+        RESOLUTION_CAUSED_BY_THE_MATCH,
+        /** The response of a released request is recorded before its resolution. */
+        RESPONSE_BEFORE_RESOLUTION,
+        /** A discarded request still has a response recorded. */
+        RESPONSE_AFTER_DISCARD,
+        /** Releasing a rule that holds nothing succeeds with no outcome instead of being not-found. */
+        UNKNOWN_RELEASE_IS_SILENT,
+        /** A hold on a cell the backend does not advertise is armed instead of refused. */
+        UNADVERTISED_CELL_ARMED
+    }
+
+    /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
+    public static final Set<CapabilityId> ALL_HOLDS = Set.of(
+            new CapabilityId("fault.before-apply.hold.api-0.signal"),
+            new CapabilityId("fault.before-apply.hold.api-8.signal"),
+            new CapabilityId("fault.before-send.withhold.api-0.signal"),
+            new CapabilityId("fault.before-send.withhold.api-8.signal"),
+            ObservationCapabilities.REQUEST_HOLD_RESOLVED,
+            ObservationCapabilities.RESPONSE_WITHHELD,
+            ObservationCapabilities.RESPONSE_RELEASED);
+
+    private volatile HoldFlaw holdFlaw = HoldFlaw.NONE;
+
+    /** This double, with this deliberate departure from the hold contract. */
+    public ObservingBackend withHoldFlaw(HoldFlaw holdFlaw) {
+        this.holdFlaw = holdFlaw;
+        return this;
+    }
+
     private static final Set<Integer> CLIENT_RETRIED = Set.of(14, 15, 16);
 
     /** What the double can do to an OffsetCommit: the cells the offset-commit fault contract proves. */
@@ -249,7 +307,8 @@ public final class ObservingBackend implements ClusterBackend {
     }
 
     /** Everything the double observes, says about state, and can do to an OffsetCommit. */
-    public static final Set<CapabilityId> ALL_CAPABILITIES = unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS);
+    public static final Set<CapabilityId> ALL_CAPABILITIES =
+            unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS);
 
     private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
 
@@ -336,6 +395,21 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public CommitResult commit(ClusterSession session, String group, long offset) {
                 return ((Session) session).commitOffset(group, offset);
+            }
+        };
+    }
+
+    /** What a backend's test class supplies so a request can be held, released and lost the way an unmodified client's is. */
+    public HoldTraffic holdTraffic() {
+        return new HoldTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public PendingRequest start(ClusterSession session, Api api) {
+                return ((Session) session).startHoldable(api);
             }
         };
     }
@@ -461,11 +535,16 @@ public final class ObservingBackend implements ClusterBackend {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
-                    if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent()) {
+                    boolean hold = rule.action() instanceof RuleAction.HoldRequest
+                            || rule.action() instanceof RuleAction.WithholdResponse;
+                    if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold) {
                         // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
                         Set<CapabilityId> lacking = new java.util.HashSet<>(FaultCapabilities.required(rule));
                         lacking.removeAll(advertised);
-                        if (!lacking.isEmpty() && commitFlaw != CommitFlaw.UNADVERTISED_CELL_ARMED) {
+                        boolean armedAnyway = hold
+                                ? holdFlaw == HoldFlaw.UNADVERTISED_CELL_ARMED
+                                : commitFlaw == CommitFlaw.UNADVERTISED_CELL_ARMED;
+                        if (!lacking.isEmpty() && !armedAnyway) {
                             throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
                         }
                     }
@@ -486,6 +565,11 @@ public final class ObservingBackend implements ClusterBackend {
                         return ArmedRule.acknowledged(rule.id());
                     }
                     return new ArmedRule(rule.id(), OptionalLong.of(flaw == Flaw.WRONG_CURSOR ? sequence + 1 : sequence));
+                }
+
+                @Override
+                public List<HoldOutcome> release(RuleId rule) {
+                    return releaseHolds(rule);
                 }
 
                 @Override
@@ -740,6 +824,11 @@ public final class ObservingBackend implements ClusterBackend {
                 if (closed) {
                     return;
                 }
+                if (holdFlaw != HoldFlaw.CLOSE_DOES_NOT_DISCARD) {
+                    for (Held held : List.copyOf(holds)) {
+                        resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
+                    }
+                }
                 closed = true;
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
@@ -947,6 +1036,278 @@ public final class ObservingBackend implements ClusterBackend {
                 } else {
                     subscriber.onError(error);
                 }
+            }
+        }
+
+        // --- holds (#125, #58) ---
+
+        private final List<Held> holds = new ArrayList<>();
+        private final Map<RuleId, Integer> holdCounts = new HashMap<>();
+        private final List<Runnable> blocked = new ArrayList<>();
+        private int holdNumber;
+
+        /** One hold: a request held before apply, or a response withheld after its request was applied. */
+        private final class Held {
+            final FaultRule rule;
+            final RequestId request;
+            final HoldId id;
+            final boolean response;
+            final HoldTraffic.Api api;
+            final long connection;
+            final Pending pending;
+            final EventId matched;
+            final EventId observed;
+            EventId cause;
+            HoldOutcome outcome;
+
+            Held(FaultRule rule, RequestId request, boolean response, HoldTraffic.Api api, long connection, Pending pending, EventId matched, EventId observed) {
+                this.rule = rule;
+                this.request = request;
+                this.id = new HoldId("hold-" + (++holdNumber));
+                this.response = response;
+                this.api = api;
+                this.connection = connection;
+                this.pending = pending;
+                this.matched = matched;
+                this.observed = observed;
+            }
+        }
+
+        /** The client side of one request: what it came to know, and how it goes away. */
+        private final class Pending implements HoldTraffic.PendingRequest {
+            volatile HoldTraffic.Outcome client;
+            Held held;
+
+            @Override
+            public Optional<HoldTraffic.Outcome> outcome() {
+                return Optional.ofNullable(client);
+            }
+
+            @Override
+            public HoldTraffic.Outcome awaitOutcome(java.time.Duration timeout) {
+                long deadline = System.nanoTime() + timeout.toNanos();
+                while (client == null && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (client == null) {
+                    throw new AssertionError("the client learned nothing within " + timeout);
+                }
+                return client;
+            }
+
+            @Override
+            public void loseConnection() {
+                synchronized (lock) {
+                    if (held != null && held.outcome == null) {
+                        resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                    }
+                    if (client == null) {
+                        client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    }
+                }
+            }
+        }
+
+        private boolean selectsHoldable(FaultRule rule, HoldTraffic.Api api) {
+            var selector = rule.selector();
+            return selector.api().value() == api.key()
+                    && selector.topic().map("contract-topic"::equals).orElse(true)
+                    && selector.partition().map(partition -> partition == 0).orElse(true)
+                    && selector.group().map(OffsetCommitFaultContract.GROUP::equals).orElse(true);
+        }
+
+        private void applyEffect(HoldTraffic.Api api) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                if (api == HoldTraffic.Api.PRODUCE) {
+                    model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                } else {
+                    model.commits.put(OffsetCommitFaultContract.GROUP, HoldTraffic.COMMIT_OFFSET);
+                }
+            }
+        }
+
+        private void undoEffect(HoldTraffic.Api api) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                if (api == HoldTraffic.Api.PRODUCE) {
+                    if (!model.log.isEmpty()) {
+                        model.log.remove(model.log.size() - 1);
+                    }
+                } else {
+                    model.commits.remove(OffsetCommitFaultContract.GROUP);
+                }
+            }
+        }
+
+        private void respond(Held held, EventId cause) {
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), held.request, Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), named(ObservationCapabilities.RESPONSE_CONNECTION, held.connection),
+                        Optional.of(cause)));
+            }
+        }
+
+        /** One request that a hold may hold: observed, matched, and held, or applied and answered. */
+        HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
+            Pending pending = new Pending();
+            synchronized (lock) {
+                long connection = ++connections;
+                RequestId request = new RequestId("req-" + (++requests));
+                EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) api.key()), (short) 9, 0,
+                        List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        Optional.empty())));
+                FaultRule acting = null;
+                EventId actingMatch = null;
+                for (FaultRule rule : List.copyOf(armedRules)) {
+                    if (!selectsHoldable(rule, api)
+                            || holdCounts.merge(rule.id(), 1, Integer::sum) != rule.selector().occurrence().nth()) {
+                        continue;
+                    }
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(observed))));
+                    boolean holds = rule.action() instanceof RuleAction.HoldRequest
+                            || rule.action() instanceof RuleAction.WithholdResponse;
+                    if (holds && acting == null) {
+                        acting = rule;
+                        actingMatch = matched;
+                    }
+                }
+                if (acting == null) {
+                    if (holdFlaw == HoldFlaw.BLOCKS_OTHER_REQUESTS && holds.stream().anyMatch(h -> h.outcome == null)) {
+                        // Every other request waits behind the held one, as if the backend served one at a time.
+                        blocked.add(() -> {
+                            applyEffect(api);
+                            pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                        });
+                        return pending;
+                    }
+                    applyEffect(api);
+                    Held plain = new Held(null, request, false, api, connection, pending, observed, observed);
+                    respond(plain, observed);
+                    pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    return pending;
+                }
+                FaultRule rule = acting;
+                EventId matched = actingMatch;
+                boolean response = rule.action() instanceof RuleAction.WithholdResponse;
+                Held held = new Held(rule, request, response, api, connection, pending, matched, observed);
+                if (!response) {
+                    held.cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_APPLY, "hold-request",
+                            Optional.of(matched))));
+                    if (holdFlaw == HoldFlaw.APPLIES_WHILE_HELD) {
+                        applyEffect(api);
+                    }
+                    if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
+                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    }
+                } else {
+                    if (holdFlaw != HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
+                        applyEffect(api);
+                    }
+                    EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_SEND,
+                            "withhold-response", Optional.of(matched))));
+                    held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
+                            eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied))));
+                }
+                holds.add(held);
+                pending.held = held;
+                return pending;
+            }
+        }
+
+        /** Resolves a hold once: the first resolution decides, a later one returns it. Call with the lock held. */
+        private HoldOutcome resolve(Held held, HoldState state, HoldCause why) {
+            if (held.outcome != null) {
+                if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && !held.response) {
+                    record(seq -> new ScenarioEvent.RequestHoldResolved(
+                            eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                            new ConnectionId("conn-" + held.connection), held.outcome.state(), held.outcome.cause(),
+                            Optional.of(held.cause)));
+                }
+                if (state == HoldState.RELEASED && held.outcome.state() == HoldState.DISCARDED
+                        && holdFlaw == HoldFlaw.RELEASE_AFTER_DISCARD_PROCESSES && !held.response) {
+                    applyEffect(held.api);
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    return new HoldOutcome(held.id, held.request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
+                }
+                return held.outcome;
+            }
+            held.outcome = new HoldOutcome(held.id, held.request, state, why);
+            if (held.response) {
+                record(seq -> new ScenarioEvent.ResponseReleased(
+                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause)));
+                if (state == HoldState.RELEASED) {
+                    if (holdFlaw == HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
+                        applyEffect(held.api);
+                    }
+                    // A response that was withheld is written as the request's own: its cause is the request.
+                    respond(held, held.observed);
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                } else {
+                    if (holdFlaw == HoldFlaw.LOSS_UNDOES_THE_EFFECT) {
+                        undoEffect(held.api);
+                    }
+                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                }
+            } else {
+                EventId cause = holdFlaw == HoldFlaw.RESOLUTION_CAUSED_BY_THE_MATCH ? held.matched : held.cause;
+                if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RESPONSE_BEFORE_RESOLUTION) {
+                    applyEffect(held.api);
+                    respond(held, held.cause);
+                }
+                record(seq -> new ScenarioEvent.RequestHoldResolved(
+                        eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                        new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause)));
+                if (state == HoldState.RELEASED) {
+                    if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION && holdFlaw != HoldFlaw.APPLIES_WHILE_HELD) {
+                        applyEffect(held.api);
+                    }
+                    if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION) {
+                        respond(held, held.cause);
+                    }
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                } else {
+                    if (holdFlaw == HoldFlaw.DISCARD_STILL_APPLIES) {
+                        applyEffect(held.api);
+                    }
+                    if (holdFlaw == HoldFlaw.RESPONSE_AFTER_DISCARD) {
+                        respond(held, held.cause);
+                    }
+                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                }
+            }
+            for (Runnable waiting : List.copyOf(blocked)) {
+                blocked.remove(waiting);
+                waiting.run();
+            }
+            return held.outcome;
+        }
+
+        private List<HoldOutcome> releaseHolds(RuleId rule) {
+            synchronized (lock) {
+                List<Held> mine = holds.stream().filter(h -> h.rule.id().equals(rule)).toList();
+                if (mine.isEmpty()) {
+                    if (holdFlaw == HoldFlaw.UNKNOWN_RELEASE_IS_SILENT) {
+                        return List.of();
+                    }
+                    throw new BackendError.NotFound("rule " + rule + " holds nothing");
+                }
+                List<HoldOutcome> outcomes = new ArrayList<>();
+                for (Held held : mine) {
+                    outcomes.add(resolve(held, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED));
+                }
+                return outcomes;
             }
         }
 

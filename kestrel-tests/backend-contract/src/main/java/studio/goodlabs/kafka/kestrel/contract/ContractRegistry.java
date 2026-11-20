@@ -41,6 +41,9 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.FAULT_APPLIED, FaultAppliedEventContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class);
         contracts.put(ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
+        contracts.put(ObservationCapabilities.REQUEST_HOLD_RESOLVED, HoldContract.class);
+        contracts.put(ObservationCapabilities.RESPONSE_WITHHELD, HoldContract.class);
+        contracts.put(ObservationCapabilities.RESPONSE_RELEASED, HoldContract.class);
         contracts.put(ObservationCapabilities.PRODUCER_IDENTITY, ProducerIdentityContract.class);
         contracts.put(ObservationCapabilities.FETCH_SESSION, FetchSessionContract.class);
         contracts.put(ObservationCapabilities.GROUP_MEMBER, GroupMemberContract.class);
@@ -63,6 +66,9 @@ public final class ContractRegistry {
      * rule from or cannot drive.
      */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (HoldContract.isHoldId(capability)) {
+            return Optional.of(HoldContract.class);
+        }
         if (OffsetCommitFaultContract.isOffsetCommitId(capability)) {
             return Optional.of(OffsetCommitFaultContract.class);
         }

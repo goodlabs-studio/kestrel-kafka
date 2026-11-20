@@ -38,6 +38,15 @@ final class ObservationAsserts {
         if (event instanceof ScenarioEvent.ConnectionClosed e) {
             return e.requestId();
         }
+        if (event instanceof ScenarioEvent.RequestHoldResolved e) {
+            return Optional.of(e.requestId());
+        }
+        if (event instanceof ScenarioEvent.ResponseWithheld e) {
+            return Optional.of(e.requestId());
+        }
+        if (event instanceof ScenarioEvent.ResponseReleased e) {
+            return Optional.of(e.requestId());
+        }
         return Optional.empty();
     }
 
@@ -86,6 +95,25 @@ final class ObservationAsserts {
                                     assertThat(observed.requestId()).isEqualTo(written.requestId())),
                             c -> assertThat(c).isInstanceOfSatisfying(ScenarioEvent.FaultApplied.class, applied ->
                                     assertThat(applied.requestId()).isEqualTo(written.requestId())));
+        } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved) {
+            assertThat(cause)
+                    .as("%s is caused by the fault that established the hold, of its own rule and request", resolved)
+                    .isInstanceOfSatisfying(ScenarioEvent.FaultApplied.class, applied -> {
+                        assertThat(applied.ruleId()).isEqualTo(resolved.ruleId());
+                        assertThat(applied.requestId()).isEqualTo(resolved.requestId());
+                    });
+        } else if (event instanceof ScenarioEvent.ResponseWithheld withheld) {
+            assertThat(cause)
+                    .as("%s is caused by the fault that withheld the response", withheld)
+                    .isInstanceOfSatisfying(ScenarioEvent.FaultApplied.class, applied -> {
+                        assertThat(applied.ruleId()).isEqualTo(withheld.ruleId());
+                        assertThat(applied.requestId()).isEqualTo(withheld.requestId());
+                    });
+        } else if (event instanceof ScenarioEvent.ResponseReleased released) {
+            assertThat(cause)
+                    .as("%s is caused by the withholding it ends", released)
+                    .isInstanceOfSatisfying(ScenarioEvent.ResponseWithheld.class, withheld ->
+                            assertThat(withheld.holdId()).isEqualTo(released.holdId()));
         } else if (event instanceof ScenarioEvent.ConnectionClosed closed
                 && closed.reason() == ConnectionCloseReason.FAULT) {
             assertThat(cause)

@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.contract;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -43,6 +44,31 @@ public final class HonestyCheck {
             if (capability.value().startsWith("cluster.mutation.") && !mutation) {
                 violations.add("advertises '" + capability + "' without '" + CoreCapabilities.CLUSTER_MUTATION
                         + "': a mutation needs the general capability as well as its own kind");
+            }
+        }
+        // A fault is advertisable only together with the evidence that makes it attributable (ADR-0015 section 6): a
+        // hold needs the event that records it, the connection of a request, and the fault event it is caused by.
+        for (CapabilityId capability : backend.capabilities().supported()) {
+            java.util.regex.Matcher request = HoldContract.REQUEST_HOLD.matcher(capability.value());
+            java.util.regex.Matcher response = HoldContract.RESPONSE_HOLD.matcher(capability.value());
+            if (!request.matches() && !response.matches()) {
+                continue;
+            }
+            List<CapabilityId> evidence = new ArrayList<>(List.of(
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.FAULT_APPLIED,
+                    ObservationCapabilities.REQUEST_CONNECTION));
+            if (request.matches()) {
+                evidence.add(ObservationCapabilities.REQUEST_HOLD_RESOLVED);
+            } else {
+                evidence.add(ObservationCapabilities.RESPONSE_WITHHELD);
+                evidence.add(ObservationCapabilities.RESPONSE_RELEASED);
+            }
+            for (CapabilityId needed : evidence) {
+                if (!backend.capabilities().supports(needed)) {
+                    violations.add("advertises '" + capability + "' without '" + needed + "': a hold is advertised only "
+                            + "together with the evidence that makes it attributable");
+                }
             }
         }
         // A witness kind or a guarantee is read through state inspection, so neither can be used alone (#62).

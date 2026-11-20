@@ -17,6 +17,8 @@ import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
@@ -44,14 +46,20 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         FrameBytesContract,
         ConnectionIdentityContract,
         StateWitnessContract,
-        OffsetCommitFaultContract {
+        OffsetCommitFaultContract,
+        HoldContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 64;
 
     private final ObservingBackend double_ = new ObservingBackend(
             ObservingBackend.ALL_CAPABILITIES,
             RETENTION,
             ObservingBackend.Flaw.NONE);
+
+    @Override
+    public Optional<HoldTraffic> holdTraffic() {
+        return Optional.of(new HostedHoldTraffic(fixture.host, double_.holdTraffic()));
+    }
 
     @Override
     public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
@@ -232,6 +240,28 @@ final class HostedOffsetCommitTraffic implements OffsetCommitTraffic {
     @Override
     public CommitResult commit(ClusterSession session, String group, long offset) {
         return direct.commit(host.session(session.id()), group, offset);
+    }
+}
+
+/** Hold traffic on the hosted double directly: ordinary clients never go through the control protocol. */
+final class HostedHoldTraffic implements HoldTraffic {
+
+    private final HostedBackend host;
+    private final HoldTraffic direct;
+
+    HostedHoldTraffic(HostedBackend host, HoldTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(host.session(session.id()));
+    }
+
+    @Override
+    public PendingRequest start(ClusterSession session, Api api) {
+        return direct.start(host.session(session.id()), api);
     }
 }
 
