@@ -505,7 +505,9 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	gone := c.peerGone
 	var inFlight []*frame
 	for _, f := range c.queue {
-		c.t.forget(f)
+		// A request already bound whose connection closes is kept, in the same step, for a hold that has not asked yet:
+		// it finds its connection, lost, and never a moment in which the request is nowhere.
+		c.t.forgetClosed(f)
 		if !f.claimed {
 			inFlight = append(inFlight, f)
 		}
@@ -547,9 +549,24 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 func (t *Transport) forget(f *frame) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.forgetLocked(f, false)
+}
+
+// forgetClosed is forget for a frame whose connection closed: a request bound to it is not forgotten by a hold, so
+// it moves from the live requests to the ones whose connection is lost in one step.
+func (t *Transport) forgetClosed(f *frame) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.forgetLocked(f, true)
+}
+
+func (t *Transport) forgetLocked(f *frame, connectionClosed bool) {
 	f.forgotten = true
 	if f.requestID != "" && t.byRequest[f.requestID] == f {
 		delete(t.byRequest, f.requestID)
+		if connectionClosed {
+			t.keepLostBoundLocked(f)
+		}
 	}
 	for _, id := range f.ambiguousFor {
 		live := t.ambiguous[id][:0:0]
@@ -754,8 +771,14 @@ func (t *Transport) bind(requestID string) {
 	}
 	// The request was handled after its connection closed. A fault cannot act on the connection, but a hold on the
 	// request must find it lost, so the frame is kept, capped, until a hold asks.
-	t.lostBound[requestID] = f
-	t.lostBoundOrder = append(t.lostBoundOrder, requestID)
+	t.keepLostBoundLocked(f)
+}
+
+// keepLostBoundLocked keeps the frame of a bound request whose connection is gone, capped, until a hold asks for it.
+// Call with t.mu held.
+func (t *Transport) keepLostBoundLocked(f *frame) {
+	t.lostBound[f.requestID] = f
+	t.lostBoundOrder = append(t.lostBoundOrder, f.requestID)
 	if len(t.lostBoundOrder) > lostBoundLimit {
 		delete(t.lostBound, t.lostBoundOrder[0])
 		t.lostBoundOrder = t.lostBoundOrder[1:]

@@ -229,3 +229,27 @@ func TestARequestBehindAHeldOneOnItsConnectionIsAttributedToItsOwnFrame(t *testi
 		t.Fatalf("each frame is bound to its own request: %q %q", c.queue[0].requestID, c.queue[1].requestID)
 	}
 }
+
+// A request that is bound and whose connection then closes before a hold looked for it is still held, as lost: the
+// close does not make its connection disappear (found by repeating the orphan test under the race detector).
+func TestARequestBoundBeforeItsConnectionClosedIsStillFoundByAHoldAsLost(t *testing.T) {
+	tr := newTransport()
+	d := &defects{}
+	tr.Observe(d)
+	c := observedConn(t, tr)
+	c.collect(produceFrame(5, "bound-then-closed"))
+	stageAndBind(tr, produceRequest("bound-then-closed"), "req-1")
+
+	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+
+	target, err := tr.HoldTarget("req-1")
+	if err != nil {
+		t.Fatalf("a request that was bound keeps its connection when it closes: %v", err)
+	}
+	if !isClosed(target.Lost) || target.Connection != c.id {
+		t.Fatalf("its connection is lost: %v %s", isClosed(target.Lost), target.Connection)
+	}
+	if got := d.all(); len(got) != 0 {
+		t.Fatalf("not a defect: %v", got)
+	}
+}
