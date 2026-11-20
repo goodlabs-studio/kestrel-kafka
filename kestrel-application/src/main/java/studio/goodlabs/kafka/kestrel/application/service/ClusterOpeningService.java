@@ -471,7 +471,6 @@ public final class ClusterOpeningService implements OpenCluster {
                 }
                 if (trace.failure().isPresent()) {
                     Throwable failure = trace.failure().get();
-                    System.err.println("DEBUG-C73 finish failure: " + failure);
                     FinishedTrace.Reason reason = failure instanceof BackendError.ObservationLost
                             ? FinishedTrace.Reason.LOST
                             : trace.isGap() ? FinishedTrace.Reason.GAP : FinishedTrace.Reason.INFRASTRUCTURE;
@@ -480,7 +479,6 @@ public final class ClusterOpeningService implements OpenCluster {
                 try {
                     return new FinishedTrace.Complete(EventTrace.completed(trace.events()));
                 } catch (IllegalArgumentException inconsistent) {
-                    System.err.println("DEBUG-C73 incoherent trace: " + inconsistent);
                     // Gap-free but not a coherent trace: never presented as complete.
                     return new FinishedTrace.Incomplete(FinishedTrace.Reason.INFRASTRUCTURE, trace.events());
                 }
