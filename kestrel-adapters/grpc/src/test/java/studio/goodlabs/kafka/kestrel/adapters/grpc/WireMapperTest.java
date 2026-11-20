@@ -105,7 +105,10 @@ class WireMapperTest {
         List<RequestSelector> selectors = List.of(
                 new RequestSelector(KnownKafkaIds.PRODUCE, Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
                 new RequestSelector(KafkaApiKey.of(1000), Optional.of("t"), Optional.empty(), new Occurrence(2, OccurrenceScope.BROKER)),
-                RequestSelector.of(KnownKafkaIds.FETCH, "t", 0, new Occurrence(3, OccurrenceScope.TOPIC_PARTITION)));
+                RequestSelector.of(KnownKafkaIds.FETCH, "t", 0, new Occurrence(3, OccurrenceScope.TOPIC_PARTITION)),
+                RequestSelector.ofGroup(KafkaApiKey.of(8), "g1", new Occurrence(2, OccurrenceScope.CLUSTER)),
+                new RequestSelector(KafkaApiKey.of(8), Optional.of("t"), Optional.of(0), Optional.of("g1"),
+                        new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)));
         int n = 0;
         for (RuleAction action : actions) {
             for (RequestSelector selector : selectors) {

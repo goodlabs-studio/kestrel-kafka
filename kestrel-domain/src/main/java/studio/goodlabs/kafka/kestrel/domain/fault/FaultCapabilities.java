@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  *   fault.&lt;phase&gt;.disconnect.&lt;api&gt;                disconnect the connection
  *   fault.&lt;phase&gt;.mutation.&lt;api&gt;.&lt;kind&gt;          apply a cluster mutation when a request matches
  *   fault.observe.&lt;api&gt;                         count and record a match, apply nothing
+ *   fault.match.&lt;api&gt;.group                     the rule selects requests by consumer group
  * </pre>
  *
  * <p>{@code <phase>} is the kebab-case {@link RequestPhase}. {@code <api>} is
@@ -52,6 +53,9 @@ public final class FaultCapabilities {
 
         String prefix = "fault." + kebab(rule.phase().name()) + ".";
         String api = "api-" + rule.selector().api().value();
+        if (rule.selector().group().isPresent()) {
+            required.add(id("fault.match." + api + ".group"));
+        }
         RuleAction action = rule.action();
         if (action instanceof RuleAction.ReturnError returnError) {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));

@@ -11,6 +11,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
@@ -34,6 +35,29 @@ class FaultCapabilitiesTest {
                 RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
                 RequestPhase.BEFORE_APPLY,
                 action);
+    }
+
+    @Test
+    void selectingAGroupRequiresTheMatchCapabilityOfThatApi() {
+        FaultRule rule = new FaultRule(
+                new RuleId("rule"),
+                RequestSelector.ofGroup(KnownKafkaIds.OFFSET_COMMIT, "g1", new Occurrence(2, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.ReturnError(KafkaErrorCode.of(30)));
+
+        assertThat(FaultCapabilities.required(rule))
+                .extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder(
+                        "fault.arming",
+                        "fault.before-apply.error.api-8.code-30",
+                        "fault.match.api-8.group");
+    }
+
+    @Test
+    void aRuleWithoutAGroupNeedsNoMatchCapability() {
+        assertThat(FaultCapabilities.required(ruleWith(new RuleAction.Observe())))
+                .extracting(CapabilityId::value)
+                .noneMatch(id -> id.startsWith("fault.match."));
     }
 
     @Test

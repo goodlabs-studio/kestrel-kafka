@@ -490,6 +490,7 @@ public final class WireMapper {
                 .setOccurrenceScope(toWire(selector.occurrence().scope()));
         selector.topic().ifPresent(wireSelector::setTopic);
         selector.partition().ifPresent(wireSelector::setPartition);
+        selector.group().ifPresent(wireSelector::setGroup);
         return ControlProto.FaultRule.newBuilder()
                 .setRuleId(rule.id().value())
                 .setSelector(wireSelector)
@@ -525,6 +526,7 @@ public final class WireMapper {
                     KafkaApiKey.of(selector.getApiKey()),
                     selector.hasTopic() ? Optional.of(selector.getTopic()) : Optional.empty(),
                     selector.hasPartition() ? Optional.of(selector.getPartition()) : Optional.empty(),
+                    selector.hasGroup() ? Optional.of(selector.getGroup()) : Optional.empty(),
                     new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope())));
             return new FaultRule(
                     new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
