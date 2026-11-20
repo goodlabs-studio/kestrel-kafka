@@ -29,6 +29,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
@@ -177,6 +178,40 @@ public final class ObservingBackend implements ClusterBackend {
         STATE_SHARED_BETWEEN_SESSIONS
     }
 
+    /**
+     * One deliberate departure from the OffsetCommit fault contract (#56): each must be caught by
+     * {@link OffsetCommitFaultContract}.
+     */
+    public enum CommitFlaw {
+        NONE,
+        /** A commit that was answered with an error is applied all the same. */
+        APPLIES_THE_FAILED_COMMIT,
+        /** A rule for one group counts and matches the commits of every group. */
+        IGNORES_THE_GROUP,
+        /** Of two overlapping rules the later armed one is applied. */
+        LATER_RULE_WINS,
+        /** The fault is applied but never recorded as applied. */
+        FAULT_NOT_RECORDED,
+        /** The client is acknowledged although the commit was answered with an error. */
+        CLIENT_TOLD_NOTHING,
+        /** A rule the backend does not advertise a cell for is armed instead of refused. */
+        UNADVERTISED_CELL_ARMED,
+        /** Every armed rule is reported as matched by a commit, whether it selected it or not. */
+        MATCHES_EVERY_RULE
+    }
+
+    private static final Set<Integer> CLIENT_RETRIED = Set.of(14, 15, 16);
+
+    /** What the double can do to an OffsetCommit: the cells the offset-commit fault contract proves. */
+    public static final Set<CapabilityId> OFFSET_COMMIT_FAULTS = Set.of(
+            new CapabilityId("fault.before-apply.error.api-8.code-12"),
+            new CapabilityId("fault.before-apply.error.api-8.code-15"),
+            new CapabilityId("fault.before-apply.error.api-8.code-16"),
+            new CapabilityId("fault.before-apply.error.api-8.code-29"),
+            new CapabilityId("fault.before-apply.error.api-8.code-30"),
+            new CapabilityId("fault.observe.api-8"),
+            new CapabilityId("fault.match.api-8.group"));
+
     /** Everything the double can say about state: inspection, the three kinds and the at-least-frontier guarantee. */
     public static final Set<CapabilityId> ALL_STATE = Set.of(
             CoreCapabilities.STATE_INSPECTION,
@@ -211,6 +246,17 @@ public final class ObservingBackend implements ClusterBackend {
         Set<CapabilityId> all = new java.util.HashSet<>(a);
         all.addAll(b);
         return Set.copyOf(all);
+    }
+
+    /** Everything the double observes, says about state, and can do to an OffsetCommit. */
+    public static final Set<CapabilityId> ALL_CAPABILITIES = unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS);
+
+    private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
+
+    /** This double, with this deliberate departure from the OffsetCommit fault contract. */
+    public ObservingBackend withCommitFlaw(CommitFlaw commitFlaw) {
+        this.commitFlaw = commitFlaw;
+        return this;
     }
 
     private final Set<CapabilityId> advertised;
@@ -275,6 +321,21 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void consumeAndCommit(ClusterSession session, String group, int records) {
                 ((Session) session).commit(group, records);
+            }
+        };
+    }
+
+    /** What a backend's test class supplies so the double handles OffsetCommits the way an unmodified client's are. */
+    public OffsetCommitTraffic offsetCommitTraffic() {
+        return new OffsetCommitTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public CommitResult commit(ClusterSession session, String group, long offset) {
+                return ((Session) session).commitOffset(group, offset);
             }
         };
     }
@@ -400,6 +461,14 @@ public final class ObservingBackend implements ClusterBackend {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
+                    if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent()) {
+                        // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
+                        Set<CapabilityId> lacking = new java.util.HashSet<>(FaultCapabilities.required(rule));
+                        lacking.removeAll(advertised);
+                        if (!lacking.isEmpty() && commitFlaw != CommitFlaw.UNADVERTISED_CELL_ARMED) {
+                            throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
+                        }
+                    }
                     synchronized (lock) {
                         if (armedRules.stream().anyMatch(r -> r.id().equals(rule.id()))) {
                             throw flaw == Flaw.DUPLICATE_ARM_UNTYPED
@@ -471,6 +540,116 @@ public final class ObservingBackend implements ClusterBackend {
             synchronized (model) {
                 model.commits.put(group, offset);
             }
+        }
+
+        private final Map<RuleId, Integer> commitCounts = new HashMap<>();
+
+        /**
+         * One commit call of a consumer that is not a member of {@code group}: the request, and, if the broker
+         * answered with an error a client retries, the retry (a client does it by itself).
+         */
+        OffsetCommitTraffic.CommitResult commitOffset(String group, long offset) {
+            for (int attempt = 0; attempt < 5; attempt++) {
+                Optional<Integer> error = handleCommit(group, offset);
+                if (error.isEmpty() || commitFlaw == CommitFlaw.CLIENT_TOLD_NOTHING) {
+                    return OffsetCommitTraffic.CommitResult.ok();
+                }
+                if (!CLIENT_RETRIED.contains(error.get())) {
+                    return OffsetCommitTraffic.CommitResult.error(error.get());
+                }
+            }
+            throw new AssertionError("the double was asked to fail the same commit five times");
+        }
+
+        /** One OffsetCommit request; returns the error it was answered with, if any. */
+        private Optional<Integer> handleCommit(String group, long offset) {
+            long requestNumber;
+            List<FaultRule> rules;
+            long connection;
+            List<FaultRule> matching = new ArrayList<>();
+            synchronized (lock) {
+                requestNumber = ++requests;
+                rules = List.copyOf(armedRules);
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule rule : rules) {
+                    var selector = rule.selector();
+                    boolean selects = selector.api().equals(KnownKafkaIds.OFFSET_COMMIT)
+                            && selector.topic().map("contract-topic"::equals).orElse(true)
+                            && selector.partition().map(p -> p == 0).orElse(true)
+                            && (selector.group().isEmpty()
+                                    || selector.group().get().equals(group)
+                                    || commitFlaw == CommitFlaw.IGNORES_THE_GROUP);
+                    if (selects && commitCounts.merge(rule.id(), 1, Integer::sum) == selector.occurrence().nth()) {
+                        matching.add(rule);
+                    }
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = null;
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.OFFSET_COMMIT, (short) 9, 0,
+                        List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(),
+                        has(ObservationCapabilities.GROUP_MEMBER)
+                                ? Optional.of(new GroupMember(group, Optional.of(""), Optional.empty(),
+                                        java.util.OptionalInt.empty(), java.util.OptionalInt.empty(),
+                                        java.util.OptionalInt.of(-1)))
+                                : Optional.empty(),
+                        java.util.OptionalInt.empty(), false,
+                        named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        Optional.empty())));
+            }
+            EventId last = observed;
+            FaultRule applied = null;
+            EventId appliedCause = null;
+            if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
+                if (commitFlaw == CommitFlaw.MATCHES_EVERY_RULE) {
+                    matching = new ArrayList<>(rules);
+                }
+                for (FaultRule rule : matching) {
+                    EventId requestEvent = observed;
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(requestEvent))));
+                    boolean acts = rule.action() instanceof RuleAction.ReturnError;
+                    boolean wins = commitFlaw == CommitFlaw.LATER_RULE_WINS || applied == null;
+                    if (acts && wins && has(ObservationCapabilities.FAULT_APPLIED)) {
+                        applied = rule;
+                        appliedCause = matched;
+                    }
+                    last = matched;
+                }
+                if (applied != null && commitFlaw != CommitFlaw.FAULT_NOT_RECORDED) {
+                    FaultRule decided = applied;
+                    EventId cause = appliedCause;
+                    last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), decided.id(), request, decided.phase(), "return-error",
+                            Optional.of(cause))));
+                }
+            }
+            Optional<Integer> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
+                    ? Optional.of((int) e.error().value())
+                    : Optional.empty();
+            if (last != null && has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                EventId cause = last;
+                KafkaErrorCode code = KafkaErrorCode.of(error.orElse(0));
+                ResponseErrors errors = new ResponseErrors(
+                        Optional.empty(),
+                        List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), code)),
+                        false);
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_BYTES) ? java.util.OptionalInt.of(40) : java.util.OptionalInt.empty(),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                        Optional.of(cause)));
+            }
+            if (error.isEmpty() || commitFlaw == CommitFlaw.APPLIES_THE_FAILED_COMMIT) {
+                commit(group, offset);
+            }
+            return error;
         }
 
         @Override

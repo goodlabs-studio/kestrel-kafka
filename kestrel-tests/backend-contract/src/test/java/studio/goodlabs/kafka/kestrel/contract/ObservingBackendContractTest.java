@@ -17,16 +17,22 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract,
-        StateWitnessContract {
+        StateWitnessContract,
+        OffsetCommitFaultContract {
 
     private static final int RETENTION = 8;
 
     private final ObservingBackend backend = new ObservingBackend(
-            ObservingBackend.ALL_OBSERVATION_AND_STATE, RETENTION, ObservingBackend.Flaw.NONE);
+            ObservingBackend.ALL_CAPABILITIES, RETENTION, ObservingBackend.Flaw.NONE);
 
     @Override
     public Optional<StateTraffic> stateTraffic() {
         return Optional.of(backend.stateTraffic());
+    }
+
+    @Override
+    public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
+        return Optional.of(backend.offsetCommitTraffic());
     }
 
     @Override

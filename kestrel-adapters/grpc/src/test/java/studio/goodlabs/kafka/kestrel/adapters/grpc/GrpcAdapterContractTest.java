@@ -20,6 +20,8 @@ import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservingBackend;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
@@ -41,14 +43,20 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract,
-        StateWitnessContract {
+        StateWitnessContract,
+        OffsetCommitFaultContract {
 
     private static final int RETENTION = 8;
 
     private final ObservingBackend double_ = new ObservingBackend(
-            ObservingBackend.ALL_OBSERVATION_AND_STATE,
+            ObservingBackend.ALL_CAPABILITIES,
             RETENTION,
             ObservingBackend.Flaw.NONE);
+
+    @Override
+    public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
+        return Optional.of(new HostedOffsetCommitTraffic(fixture.host, double_.offsetCommitTraffic()));
+    }
 
     @Override
     public Optional<StateTraffic> stateTraffic() {
@@ -202,6 +210,28 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void closeConnection(ClusterSession session) {
         direct.closeConnection(hosted(session));
+    }
+}
+
+/** OffsetCommit traffic on the hosted double directly: ordinary clients never go through the control protocol. */
+final class HostedOffsetCommitTraffic implements OffsetCommitTraffic {
+
+    private final HostedBackend host;
+    private final OffsetCommitTraffic direct;
+
+    HostedOffsetCommitTraffic(HostedBackend host, OffsetCommitTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(host.session(session.id()));
+    }
+
+    @Override
+    public CommitResult commit(ClusterSession session, String group, long offset) {
+        return direct.commit(host.session(session.id()), group, offset);
     }
 }
 
