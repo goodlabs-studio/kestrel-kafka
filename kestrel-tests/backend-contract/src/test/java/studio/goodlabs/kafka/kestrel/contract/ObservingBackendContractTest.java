@@ -16,12 +16,31 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
-        ConnectionIdentityContract {
+        ConnectionIdentityContract,
+        RuleArmingContract,
+        StateWitnessContract,
+        OffsetCommitFaultContract,
+        HoldContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 64;
 
     private final ObservingBackend backend = new ObservingBackend(
-            ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE);
+            ObservingBackend.ALL_CAPABILITIES, RETENTION, ObservingBackend.Flaw.NONE);
+
+    @Override
+    public Optional<HoldTraffic> holdTraffic() {
+        return Optional.of(backend.holdTraffic());
+    }
+
+    @Override
+    public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(backend.stateTraffic());
+    }
+
+    @Override
+    public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
+        return Optional.of(backend.offsetCommitTraffic());
+    }
 
     @Override
     public ClusterBackend createBackend() {
@@ -135,12 +154,18 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
-        ConnectionIdentityContract {
+        ConnectionIdentityContract,
+        StateWitnessContract {
 
     private static final int RETENTION = 8;
 
     private final ObservingBackend backend = new ObservingBackend(
-            ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE, true);
+            ObservingBackend.ALL_OBSERVATION_AND_STATE, RETENTION, ObservingBackend.Flaw.NONE, true);
+
+    @Override
+    public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(backend.stateTraffic());
+    }
 
     @Override
     public ClusterBackend createBackend() {
@@ -155,5 +180,44 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
     @Override
     public Optional<ObservationTraffic> observationTraffic() {
         return Optional.of(backend.traffic());
+    }
+}
+
+/**
+ * A backend that reads committed offsets and nothing else, and gives no ordering, advertises exactly that: it
+ * is held to the contract of what it advertises, and must refuse the other kinds and the guarantee.
+ */
+class CommittedOffsetsOnlyStateContractTest implements CoreBackendContract, HonestyContract, StateWitnessContract,
+        ObservationContract, RequestObservedEventContract {
+
+    private static final int RETENTION = 8;
+
+    private final ObservingBackend backend = new ObservingBackend(
+            Set.<CapabilityId>of(
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.REQUEST_OBSERVED,
+                    CoreCapabilities.STATE_INSPECTION,
+                    StateWitnessContract.COMMITTED),
+            RETENTION,
+            ObservingBackend.Flaw.NONE);
+
+    @Override
+    public ClusterBackend createBackend() {
+        return backend;
+    }
+
+    @Override
+    public int observationRetention() {
+        return RETENTION;
+    }
+
+    @Override
+    public Optional<ObservationTraffic> observationTraffic() {
+        return Optional.of(backend.traffic());
+    }
+
+    @Override
+    public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(backend.stateTraffic());
     }
 }

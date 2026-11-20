@@ -4,6 +4,7 @@ include(
     ":kestrel-domain",
     ":kestrel-application",
     ":kestrel-bootstrap",
+    ":kestrel-host",
     ":kestrel-scenarios",
     ":kestrel-adapters:compatibility-registry",
     ":kestrel-adapters:grpc",
@@ -19,6 +20,7 @@ include(
     ":kestrel-tests:architecture",
     ":kestrel-tests:backend-contract",
     ":kestrel-tests:kfake-backend",
+    ":kestrel-tests:remote-go",
     ":kestrel-tests:simulator-conformance",
     ":kestrel-tests:end-to-end",
 )

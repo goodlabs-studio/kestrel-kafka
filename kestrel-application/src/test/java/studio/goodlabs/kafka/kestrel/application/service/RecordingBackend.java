@@ -21,8 +21,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
-import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -49,6 +48,8 @@ final class RecordingBackend implements ClusterBackend {
     final AtomicInteger startCalls = new AtomicInteger();
     final AtomicInteger armCalls = new AtomicInteger();
     final AtomicInteger sessionsClosed = new AtomicInteger();
+    /** What happened, in the order it happened, for tests that assert an order ("close" is added when a close is confirmed). */
+    final java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     /** What a mutation does when it is executed; the default applies it. Scripted to fail in a chosen way. */
     java.util.function.Consumer<ClusterMutation> mutationScript = mutation -> {};
@@ -165,7 +166,11 @@ final class RecordingBackend implements ClusterBackend {
 
         @Override
         public StateInspectionPort state() {
-            return (StateQuery query) -> new StateSnapshot() {};
+            return (StateRequest request) -> {
+                throw new BackendError.CapabilityMissing(
+                        java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.STATE_INSPECTION),
+                        "no state");
+            };
         }
 
         @Override
@@ -174,6 +179,7 @@ final class RecordingBackend implements ClusterBackend {
                 throw new BackendError.Timeout("the backend did not confirm the close");
             }
             closed = true;
+            events.add("close");
             sessionsClosed.incrementAndGet();
         }
     }

@@ -25,6 +25,21 @@ class RequestSelectorTest {
     }
 
     @Test
+    void aGroupIsSelectedByItsExactIdAndIsNeverBlank() {
+        RequestSelector selector = RequestSelector.ofGroup(KnownKafkaIds.OFFSET_COMMIT, "g1", THIRD);
+
+        assertThat(selector.group()).contains("g1");
+        assertThat(selector.topic()).isEmpty();
+        assertThatThrownBy(() -> RequestSelector.ofGroup(KnownKafkaIds.OFFSET_COMMIT, " ", THIRD))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void aSelectorWithoutAGroupSelectsEveryGroup() {
+        assertThat(RequestSelector.of(KnownKafkaIds.OFFSET_COMMIT, "orders", 0, THIRD).group()).isEmpty();
+    }
+
+    @Test
     void fullySpecifiedSelectorIsBuiltByFactory() {
         RequestSelector selector = RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, THIRD);
 

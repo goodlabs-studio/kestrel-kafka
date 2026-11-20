@@ -1,5 +1,8 @@
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import java.util.List;
+import java.util.Set;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 
@@ -42,4 +45,27 @@ public interface FaultInjectionPort {
      *     rule was removed
      */
     void disarm(RuleId id);
+
+    /**
+     * Releases what the hold rule {@code id} holds now (a request held before apply, or a response withheld) and
+     * returns the <em>established outcome of every hold the rule has made</em>, in the order they began (ADR-0015
+     * section 3a). It is a mutating call and it is repeatable: a hold that was already released, or discarded by a
+     * lost connection or a closed session, reports what happened to it and is not touched again, so a release after a
+     * discard returns the discard and processes nothing. {@code RELEASED} is not the same as the request having taken
+     * effect. Capabilities: {@code fault.before-apply.hold.<api>.signal} or
+     * {@code fault.before-send.withhold.<api>.signal}, whichever armed the rule.
+     *
+     * <p>The default refuses: a port for a capability the session does not advertise throws, it never no-ops.
+     *
+     * @throws BackendError.CapabilityMissing if the session offers no holds
+     * @throws BackendError.NotFound if no such rule exists or the rule holds nothing yet (wait for its
+     *     {@code FaultApplied}, or for the hold, before releasing); never a hang
+     * @throws BackendError.Unresolved if the call may have reached the backend and it cannot be said whether the
+     *     hold was released; the caller reconciles by the trace (a {@code RequestHoldResolved} or
+     *     {@code ResponseReleased})
+     */
+    default List<HoldOutcome> release(RuleId id) {
+        throw new BackendError.CapabilityMissing(
+                Set.of(), "this session offers no holds, so rule " + id + " holds nothing that could be released");
+    }
 }

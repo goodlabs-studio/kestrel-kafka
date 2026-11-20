@@ -19,6 +19,12 @@ public final class ObservationCapabilities {
     public static final CapabilityId FAULT_APPLIED = event("fault-applied");
     public static final CapabilityId RESPONSE_WRITTEN = event("response-written");
     public static final CapabilityId CONNECTION_CLOSED = event("connection-closed");
+    /** A request held before apply reached its single terminal resolution (ADR-0015 section 3a). */
+    public static final CapabilityId REQUEST_HOLD_RESOLVED = event("request-hold-resolved");
+    /** A genuine response is retained and will not be written yet. */
+    public static final CapabilityId RESPONSE_WITHHELD = event("response-withheld");
+    /** A withheld response was released (to be written) or dropped. */
+    public static final CapabilityId RESPONSE_RELEASED = event("response-released");
 
     /**
      * Typed fields on an event, beyond its type (ADR-0006). A field capability promises that the
@@ -40,6 +46,15 @@ public final class ObservationCapabilities {
     public static final CapabilityId REQUEST_CONNECTION = field("request-observed.connection");
     public static final CapabilityId RESPONSE_CONNECTION = field("response-written.connection");
     public static final CapabilityId CONNECTION_CLOSED_CONNECTION = field("connection-closed.connection");
+
+    /**
+     * The generation of the arming a rule-bound event belongs to (ADR-0015 section 3a): {@code RuleArmed},
+     * {@code RuleMatched}, {@code FaultApplied}, {@code RequestHoldResolved} and {@code ResponseWithheld} all carry the
+     * generation of the arming of their rule id, 1 for the first and increasing with each arming, so a rule id that is
+     * disarmed and armed again never has an event of one arming taken for the next one's. A backend that cannot promise it
+     * does not advertise it, and a consumer then attributes by the rule id only where nothing can be confused.
+     */
+    public static final CapabilityId RULE_ARMING = field("rule.arming");
 
     private ObservationCapabilities() {}
 

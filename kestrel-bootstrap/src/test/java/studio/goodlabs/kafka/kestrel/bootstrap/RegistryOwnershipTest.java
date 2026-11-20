@@ -49,8 +49,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
-import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 
 /**
  * The registry owns what is started through it (ADR-0014, C2), proved against a backend the test
@@ -144,7 +143,11 @@ class RegistryOwnershipTest {
 
             @Override
             public StateInspectionPort state() {
-                return (StateQuery query) -> new StateSnapshot() {};
+                return (StateRequest request) -> {
+                throw new BackendError.CapabilityMissing(
+                        java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.STATE_INSPECTION),
+                        "no state");
+            };
             }
 
             @Override

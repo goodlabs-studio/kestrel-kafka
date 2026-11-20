@@ -17,6 +17,11 @@ const (
 	KindFaultApplied
 	KindResponseWritten
 	KindConnectionClosed
+	// The hold events (ADR-0006 amendment, ADR-0015 section 3a): a request held before apply reached its single
+	// terminal resolution; a genuine response is withheld; a withheld response was released or dropped.
+	KindRequestHoldResolved
+	KindResponseWithheld
+	KindResponseReleased
 )
 
 func (k Kind) String() string {
@@ -33,6 +38,12 @@ func (k Kind) String() string {
 		return "response-written"
 	case KindConnectionClosed:
 		return "connection-closed"
+	case KindRequestHoldResolved:
+		return "request-hold-resolved"
+	case KindResponseWithheld:
+		return "response-withheld"
+	case KindResponseReleased:
+		return "response-released"
 	}
 	return "unknown"
 }
@@ -199,6 +210,9 @@ type Event struct {
 	RuleID    string
 	RequestID string
 	ScopeKey  string // RuleMatched
+	// Arming is the generation of the arming of RuleID that this event belongs to (RuleArmed, RuleMatched, FaultApplied,
+	// RequestHoldResolved, ResponseWithheld): 1 for the first, then increasing. 0 means not reported, never a default.
+	Arming uint64
 
 	// RequestObserved
 	API                 int16
@@ -231,6 +245,12 @@ type Event struct {
 	ActionKind  string
 	ErrorCode   *int16 // ResponseWritten; optional
 	CloseReason string
+
+	// RequestHoldResolved, ResponseWithheld, ResponseReleased: the hold, and for a resolution how it ended
+	// (HoldState is "released" or "discarded") and why (HoldCause).
+	HoldID    string
+	HoldState string
+	HoldCause string
 
 	// Truncated marks an event that was cut to fit the size bound: a field was shortened or
 	// partitions were omitted. A truncated event is recorded, never dropped, and the marker is
@@ -285,7 +305,7 @@ func checkStructural(e *Event) error {
 	}{
 		{"RuleID", e.RuleID}, {"RequestID", e.RequestID}, {"ScopeKey", e.ScopeKey},
 		{"Phase", e.Phase}, {"ActionKind", e.ActionKind}, {"CloseReason", e.CloseReason},
-		{"ConnectionID", e.ConnectionID},
+		{"ConnectionID", e.ConnectionID}, {"HoldID", e.HoldID}, {"HoldState", e.HoldState}, {"HoldCause", e.HoldCause},
 	} {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))

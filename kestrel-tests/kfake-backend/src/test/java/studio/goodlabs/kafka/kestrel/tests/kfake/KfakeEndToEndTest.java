@@ -104,11 +104,51 @@ class KfakeEndToEndTest {
         }
     }
 
+    /**
+     * Given an error fault on a Produce and a producer that expects no acknowledgment (acks=0), when it sends, then
+     * the fault cannot be executed (an error cannot be delivered to a request nobody answers, ADR-0015 section 8):
+     * the run fails explicitly, and nothing is recorded as the fault applied, least of all a disconnect nobody
+     * asked for (#56).
+     */
+    @Test
+    void anErrorFaultOnAProduceNobodyAcknowledgesFailsTheRunAndIsNeverReportedAsApplied() throws Exception {
+        GrpcClusterBackend backend = GrpcClusterBackend.connect(sidecar.channel());
+        try (ClusterSession session = backend.start(SPEC)) {
+            FaultRule rule = produceFault("no-answer", RequestPhase.BEFORE_APPLY,
+                    new RuleAction.ReturnError(new KafkaErrorCode((short) MESSAGE_TOO_LARGE)));
+            ArmedRule armed = session.faults().arm(rule);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+
+            java.util.Properties config = new java.util.Properties();
+            config.put(org.apache.kafka.clients.CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, KafkaTraffic.bootstrap(session));
+            config.put(org.apache.kafka.clients.producer.ProducerConfig.ACKS_CONFIG, "0");
+            config.put(org.apache.kafka.clients.producer.ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false);
+            config.put(org.apache.kafka.clients.producer.ProducerConfig.MAX_BLOCK_MS_CONFIG, 10_000);
+            config.put(org.apache.kafka.clients.producer.ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,
+                    org.apache.kafka.common.serialization.ByteArraySerializer.class.getName());
+            config.put(org.apache.kafka.clients.producer.ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG,
+                    org.apache.kafka.common.serialization.ByteArraySerializer.class.getName());
+            try (org.apache.kafka.clients.producer.KafkaProducer<byte[], byte[]> producer =
+                    new org.apache.kafka.clients.producer.KafkaProducer<>(config)) {
+                producer.send(new org.apache.kafka.clients.producer.ProducerRecord<>(
+                        "contract-topic", 0, "k".getBytes(), "v".getBytes()));
+                producer.flush();
+            }
+
+            assertThat(probe.awaitEnd(java.time.Duration.ofSeconds(10)))
+                    .as("the trace of a run whose fault could not be executed ends, and ends in a failure").isTrue();
+            assertThat(probe.error()).as("the failure is explicit, never a clean end").isPresent();
+            assertThat(probe.events())
+                    .as("no FaultApplied claims an action: the requested fault was not executed and none was substituted")
+                    .noneMatch(e -> e instanceof ScenarioEvent.FaultApplied);
+        }
+    }
+
     @Test
     void theBackendNegotiatesAndReportsWhatItIs() {
         GrpcClusterBackend backend = GrpcClusterBackend.connect(sidecar.channel());
 
-        assertThat(backend.protocolVersion()).isEqualTo(1);
+        assertThat(backend.protocolVersion()).isEqualTo(2);
         assertThat(backend.backendName()).isEqualTo("kestrel-kfake");
     }
 
@@ -139,9 +179,9 @@ class KfakeEndToEndTest {
     void whatTheBackendDoesNotDoIsReportedAsUnsupportedAndNeverIgnored() {
         GrpcClusterBackend backend = GrpcClusterBackend.connect(sidecar.channel());
 
-        assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(CoreCapabilities.STATE_INSPECTION))))
+        assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG))))
                 .isInstanceOfSatisfying(PreflightResult.Unsupported.class, unsupported ->
-                        assertThat(unsupported.missing()).containsExactly(CoreCapabilities.STATE_INSPECTION));
+                        assertThat(unsupported.missing()).containsExactly(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG));
         try (ClusterSession session = backend.start(SPEC)) {
             FaultRule afterApply = produceFault("after", RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
                     new RuleAction.ReturnError(new KafkaErrorCode((short) 7)));

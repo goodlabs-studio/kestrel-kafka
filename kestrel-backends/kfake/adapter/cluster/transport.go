@@ -100,6 +100,14 @@ type Transport struct {
 	orphans     []*frame
 	orphanLimit int
 
+	// lostBound are the frames of requests that were handled after their connection had already closed (a request
+	// kfake read before the close and handled after it), by request id, so that a hold on such a request finds
+	// its connection, lost, and discards at once instead of failing for want of a binding. An entry is removed when
+	// a hold looks it up, and the set is capped: past the cap the oldest is forgotten, and a hold that then finds
+	// nothing fails closed, so nothing is ever guessed.
+	lostBound      map[string]*frame
+	lostBoundOrder []string
+
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
 	currentAmbiguous bool
@@ -131,6 +139,7 @@ func newTransport() *Transport {
 		conns:     make(map[*tconn]struct{}),
 		byRequest: make(map[string]*frame),
 		ambiguous: make(map[string][]*frame),
+		lostBound: make(map[string]*frame),
 
 		orphanLimit: defaultOrphanLimit,
 	}
@@ -225,6 +234,10 @@ type frame struct {
 	responseCause uint64
 	responseError *int16
 	withhold      func() uint64 // after-apply: runs instead of writing the response
+	// holdResponse retains the response (before-send): it runs when the response is about to be written, blocks
+	// until the hold is resolved, and says whether the response is to be written (released) or dropped. lost is
+	// closed when the connection is lost, so a hold can resolve on it; conn is the connection's id.
+	holdResponse func(lost <-chan struct{}, conn string) (release bool)
 }
 
 func (t *Transport) observer() TransportObserver {
@@ -279,7 +292,7 @@ func (l *listener) Accept() (net.Conn, error) {
 	// session starts) is never reported: the stream holds what the system under test did.
 	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
 	// The id is minted here, before a frame is read, and never handed out again in this session (#120).
-	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: l.t.mintConnectionIDLocked()}
+	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: l.t.mintConnectionIDLocked(), lost: make(chan struct{})}
 	l.t.conns[tc] = struct{}{}
 	return tc, nil
 }
@@ -300,6 +313,12 @@ type tconn struct {
 	// reported only for an observed connection.
 	id string
 
+	// lost is closed when the connection is definitively lost: a read failed for any reason but a timeout (the
+	// peer closed or reset, or the connection was closed under it), or it was closed by whoever. It is the one
+	// signal a hold resolves on, and it is closed within the call that learned it, whether or not kfake is reading.
+	lost     chan struct{}
+	lostOnce sync.Once
+
 	mu       sync.Mutex
 	buf      []byte
 	queue    []*frame
@@ -317,8 +336,23 @@ func (c *tconn) Read(p []byte) (int, error) {
 		c.mu.Lock()
 		c.peerGone = true
 		c.mu.Unlock()
+		var ne net.Error
+		if !(errors.As(err, &ne) && ne.Timeout()) {
+			// A read that failed is a connection that is gone: end of stream is a close, anything else a reset or a
+			// close under the reader. Only a timeout is not definitive, and kfake sets none.
+			c.markLost()
+		}
 	}
 	return n, err
+}
+
+// markLost closes the loss signal, once.
+func (c *tconn) markLost() {
+	c.lostOnce.Do(func() {
+		if c.lost != nil { // a connection built by a test, not accepted, has no one to tell
+			close(c.lost)
+		}
+	})
 }
 
 // collect reassembles request frames from the byte stream, the way kfake does.
@@ -403,6 +437,15 @@ func (c *tconn) Write(p []byte) (int, error) {
 		}
 		return c.Conn.Write(p)
 	}
+	if f.holdResponse != nil {
+		// The request is processed and its response exists: it is retained until the hold is resolved. Only this
+		// connection's writer waits (kfake writes each connection from its own goroutine), so every other
+		// connection is served meanwhile.
+		if release := f.holdResponse(c.lost, c.id); !release {
+			// Dropped: the connection is lost or the session is closing. Nothing is written and nothing is undone.
+			return 0, net.ErrClosed
+		}
+	}
 	if f.withhold != nil {
 		// The request is applied; the acknowledgment is not written, and the connection is lost.
 		seq := f.withhold()
@@ -454,6 +497,7 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 		return nil
 	}
 	c.closed = true
+	c.markLost()
 	if cause != nil {
 		c.cause = cause
 	}
@@ -461,7 +505,9 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	gone := c.peerGone
 	var inFlight []*frame
 	for _, f := range c.queue {
-		c.t.forget(f)
+		// A request already bound whose connection closes is kept, in the same step, for a hold that has not asked yet:
+		// it finds its connection, lost, and never a moment in which the request is nowhere.
+		c.t.forgetClosed(f)
 		if !f.claimed {
 			inFlight = append(inFlight, f)
 		}
@@ -503,9 +549,24 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 func (t *Transport) forget(f *frame) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.forgetLocked(f, false)
+}
+
+// forgetClosed is forget for a frame whose connection closed: a request bound to it is not forgotten by a hold, so
+// it moves from the live requests to the ones whose connection is lost in one step.
+func (t *Transport) forgetClosed(f *frame) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.forgetLocked(f, true)
+}
+
+func (t *Transport) forgetLocked(f *frame, connectionClosed bool) {
 	f.forgotten = true
 	if f.requestID != "" && t.byRequest[f.requestID] == f {
 		delete(t.byRequest, f.requestID)
+		if connectionClosed {
+			t.keepLostBoundLocked(f)
+		}
 	}
 	for _, id := range f.ambiguousFor {
 		live := t.ambiguous[id][:0:0]
@@ -538,11 +599,20 @@ func (t *Transport) stage(r kmsg.Request) {
 	for _, c := range conns {
 		c.mu.Lock()
 		c.dropAnswered()
-		if len(c.queue) > 0 {
-			f := c.queue[0]
-			if !f.claimed && f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
+		// The frame this connection could be handling is its oldest one nobody has claimed yet. It is the first in
+		// the queue unless an earlier request of the connection is still being held: kfake, with SleepOutOfOrder,
+		// hands the next request of a connection to its loop while an earlier one sleeps, and requests of one
+		// connection reach the loop in the order they were read, so every frame before the first unclaimed one
+		// belongs to a request already handled. A frame tolerated as ambiguous stays unclaimed until it is
+		// answered, so it is passed over, never taken for the request of a later frame.
+		for _, f := range c.queue {
+			if f.claimed || (f.ambiguous && !(f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest)) {
+				continue
+			}
+			if f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
 				candidates = append(candidates, f)
 			}
+			break
 		}
 		c.mu.Unlock()
 	}
@@ -697,6 +767,97 @@ func (t *Transport) bind(requestID string) {
 	if !f.forgotten {
 		// A frame of a connection that has closed cannot be acted on, and nothing would ever remove it.
 		t.byRequest[requestID] = f
+		return
+	}
+	// The request was handled after its connection closed. A fault cannot act on the connection, but a hold on the
+	// request must find it lost, so the frame is kept, capped, until a hold asks.
+	t.keepLostBoundLocked(f)
+}
+
+// keepLostBoundLocked keeps the frame of a bound request whose connection is gone, capped, until a hold asks for it.
+// Call with t.mu held.
+func (t *Transport) keepLostBoundLocked(f *frame) {
+	t.lostBound[f.requestID] = f
+	t.lostBoundOrder = append(t.lostBoundOrder, f.requestID)
+	if len(t.lostBoundOrder) > lostBoundLimit {
+		delete(t.lostBound, t.lostBoundOrder[0])
+		t.lostBoundOrder = t.lostBoundOrder[1:]
+	}
+}
+
+// lostBoundLimit caps the frames kept for requests handled after their connection closed.
+const lostBoundLimit = 1024
+
+// ErrNotBound is returned when a request cannot be held because it has no binding to exactly one observed
+// connection: a hold on it would watch nothing (ADR-0015 section 3a, fail closed).
+var ErrNotBound = errors.New("the request is not bound to exactly one observed connection")
+
+// HoldTarget is the connection a hold watches: the identity of the connection the request arrived on, and the
+// signal that closes when it is definitively lost.
+type HoldTarget struct {
+	// Connection is the opaque id of the connection, as events carry it.
+	Connection string
+	// Lost is closed when the connection is definitively lost. It is already closed for a request whose
+	// connection closed before the request was handled.
+	Lost <-chan struct{}
+
+	t *Transport
+	f *frame
+}
+
+// HoldTarget finds the connection of requestID for a hold. It fails with ErrNotBound for a request the transport
+// could not attribute to exactly one connection (tolerated ambiguity, nothing claimed) or whose connection is not
+// observed: such a request is never held, never guessed. Call it inside the request loop, for the request.
+func (t *Transport) HoldTarget(requestID string) (*HoldTarget, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.ambiguous[requestID]) > 0 {
+		return nil, fmt.Errorf("request %s: %w (its connection was tolerated as ambiguous)", requestID, ErrNotBound)
+	}
+	f := t.byRequest[requestID]
+	if f == nil {
+		f = t.lostBound[requestID]
+		delete(t.lostBound, requestID)
+	}
+	if f == nil {
+		return nil, fmt.Errorf("request %s: %w (no connection holds it)", requestID, ErrNotBound)
+	}
+	if !f.conn.observed {
+		return nil, fmt.Errorf("request %s: %w (its connection is not observed)", requestID, ErrNotBound)
+	}
+	return &HoldTarget{Connection: f.conn.id, Lost: f.conn.lost, t: t, f: f}, nil
+}
+
+// Retire ends the bookkeeping of a request that will never be answered (a discarded hold): its frame leaves the
+// oldest-unanswered position of its connection at once, so it is neither a candidate for a later request nor an
+// orphan, and no later frame of that connection is attributed behind it. A released hold is not retired: its
+// request is answered and the frame leaves with its response (ADR-0015 section 3a, frame lifecycle).
+func (h *HoldTarget) Retire() {
+	c := h.f.conn
+	c.mu.Lock()
+	for i, f := range c.queue {
+		if f == h.f {
+			c.queue = append(c.queue[:i:i], c.queue[i+1:]...)
+			break
+		}
+	}
+	c.mu.Unlock()
+	h.t.forget(h.f)
+}
+
+// HoldResponse retains the response of requestID, once its request was processed, until hold returns. hold runs
+// when the response is about to be written, in the connection's writer; it blocks until the hold is resolved and
+// returns whether the response is to be written. Only a request with a response and with a binding can have one
+// withheld: for an acks=0 Produce, or when the transport cannot attribute the request, nothing is retained and
+// hold never runs, so nothing is recorded as a fault that did not happen.
+func (t *Transport) HoldResponse(requestID string, hold func(lost <-chan struct{}, conn string) (release bool)) {
+	if t.refuseAmbiguous(requestID, "withhold its response") {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if f := t.byRequest[requestID]; f != nil && !f.noResponse && f.conn.observed {
+		f.holdResponse = hold
 	}
 }
 

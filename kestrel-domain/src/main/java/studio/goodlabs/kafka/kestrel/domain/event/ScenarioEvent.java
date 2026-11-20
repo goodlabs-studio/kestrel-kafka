@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 /**
  * Something a backend observed (ADR-0006). Identity is split across three ids because they
@@ -53,10 +54,27 @@ public sealed interface ScenarioEvent {
     /** The observation that caused this one, if any. A cause is always delivered first. */
     Optional<EventId> causedBy();
 
-    /** A rule was installed and acknowledged by the backend. Rule-level: no request. */
-    record RuleArmed(EventId eventId, long sequence, Instant timestamp, RuleId ruleId, Optional<EventId> causedBy)
+    /**
+     * A rule was installed and acknowledged by the backend. Rule-level: no request.
+     *
+     * <p>{@code arming} is the generation of this arming of the rule id (1 for the first, then increasing; ADR-0015
+     * section 3a), from a backend that advertises {@code observation.field.rule.arming}. Every rule-bound event of the same
+     * arming ({@link RuleMatched}, {@link FaultApplied}, {@link RequestHoldResolved}, {@link ResponseWithheld}) carries
+     * the same number, so a rule id that is disarmed and armed again can never have one arming's event taken for the next
+     * one's. Absent means "not reported", never a default.
+     */
+    record RuleArmed(
+            EventId eventId, long sequence, Instant timestamp, RuleId ruleId, Optional<EventId> causedBy, OptionalLong arming)
             implements ScenarioEvent {
+        public RuleArmed(EventId eventId, long sequence, Instant timestamp, RuleId ruleId, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, ruleId, causedBy, OptionalLong.empty());
+        }
+
         public RuleArmed {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireNoCause(causedBy, "RuleArmed");
             Objects.requireNonNull(ruleId, "ruleId");
@@ -235,9 +253,20 @@ public sealed interface ScenarioEvent {
             RuleId ruleId,
             RequestId requestId,
             String scopeKey,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            OptionalLong arming)
             implements ScenarioEvent {
+        public RuleMatched(
+                EventId eventId, long sequence, Instant timestamp, RuleId ruleId, RequestId requestId, String scopeKey,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, ruleId, requestId, scopeKey, causedBy, OptionalLong.empty());
+        }
+
         public RuleMatched {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "RuleMatched", "RequestObserved");
             Objects.requireNonNull(ruleId, "ruleId");
@@ -258,9 +287,20 @@ public sealed interface ScenarioEvent {
             RequestId requestId,
             RequestPhase phase,
             String actionKind,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            OptionalLong arming)
             implements ScenarioEvent {
+        public FaultApplied(
+                EventId eventId, long sequence, Instant timestamp, RuleId ruleId, RequestId requestId, RequestPhase phase,
+                String actionKind, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, ruleId, requestId, phase, actionKind, causedBy, OptionalLong.empty());
+        }
+
         public FaultApplied {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "FaultApplied", "RuleMatched");
             Objects.requireNonNull(ruleId, "ruleId");
@@ -385,6 +425,109 @@ public sealed interface ScenarioEvent {
                 Optional<RequestId> requestId,
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, reason, requestId, Optional.empty(), causedBy);
+        }
+    }
+
+    /**
+     * A request held before it was applied reached its <em>single terminal resolution</em> (ADR-0015 section 3a, ADR-0006
+     * amendment): {@link HoldState#RELEASED} (processing resumed, which is not the same as the request having taken
+     * effect) or {@link HoldState#DISCARDED} (dropped without ever being processed, by the loss of the connection that
+     * carried it or the close of the session). Caused by the {@code FaultApplied} that established the hold, for the
+     * same request and rule. After a discard nothing the request would have caused follows, and the connection's close
+     * does not name it. It is the positive evidence that a discarded request was never processed: a scenario that
+     * relies on non-application waits for it. A hold exists only for a request bound to one connection, so it names it.
+     */
+    record RequestHoldResolved(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            HoldId holdId,
+            RuleId ruleId,
+            RequestId requestId,
+            ConnectionId connection,
+            HoldState state,
+            HoldCause cause,
+            Optional<EventId> causedBy,
+            OptionalLong arming)
+            implements ScenarioEvent {
+        public RequestHoldResolved(
+                EventId eventId, long sequence, Instant timestamp, HoldId holdId, RuleId ruleId, RequestId requestId,
+                ConnectionId connection, HoldState state, HoldCause cause, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, holdId, ruleId, requestId, connection, state, cause, causedBy,
+                    OptionalLong.empty());
+        }
+
+        public RequestHoldResolved {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "RequestHoldResolved", "FaultApplied");
+            Objects.requireNonNull(holdId, "holdId");
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(connection, "connection");
+            HoldOutcome.checkResolution(state, cause);
+        }
+    }
+
+    /**
+     * The backend has the genuine response of {@code requestId}, its content fixed and its effect already on state, and
+     * will not write it yet (ADR-0015 sections 3 and 6). Positive evidence of suppression, so a live trace need not
+     * infer it from an absent {@code ResponseWritten}. Caused by the {@code FaultApplied} of the same request and rule.
+     */
+    record ResponseWithheld(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            HoldId holdId,
+            RuleId ruleId,
+            RequestId requestId,
+            Optional<EventId> causedBy,
+            OptionalLong arming)
+            implements ScenarioEvent {
+        public ResponseWithheld(
+                EventId eventId, long sequence, Instant timestamp, HoldId holdId, RuleId ruleId, RequestId requestId,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, holdId, ruleId, requestId, causedBy, OptionalLong.empty());
+        }
+
+        public ResponseWithheld {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ResponseWithheld", "FaultApplied");
+            Objects.requireNonNull(holdId, "holdId");
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(requestId, "requestId");
+        }
+    }
+
+    /**
+     * A withheld response reached its single terminal resolution: {@link HoldState#RELEASED} (it is about to be written;
+     * a {@code ResponseWritten} follows) or {@link HoldState#DISCARDED} (dropped because the connection was lost or the
+     * session closed; no {@code ResponseWritten} follows, and the effect of the request is never undone). Caused by its
+     * {@code ResponseWithheld}.
+     */
+    record ResponseReleased(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            HoldId holdId,
+            RequestId requestId,
+            HoldState state,
+            HoldCause cause,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ResponseReleased {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ResponseReleased", "ResponseWithheld");
+            Objects.requireNonNull(holdId, "holdId");
+            Objects.requireNonNull(requestId, "requestId");
+            HoldOutcome.checkResolution(state, cause);
         }
     }
 }

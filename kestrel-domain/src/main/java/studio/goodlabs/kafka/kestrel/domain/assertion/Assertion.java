@@ -5,11 +5,12 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 
 /**
- * A check on a scenario's result. The two kinds are separate because they need different
+ * A check on a scenario's result. The kinds are separate because they need different
  * evidence: protocol assertions need only the backend's event trace, application assertions
- * also need observations from a workload adapter.
+ * also need observations from a workload adapter, and evidence assertions also read the state
+ * witnesses the run took (ADR-0012, amended by #133).
  */
-public sealed interface Assertion permits ProtocolAssertion, ApplicationAssertion {
+public sealed interface Assertion permits ProtocolAssertion, ApplicationAssertion, EvidenceAssertion {
 
     String name();
 

@@ -58,16 +58,16 @@ func (o *Observer) Arm(r requestmatch.Rule) (cursor uint64, err error) {
 	if r.OnMatch != nil {
 		action = func(m requestmatch.Match, _ uint64) { r.OnMatch(m) }
 	}
-	return o.ArmWithAction(r, action)
+	return o.ArmWithAction(r, 0, action)
 }
 
 // ArmWithAction is Arm for a rule whose action needs the sequence of the RuleMatched event just
 // recorded, so that what it does next (FaultApplied) can name that event as its cause. matched is
 // 0 if the match could not be recorded (the recorder is closing or has failed). r.OnMatch is
 // ignored; the action is the one passed.
-func (o *Observer) ArmWithAction(r requestmatch.Rule, action func(m requestmatch.Match, matched uint64)) (cursor uint64, err error) {
+func (o *Observer) ArmWithAction(r requestmatch.Rule, arming uint64, action func(m requestmatch.Match, matched uint64)) (cursor uint64, err error) {
 	r.OnMatch = func(m requestmatch.Match) {
-		matched := o.onMatch(m)
+		matched := o.onMatch(m, arming)
 		if action != nil {
 			action(m, matched)
 		}
@@ -79,7 +79,7 @@ func (o *Observer) ArmWithAction(r requestmatch.Rule, action func(m requestmatch
 				return err
 			}
 		}
-		ev, err := o.rec.Record(recorder.Event{Kind: recorder.KindRuleArmed, RuleID: r.ID})
+		ev, err := o.rec.Record(recorder.Event{Kind: recorder.KindRuleArmed, RuleID: r.ID, Arming: arming})
 		if err != nil {
 			return err
 		}
@@ -133,7 +133,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 	o.mu.Unlock()
 }
 
-func (o *Observer) onMatch(m requestmatch.Match) uint64 {
+func (o *Observer) onMatch(m requestmatch.Match, arming uint64) uint64 {
 	o.mu.Lock()
 	cause, known := o.observed[m.Request.ID]
 	o.mu.Unlock()
@@ -148,6 +148,7 @@ func (o *Observer) onMatch(m requestmatch.Match) uint64 {
 		RuleID:    m.RuleID,
 		RequestID: m.Request.ID,
 		ScopeKey:  m.ScopeKey,
+		Arming:    arming,
 		CausedBy:  cause,
 	})
 	return ev.Seq
@@ -158,7 +159,7 @@ func (o *Observer) onMatch(m requestmatch.Match) uint64 {
 // effect, which is why the observer cannot do it alone (see the package comment). A zero matched
 // means the match was not recorded, and then nothing is recorded as its consequence either. It
 // returns the sequence of the event, or 0 if none was recorded.
-func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind string, matched uint64) uint64 {
+func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind string, matched, arming uint64) uint64 {
 	if matched == 0 {
 		return 0
 	}
@@ -168,6 +169,7 @@ func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind strin
 		RequestID:  requestID,
 		Phase:      phase,
 		ActionKind: actionKind,
+		Arming:     arming,
 		CausedBy:   matched,
 	})
 	return ev.Seq
@@ -195,6 +197,45 @@ func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode
 // fault caused, and then name that request and its FaultApplied.
 func (o *Observer) RecordConnectionClosed(requestID, connection, reason string, cause uint64) {
 	o.record(recorder.Event{Kind: recorder.KindConnectionClosed, RequestID: requestID, ConnectionID: connection, CloseReason: reason, CausedBy: cause})
+}
+
+// RecordRequestHoldResolved records that a request held before apply reached its terminal resolution, caused by
+// the FaultApplied that established the hold (cause). A zero cause means that event was not recorded, and then
+// nothing is recorded as its consequence either. It returns the sequence of the event, or 0.
+func (o *Observer) RecordRequestHoldResolved(holdID, ruleID, requestID, connection, state, cause string, applied, arming uint64) uint64 {
+	if applied == 0 {
+		return 0
+	}
+	ev, _ := o.record(recorder.Event{
+		Kind: recorder.KindRequestHoldResolved, RuleID: ruleID, RequestID: requestID, ConnectionID: connection,
+		HoldID: holdID, HoldState: state, HoldCause: cause, CausedBy: applied, Arming: arming,
+	})
+	return ev.Seq
+}
+
+// RecordResponseWithheld records that the genuine response of requestID is retained, caused by the FaultApplied
+// that did it. It returns the sequence of the event, or 0.
+func (o *Observer) RecordResponseWithheld(holdID, ruleID, requestID string, applied, arming uint64) uint64 {
+	if applied == 0 {
+		return 0
+	}
+	ev, _ := o.record(recorder.Event{
+		Kind: recorder.KindResponseWithheld, RuleID: ruleID, RequestID: requestID, HoldID: holdID, CausedBy: applied, Arming: arming,
+	})
+	return ev.Seq
+}
+
+// RecordResponseReleased records that a withheld response was released (to be written) or dropped, caused by its
+// ResponseWithheld. It returns the sequence of the event, or 0.
+func (o *Observer) RecordResponseReleased(holdID, requestID, state, cause string, withheld uint64) uint64 {
+	if withheld == 0 {
+		return 0
+	}
+	ev, _ := o.record(recorder.Event{
+		Kind: recorder.KindResponseReleased, RequestID: requestID, HoldID: holdID, HoldState: state, HoldCause: cause,
+		CausedBy: withheld,
+	})
+	return ev.Seq
 }
 
 func deref(s *string) string {

@@ -30,6 +30,6 @@ The public Java and future external APIs are **consumer boundaries**. The Java-t
 
 Consult the [ADR index](../adr/README.md), especially ADRs covering observations (0006), compatibility/variant selection (0007), consumer API/distribution (0008), endpoints/topics (0010/0011), step execution (0012), and response attribution (0013). The index and the ADR texts, not this abbreviated list, determine their current authority and implementation state.
 
-Do **not** promote unresolved proposals—such as consumer API details, launcher design, or the fault-model work in ADR-0015—into architectural facts. In particular, ADR-0015 being proposed does not itself authorize a change to existing `acks=0` semantics. Amend the authoritative ADR and obtain acceptance before changing such a contract.
+Do **not** promote unresolved proposals—such as consumer API details, launcher design, or the fault-model work in ADR-0015—into architectural facts. In particular, ADR-0015 (now Accepted, with most of it unimplemented) does not itself authorize a change to existing `acks=0` semantics beyond what it records. Amend the authoritative ADR and obtain acceptance before changing such a contract.
 
 For a new design, describe which boundary owns each operation and which accepted contract authorizes its behavior. If these cannot be answered, resolve the architecture before implementation.

@@ -161,7 +161,7 @@ Decided at the G2 review of 2026-11-19:
 
 Still open, needing a human:
 
-1. Which module and role owns the executable equivalence table (section 4).
+1. Which module and role owns the executable equivalence table (section 4). *B1 placed its executable form, the catalogue `kestrel-tests/remote-go/contracts/contracts.tsv`, with the Go module (where a Go consumer finds it), read by path by the Java suite; the role that owns it remains a human decision.*
 2. The Java reconciliation mechanism after `Unresolved`, and the type of the refusal (with B0).
 3. Whether the B1 sketch ([remote-b1-slice-sketch.md](remote-b1-slice-sketch.md)) is accepted as the schema design of the B1 slice.
 
@@ -173,7 +173,7 @@ Gathered from ADR-0008, ADR-0014 to ADR-0017, the foundation record (9.3), AGENT
 
 **Execution and scenarios.** Remote scenario definition and the portable assertion vocabulary (#144); workload coordination and barriers for a remote workload; borrowed (externally owned) sessions; isolation models beyond a session per execution; the CLI and scenario-file adapters (ADR-0008); a scenario catalog, YAML; the result-resolution value of #33 and #93 beyond the additive optional field named in section 1.1.
 
-**Cluster, faults and evidence.** Topology and endpoint resources beyond today's `ClusterSpecification`; fault, hold and witness resource shapes (ADR-0015, accepted nothing); `PatchResponse`; composition of several actions at different phases of one request; multi-fault conflict policy; a state witness record and its consistency guarantees (ADR-0016 section 7, #62); `expand-partitions` on kfake, unavailable brokers and broker restarts (ADR-0011); state inspection on the control protocol v1 (`StateQuery` and `StateSnapshot` carry no content).
+**Cluster, faults and evidence.** Topology and endpoint resources beyond today's `ClusterSpecification`; fault, hold and witness resource shapes (ADR-0015, accepted nothing); `PatchResponse`; composition of several actions at different phases of one request; multi-fault conflict policy; a state witness record and its consistency guarantees (ADR-0016 section 7, #62; the remote projection of what B4 built is implemented as **Proposed** in B4b, see ADR-0017 "Decisions for review (B4b)"); `expand-partitions` on kfake, unavailable brokers and broker restarts (ADR-0011); state inspection on the control protocol v1 (`StateQuery` and `StateSnapshot` carry no content).
 
 **Compatibility and conformance.** Real-Kafka conformance and any claim of backend parity (ADR-0009, #26); the matrix of initial Kafka targets; a second simulator backend.
 

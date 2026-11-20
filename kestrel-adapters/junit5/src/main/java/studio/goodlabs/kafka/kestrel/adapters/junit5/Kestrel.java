@@ -33,6 +33,24 @@ public @interface Kestrel {
     String[] options() default {};
 
     /**
+     * For a test that declares a {@code ClusterHandle} parameter (ADR-0014): how many brokers the cluster has.
+     * Ignored by {@link Scenarios}, whose scenario carries its own cluster.
+     */
+    int brokers() default 1;
+
+    /** For a {@code ClusterHandle} parameter: topics as {@code name} or {@code name:partitions} (one partition by default). */
+    String[] topics() default {};
+
+    /** For a {@code ClusterHandle} parameter: the Kafka release the cluster targets, {@code major.minor}. */
+    String kafka() default "3.7";
+
+    /**
+     * For a {@code ClusterHandle} parameter: capability ids the test will use, declared so that an absence is found
+     * before anything is provisioned (the opening is {@code Unsupported}, which {@link #unsupported()} decides).
+     */
+    String[] requires() default {};
+
+    /**
      * What an {@code Unsupported} scenario does to the test. Failing is the default: a scenario that could not
      * run is an unproven recovery.
      */

@@ -1,0 +1,1091 @@
+// KESTREL remote control API, version 1 (ADR-0017, B1 walking skeleton, #54).
+//
+// This is the CONSUMER contract: what a test written in any language uses, through plain generated bindings, to open
+// a cluster, reach it, read what was observed and release it. It is a namespace of its own and is NOT the backend
+// wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
+//
+// Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
+// await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
+// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
+// release of a hold and the hold events. Topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
+// (B4b)" and "Decisions for review (B5)").
+//
+// Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
+//  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
+//  * "TIER n" marks what an older reader must do with a member it does not know:
+//      TIER 1  informational: ignore, but COUNT it and advance the cursor (it is neither a gap nor a loss), and a
+//              claim that something never happened is undecided for anything it could satisfy.
+//      TIER 2  fail closed: a subscription-ending signal, a terminal state, an outcome kind or an error kind it does
+//              not know is an UNRECOGNISED, non-pass, non-success item; the effect of a mutation is then unknown.
+//      TIER 3  refuse before change: a requested feature the host does not implement. Because protobuf drops unknown
+//              request fields silently, every request states `required_features` and the host refuses any it lacks.
+//  * Authentication is the standard `authorization` metadata: `Bearer <secret>`, an opaque high-entropy secret the
+//    client chose. The host stores only a verifier (CredentialVerifier). The principal's secret authorises session
+//    creation and the host's own calls; a session's secret authorises everything inside that session.
+//  * Failures of a call are gRPC statuses carrying a typed ErrorDetail in the standard status details. A negative
+//    answer that IS the answer (an opening that is unsupported) is a successful operation with a typed result.
+
+syntax = "proto3";
+
+package kestrel.remote.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = false;
+option java_package = "studio.goodlabs.kafka.kestrel.host.wire";
+option java_outer_classname = "RemoteProto";
+option go_package = "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1;remotev1";
+
+// ---- Host-level -----------------------------------------------------------------------------------------------
+
+service Host {
+  // Unary and informational. Needs the principal's credential only.
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+}
+
+message GetCapabilitiesRequest {
+  // Features the client REQUIRES (TIER 3). The host refuses UNSUPPORTED, before any change, any it does not implement.
+  repeated string required_features = 1;
+  // When set, a host that is not this instance refuses HOST_RESTARTED.
+  string host_instance_id = 2;
+}
+
+message GetCapabilitiesResponse {
+  // Changes on every host start; a request naming an old one is refused HOST_RESTARTED.
+  string host_instance_id = 1;
+  // The major version is the package.
+  uint32 protocol_minor = 2;
+  // Advertised so clients adapt. Values are provisional, never normative.
+  Limits limits = 3;
+  // The backends the host's registry knows, by name.
+  repeated string backends = 4;
+  repeated string supported_features = 5;
+}
+
+message Limits {
+  // Refuse-not-evict: a new key at the cap is RESOURCE_EXHAUSTED, existing keys are still answered.
+  uint32 max_operation_records_per_session = 1;
+  // A lifetime cap, per host lifetime (ADR-0017 section 6).
+  uint32 max_sessions_created_per_principal = 2;
+  uint32 max_subscriptions_per_session = 5;
+  // The longest an Await may wait.
+  uint32 max_await_millis = 6;
+  // The most events a FinishSession result carries inline; a larger trace is reported Incomplete, never truncated.
+  uint32 max_finish_events = 7;
+  // The most serialized bytes a FinishSession result may occupy; a larger trace is reported incomplete the same way.
+  uint32 max_finish_bytes = 8;
+  // The most serialized bytes a state witness may occupy; a read that would exceed it is refused RESOURCE_EXHAUSTED and
+  // never shortened (B4b, Proposed).
+  uint32 max_witness_bytes = 9;
+}
+
+// ---- Operations -----------------------------------------------------------------------------------------------
+
+// A mutation is (scope, idempotency_key, request). The same key and an equal request returns the recorded operation and
+// never executes twice; the same key with a different request is refused KEY_REUSED_WITH_DIFFERENT_REQUEST. Request
+// equality is semantic: a canonical, versioned fingerprint the host computes, never serialised bytes.
+message Operation {
+  string idempotency_key = 1;
+  // TIER 2: a state number a client does not know is UNRECOGNISED: not success, not failure, effect unknown.
+  OperationState state = 2;
+  // Set only when state is SUCCEEDED.
+  oneof result {
+    CreateSessionResult create_session = 10;
+    CloseSessionResult close_session = 11;
+    FinishSessionResult finish_session = 12;
+    // B5, Proposed: the results of the fault commands (the Faults service).
+    ArmFaultResult arm_fault = 13;
+    DisarmFaultResult disarm_fault = 14;
+    DisarmAllFaultsResult disarm_all_faults = 15;
+    // C2b, Proposed: the result of a hold release (the Faults service).
+    ReleaseHoldResult release_hold = 16;
+  }
+  // Set when state is FAILED, or UNRESOLVED (the cause).
+  ErrorDetail error = 3;
+}
+
+enum OperationState {
+  OPERATION_STATE_UNSPECIFIED = 0;  // never a success
+  PENDING = 1;                      // admitted, effect not yet known
+  SUCCEEDED = 2;                    // terminal
+  FAILED = 3;                       // terminal: the effect is known not to have happened
+  UNRESOLVED = 4;                   // the backend could not say whether it happened: never success
+}
+
+service Operations {
+  // Reconcile a lost acknowledgment by asking. Scoped and authorised: a caller without the right gets the same
+  // refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle.
+  rpc Get(GetOperationRequest) returns (Operation);
+}
+
+message GetOperationRequest {
+  oneof scope {
+    // An operation inside a session; the session's credential authorises it.
+    string session_id = 1;
+    // The principal's own creation key (host scoped); the principal's credential authorises it.
+    string creation_scope = 2;
+  }
+  string idempotency_key = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// ---- Sessions -------------------------------------------------------------------------------------------------
+
+service Sessions {
+  // Requires the principal's credential. The key is per principal and never evicted.
+  rpc CreateSession(CreateSessionRequest) returns (Operation);
+  // Valid in any state: a repeated close returns the established state. Lifecycle commands take part in request-identity
+  // validation: reusing another command's key for a close is refused.
+  rpc CloseSession(CloseSessionRequest) returns (Operation);
+  // Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close.
+  rpc FinishSession(FinishSessionRequest) returns (Operation);
+}
+
+// What the host stores of a secret. The verifier alone never authenticates.
+message CredentialVerifier {
+  // Names the hash: "sha-256" today. An unknown algorithm is refused UNSUPPORTED, never defaulted.
+  string algorithm = 1;
+  bytes digest = 2;
+}
+
+message CreateSessionRequest {
+  string idempotency_key = 1;
+  // A registered backend name.
+  string backend = 2;
+  map<string, string> backend_options = 3;
+  ClusterSpec specification = 4;
+  repeated string declared_capability_ids = 5;
+  repeated string required_features = 7;
+  // REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
+  // response loses nothing.
+  CredentialVerifier session_credential_verifier = 8;
+  // Optional: a read-only credential for the terminal record after closure. Absent means none is registered.
+  // B1 registers it; reading a terminal record with it is not part of this slice.
+  CredentialVerifier recovery_verifier = 9;
+  string host_instance_id = 10;
+}
+
+message KafkaRelease {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+message TopicSpec {
+  string name = 1;
+  uint32 partitions = 2;
+  map<string, string> configs = 3;
+}
+
+message TopicAutoCreation {
+  bool enabled = 1;
+  uint32 partitions = 2;
+}
+
+message EndpointSpec {
+  // Interface the broker sockets bind. Empty means loopback.
+  string bind_host = 1;
+  // Host brokers advertise in Metadata. Empty means the bind host.
+  string advertised_host = 2;
+  // When non-zero, broker i listens on base_port + i.
+  uint32 base_port = 3;
+}
+
+// A value mapping of ClusterSpecification (ADR-0014). Compatibility requirements are not part of this slice.
+message ClusterSpec {
+  uint32 brokers = 1;
+  repeated TopicSpec topics = 2;
+  KafkaRelease kafka_release = 3;
+  map<string, string> broker_settings = 4;
+  EndpointSpec endpoints = 5;
+  TopicAutoCreation topic_auto_creation = 6;
+}
+
+// The result of a SUCCEEDED create operation. A negative answer is the answer (ADR-0010): this is ClusterOpening, not an
+// error.
+message CreateSessionResult {
+  // TIER 2: an unset or unknown member is never `opened`.
+  oneof opening {
+    Opened opened = 1;
+    Unsupported unsupported = 2;
+    Inapplicable inapplicable = 3;
+    Cancelled cancelled = 4;
+    InfrastructureError infrastructure_error = 5;
+  }
+}
+
+message Opened {
+  // Opaque and host assigned; never confers authority.
+  string session_id = 1;
+  // What clients connect to: the advertised bootstrap servers.
+  repeated string bootstrap_servers = 2;
+  repeated string capability_ids = 3;
+}
+
+message Unsupported {
+  repeated string missing_capability_ids = 1;
+  // TIER 2 inside a result that is already a non-pass.
+  UnsupportedStage stage = 2;
+  string detail = 3;
+}
+
+enum UnsupportedStage {
+  UNSUPPORTED_STAGE_UNSPECIFIED = 0;
+  UNSUPPORTED_STAGE_PREFLIGHT = 1;
+  UNSUPPORTED_STAGE_RUNTIME = 2;
+}
+
+message Inapplicable {
+  string detail = 1;
+}
+
+message Cancelled {
+  string detail = 1;
+}
+
+message InfrastructureError {
+  string detail = 1;
+}
+
+message CloseSessionRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+message CloseSessionResult {
+  // A close of a session that is already closed returns the established state.
+  SessionEnd end = 1;
+}
+
+// TIER 2: other terminal states (owner expiry, owner death, host restart) are added later; an old client treats an unknown
+// one as ended for an unknown reason, never as open.
+enum SessionEnd {
+  SESSION_END_UNSPECIFIED = 0;
+  SESSION_END_CLOSED = 1;
+}
+
+message FinishSessionRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+// Evidence, not a verdict: it classifies no outcome and evaluates no assertion (ADR-0014 P2).
+message FinishSessionResult {
+  // TIER 2: an unset or unknown member is never a complete trace.
+  oneof trace {
+    CompleteTrace complete = 1;
+    IncompleteTrace incomplete = 2;
+  }
+}
+
+// A subscription from sequence 1 that completed normally, gap free and with no loss: the only trace a "never" can rest on.
+message CompleteTrace {
+  repeated ObservedEvent events = 1;
+}
+
+message IncompleteTrace {
+  // TIER 2: an unknown reason is still incomplete.
+  IncompleteReason reason = 1;
+  // What was recorded: a live prefix only.
+  repeated ObservedEvent prefix = 2;
+}
+
+enum IncompleteReason {
+  INCOMPLETE_REASON_UNSPECIFIED = 0;
+  INCOMPLETE_REASON_LOST = 1;
+  INCOMPLETE_REASON_GAP = 2;
+  INCOMPLETE_REASON_NO_COMPLETION = 3;
+  INCOMPLETE_REASON_CANCELLED = 4;
+  INCOMPLETE_REASON_CLOSED_BEFORE_FINISH = 5;
+  INCOMPLETE_REASON_INFRASTRUCTURE = 6;
+  // Remote only: the trace outgrew what a message may carry (Limits.max_finish_events).
+  INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE = 7;
+}
+
+// ---- Observation ----------------------------------------------------------------------------------------------
+
+service Events {
+  // A server stream, resumable by cursor, flow controlled. A loss ends it and is never repaired by resubscribing.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+  // The one canonical await by position (ADR-0014 P1): from this position, until this match, within this bound.
+  rpc Await(AwaitRequest) returns (AwaitResponse);
+}
+
+message SubscribeRequest {
+  string session_id = 1;
+  // Opaque: echo the cursor of the last event processed (or Subscribed.next_cursor) to resume after it.
+  bytes resume_cursor = 2;
+  // Strict replay from sequence 1 (a trace for a negative claim needs it).
+  bool from_start = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+  // Neither a cursor nor from_start: the events recorded after the subscription is established. The live position is
+  // not reported in this slice (the observation port reports none), so Subscribed.next_cursor is empty then.
+}
+
+message SubscribeResponse {
+  // TIER 2 for every member but `event`: an unknown message of the stream is never ignored.
+  oneof message {
+    // The first message. For a replay or a resume, the position is fixed from here (ADR-0006).
+    Subscribed subscribed = 1;
+    ObservedEvent event = 2;
+    // The stream ended normally, after the session closed and every retained event was delivered.
+    Completed completed = 3;
+    // Evidence was lost; ends the stream.
+    Lost lost = 4;
+    // The session ended for another reason than a normal drain.
+    Ended ended = 5;
+  }
+}
+
+message Subscribed {
+  // The position of the first event this subscription delivers; empty for a live subscription.
+  bytes next_cursor = 1;
+}
+
+message Completed {}
+
+message Lost {
+  bytes requested_cursor = 1;
+  bytes oldest_retained_cursor = 2;
+}
+
+message Ended {
+  SessionEnd reason = 1;
+}
+
+message AwaitRequest {
+  string session_id = 1;
+  // From a cursor, or from the start; neither means "events recorded after the wait began".
+  bytes from_cursor = 2;
+  bool from_start = 3;
+  EventMatch match = 4;
+  // Positive, and at most Limits.max_await_millis.
+  uint32 timeout_millis = 5;
+  repeated string required_features = 6;
+  string host_instance_id = 7;
+}
+
+// A closed vocabulary, data and never a predicate (ADR-0014 P1). Every filter present must hold.
+message EventMatch {
+  EventType type = 1;  // UNSPECIFIED means any
+  optional string request_id = 2;
+  optional string rule_id = 3;
+  optional string caused_by = 4;
+  // The Kafka API of the request, which only a request-observed event states.
+  optional int32 api_key = 5;
+}
+
+enum EventType {
+  EVENT_TYPE_UNSPECIFIED = 0;
+  EVENT_TYPE_RULE_ARMED = 1;
+  EVENT_TYPE_REQUEST_OBSERVED = 2;
+  EVENT_TYPE_RULE_MATCHED = 3;
+  EVENT_TYPE_FAULT_APPLIED = 4;
+  EVENT_TYPE_RESPONSE_WRITTEN = 5;
+  EVENT_TYPE_CONNECTION_CLOSED = 6;
+}
+
+message AwaitResponse {
+  // TIER 2: an unset or unknown member is never a match.
+  oneof result {
+    // The event happened.
+    ObservedEvent matched = 1;
+    // The bound passed. Says nothing about absence; resume from the cursor.
+    TimedOut timed_out = 2;
+    // The evidence the wait needed was lost.
+    Lost lost = 3;
+    // The session closed during the wait, after every retained event was read without a match. Says nothing about absence.
+    ClosedDuringWait closed = 4;
+  }
+}
+
+message TimedOut {
+  bytes last_observed_cursor = 1;
+}
+
+message ClosedDuringWait {
+  bytes last_observed_cursor = 1;
+}
+
+// One recorded observation. event_id, rule_id, request_id and caused_by are distinct, and an identity field that is not
+// set means NOT REPORTED, never a default (ADR-0006). `sequence` records observation order only: not processing order,
+// not causality.
+message ObservedEvent {
+  // Opaque; the position AFTER this event. It advances for EVERY event, including one a reader does not recognise, so
+  // ignoring one is not a gap.
+  bytes cursor = 1;
+  int64 sequence = 2;
+  // The ADR-0006 type, in kebab case, for example "request-observed".
+  string type = 3;
+  string event_id = 4;
+  google.protobuf.Timestamp timestamp = 5;
+  optional string caused_by = 6;
+  // TIER 1: a body a reader does not know is ignorable, counted and cursor advancing.
+  oneof body {
+    RuleArmed rule_armed = 10;
+    RequestObserved request_observed = 11;
+    RuleMatched rule_matched = 12;
+    FaultApplied fault_applied = 13;
+    ResponseWritten response_written = 14;
+    ConnectionClosed connection_closed = 15;
+    // C2b, Proposed: the three hold events (ADR-0006, ADR-0015 section 3a). A reader that does not know one counts it and
+    // advances the cursor; an unspecified or unknown state or cause inside one is unrecognised, never read as released.
+    RequestHoldResolved request_hold_resolved = 16;
+    ResponseWithheld response_withheld = 17;
+    ResponseReleased response_released = 18;
+  }
+
+  message RuleArmed {
+    string rule_id = 1;
+    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
+    // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
+    optional uint64 arming = 2;
+  }
+  message RequestObserved {
+    string request_id = 1;
+    int32 api_key = 2;
+    int32 api_version = 3;
+    int32 broker = 4;
+    repeated PartitionReference partitions = 5;
+    bool partitions_truncated = 6;
+    optional ProducerIdentity producer = 7;
+    optional FetchSession fetch_session = 8;
+    optional GroupMember group_member = 9;
+    optional uint32 request_bytes = 10;
+    bool response_attribution_unknown = 11;
+    optional string connection_id = 12;
+  }
+  message RuleMatched {
+    string rule_id = 1;
+    string request_id = 2;
+    string scope_key = 3;
+    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
+    // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
+    optional uint64 arming = 4;
+  }
+  message FaultApplied {
+    string rule_id = 1;
+    string request_id = 2;
+    RequestPhase phase = 3;
+    string action_kind = 4;
+    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
+    // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
+    optional uint64 arming = 5;
+  }
+  message ResponseWritten {
+    string request_id = 1;
+    optional int32 error_code = 2;
+    optional ResponseErrors errors = 3;
+    optional uint32 response_bytes = 4;
+    optional string connection_id = 5;
+  }
+  message ConnectionClosed {
+    ConnectionCloseReason reason = 1;
+    optional string request_id = 2;
+    optional string connection_id = 3;
+  }
+  // How a held request ended, once: released for processing (which is not "applied") or discarded without ever being
+  // processed. Caused by the FaultApplied that established the hold. A discard is the positive evidence that "never
+  // answered" rests on, and only a completed trace supports it.
+  message RequestHoldResolved {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+    // The data-plane connection the held request arrived on. Required: a hold exists only for a bound request.
+    string connection_id = 4;
+    HoldState state = 5;
+    HoldCause cause = 6;
+    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
+    // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
+    optional uint64 arming = 7;
+  }
+  // The genuine response of an already processed request is retained and will not be written yet. Caused by the
+  // FaultApplied.
+  message ResponseWithheld {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
+    // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
+    optional uint64 arming = 4;
+  }
+  // A withheld response ended once: RELEASED (a ResponseWritten follows) or DISCARDED (dropped; the effect already
+  // happened and is never undone). Caused by the withholding.
+  message ResponseReleased {
+    string hold_id = 1;
+    string request_id = 2;
+    HoldState state = 3;
+    HoldCause cause = 4;
+  }
+}
+
+enum HoldState {
+  HOLD_STATE_UNSPECIFIED = 0;  // never valid
+  HOLD_STATE_RELEASED = 1;
+  HOLD_STATE_DISCARDED = 2;
+}
+
+enum HoldCause {
+  HOLD_CAUSE_UNSPECIFIED = 0;  // never valid
+  // An explicit release. Only RELEASED has this cause, and RELEASED has no other.
+  HOLD_CAUSE_RELEASE_REQUESTED = 1;
+  // The data-plane connection that carried the request was definitively lost.
+  HOLD_CAUSE_CONNECTION_LOST = 2;
+  // The session closed with the hold unresolved.
+  HOLD_CAUSE_SESSION_CLOSED = 3;
+}
+
+enum RequestPhase {
+  REQUEST_PHASE_UNSPECIFIED = 0;
+  REQUEST_PHASE_BEFORE_APPLY = 1;
+  REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE = 2;
+  REQUEST_PHASE_BEFORE_SEND = 3;
+}
+
+enum ConnectionCloseReason {
+  CONNECTION_CLOSE_REASON_UNSPECIFIED = 0;
+  CONNECTION_CLOSE_REASON_FAULT = 1;
+  CONNECTION_CLOSE_REASON_PEER = 2;
+  CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
+  CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
+}
+
+message PartitionReference {
+  oneof topic {
+    string topic_name = 1;
+    string topic_id = 2;
+  }
+  uint32 partition = 3;
+}
+
+message ProducerIdentity {
+  message ProducedBatch {
+    PartitionReference partition = 1;
+    int32 base_sequence = 2;
+  }
+  int64 producer_id = 1;
+  int32 producer_epoch = 2;
+  optional string transactional_id = 3;
+  repeated ProducedBatch batches = 4;
+  bool batches_truncated = 5;
+}
+
+message ResponseErrors {
+  message EntityError {
+    oneof entity {
+      PartitionReference partition = 1;
+      TopicEntity topic = 2;
+      string group_id = 3;
+      string coordinator_key = 4;
+    }
+    int32 error_code = 10;
+    optional string group_scope = 11;
+  }
+  message TopicEntity {
+    oneof topic {
+      string topic_name = 1;
+      string topic_id = 2;
+    }
+  }
+  optional int32 top_level_error_code = 1;
+  repeated EntityError entities = 2;
+  bool entities_truncated = 3;
+}
+
+message FetchSession {
+  int32 session_id = 1;
+  int32 session_epoch = 2;
+  uint32 forgotten_partitions = 3;
+}
+
+message GroupMember {
+  string group_id = 1;
+  optional string member_id = 2;
+  optional string instance_id = 3;
+  optional int32 generation = 4;
+  optional int32 member_epoch = 5;
+  optional int32 generation_or_member_epoch = 6;
+}
+
+// ---- State witnesses (B4b, additive and PROPOSED) --------------------------------------------------------------------
+//
+// A witness is a record of its own: it is NEVER an observation event, has no sequence and no cause, and is placed
+// against the trace by its frontier alone (ADR-0006 section 3). Reading one is a READ, not a mutation: it carries no
+// idempotency key, creates no operation record, takes no conflict boundary and is safe to repeat. It obeys everything
+// else: the session credential, required features, the host instance, and typed refusals (SESSION_ENDED once the session
+// ended, NOT_FOUND for a partition that does not exist, UNSUPPORTED with the missing capability ids for a kind or a
+// guarantee the session does not advertise, never a weaker or an empty witness).
+//
+// Representation rules (no lossy defaulting):
+//  * An entry that is absent from a value is ABSENT: a partition with no commit is simply not listed, never 0.
+//  * `frontier` and `last_stable_offset` are `optional`: not set means NOT STATED, never 0.
+//  * A record's `key` and `value` are `optional`: not set means the record has none (a null), distinct from empty bytes.
+//  * TIER 2 for a reader: an unset or unknown `answer` member, `value` member or `guarantee` is an UNRECOGNISED witness,
+//    never present, never empty, never a pass. `unsupported` and `unavailable` are answers: a reader never reads either
+//    as present, as an empty value or as zero, and never turns one into the other.
+
+service State {
+  // A unary read of one witness on an open session. Needs the session's credential.
+  rpc ReadState(ReadStateRequest) returns (StateWitness);
+}
+
+message TopicPartitionRef {
+  string topic = 1;
+  uint32 partition = 2;
+}
+
+// What a witness promises about its position against the trace (ADR-0006 section 4, ordered weakest to strongest). A
+// request states the weakest it accepts; the host never returns a weaker one and the answer states what was given.
+enum StateGuarantee {
+  STATE_GUARANTEE_UNSPECIFIED = 0;  // never valid: a request must say, and a witness must say
+  STATE_GUARANTEE_UNORDERED = 1;
+  STATE_GUARANTEE_AT_LEAST_FRONTIER = 2;
+  STATE_GUARANTEE_ATOMIC_AT_FRONTIER = 3;
+}
+
+enum ReadIsolation {
+  READ_ISOLATION_UNSPECIFIED = 0;  // never valid
+  READ_ISOLATION_READ_UNCOMMITTED = 1;
+  READ_ISOLATION_READ_COMMITTED = 2;
+}
+
+// One typed question; one witness kind each, advertised behind its own capability. The host implements the wire shape of
+// a kind when it lists `witness.query.<kind>.v1`; whether the SESSION can answer it is a capability the answer or the
+// refusal states.
+message StateQuery {
+  // An unset member is INVALID_ARGUMENT. A kind this host does not know cannot arrive set: state the feature required.
+  oneof kind {
+    CommittedOffsetsQuery committed_offsets = 1;
+    PartitionOffsetsQuery partition_offsets = 2;
+    LogReadQuery log = 3;
+  }
+}
+
+// The offsets a group committed. No partitions means every partition the group has a commit for.
+message CommittedOffsetsQuery {
+  string group = 1;
+  repeated TopicPartitionRef partitions = 2;
+}
+
+message PartitionOffsetsQuery {
+  repeated TopicPartitionRef partitions = 1;
+}
+
+message LogReadQuery {
+  TopicPartitionRef partition = 1;
+  uint32 max_records = 2;
+  ReadIsolation isolation = 3;
+}
+
+message ReadStateRequest {
+  string session_id = 1;
+  StateQuery query = 2;
+  // The weakest guarantee the caller accepts. UNSPECIFIED is INVALID_ARGUMENT, never read as unordered.
+  StateGuarantee minimum = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// One state witness: what was asked, what the backend answered, and where the answer stands against the trace.
+message StateWitness {
+  // What was asked, echoed so a witness is self describing.
+  StateQuery query = 1;
+  // TIER 2: an unset or unknown member is never `present`.
+  oneof answer {
+    StateValue present = 2;
+    // The kind is advertised but this question cannot be answered (for example a group type the backend does not model).
+    StateRefusal unsupported = 3;
+    // The backend could answer but cannot now (a transition, a timeout, a lost source); retrying may help.
+    StateRefusal unavailable = 4;
+  }
+  // The sequence N, in the backend's own sequence space, that this witness relates to. NOT SET means not stated, and a
+  // witness without one gives only STATE_GUARANTEE_UNORDERED.
+  optional int64 frontier = 5;
+  // TIER 2: what the witness gives, at least what the request asked for. An unknown value is never assumed to satisfy.
+  StateGuarantee guarantee = 6;
+  // The backend and mechanism that read the state: a simulator's own state is simulator truth, not what a real broker's
+  // administrative API would necessarily answer.
+  string provenance = 7;
+}
+
+message StateRefusal {
+  string reason = 1;
+}
+
+// TIER 2: an unset or unknown member is an unrecognised value, never an empty one.
+message StateValue {
+  oneof value {
+    CommittedOffsetsValue committed_offsets = 1;
+    PartitionOffsetsValue partition_offsets = 2;
+    LogValue log = 3;
+  }
+}
+
+// A partition with no commit is NOT listed (absent is not 0). Entries are in topic then partition order.
+message CommittedOffsetsValue {
+  message Entry {
+    TopicPartitionRef partition = 1;
+    int64 offset = 2;
+  }
+  repeated Entry offsets = 1;
+}
+
+message PartitionOffsetsValue {
+  message Entry {
+    TopicPartitionRef partition = 1;
+    int64 log_start = 2;
+    int64 high_watermark = 3;
+    // Not set when the backend does not report one.
+    optional int64 last_stable_offset = 4;
+  }
+  repeated Entry offsets = 1;
+}
+
+// A read that stopped at its bound is `complete = false`, and no negative claim (a record is missing) may be drawn from it.
+message LogValue {
+  message Record {
+    int64 offset = 1;
+    // Not set when the record has none (a null), which is not an empty byte string.
+    optional bytes key = 2;
+    optional bytes value = 3;
+  }
+  int64 log_start = 1;
+  int64 end = 2;
+  repeated Record records = 3;
+  bool complete = 4;
+}
+
+// ---- Faults (B5, additive and PROPOSED) -------------------------------------------------------------------------------
+//
+// The remote projection of the Java fault lifecycle (FaultLifecycle, FaultHandle, DisarmReport; ADR-0015, ADR-0012). A
+// rule is self describing and executes atomically inside the backend at one phase of one request; the host is never in
+// the request path. Arming, disarming and disarming everything are MUTATIONS: each carries an idempotency key, creates
+// one Operation record (counted against the session's cap), and takes a conflict boundary (the rule, or for the disarm of
+// everything the session's faults). Waiting for a rule, reading its counts and listing what is armed are READS: no key, no
+// record, no boundary, safe to repeat.
+//
+// What a fault claims, and what it does not:
+//  * A rule that FIRED (a FaultApplied for it, or for an observe-only rule its match) is evidence that the backend executed
+//    the action. Whether the application saw the effect is for the client's own evidence and for a state witness.
+//  * A wait that TIMED OUT, was RELEASED or whose observation FAILED says nothing about absence: only a completed trace
+//    (FinishSession) supports "never matched". A handle that stopped listening is not evidence that nothing happened.
+//  * An arm whose effect is UNKNOWN (Operation.state = UNRESOLVED) is never success. The host keeps that rule's conflict
+//    boundary until the session ends: another arm or disarm of the same rule id is refused UNRESOLVED_CONFLICT. DisarmAll
+//    is still admitted and reports what it could not disarm.
+//  * The ledger knows only the rules armed through this service: a clean DisarmAllFaultsResult (no residual) speaks for
+//    those and for no others.
+//
+// Representation rules: no lossy defaulting (api_key and error_code are `optional`: 0 is a real value, not set is refused),
+// every enum has UNSPECIFIED = 0 which is never valid, and TIER 2 applies to a reader: an unset or unknown member of a wait
+// response is never `fired`, an unknown fault state is unrecognised, and a non-empty `residual` is never a clean disarm.
+//
+// Features (TIER 3): `fault.v1` (the service) and `fault.action.<kind>.v1` for the wire shape of each action kind; holds
+// (C2b, Proposed) add `fault.hold.v1` (ReleaseHold, the RESOLVED wait and the hold events) and the action kinds
+// `fault.action.hold-request.v1` and `fault.action.withhold-response.v1`. Whether
+// the SESSION can honour a rule is a capability the refusal names (fault.arming, fault.<phase>.error.<api>.<code>, ...).
+
+service Faults {
+  // Arms one rule. A mutation: key, record, conflict boundary on the rule id.
+  rpc ArmFault(ArmFaultRequest) returns (Operation);
+  // Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
+  rpc DisarmFault(DisarmFaultRequest) returns (Operation);
+  // Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+  rpc DisarmAllFaults(DisarmAllFaultsRequest) returns (Operation);
+  // A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
+  rpc WaitFault(WaitFaultRequest) returns (WaitFaultResponse);
+  // What the handle has seen: its state and counts. A read. Counts are delivered so far, never a proof of absence.
+  rpc GetFault(GetFaultRequest) returns (FaultStatus);
+  // The rules armed through this service and not known to be disarmed. A read.
+  rpc ListFaults(ListFaultsRequest) returns (ListFaultsResponse);
+  // C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+  // conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
+  // reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
+  // sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
+  rpc ReleaseHold(ReleaseHoldRequest) returns (Operation);
+}
+
+enum OccurrenceScope {
+  OCCURRENCE_SCOPE_UNSPECIFIED = 0;  // never valid
+  OCCURRENCE_SCOPE_CLUSTER = 1;
+  OCCURRENCE_SCOPE_BROKER = 2;
+  OCCURRENCE_SCOPE_TOPIC_PARTITION = 3;
+}
+
+// Which request a rule applies to (ADR-0005): an API, optionally narrowed to a topic and partition, and which occurrence.
+message FaultSelector {
+  // REQUIRED. 0 is Produce, so the field is `optional`: not set is refused.
+  optional int32 api_key = 1;
+  optional string topic = 2;
+  // Only together with a topic.
+  optional uint32 partition = 3;
+  // The nth (1-based) matching request within `scope`; 0 is refused.
+  uint32 occurrence = 4;
+  OccurrenceScope scope = 5;
+}
+
+// TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.
+message FaultAction {
+  oneof kind {
+    ReturnErrorAction return_error = 1;
+    DisconnectConnectionAction disconnect_connection = 2;
+    // Count and record a match, apply nothing (the trigger behind a barrier). Its phase is BEFORE_APPLY.
+    ObserveAction observe = 3;
+    // C2b, Proposed (feature fault.action.hold-request.v1): delay the request before it is applied, until it is released
+    // on signal. Its phase is BEFORE_APPLY. Only the cells the session advertises are armed.
+    HoldRequestAction hold_request = 4;
+    // C2b, Proposed (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
+    // it is released. Its phase is BEFORE_SEND. The effect is applied and never undone.
+    WithholdResponseAction withhold_response = 5;
+  }
+}
+
+message ReturnErrorAction {
+  // The numeric Kafka error code; `optional` because 0 is a real code and not set is refused.
+  optional int32 error_code = 1;
+}
+message DisconnectConnectionAction {}
+message ObserveAction {}
+message HoldRequestAction {}
+message WithholdResponseAction {}
+
+message FaultRuleSpec {
+  // Chosen by the client and unique among the rules armed in the session.
+  string rule_id = 1;
+  FaultSelector selector = 2;
+  // Where in the processing of the request the action executes. UNSPECIFIED is refused.
+  RequestPhase phase = 3;
+  FaultAction action = 4;
+}
+
+message ArmFaultRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  FaultRuleSpec rule = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// The result of a SUCCEEDED arm: the backend acknowledged the rule and a request that arrives after this is considered
+// against it.
+message ArmFaultResult {
+  string rule_id = 1;
+  // The position of the rule's RuleArmed event, as a cursor naming the event itself (Subscribe from it delivers RuleArmed
+  // first). Empty when observation was not negotiated: then counts and waits are refused UNSUPPORTED.
+  bytes replay_cursor = 2;
+}
+
+message DisarmFaultRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  string rule_id = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+message DisarmFaultResult {
+  string rule_id = 1;
+}
+
+message DisarmAllFaultsRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+// The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
+// "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
+// is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.
+message DisarmAllFaultsResult {
+  repeated string disarmed = 1;
+  repeated ResidualFault residual = 2;
+}
+
+message ResidualFault {
+  string rule_id = 1;
+  // Why it is still armed or possibly still armed.
+  string reason = 2;
+}
+
+enum FaultWaitKind {
+  FAULT_WAIT_KIND_UNSPECIFIED = 0;  // never valid
+  // Until the rule's trigger fired (a RuleMatched).
+  FAULT_WAIT_KIND_MATCHED = 1;
+  // Until the rule fired: for an acting rule its action was recorded as executed (FaultApplied); for an observe-only rule
+  // its match.
+  FAULT_WAIT_KIND_FIRED = 2;
+  // C2b, Proposed. Until the hold the rule made has its terminal resolution RECORDED (RequestHoldResolved for a request
+  // hold, ResponseReleased for a withheld response). Only a hold rule can wait for it. Like every wait it is a read of the
+  // trace: a timeout is not "never".
+  FAULT_WAIT_KIND_RESOLVED = 3;
+}
+
+message WaitFaultRequest {
+  string session_id = 1;
+  string rule_id = 2;
+  FaultWaitKind kind = 3;
+  // Positive, and at most Limits.max_await_millis.
+  uint32 timeout_millis = 4;
+  repeated string required_features = 5;
+  string host_instance_id = 6;
+}
+
+message WaitFaultResponse {
+  // TIER 2: an unset or unknown member is never `fired`.
+  oneof result {
+    // The event happened, whether it preceded the call or arrived during it.
+    ObservedEvent fired = 1;
+    // The bound passed. Says nothing about absence.
+    FaultWaitTimedOut timed_out = 2;
+    // The observation the handle reads failed, so whether the event happened is not known.
+    FaultObservationFailed observation_failed = 3;
+    // The handle stopped listening (it was disarmed, or the stream ended with the session). It does NOT say the event did
+    // not happen: only a completed trace supports "never".
+    FaultWaitReleased released = 4;
+  }
+}
+
+message FaultWaitTimedOut {
+  // How many matches the handle had seen.
+  uint32 hits = 1;
+}
+
+message FaultObservationFailed {
+  // Empty means not known.
+  bytes requested_cursor = 1;
+  bytes oldest_retained_cursor = 2;
+  string detail = 3;
+}
+
+message FaultWaitReleased {}
+
+message GetFaultRequest {
+  string session_id = 1;
+  string rule_id = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+// What one handle has evidence for, read from the observed events, never inferred. There is deliberately no "effective" or
+// "restored" state: whether the effect reached the client is for the traffic and a witness.
+enum FaultState {
+  FAULT_STATE_UNSPECIFIED = 0;  // never valid
+  // Acknowledged by the backend; no match observed.
+  FAULT_STATE_ARMED = 1;
+  // The trigger fired at least once; the action, if any, has not been seen to execute.
+  FAULT_STATE_MATCHED = 2;
+  // The action was recorded as executed at least once.
+  FAULT_STATE_APPLIED = 3;
+  // The backend was asked to remove the rule and did. Requests it matched earlier can still be applied.
+  FAULT_STATE_DISARMED = 4;
+}
+
+message FaultStatus {
+  string rule_id = 1;
+  // TIER 2: an unknown state is unrecognised, never assumed armed or disarmed.
+  FaultState state = 2;
+  // Matches (RuleMatched) and executions (FaultApplied) the handle has seen so far.
+  uint32 hits = 3;
+  uint32 applied = 4;
+  bytes replay_cursor = 5;
+}
+
+message ReleaseHoldRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  string rule_id = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// The established outcome of every hold the rule's current arming has made, in the order they began. RELEASED says
+// processing resumed or the response is written, not that the request took effect: that is for a witness. A hold an earlier
+// arming of the same rule id made is never released through a later one (it ends with its connection or the session).
+message ReleaseHoldResult {
+  string rule_id = 1;
+  repeated HoldOutcome holds = 2;
+}
+
+message HoldOutcome {
+  string hold_id = 1;
+  string request_id = 2;
+  // TIER 2: an unspecified or unknown state or cause is unrecognised, never read as released.
+  HoldState state = 3;
+  HoldCause cause = 4;
+}
+
+message ListFaultsRequest {
+  string session_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+// The ledger of this service only: a rule armed by any other route is invisible here.
+message ListFaultsResponse {
+  repeated string armed_rule_ids = 1;
+}
+
+// ---- Errors ---------------------------------------------------------------------------------------------------
+
+// Carried as the standard status details of a failed call, and inside Operation.error.
+message ErrorDetail {
+  // TIER 2: a kind a client does not know is a failure of unknown cause, never a pass, and for a mutation the effect is
+  // unknown (reconcile with Operations.Get).
+  ErrorKind kind = 1;
+  // What the failure is about, when it can be named.
+  string resource = 2;
+  // A generic retry, for example BUSY.
+  bool retryable = 3;
+  // For a mutation: only with the identical key AND request.
+  bool safe_to_retry_with_same_key = 4;
+  // Human text; never a contract (message shape is not compared).
+  string hint = 5;
+  // UNSUPPORTED: what is missing (capability ids, or the features the host does not implement).
+  repeated string missing_capability_ids = 6;
+  // OBSERVATION_LOST.
+  bytes requested_cursor = 7;
+  bytes oldest_retained_cursor = 8;
+  // UNRESOLVED.
+  UnresolvedCause unresolved_cause = 9;
+}
+
+// The remote kinds of the taxonomy (java-remote-mapping.md, 2.1). Additive: new values are new members. `unrecognised`
+// is client side only: a host never sends it.
+enum ErrorKind {
+  ERROR_KIND_UNSPECIFIED = 0;
+  ERROR_KIND_UNSUPPORTED = 1;
+  ERROR_KIND_INVALID_ARGUMENT = 2;
+  ERROR_KIND_NOT_FOUND = 3;
+  ERROR_KIND_ALREADY_EXISTS = 4;
+  ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST = 5;
+  ERROR_KIND_BUSY = 6;
+  ERROR_KIND_UNRESOLVED_CONFLICT = 7;
+  ERROR_KIND_RESOURCE_EXHAUSTED = 8;
+  ERROR_KIND_FORBIDDEN = 9;
+  ERROR_KIND_UNAUTHENTICATED = 10;
+  ERROR_KIND_SESSION_ENDED = 11;
+  ERROR_KIND_HOST_RESTARTED = 12;
+  ERROR_KIND_TIMEOUT = 13;
+  ERROR_KIND_CANCELLED = 14;
+  ERROR_KIND_OBSERVATION_LOST = 15;
+  ERROR_KIND_INFRASTRUCTURE = 16;
+}
+
+enum UnresolvedCause {
+  UNRESOLVED_CAUSE_UNSPECIFIED = 0;
+  UNRESOLVED_CAUSE_TIMEOUT = 1;
+  UNRESOLVED_CAUSE_TRANSPORT = 2;
+  UNRESOLVED_CAUSE_BACKEND_REPORTED = 3;
+  UNRESOLVED_CAUSE_UNRECOGNISED_ERROR_KIND = 4;
+}

@@ -4,14 +4,26 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import java.util.Objects;
 import java.util.Optional;
 
-/** Selects which request a rule applies to: an API, optionally narrowed to a topic and partition, and which occurrence of it. */
+/**
+ * Selects which request a rule applies to: an API, optionally narrowed to a topic and partition and to the
+ * consumer group the request carries, and which occurrence of it.
+ *
+ * <p>A group selects only requests that carry one (OffsetCommit today) and compares the id exactly. It is a
+ * predicate of its own, so a rule that uses it needs {@code fault.match.<api>.group} (ADR-0015 section 9) and a
+ * backend that does not advertise it refuses the rule: a selector is never narrowed or ignored.
+ */
 public record RequestSelector(
-        KafkaApiKey api, Optional<String> topic, Optional<Integer> partition, Occurrence occurrence) {
+        KafkaApiKey api,
+        Optional<String> topic,
+        Optional<Integer> partition,
+        Optional<String> group,
+        Occurrence occurrence) {
 
     public RequestSelector {
         Objects.requireNonNull(api, "api");
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(partition, "partition");
+        Objects.requireNonNull(group, "group");
         Objects.requireNonNull(occurrence, "occurrence");
         if (partition.isPresent() && topic.isEmpty()) {
             throw new IllegalArgumentException("a partition can only be selected together with a topic");
@@ -19,9 +31,23 @@ public record RequestSelector(
         if (partition.isPresent() && partition.get() < 0) {
             throw new IllegalArgumentException("partition must be non-negative: " + partition.get());
         }
+        if (group.isPresent() && group.get().isBlank()) {
+            throw new IllegalArgumentException("a group selector must name a group");
+        }
+    }
+
+    /** A selector of any group: the selector as it was before the group predicate existed. */
+    public RequestSelector(
+            KafkaApiKey api, Optional<String> topic, Optional<Integer> partition, Occurrence occurrence) {
+        this(api, topic, partition, Optional.empty(), occurrence);
     }
 
     public static RequestSelector of(KafkaApiKey api, String topic, int partition, Occurrence occurrence) {
         return new RequestSelector(api, Optional.of(topic), Optional.of(partition), occurrence);
+    }
+
+    /** The requests of {@code api} that carry the consumer group {@code group}, of any topic and partition. */
+    public static RequestSelector ofGroup(KafkaApiKey api, String group, Occurrence occurrence) {
+        return new RequestSelector(api, Optional.empty(), Optional.empty(), Optional.of(group), occurrence);
     }
 }

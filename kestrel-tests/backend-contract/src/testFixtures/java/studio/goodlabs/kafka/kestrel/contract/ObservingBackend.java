@@ -23,18 +23,34 @@ import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -140,6 +156,130 @@ public final class ObservingBackend implements ClusterBackend {
         CONNECTION_NAMED_WITHOUT_CAPABILITY
     }
 
+    /** One deliberate departure from the state witness contract (#62): each must be caught by {@link StateWitnessContract}. */
+    public enum StateFlaw {
+        NONE,
+        /** A group that never committed is reported with offset 0 instead of no offset. */
+        COMMIT_DEFAULTS_TO_ZERO,
+        /** Every group sees the commit of the last one that committed. */
+        COMMITS_SHARED_BETWEEN_GROUPS,
+        /** The high watermark is one more than what was produced. */
+        HIGH_WATERMARK_OFF_BY_ONE,
+        /** A partition that does not exist is answered with zero offsets instead of not-found. */
+        UNKNOWN_PARTITION_ZEROED,
+        /** A log read that stopped at its bound says it is complete. */
+        BOUNDED_LOG_SAYS_COMPLETE,
+        /** A log read leaves out the first record. */
+        LOG_DROPS_FIRST_RECORD,
+        /** The frontier is one event behind what the witness reflects: events it claims to include are not there. */
+        FRONTIER_BEHIND,
+        /** A guarantee the backend does not advertise is answered with a weaker witness instead of refused. */
+        GUARANTEE_WEAKENED_NOT_REFUSED,
+        /** A witness kind the backend does not advertise is answered instead of refused. */
+        UNADVERTISED_KIND_ANSWERED,
+        /** The state of a closed session can still be read. */
+        READ_AFTER_CLOSE_WORKS,
+        /** A session reads the state of every session of the backend. */
+        STATE_SHARED_BETWEEN_SESSIONS
+    }
+
+    /**
+     * One deliberate departure from the OffsetCommit fault contract (#56): each must be caught by
+     * {@link OffsetCommitFaultContract}.
+     */
+    public enum CommitFlaw {
+        NONE,
+        /** A commit that was answered with an error is applied all the same. */
+        APPLIES_THE_FAILED_COMMIT,
+        /** A rule for one group counts and matches the commits of every group. */
+        IGNORES_THE_GROUP,
+        /** Of two overlapping rules the later armed one is applied. */
+        LATER_RULE_WINS,
+        /** The fault is applied but never recorded as applied. */
+        FAULT_NOT_RECORDED,
+        /** The client is acknowledged although the commit was answered with an error. */
+        CLIENT_TOLD_NOTHING,
+        /** A rule the backend does not advertise a cell for is armed instead of refused. */
+        UNADVERTISED_CELL_ARMED,
+        /** Every armed rule is reported as matched by a commit, whether it selected it or not. */
+        MATCHES_EVERY_RULE
+    }
+
+    /**
+     * One deliberate departure from the hold contract (#125, #58): each must be caught by {@link HoldContract}.
+     */
+    public enum HoldFlaw {
+        NONE,
+        /** A request held before apply is applied at once, while it is held. */
+        APPLIES_WHILE_HELD,
+        /** The client is answered while its request is held. */
+        CLIENT_ANSWERED_WHILE_HELD,
+        /** A repeated release records a second resolution. */
+        RELEASE_RECORDS_AGAIN,
+        /** A request discarded by a lost connection is applied all the same. */
+        DISCARD_STILL_APPLIES,
+        /** A release after a discard turns the discard into a release and processes the request. */
+        RELEASE_AFTER_DISCARD_PROCESSES,
+        /** Closing the session leaves an unresolved hold unresolved and unrecorded. */
+        CLOSE_DOES_NOT_DISCARD,
+        /** While a request is held, no other request is served. */
+        BLOCKS_OTHER_REQUESTS,
+        /** The effect of a request whose response is withheld is applied only when the response is released. */
+        RESPONSE_HOLD_WITHHOLDS_THE_EFFECT,
+        /** The loss of the connection of a withheld response undoes the effect. */
+        LOSS_UNDOES_THE_EFFECT,
+        /** A resolution is caused by the match, not by the fault that established the hold. */
+        RESOLUTION_CAUSED_BY_THE_MATCH,
+        /** The response of a released request is recorded before its resolution. */
+        RESPONSE_BEFORE_RESOLUTION,
+        /** A discarded request still has a response recorded. */
+        RESPONSE_AFTER_DISCARD,
+        /** Releasing a rule that holds nothing succeeds with no outcome instead of being not-found. */
+        UNKNOWN_RELEASE_IS_SILENT,
+        /** A hold on a cell the backend does not advertise is armed instead of refused. */
+        UNADVERTISED_CELL_ARMED,
+        /** A release through a new arming of a rule id also releases the holds an earlier arming made. */
+        RELEASE_CROSSES_ARMINGS
+    }
+
+    /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
+    public static final Set<CapabilityId> ALL_HOLDS = Set.of(
+            new CapabilityId("fault.before-apply.hold.api-0.signal"),
+            new CapabilityId("fault.before-apply.hold.api-8.signal"),
+            new CapabilityId("fault.before-send.withhold.api-0.signal"),
+            new CapabilityId("fault.before-send.withhold.api-8.signal"),
+            ObservationCapabilities.REQUEST_HOLD_RESOLVED,
+            ObservationCapabilities.RESPONSE_WITHHELD,
+            ObservationCapabilities.RESPONSE_RELEASED);
+
+    private volatile HoldFlaw holdFlaw = HoldFlaw.NONE;
+
+    /** This double, with this deliberate departure from the hold contract. */
+    public ObservingBackend withHoldFlaw(HoldFlaw holdFlaw) {
+        this.holdFlaw = holdFlaw;
+        return this;
+    }
+
+    private static final Set<Integer> CLIENT_RETRIED = Set.of(14, 15, 16);
+
+    /** What the double can do to an OffsetCommit: the cells the offset-commit fault contract proves. */
+    public static final Set<CapabilityId> OFFSET_COMMIT_FAULTS = Set.of(
+            new CapabilityId("fault.before-apply.error.api-8.code-12"),
+            new CapabilityId("fault.before-apply.error.api-8.code-15"),
+            new CapabilityId("fault.before-apply.error.api-8.code-16"),
+            new CapabilityId("fault.before-apply.error.api-8.code-29"),
+            new CapabilityId("fault.before-apply.error.api-8.code-30"),
+            new CapabilityId("fault.observe.api-8"),
+            new CapabilityId("fault.match.api-8.group"));
+
+    /** Everything the double can say about state: inspection, the three kinds and the at-least-frontier guarantee. */
+    public static final Set<CapabilityId> ALL_STATE = Set.of(
+            CoreCapabilities.STATE_INSPECTION,
+            StateWitnessContract.COMMITTED,
+            StateWitnessContract.PARTITION_OFFSETS,
+            StateWitnessContract.LOG,
+            StateWitnessContract.AT_LEAST);
+
     public static final Set<CapabilityId> ALL_OBSERVATION = Set.of(
             CoreCapabilities.FAULT_ARMING,
             CoreCapabilities.OBSERVATION,
@@ -159,10 +299,42 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_CONNECTION,
             ObservationCapabilities.CONNECTION_CLOSED_CONNECTION);
 
+    /** Everything the double can observe and everything it can say about state. */
+    public static final Set<CapabilityId> ALL_OBSERVATION_AND_STATE = unionOf(ALL_OBSERVATION, ALL_STATE);
+
+    private static Set<CapabilityId> unionOf(Set<CapabilityId> a, Set<CapabilityId> b) {
+        Set<CapabilityId> all = new java.util.HashSet<>(a);
+        all.addAll(b);
+        return Set.copyOf(all);
+    }
+
+    /** Everything the double observes, says about state, and can do to an OffsetCommit. */
+    public static final Set<CapabilityId> ALL_CAPABILITIES =
+            unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS),
+                    Set.of(ObservationCapabilities.RULE_ARMING));
+
+    private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
+    private volatile boolean armingNotRenewed;
+
+    /** This double, with the deliberate flaw that every event of a rule carries generation 1, however often it was armed again. */
+    public ObservingBackend withArmingNotRenewed() {
+        this.armingNotRenewed = true;
+        return this;
+    }
+
+    /** This double, with this deliberate departure from the OffsetCommit fault contract. */
+    public ObservingBackend withCommitFlaw(CommitFlaw commitFlaw) {
+        this.commitFlaw = commitFlaw;
+        return this;
+    }
+
     private final Set<CapabilityId> advertised;
     private final int retention;
     private final Flaw flaw;
     private final boolean asynchronousDelivery;
+    private final StateFlaw stateFlaw;
+    /** The state every session shares when the double is flawed that way. */
+    private final StateModel sharedState = new StateModel();
     private final AtomicLong sessions = new AtomicLong();
     private final List<Session> started = new ArrayList<>();
 
@@ -175,10 +347,81 @@ public final class ObservingBackend implements ClusterBackend {
      *     backend behind a control protocol would, so the contracts cannot rely on synchronous delivery
      */
     public ObservingBackend(Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery) {
+        this(advertised, retention, flaw, asynchronousDelivery, StateFlaw.NONE);
+    }
+
+    private ObservingBackend(
+            Set<CapabilityId> advertised, int retention, Flaw flaw, boolean asynchronousDelivery, StateFlaw stateFlaw) {
         this.advertised = Set.copyOf(advertised);
         this.retention = retention;
         this.flaw = flaw;
         this.asynchronousDelivery = asynchronousDelivery;
+        this.stateFlaw = stateFlaw;
+    }
+
+    /** The same double, with this deliberate departure from the state witness contract. */
+    public ObservingBackend withStateFlaw(StateFlaw stateFlaw) {
+        return new ObservingBackend(advertised, retention, flaw, asynchronousDelivery, stateFlaw);
+    }
+
+    /** The log and the commits of one session: what a witness reads. */
+    private static final class StateModel {
+        final List<StateValue.LogRecord> log = new ArrayList<>();
+        final Map<String, Long> commits = new HashMap<>();
+    }
+
+    private static final TopicPartition STATE_PARTITION = new TopicPartition("contract-topic", 0);
+
+    /** What a backend's test class supplies so the double holds state a witness can read. */
+    public StateTraffic stateTraffic() {
+        return new StateTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public void produceKeyed(ClusterSession session, List<String> keys) {
+                for (String key : keys) {
+                    ((Session) session).produceRecord(key);
+                }
+            }
+
+            @Override
+            public void consumeAndCommit(ClusterSession session, String group, int records) {
+                ((Session) session).commit(group, records);
+            }
+        };
+    }
+
+    /** What a backend's test class supplies so the double handles OffsetCommits the way an unmodified client's are. */
+    public OffsetCommitTraffic offsetCommitTraffic() {
+        return new OffsetCommitTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public CommitResult commit(ClusterSession session, String group, long offset) {
+                return ((Session) session).commitOffset(group, offset);
+            }
+        };
+    }
+
+    /** What a backend's test class supplies so a request can be held, released and lost the way an unmodified client's is. */
+    public HoldTraffic holdTraffic() {
+        return new HoldTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public PendingRequest start(ClusterSession session, Api api) {
+                return ((Session) session).startHoldable(api);
+            }
+        };
     }
 
     @Override
@@ -302,6 +545,19 @@ public final class ObservingBackend implements ClusterBackend {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
+                    boolean hold = rule.action() instanceof RuleAction.HoldRequest
+                            || rule.action() instanceof RuleAction.WithholdResponse;
+                    if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold) {
+                        // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
+                        Set<CapabilityId> lacking = new java.util.HashSet<>(FaultCapabilities.required(rule));
+                        lacking.removeAll(advertised);
+                        boolean armedAnyway = hold
+                                ? holdFlaw == HoldFlaw.UNADVERTISED_CELL_ARMED
+                                : commitFlaw == CommitFlaw.UNADVERTISED_CELL_ARMED;
+                        if (!lacking.isEmpty() && !armedAnyway) {
+                            throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
+                        }
+                    }
                     synchronized (lock) {
                         if (armedRules.stream().anyMatch(r -> r.id().equals(rule.id()))) {
                             throw flaw == Flaw.DUPLICATE_ARM_UNTYPED
@@ -309,16 +565,23 @@ public final class ObservingBackend implements ClusterBackend {
                                     : new BackendError.AlreadyExists("rule " + rule.id() + " is already armed");
                         }
                         armedRules.add(rule);
+                        armings.merge(rule.id(), 1, Integer::sum);
+                        holdCounts.remove(rule.id()); // a new arming counts from nothing
                     }
                     if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
                         return ArmedRule.acknowledged(rule.id());
                     }
                     long sequence = record(seq -> new ScenarioEvent.RuleArmed(
-                            eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                            eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
                     if (flaw == Flaw.NO_CURSOR) {
                         return ArmedRule.acknowledged(rule.id());
                     }
                     return new ArmedRule(rule.id(), OptionalLong.of(flaw == Flaw.WRONG_CURSOR ? sequence + 1 : sequence));
+                }
+
+                @Override
+                public List<HoldOutcome> release(RuleId rule) {
+                    return releaseHolds(rule);
                 }
 
                 @Override
@@ -352,11 +615,219 @@ public final class ObservingBackend implements ClusterBackend {
             return this::publisher;
         }
 
+        private final StateModel ownState = new StateModel();
+
+        private StateModel stateModel() {
+            return stateFlaw == StateFlaw.STATE_SHARED_BETWEEN_SESSIONS ? sharedState : ownState;
+        }
+
+        /** One acknowledged Produce of a record keyed by {@code key}: the request is observed and the record is in the log. */
+        void produceRecord(String key) {
+            handleRequest(false);
+            StateModel model = stateModel();
+            synchronized (model) {
+                model.log.add(new StateValue.LogRecord(
+                        model.log.size(), key.getBytes(StandardCharsets.UTF_8), new byte[] {1}));
+            }
+        }
+
+        void commit(String group, long offset) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                model.commits.put(group, offset);
+            }
+        }
+
+        private final Map<RuleId, Integer> commitCounts = new HashMap<>();
+
+        /**
+         * One commit call of a consumer that is not a member of {@code group}: the request, and, if the broker
+         * answered with an error a client retries, the retry (a client does it by itself).
+         */
+        OffsetCommitTraffic.CommitResult commitOffset(String group, long offset) {
+            for (int attempt = 0; attempt < 5; attempt++) {
+                Optional<Integer> error = handleCommit(group, offset);
+                if (error.isEmpty() || commitFlaw == CommitFlaw.CLIENT_TOLD_NOTHING) {
+                    return OffsetCommitTraffic.CommitResult.ok();
+                }
+                if (!CLIENT_RETRIED.contains(error.get())) {
+                    return OffsetCommitTraffic.CommitResult.error(error.get());
+                }
+            }
+            throw new AssertionError("the double was asked to fail the same commit five times");
+        }
+
+        /** One OffsetCommit request; returns the error it was answered with, if any. */
+        private Optional<Integer> handleCommit(String group, long offset) {
+            long requestNumber;
+            List<FaultRule> rules;
+            long connection;
+            List<FaultRule> matching = new ArrayList<>();
+            synchronized (lock) {
+                requestNumber = ++requests;
+                rules = List.copyOf(armedRules);
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule rule : rules) {
+                    var selector = rule.selector();
+                    boolean selects = selector.api().equals(KnownKafkaIds.OFFSET_COMMIT)
+                            && selector.topic().map("contract-topic"::equals).orElse(true)
+                            && selector.partition().map(p -> p == 0).orElse(true)
+                            && (selector.group().isEmpty()
+                                    || selector.group().get().equals(group)
+                                    || commitFlaw == CommitFlaw.IGNORES_THE_GROUP);
+                    if (selects && commitCounts.merge(rule.id(), 1, Integer::sum) == selector.occurrence().nth()) {
+                        matching.add(rule);
+                    }
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = null;
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.OFFSET_COMMIT, (short) 9, 0,
+                        List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(),
+                        has(ObservationCapabilities.GROUP_MEMBER)
+                                ? Optional.of(new GroupMember(group, Optional.of(""), Optional.empty(),
+                                        java.util.OptionalInt.empty(), java.util.OptionalInt.empty(),
+                                        java.util.OptionalInt.of(-1)))
+                                : Optional.empty(),
+                        java.util.OptionalInt.empty(), false,
+                        named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        Optional.empty())));
+            }
+            EventId last = observed;
+            FaultRule applied = null;
+            EventId appliedCause = null;
+            if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
+                if (commitFlaw == CommitFlaw.MATCHES_EVERY_RULE) {
+                    matching = new ArrayList<>(rules);
+                }
+                for (FaultRule rule : matching) {
+                    EventId requestEvent = observed;
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(requestEvent), stamp(rule.id()))));
+                    boolean acts = rule.action() instanceof RuleAction.ReturnError;
+                    boolean wins = commitFlaw == CommitFlaw.LATER_RULE_WINS || applied == null;
+                    if (acts && wins && has(ObservationCapabilities.FAULT_APPLIED)) {
+                        applied = rule;
+                        appliedCause = matched;
+                    }
+                    last = matched;
+                }
+                if (applied != null && commitFlaw != CommitFlaw.FAULT_NOT_RECORDED) {
+                    FaultRule decided = applied;
+                    EventId cause = appliedCause;
+                    last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), decided.id(), request, decided.phase(), "return-error",
+                            Optional.of(cause), stamp(decided.id()))));
+                }
+            }
+            Optional<Integer> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
+                    ? Optional.of((int) e.error().value())
+                    : Optional.empty();
+            if (last != null && has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                EventId cause = last;
+                KafkaErrorCode code = KafkaErrorCode.of(error.orElse(0));
+                ResponseErrors errors = new ResponseErrors(
+                        Optional.empty(),
+                        List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), code)),
+                        false);
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_BYTES) ? java.util.OptionalInt.of(40) : java.util.OptionalInt.empty(),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                        Optional.of(cause)));
+            }
+            if (error.isEmpty() || commitFlaw == CommitFlaw.APPLIES_THE_FAILED_COMMIT) {
+                commit(group, offset);
+            }
+            return error;
+        }
+
         @Override
         public StateInspectionPort state() {
-            return query -> {
-                throw missing(CoreCapabilities.STATE_INSPECTION);
-            };
+            return this::readState;
+        }
+
+        private StateSnapshot readState(StateRequest request) {
+            synchronized (lock) {
+                if (closed && stateFlaw != StateFlaw.READ_AFTER_CLOSE_WORKS) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+            }
+            for (CapabilityId needed : request.requiredCapabilities()) {
+                if (advertised.contains(needed)) {
+                    continue;
+                }
+                boolean leniently = (stateFlaw == StateFlaw.UNADVERTISED_KIND_ANSWERED
+                                && needed.equals(request.query().capability()))
+                        || (stateFlaw == StateFlaw.GUARANTEE_WEAKENED_NOT_REFUSED
+                                && needed.equals(request.minimum().capability()));
+                if (!leniently) {
+                    throw missing(needed);
+                }
+            }
+            boolean ordered = advertised.contains(StateWitnessContract.AT_LEAST);
+            long frontier = stateFlaw == StateFlaw.FRONTIER_BEHIND ? Math.max(0, lastRecorded() - 1) : lastRecorded();
+            StateAnswer answer = new StateAnswer.Present(valueFor(request.query()));
+            return new StateSnapshot(
+                    request.query(),
+                    answer,
+                    ordered ? OptionalLong.of(frontier) : OptionalLong.empty(),
+                    ordered ? ConsistencyGuarantee.AT_LEAST_FRONTIER : ConsistencyGuarantee.UNORDERED,
+                    "observing double (in-memory model)");
+        }
+
+        private StateValue valueFor(StateQuery query) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                if (query instanceof StateQuery.CommittedOffsets committed) {
+                    Map<TopicPartition, Long> offsets = new HashMap<>();
+                    boolean asked = committed.partitions().isEmpty() || committed.partitions().contains(STATE_PARTITION);
+                    Long offset = model.commits.get(committed.group());
+                    if (stateFlaw == StateFlaw.COMMITS_SHARED_BETWEEN_GROUPS && offset == null && !model.commits.isEmpty()) {
+                        offset = model.commits.values().iterator().next();
+                    }
+                    if (stateFlaw == StateFlaw.COMMIT_DEFAULTS_TO_ZERO && offset == null) {
+                        offset = 0L;
+                    }
+                    if (asked && offset != null) {
+                        offsets.put(STATE_PARTITION, offset);
+                    }
+                    return new StateValue.CommittedOffsetsValue(offsets);
+                }
+                if (query instanceof StateQuery.PartitionOffsets partitions) {
+                    Map<TopicPartition, StateValue.PartitionOffset> offsets = new HashMap<>();
+                    for (TopicPartition partition : partitions.partitions()) {
+                        if (!partition.equals(STATE_PARTITION)) {
+                            if (stateFlaw == StateFlaw.UNKNOWN_PARTITION_ZEROED) {
+                                offsets.put(partition, new StateValue.PartitionOffset(0, 0, OptionalLong.empty()));
+                                continue;
+                            }
+                            throw new BackendError.NotFound("no partition " + partition);
+                        }
+                        long end = model.log.size() + (stateFlaw == StateFlaw.HIGH_WATERMARK_OFF_BY_ONE ? 1 : 0);
+                        offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(end)));
+                    }
+                    return new StateValue.PartitionOffsetsValue(offsets);
+                }
+                StateQuery.LogRead read = (StateQuery.LogRead) query;
+                if (!read.partition().equals(STATE_PARTITION)) {
+                    throw new BackendError.NotFound("no partition " + read.partition());
+                }
+                int size = model.log.size();
+                int take = Math.min(size, read.maxRecords());
+                List<StateValue.LogRecord> records = new ArrayList<>(model.log.subList(0, take));
+                if (stateFlaw == StateFlaw.LOG_DROPS_FIRST_RECORD && !records.isEmpty()) {
+                    records.remove(0);
+                }
+                boolean complete = take == size || stateFlaw == StateFlaw.BOUNDED_LOG_SAYS_COMPLETE;
+                return new StateValue.LogValue(0, size, records, complete);
+            }
         }
 
         @Override
@@ -364,6 +835,11 @@ public final class ObservingBackend implements ClusterBackend {
             synchronized (lock) {
                 if (closed) {
                     return;
+                }
+                if (holdFlaw != HoldFlaw.CLOSE_DOES_NOT_DISCARD) {
+                    for (Held held : List.copyOf(holds)) {
+                        resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
+                    }
                 }
                 closed = true;
                 for (Subscription subscription : List.copyOf(subscriptions)) {
@@ -575,6 +1051,296 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        // --- holds (#125, #58) ---
+
+        private final List<Held> holds = new ArrayList<>();
+        private final Map<RuleId, Integer> holdCounts = new HashMap<>();
+        private final List<Runnable> blocked = new ArrayList<>();
+        private int holdNumber;
+        /** The latest arming of each rule id: a hold belongs to the arming that made it. */
+        private final Map<RuleId, Integer> armings = new HashMap<>();
+
+        /** The generation of the arming a rule-bound event of {@code rule} belongs to, when the double advertises it. */
+        private java.util.OptionalLong stamp(RuleId rule) {
+            return stampArming(armings.getOrDefault(rule, 0));
+        }
+
+        private java.util.OptionalLong stampArming(int arming) {
+            return has(ObservationCapabilities.RULE_ARMING) && arming > 0
+                    ? java.util.OptionalLong.of(armingNotRenewed ? 1 : arming)
+                    : java.util.OptionalLong.empty();
+        }
+
+        /** One hold: a request held before apply, or a response withheld after its request was applied. */
+        private final class Held {
+            final FaultRule rule;
+            final RequestId request;
+            final HoldId id;
+            final boolean response;
+            final HoldTraffic.Api api;
+            final long connection;
+            final int arming;
+            final Pending pending;
+            final EventId matched;
+            final EventId observed;
+            EventId cause;
+            HoldOutcome outcome;
+
+            Held(FaultRule rule, RequestId request, boolean response, HoldTraffic.Api api, long connection, Pending pending, EventId matched, EventId observed) {
+                this.rule = rule;
+                this.request = request;
+                this.id = new HoldId("hold-" + (++holdNumber));
+                this.response = response;
+                this.api = api;
+                this.connection = connection;
+                this.arming = rule == null ? 0 : armings.getOrDefault(rule.id(), 0);
+                this.pending = pending;
+                this.matched = matched;
+                this.observed = observed;
+            }
+        }
+
+        /** The client side of one request: what it came to know, and how it goes away. */
+        private final class Pending implements HoldTraffic.PendingRequest {
+            volatile HoldTraffic.Outcome client;
+            Held held;
+
+            @Override
+            public Optional<HoldTraffic.Outcome> outcome() {
+                return Optional.ofNullable(client);
+            }
+
+            @Override
+            public HoldTraffic.Outcome awaitOutcome(java.time.Duration timeout) {
+                long deadline = System.nanoTime() + timeout.toNanos();
+                while (client == null && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (client == null) {
+                    throw new AssertionError("the client learned nothing within " + timeout);
+                }
+                return client;
+            }
+
+            @Override
+            public void loseConnection() {
+                synchronized (lock) {
+                    if (held != null && held.outcome == null) {
+                        resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                    }
+                    if (client == null) {
+                        client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    }
+                }
+            }
+        }
+
+        private boolean selectsHoldable(FaultRule rule, HoldTraffic.Api api) {
+            var selector = rule.selector();
+            return selector.api().value() == api.key()
+                    && selector.topic().map("contract-topic"::equals).orElse(true)
+                    && selector.partition().map(partition -> partition == 0).orElse(true)
+                    && selector.group().map(OffsetCommitFaultContract.GROUP::equals).orElse(true);
+        }
+
+        private void applyEffect(HoldTraffic.Api api) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                if (api == HoldTraffic.Api.PRODUCE) {
+                    model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                } else {
+                    model.commits.put(OffsetCommitFaultContract.GROUP, HoldTraffic.COMMIT_OFFSET);
+                }
+            }
+        }
+
+        private void undoEffect(HoldTraffic.Api api) {
+            StateModel model = stateModel();
+            synchronized (model) {
+                if (api == HoldTraffic.Api.PRODUCE) {
+                    if (!model.log.isEmpty()) {
+                        model.log.remove(model.log.size() - 1);
+                    }
+                } else {
+                    model.commits.remove(OffsetCommitFaultContract.GROUP);
+                }
+            }
+        }
+
+        private void respond(Held held, EventId cause) {
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), held.request, Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), named(ObservationCapabilities.RESPONSE_CONNECTION, held.connection),
+                        Optional.of(cause)));
+            }
+        }
+
+        /** One request that a hold may hold: observed, matched, and held, or applied and answered. */
+        HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
+            Pending pending = new Pending();
+            synchronized (lock) {
+                long connection = ++connections;
+                RequestId request = new RequestId("req-" + (++requests));
+                EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) api.key()), (short) 9, 0,
+                        List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        Optional.empty())));
+                FaultRule acting = null;
+                EventId actingMatch = null;
+                for (FaultRule rule : List.copyOf(armedRules)) {
+                    if (!selectsHoldable(rule, api)
+                            || holdCounts.merge(rule.id(), 1, Integer::sum) != rule.selector().occurrence().nth()) {
+                        continue;
+                    }
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(observed), stamp(rule.id()))));
+                    boolean holds = rule.action() instanceof RuleAction.HoldRequest
+                            || rule.action() instanceof RuleAction.WithholdResponse;
+                    if (holds && acting == null) {
+                        acting = rule;
+                        actingMatch = matched;
+                    }
+                }
+                if (acting == null) {
+                    if (holdFlaw == HoldFlaw.BLOCKS_OTHER_REQUESTS && holds.stream().anyMatch(h -> h.outcome == null)) {
+                        // Every other request waits behind the held one, as if the backend served one at a time.
+                        blocked.add(() -> {
+                            applyEffect(api);
+                            pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                        });
+                        return pending;
+                    }
+                    applyEffect(api);
+                    Held plain = new Held(null, request, false, api, connection, pending, observed, observed);
+                    respond(plain, observed);
+                    pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    return pending;
+                }
+                FaultRule rule = acting;
+                EventId matched = actingMatch;
+                boolean response = rule.action() instanceof RuleAction.WithholdResponse;
+                Held held = new Held(rule, request, response, api, connection, pending, matched, observed);
+                if (!response) {
+                    held.cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_APPLY, "hold-request",
+                            Optional.of(matched), stamp(rule.id()))));
+                    if (holdFlaw == HoldFlaw.APPLIES_WHILE_HELD) {
+                        applyEffect(api);
+                    }
+                    if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
+                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    }
+                } else {
+                    if (holdFlaw != HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
+                        applyEffect(api);
+                    }
+                    EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_SEND,
+                            "withhold-response", Optional.of(matched), stamp(rule.id()))));
+                    held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
+                            eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
+                }
+                holds.add(held);
+                pending.held = held;
+                return pending;
+            }
+        }
+
+        /** Resolves a hold once: the first resolution decides, a later one returns it. Call with the lock held. */
+        private HoldOutcome resolve(Held held, HoldState state, HoldCause why) {
+            if (held.outcome != null) {
+                if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && !held.response) {
+                    record(seq -> new ScenarioEvent.RequestHoldResolved(
+                            eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                            new ConnectionId("conn-" + held.connection), held.outcome.state(), held.outcome.cause(),
+                            Optional.of(held.cause), stampArming(held.arming)));
+                }
+                if (state == HoldState.RELEASED && held.outcome.state() == HoldState.DISCARDED
+                        && holdFlaw == HoldFlaw.RELEASE_AFTER_DISCARD_PROCESSES && !held.response) {
+                    applyEffect(held.api);
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    return new HoldOutcome(held.id, held.request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
+                }
+                return held.outcome;
+            }
+            held.outcome = new HoldOutcome(held.id, held.request, state, why);
+            if (held.response) {
+                record(seq -> new ScenarioEvent.ResponseReleased(
+                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause)));
+                if (state == HoldState.RELEASED) {
+                    if (holdFlaw == HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
+                        applyEffect(held.api);
+                    }
+                    // A response that was withheld is written as the request's own: its cause is the request.
+                    respond(held, held.observed);
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                } else {
+                    if (holdFlaw == HoldFlaw.LOSS_UNDOES_THE_EFFECT) {
+                        undoEffect(held.api);
+                    }
+                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                }
+            } else {
+                EventId cause = holdFlaw == HoldFlaw.RESOLUTION_CAUSED_BY_THE_MATCH ? held.matched : held.cause;
+                if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RESPONSE_BEFORE_RESOLUTION) {
+                    applyEffect(held.api);
+                    respond(held, held.cause);
+                }
+                record(seq -> new ScenarioEvent.RequestHoldResolved(
+                        eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                        new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause), stampArming(held.arming)));
+                if (state == HoldState.RELEASED) {
+                    if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION && holdFlaw != HoldFlaw.APPLIES_WHILE_HELD) {
+                        applyEffect(held.api);
+                    }
+                    if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION) {
+                        respond(held, held.cause);
+                    }
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                } else {
+                    if (holdFlaw == HoldFlaw.DISCARD_STILL_APPLIES) {
+                        applyEffect(held.api);
+                    }
+                    if (holdFlaw == HoldFlaw.RESPONSE_AFTER_DISCARD) {
+                        respond(held, held.cause);
+                    }
+                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                }
+            }
+            for (Runnable waiting : List.copyOf(blocked)) {
+                blocked.remove(waiting);
+                waiting.run();
+            }
+            return held.outcome;
+        }
+
+        private List<HoldOutcome> releaseHolds(RuleId rule) {
+            synchronized (lock) {
+                List<Held> mine = holds.stream()
+                        .filter(h -> h.rule.id().equals(rule))
+                        .filter(h -> holdFlaw == HoldFlaw.RELEASE_CROSSES_ARMINGS || h.arming == armings.getOrDefault(rule, 0))
+                        .toList();
+                if (mine.isEmpty()) {
+                    if (holdFlaw == HoldFlaw.UNKNOWN_RELEASE_IS_SILENT) {
+                        return List.of();
+                    }
+                    throw new BackendError.NotFound("rule " + rule + " holds nothing");
+                }
+                List<HoldOutcome> outcomes = new ArrayList<>();
+                for (Held held : mine) {
+                    outcomes.add(resolve(held, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED));
+                }
+                return outcomes;
+            }
+        }
+
         // --- traffic ---
 
         private boolean has(CapabilityId type) {
@@ -642,12 +1408,12 @@ public final class ObservingBackend implements ClusterBackend {
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
                             eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
-                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent))));
+                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent), stamp(rule.id()))));
                     if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
                         applied = rule;
                         last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
-                                rule.action().getClass().getSimpleName(), Optional.of(matched))));
+                                rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id()))));
                     }
                 }
             }

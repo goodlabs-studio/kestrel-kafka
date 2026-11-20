@@ -347,6 +347,18 @@ val pinScript = rootProject.file("kestrel-consumer-acceptance/pin/kestrel-pin.sh
 // `bash` is Git Bash or the system bash; on Windows a WSL bash may come first on the PATH, so it can be named.
 val pinBash = providers.gradleProperty("kestrel.pin.bash").getOrElse("bash")
 
+// The remote host (ADR-0017, B1) is NOT one of the published artifacts: it has no verification entry here yet (ADR-0008).
+// A pin is not a release, so it may carry the host, as a self-contained jar, for a consumer that is not a JVM project (a
+// Go test starts it as a child process). It is staged beside the staging repository, never in it, so nothing here
+// publishes or verifies it as a release artifact, and the pin manifest says it is unpublished.
+val hostPinDir = rootProject.layout.buildDirectory.dir("host-pin")
+val stageHostForPin by tasks.registering(Sync::class) {
+    description = "Stages the self-contained host jar for the pin (never for publication)."
+    dependsOn(":kestrel-host:hostAllJar")
+    from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar"))
+    into(hostPinDir.map { it.dir("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion") })
+}
+
 fun gitOutput(vararg args: String): String {
     val process = ProcessBuilder(listOf("git") + args).directory(rootProject.projectDir).redirectErrorStream(true).start()
     val text = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
@@ -362,7 +374,7 @@ val verifiedForPinning by tasks.registering {
 
 val writePinManifest by tasks.registering {
     description = "Writes the manifest of a pin: version, source revision, platforms, pending gates and the checksum of every staged file."
-    dependsOn(verifiedForPinning)
+    dependsOn(verifiedForPinning, stageHostForPin)
     doLast {
         val revision = gitOutput("rev-parse", "HEAD")
         val dirty = gitOutput("status", "--porcelain").isNotEmpty()
@@ -373,9 +385,11 @@ val writePinManifest by tasks.registering {
         val packaged = platforms.filter { p -> staged(sidecar).any { it.type == "jar" && it.suffix == "" && it.classifier == p } }
         val missing = platforms - packaged.toSet()
         if (missing.isNotEmpty()) throw GradleException("the staging repository has no sidecar jar for $missing")
-        val sums = root.walkTopDown().filter { it.isFile }
-            .map { it.relativeTo(root).invariantSeparatorsPath }.sorted()
-            .map { "${sha256(File(root, it))}  repo/$it" }.toList()
+        val hostRoot = hostPinDir.get().asFile
+        val sums = (root.walkTopDown().filter { it.isFile }.map { it.relativeTo(root).invariantSeparatorsPath to File(root, it.relativeTo(root).path) } +
+            hostRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(hostRoot).invariantSeparatorsPath to it })
+            .sortedBy { it.first }
+            .map { (path, file) -> "${sha256(file)}  repo/$path" }.toList()
         val out = pinMetadataDir.get().asFile
         out.deleteRecursively()
         out.mkdirs()
@@ -389,6 +403,7 @@ val writePinManifest by tasks.registering {
             |source.dirty=$dirty
             |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
             |artifacts=${artifactIds.joinToString(",")}
+            |unpublished=kestrel-host-all
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
             |gates.pending=${pendingGates().joinToString(",") { "${it.id}(${it.issue},${if (it.mandatory) "mandatory" else "waivable"})" }}
@@ -410,6 +425,7 @@ val pinnedArchive by tasks.registering(Tar::class) {
     filePermissions { unix("rw-r--r--") }
     dirPermissions { unix("rwxr-xr-x") }
     from(stagingRepo) { into("repo") }
+    from(hostPinDir) { into("repo") }
     from(pinMetadataDir)
     doLast {
         val archive = archiveFile.get().asFile
@@ -464,10 +480,62 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
     }
 }
 
+// B1 (#54, G4): the Go suite of the shared consumer contract, run against the host from the PINNED artifacts only. The host
+// is started as a child process from the self-contained host jar, kestrel-core, the backend and the sidecar jar of this
+// platform, all from the repository the pin script verified, with every directory that holds `go` taken off the child's PATH
+// and a temporary directory nobody has used, so the sidecar can only come from the pinned artifact. The Go toolchain runs the
+// test itself and builds nothing of KESTREL.
+val acceptPinnedRemote by tasks.registering(Exec::class) {
+    description = "Runs the Go consumer-contract suite against the host launched from the verified pin."
+    group = "verification"
+    dependsOn(consumePin)
+    workingDir = rootProject.file("kestrel-tests/remote-go")
+    val scratch = rootProject.layout.buildDirectory.dir("remote-pinned")
+    doFirst {
+        val repo = pinDir.get().dir("consumed/repo").asFile
+        val base = File(repo, mavenGroup.replace('.', '/'))
+        // A snapshot is staged under a timestamp, so the jar is found by its shape, as the staging checks do.
+        fun jar(id: String, classifier: String = ""): File {
+            val dir = File(base, "$id/$releaseVersion")
+            val version = if (isSnapshot) Regex.escape(releaseVersion.removeSuffix("-SNAPSHOT") + "-") + "\\d{8}\\.\\d{6}-\\d+" else Regex.escape(releaseVersion)
+            val shape = Regex("^" + Regex.escape("$id-") + version + (if (classifier.isEmpty()) "" else Regex.escape("-$classifier")) + "\\.jar$")
+            return dir.listFiles().orEmpty().singleOrNull { shape.matches(it.name) }
+                ?: throw GradleException("the verified pin has no $id jar${if (classifier.isEmpty()) "" else " ($classifier)"} in $dir")
+        }
+        val os = System.getProperty("os.name").lowercase()
+        val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
+        val platform = (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
+        val classpath = listOf(
+            File(base, "kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar").also {
+                if (!it.isFile) throw GradleException("the verified pin carries no host jar: $it")
+            },
+            jar(core), jar(backend), jar(sidecar, platform),
+        )
+        val tmp = scratch.get().asFile
+        tmp.deleteRecursively()
+        tmp.mkdirs()
+        val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+        val withoutGo = (System.getenv(pathKey) ?: "").split(File.pathSeparator)
+            .filter { dir -> dir.isNotEmpty() && !File(dir, "go").exists() && !File(dir, "go.exe").exists() }
+            .joinToString(File.pathSeparator)
+        environment("KESTREL_JAVA", File(System.getProperty("java.home"), if (os.contains("win")) "bin/java.exe" else "bin/java").absolutePath)
+        environment("KESTREL_HOST_CLASSPATH", classpath.joinToString(File.pathSeparator) { it.absolutePath })
+        environment("KESTREL_HOST_PATH", withoutGo)
+        environment("KESTREL_HOST_TMPDIR", tmp.absolutePath)
+        environment.remove("KESTREL_SIDECAR_EXECUTABLE")
+        commandLine("go", "test", "-count=1", "./conformance/...")
+    }
+    doLast {
+        // The packaged sidecar can only have been extracted from the pinned sidecar jar into the directory nobody used.
+        val filled = scratch.get().asFile.walkTopDown().any { it.isFile && it.name.startsWith("kestrel-kfake") }
+        if (!filled) throw GradleException("the sidecar was not extracted from the pinned artifact into ${scratch.get().asFile}: the run did not exercise the pin")
+    }
+}
+
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, acceptPinnedConsumption)
+    dependsOn(verifiedForPinning, acceptPinnedConsumption, acceptPinnedRemote)
 }
 
 // ---- release gates -------------------------------------------------------------------------------------

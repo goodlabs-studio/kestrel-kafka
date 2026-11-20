@@ -1,6 +1,8 @@
 package studio.goodlabs.kafka.kestrel.adapters.grpc.internal;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -20,9 +22,10 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
 /**
@@ -64,7 +67,7 @@ public final class GrpcSession implements ClusterSession {
      * that answers with another id has broken the protocol.
      */
     public static GrpcSession open(
-            Rpc rpc, String requestedId, ControlProto.StartSessionResponse response, Set<CapabilityId> notCarried) {
+            Rpc rpc, String requestedId, ControlProto.StartSessionResponse response, int protocolVersion) {
         if (!requestedId.equals(response.getSessionId())) {
             throw new BackendError.TransportFailure("control protocol violation: session " + requestedId
                     + " was started but the backend answered with session '" + response.getSessionId() + "'", null);
@@ -73,7 +76,7 @@ public final class GrpcSession implements ClusterSession {
         BootstrapEndpoints endpoints =
                 WireMapper.checked("bootstrap endpoints", () -> new BootstrapEndpoints(response.getBootstrapAddressesList()));
         Set<CapabilityId> runtime = new LinkedHashSet<>(WireMapper.capabilities(response.getRuntimeCapabilityIdsList()));
-        runtime.removeAll(notCarried);
+        runtime.removeIf(capability -> !ControlProtocol.carries(protocolVersion, capability));
         Optional<ClusterCompatibility> effective = response.hasEffectiveCompatibility()
                 ? Optional.of(WireMapper.fromWire(response.getEffectiveCompatibility()))
                 : Optional.empty();
@@ -122,6 +125,31 @@ public final class GrpcSession implements ClusterSession {
                                 .setRuleId(rule.value())
                                 .build()));
             }
+
+            @Override
+            public List<HoldOutcome> release(RuleId rule) {
+                // A session that advertises no hold has nothing to release, and a backend that predates the call
+                // could not answer it: refuse here instead of sending it.
+                if (capabilities.supported().stream().noneMatch(c -> c.value().contains(".hold.") || c.value().contains(".withhold."))) {
+                    throw new BackendError.CapabilityMissing(
+                            Set.of(), "this session advertises no hold, so rule " + rule + " holds nothing to release");
+                }
+                ControlProto.ReleaseHoldResponse response = rpc.mutating("releasing the hold of rule " + rule, stub ->
+                        stub.releaseHold(ControlProto.ReleaseHoldRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setRuleId(rule.value())
+                                .build()));
+                List<HoldOutcome> outcomes = new ArrayList<>();
+                for (ControlProto.HoldResolution resolution : response.getHoldsList()) {
+                    outcomes.add(WireMapper.fromWire(resolution));
+                }
+                if (outcomes.isEmpty()) {
+                    // The backend answered a release and named nothing: not a resolution.
+                    throw new BackendError.TransportFailure(
+                            "the backend released the hold of rule " + rule + " and reported no outcome", null);
+                }
+                return List.copyOf(outcomes);
+            }
         };
     }
 
@@ -149,10 +177,35 @@ public final class GrpcSession implements ClusterSession {
     public StateInspectionPort state() {
         return new StateInspectionPort() {
             @Override
-            public StateSnapshot snapshot(StateQuery query) {
-                throw new BackendError.CapabilityMissing(
-                        Set.of(CoreCapabilities.STATE_INSPECTION),
-                        "state inspection is not available through the control protocol (version 1 carries no state queries)");
+            public StateSnapshot snapshot(StateRequest request) {
+                synchronized (closeLock) {
+                    if (closed) {
+                        throw new BackendError.Closed("session " + id + " is closed: state is read only while it is open");
+                    }
+                }
+                // A session refuses what it does not advertise before anything is sent: the connection may be
+                // version 1, which has no such call, and a backend never answers a weaker witness than asked.
+                Set<CapabilityId> missing = new LinkedHashSet<>();
+                for (CapabilityId needed : request.requiredCapabilities()) {
+                    if (!capabilities.supports(needed)) {
+                        missing.add(needed);
+                    }
+                }
+                if (!missing.isEmpty()) {
+                    throw new BackendError.CapabilityMissing(
+                            missing, "this session does not advertise " + missing + ", needed for a " + request.query().kind() + " witness");
+                }
+                ControlProto.ReadStateResponse response = rpc.unary("reading a " + request.query().kind() + " witness", stub ->
+                        stub.readState(ControlProto.ReadStateRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setQuery(WireMapper.toWire(request.query()))
+                                .setMinimum(WireMapper.toWire(request.minimum()))
+                                .setProtocolVersion(ControlProtocol.STATE_VERSION)
+                                .build()));
+                if (!response.hasSnapshot()) {
+                    throw WireMapper.violation("a state read was answered with no snapshot");
+                }
+                return WireMapper.fromWire(response.getSnapshot());
             }
         };
     }

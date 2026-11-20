@@ -30,6 +30,10 @@ import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -105,7 +109,10 @@ class WireMapperTest {
         List<RequestSelector> selectors = List.of(
                 new RequestSelector(KnownKafkaIds.PRODUCE, Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
                 new RequestSelector(KafkaApiKey.of(1000), Optional.of("t"), Optional.empty(), new Occurrence(2, OccurrenceScope.BROKER)),
-                RequestSelector.of(KnownKafkaIds.FETCH, "t", 0, new Occurrence(3, OccurrenceScope.TOPIC_PARTITION)));
+                RequestSelector.of(KnownKafkaIds.FETCH, "t", 0, new Occurrence(3, OccurrenceScope.TOPIC_PARTITION)),
+                RequestSelector.ofGroup(KafkaApiKey.of(8), "g1", new Occurrence(2, OccurrenceScope.CLUSTER)),
+                new RequestSelector(KafkaApiKey.of(8), Optional.of("t"), Optional.of(0), Optional.of("g1"),
+                        new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)));
         int n = 0;
         for (RuleAction action : actions) {
             for (RequestSelector selector : selectors) {
@@ -115,6 +122,107 @@ class WireMapperTest {
                 }
             }
         }
+    }
+
+    @Test
+    void holdRulesSurviveTheTripAtTheirOnePhase() {
+        RequestSelector selector = RequestSelector.ofGroup(KafkaApiKey.of(8), "g1", new Occurrence(2, OccurrenceScope.CLUSTER));
+        FaultRule hold = new FaultRule(new RuleId("hold"), selector, RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest());
+        FaultRule withhold = new FaultRule(new RuleId("withhold"), selector, RequestPhase.BEFORE_SEND, new RuleAction.WithholdResponse());
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(hold))).isEqualTo(hold);
+        assertThat(WireMapper.fromWire(WireMapper.toWire(withhold))).isEqualTo(withhold);
+    }
+
+    @Test
+    void aHoldOnTheWireAtAnotherPhaseIsAProtocolViolationNotMovedToAnotherPhase() {
+        ControlProto.FaultRule wire = WireMapper.toWire(new FaultRule(
+                        new RuleId("hold"),
+                        RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                        RequestPhase.BEFORE_APPLY,
+                        new RuleAction.HoldRequest()))
+                .toBuilder()
+                .setPhase(ControlProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE)
+                .build();
+
+        assertThatThrownBy(() -> WireMapper.fromWire(wire)).isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void theHoldEventsSurviveTheTrip() {
+        RequestId request = new RequestId("req-1");
+        EventId applied = new EventId("e3");
+        EventId withheld = new EventId("e4");
+        List<ScenarioEvent> events = List.of(
+                new ScenarioEvent.RequestHoldResolved(
+                        new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("hold"), request,
+                        new ConnectionId("conn-7"), HoldState.DISCARDED, HoldCause.CONNECTION_LOST, Optional.of(applied)),
+                new ScenarioEvent.RequestHoldResolved(
+                        new EventId("e5b"), 6, WHEN, new HoldId("hold-1"), new RuleId("hold"), request,
+                        new ConnectionId("conn-7"), HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(applied)),
+                new ScenarioEvent.ResponseWithheld(
+                        new EventId("e4"), 4, WHEN, new HoldId("hold-2"), new RuleId("withhold"), request, Optional.of(applied)),
+                new ScenarioEvent.ResponseReleased(
+                        new EventId("e6"), 7, WHEN, new HoldId("hold-2"), request, HoldState.DISCARDED,
+                        HoldCause.SESSION_CLOSED, Optional.of(withheld)));
+
+        for (ScenarioEvent event : events) {
+            assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
+        }
+    }
+
+    @Test
+    void theArmingOfARuleBoundEventSurvivesTheTripAndAbsentStaysAbsent() {
+        EventId applied = new EventId("e3");
+        RequestId request = new RequestId("req-1");
+        List<ScenarioEvent> events = List.of(
+                new ScenarioEvent.RuleArmed(new EventId("e1"), 1, WHEN, new RuleId("r"), Optional.empty(), java.util.OptionalLong.of(2)),
+                new ScenarioEvent.RuleArmed(new EventId("e1"), 1, WHEN, new RuleId("r"), Optional.empty()),
+                new ScenarioEvent.RuleMatched(new EventId("e2"), 2, WHEN, new RuleId("r"), request, "cluster",
+                        Optional.of(new EventId("e0")), java.util.OptionalLong.of(2)),
+                new ScenarioEvent.FaultApplied(applied, 3, WHEN, new RuleId("r"), request,
+                        studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "hold-request",
+                        Optional.of(new EventId("e2")), java.util.OptionalLong.of(2)),
+                new ScenarioEvent.RequestHoldResolved(new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("r"), request,
+                        new ConnectionId("conn-7"), HoldState.DISCARDED, HoldCause.CONNECTION_LOST, Optional.of(applied),
+                        java.util.OptionalLong.of(2)),
+                new ScenarioEvent.ResponseWithheld(new EventId("e4"), 4, WHEN, new HoldId("hold-2"), new RuleId("r"), request,
+                        Optional.of(applied), java.util.OptionalLong.of(3)));
+
+        for (ScenarioEvent event : events) {
+            assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
+        }
+    }
+
+    @Test
+    void aHoldEventWithAnUnspecifiedStateOrCauseOrNoConnectionIsAProtocolViolation() {
+        ControlProto.ScenarioEvent good = WireMapper.toWire(new ScenarioEvent.RequestHoldResolved(
+                new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("hold"), new RequestId("req-1"),
+                new ConnectionId("conn-7"), HoldState.DISCARDED, HoldCause.CONNECTION_LOST, Optional.of(new EventId("e3"))));
+        ControlProto.ScenarioEvent.RequestHoldResolved body = good.getRequestHoldResolved();
+
+        for (ControlProto.ScenarioEvent bad : List.of(
+                good.toBuilder().setRequestHoldResolved(body.toBuilder().clearState()).build(),
+                good.toBuilder().setRequestHoldResolved(body.toBuilder().clearCause()).build(),
+                good.toBuilder().setRequestHoldResolved(body.toBuilder().clearConnectionId()).build(),
+                good.toBuilder().setRequestHoldResolved(body.toBuilder().setHoldId("")).build(),
+                // a release is requested: this combination is no resolution
+                good.toBuilder().setRequestHoldResolved(body.toBuilder()
+                        .setState(ControlProto.HoldState.HOLD_STATE_RELEASED)).build())) {
+            assertThatThrownBy(() -> WireMapper.fromWire(bad)).isInstanceOf(BackendError.TransportFailure.class);
+        }
+    }
+
+    @Test
+    void aHoldOutcomeSurvivesTheTripAndAnUnspecifiedOneIsAProtocolViolation() {
+        HoldOutcome outcome = new HoldOutcome(
+                new HoldId("hold-1"), new RequestId("req-1"), HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(outcome))).isEqualTo(outcome);
+        assertThatThrownBy(() -> WireMapper.fromWire(WireMapper.toWire(outcome).toBuilder().clearState().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
+        assertThatThrownBy(() -> WireMapper.fromWire(WireMapper.toWire(outcome).toBuilder().clearCause().build()))
+                .isInstanceOf(BackendError.TransportFailure.class);
     }
 
     @Test

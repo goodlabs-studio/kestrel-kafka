@@ -152,6 +152,9 @@ func (e *Engine) Arm(r Rule) error {
 	case !observable(r.Selector.API):
 		return fmt.Errorf("%w: API %d is not a Kafka request the engine observes", ErrUnmatchable, r.Selector.API)
 	}
+	if r.Selector.Group != "" && !hasGroup(r.Selector.API) {
+		return fmt.Errorf("%w: API %d carries no consumer group, so it cannot be matched by group", ErrUnmatchable, r.Selector.API)
+	}
 	// Refuse, rather than silently never match, a selector that needs entities for an API
 	// whose entities are not known: a rule that cannot fire must not look armed.
 	needsEntities := r.Selector.Topic != "" || r.Scope == ScopeTopicPartition
@@ -221,6 +224,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	producer := identityOf(e.c, r)
 	fetchSession := fetchSessionOf(r)
 	group := groupMemberOf(r)
+	groupID, _ := groupIDOf(r)
 	node := e.c.CurrentNode()
 	var bytes *int
 	e.mu.Lock()
@@ -252,6 +256,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Producer:     producer,
 		FetchSession: fetchSession,
 		Group:        group,
+		GroupID:      groupID,
 		Bytes:        bytes,
 		Connection:   connection,
 
@@ -298,6 +303,9 @@ type fire struct {
 // topic-partition for topic-partition scope.
 func (a *armed) keysFor(req Request) []string {
 	sel := a.rule.Selector
+	if sel.Group != "" && req.GroupID != sel.Group {
+		return nil
+	}
 	matching := req.Entities[:0:0]
 	for _, en := range req.Entities {
 		if sel.Topic != "" && en.Topic != sel.Topic {

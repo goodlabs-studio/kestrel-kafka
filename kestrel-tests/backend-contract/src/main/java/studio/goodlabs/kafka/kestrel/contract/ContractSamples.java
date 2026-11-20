@@ -12,6 +12,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 
 /** Inputs used by contract tests that only need some well-formed value. */
 final class ContractSamples {
@@ -34,7 +35,8 @@ final class ContractSamples {
         return new ClusterMutation.MoveLeader(new TopicPartition("contract-topic", 0), new BrokerId(0));
     }
 
-    static StateQuery stateQuery() {
-        return new StateQuery() {};
+    static StateRequest stateQuery() {
+        return StateRequest.unordered(
+                new StateQuery.PartitionOffsets(java.util.Set.of(new TopicPartition("contract-topic", 0))));
     }
 }

@@ -52,11 +52,11 @@ class HonestyCheckTest {
 
     @Test
     void advertisingACapabilityWithNoRegisteredContractIsAViolation() {
-        // State inspection has no contract yet, so it cannot be advertised even by a class that runs every contract.
-        assertThat(HonestyCheck.violations(claiming(CoreCapabilities.STATE_INSPECTION), RunsFaultArmingContract.class))
-                .singleElement()
-                .asString()
-                .contains("state.inspection", "no contract is registered");
+        // The atomic guarantee has no contract yet, so it cannot be advertised even by a class that runs every contract.
+        assertThat(HonestyCheck.violations(
+                        claiming(StateWitnessContract.ATOMIC), RunsFaultArmingContract.class))
+                .anySatisfy(violation -> assertThat(violation)
+                        .contains("state.guarantee.atomic-at-frontier", "no contract is registered"));
     }
 
     @Test

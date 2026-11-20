@@ -30,13 +30,11 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequireme
  * incompatible backend is rejected before a scenario runs, with a message that names both
  * version ranges. Capabilities and Kafka compatibility stay separate from that version.
  *
- * <p>Control protocol version 1 carries no state queries, so this adapter never advertises
- * {@link CoreCapabilities#STATE_INSPECTION}, whatever the backend says: a capability that cannot
+ * <p>Control protocol version 2 carries state witnesses and version 1 does not, so on a connection that
+ * negotiated version 1 this adapter advertises no {@code state.*} capability, whatever the backend says: a capability that cannot
  * be exercised through the adapter must not be advertised through it.
  */
 public final class GrpcClusterBackend implements ClusterBackend {
-
-    private static final Set<CapabilityId> NOT_CARRIED_BY_THE_WIRE = Set.of(CoreCapabilities.STATE_INSPECTION);
 
     private final Rpc rpc;
     private final BackendCapabilities capabilities;
@@ -91,15 +89,16 @@ public final class GrpcClusterBackend implements ClusterBackend {
                 stub.getCapabilities(ControlProto.GetCapabilitiesRequest.getDefaultInstance()));
         return new GrpcClusterBackend(
                 rpc,
-                carried(WireMapper.capabilities(advertised.getCapabilityIdsList())),
+                carried(chosen, WireMapper.capabilities(advertised.getCapabilityIdsList())),
                 chosen,
                 negotiated.getBackendName(),
                 negotiated.getBackendVersion());
     }
 
-    private static BackendCapabilities carried(Set<CapabilityId> advertised) {
+    /** What a connection that negotiated {@code version} can use: a version 1 connection carries no state capability. */
+    private static BackendCapabilities carried(int version, Set<CapabilityId> advertised) {
         Set<CapabilityId> carried = new LinkedHashSet<>(advertised);
-        carried.removeAll(NOT_CARRIED_BY_THE_WIRE);
+        carried.removeIf(id -> !ControlProtocol.carries(version, id));
         return new BackendCapabilities(carried);
     }
 
@@ -130,7 +129,7 @@ public final class GrpcClusterBackend implements ClusterBackend {
                         .build()));
         Set<CapabilityId> missing = new LinkedHashSet<>();
         for (CapabilityRequirement requirement : required) {
-            if (NOT_CARRIED_BY_THE_WIRE.contains(requirement.id())) {
+            if (!ControlProtocol.carries(protocolVersion, requirement.id())) {
                 missing.add(requirement.id());
             }
         }
@@ -182,7 +181,7 @@ public final class GrpcClusterBackend implements ClusterBackend {
                             .setSessionId(sessionId)
                             .setSpec(WireMapper.toWire(spec))
                             .build()));
-            return GrpcSession.open(rpc, sessionId, response, NOT_CARRIED_BY_THE_WIRE);
+            return GrpcSession.open(rpc, sessionId, response, protocolVersion);
         } catch (RuntimeException failure) {
             try {
                 GrpcSession.close(rpc, sessionId);

@@ -30,7 +30,12 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
@@ -40,7 +45,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
-import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
 /**
@@ -65,12 +70,30 @@ final class ScriptedCluster implements ClusterBackend {
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.before-apply.disconnect.api-0"));
 
+    /** What the double can do about holds: everything above, the hold cells of Produce, their events and the connection. */
+    static final Set<CapabilityId> WITH_HOLDS;
+
+    static {
+        Set<CapabilityId> all = new java.util.HashSet<>(EVERYTHING);
+        all.add(new CapabilityId("fault.before-apply.hold.api-0.signal"));
+        all.add(new CapabilityId("fault.before-send.withhold.api-0.signal"));
+        all.add(ObservationCapabilities.REQUEST_HOLD_RESOLVED);
+        all.add(ObservationCapabilities.RESPONSE_WITHHELD);
+        all.add(ObservationCapabilities.RESPONSE_RELEASED);
+        all.add(ObservationCapabilities.REQUEST_CONNECTION);
+        WITH_HOLDS = Set.copyOf(all);
+    }
+
+    private static final ConnectionId CONNECTION = new ConnectionId("conn-1");
+
     /** Deliver this many events, then fail the subscription with ObservationLost. 0 means never. */
     volatile int loseAfter;
     /** Skip a sequence number at this event (1-based). 0 means never. */
     volatile int gapAt;
     /** Never complete a subscription after the session closed. */
     volatile boolean neverComplete;
+    /** A hold is resolved (a release returns its outcome) but its resolution is never recorded: a backend that breaks the record. */
+    volatile boolean skipResolution;
     /** Acknowledge arming without a replay cursor. */
     volatile boolean noCursor;
     /** Milliseconds between deliveries, to model the lag of a networked backend. */
@@ -94,14 +117,25 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean failDisarm;
     /** When set, a disarm blocks (uninterruptibly) until the gate opens: a backend call that does not return. */
     volatile java.util.concurrent.CountDownLatch disarmGate;
+    /** Closing the session fails with a transport failure and leaves it open. */
+    volatile boolean failClose;
     /** Subscribing to the event stream fails with a runtime exception, before anything is delivered. */
     volatile boolean failSubscribe;
     /** Counted down when an arm reaches the backend, so a test knows it is in flight. */
     volatile java.util.concurrent.CountDownLatch armEntered;
     /** When set, an arm blocks (uninterruptibly) in the backend, before the rule is armed, until the gate opens. */
+    /** Whether the cluster stamps the arming generation on the rule-bound events it records (observation.field.rule.arming). */
+    volatile boolean stampArmings;
     volatile java.util.concurrent.CountDownLatch armGate;
+    /** When set, a release signals releaseEntered and blocks on releaseGate before it looks at any hold: a release in flight. */
+    volatile java.util.concurrent.CountDownLatch releaseGate;
+    volatile java.util.concurrent.CountDownLatch releaseEntered;
     /** Acknowledge every arm as another rule id, as a backend that contradicts itself would. */
     volatile String acknowledgeAs;
+    /** How the session answers a state read; null leaves state inspection unscripted (the port refuses). */
+    volatile java.util.function.Function<StateRequest, StateSnapshot> stateScript;
+    /** Set when a state read reached the session after it had closed. */
+    volatile boolean stateReadAfterClose;
     /** Subscriptions to the event stream that have not been cancelled or completed. */
     final AtomicInteger liveSubscriptions = new AtomicInteger();
 
@@ -146,9 +180,13 @@ final class ScriptedCluster implements ClusterBackend {
         private final List<ScenarioEvent> log = new ArrayList<>();
         private final List<FaultRule> rules = new ArrayList<>();
         private final Map<RuleId, Integer> counts = new HashMap<>();
+        /** The latest arming of each rule id: a hold belongs to the arming that made it. */
+        private final Map<RuleId, Integer> armings = new HashMap<>();
         private final List<String> operations = new ArrayList<>();
         private long nextSequence = 1;
         private int requests;
+        private int holdsMade;
+        private final List<Held> held = new ArrayList<>();
         private boolean closed;
         private List<String> operationsAtClose = List.of();
 
@@ -160,6 +198,54 @@ final class ScriptedCluster implements ClusterBackend {
         List<String> operations() {
             synchronized (lock) {
                 return List.copyOf(operations);
+            }
+        }
+
+        private OptionalLong stamp(int arming) {
+            return stampArmings ? OptionalLong.of(arming) : OptionalLong.empty();
+        }
+
+        /** A request that matched a rule whose action is applied later (the match is recorded, the application is not yet). */
+        final class Matched {
+            final RuleId rule;
+            final RequestId request;
+            final EventId matched;
+            final int arming;
+            final RequestPhase phase;
+
+            Matched(RuleId rule, RequestId request, EventId matched, int arming, RequestPhase phase) {
+                this.rule = rule;
+                this.request = request;
+                this.matched = matched;
+                this.arming = arming;
+                this.phase = phase;
+            }
+        }
+
+        /**
+         * A request matches the armed hold rule now and its application is delayed: the RuleMatched is recorded, the
+         * FaultApplied and the hold are not. The arming of the match is the one armed now.
+         */
+        Matched matchAndDelayApplication(RuleId rule) {
+            synchronized (lock) {
+                RequestId request = new RequestId("r" + (++requests));
+                int arming = armings.getOrDefault(rule, 0);
+                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false,
+                        Optional.empty()));
+                EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), rule, request, "t-0", Optional.of(observed), stamp(arming)));
+                return new Matched(rule, request, matched, arming, RequestPhase.BEFORE_APPLY);
+            }
+        }
+
+        /** The delayed application of an earlier match is recorded now, with the arming that matched, and the hold begins. */
+        void applyDelayed(Matched match) {
+            synchronized (lock) {
+                EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), match.rule, match.request, match.phase, "hold-request",
+                        Optional.of(match.matched), stamp(match.arming)));
+                held.add(new Held(match.rule, match.request, new HoldId("hold-" + (++holdsMade)), false, faultApplied, match.arming));
             }
         }
 
@@ -184,6 +270,66 @@ final class ScriptedCluster implements ClusterBackend {
             }
         }
 
+        /** One hold: a request held before apply, or a response withheld, with what its resolution is caused by. */
+        private final class Held {
+            final RuleId rule;
+            final RequestId request;
+            final HoldId id;
+            final boolean response;
+            final EventId cause;
+            final int arming;
+            HoldOutcome outcome;
+
+            Held(RuleId rule, RequestId request, HoldId id, boolean response, EventId cause) {
+                this(rule, request, id, response, cause, armings.getOrDefault(rule, 0));
+            }
+
+            Held(RuleId rule, RequestId request, HoldId id, boolean response, EventId cause, int arming) {
+                this.rule = rule;
+                this.request = request;
+                this.id = id;
+                this.response = response;
+                this.cause = cause;
+                this.arming = arming;
+            }
+
+            /** Resolves once: the first call decides, a later one returns what was decided. Call with the lock held. */
+            HoldOutcome resolve(HoldState state, HoldCause why) {
+                if (outcome != null) {
+                    return outcome;
+                }
+                outcome = new HoldOutcome(id, request, state, why);
+                if (skipResolution) {
+                    return outcome;
+                }
+                if (response) {
+                    record(seq -> new ScenarioEvent.ResponseReleased(
+                            eventId(seq), seq, Instant.now(), id, request, state, why, Optional.of(cause)));
+                } else {
+                    record(seq -> new ScenarioEvent.RequestHoldResolved(
+                            eventId(seq), seq, Instant.now(), id, rule, request, CONNECTION, state, why, Optional.of(cause),
+                            stamp(arming)));
+                }
+                return outcome;
+            }
+        }
+
+        /** The SUT's data-plane connection is lost: every hold still held is discarded. */
+        void loseConnection() {
+            synchronized (lock) {
+                for (Held h : held) {
+                    h.resolve(HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+            }
+        }
+
+        /** The outcomes of the holds so far, in order, resolved or not (null while held). */
+        List<HoldOutcome> holdOutcomes() {
+            synchronized (lock) {
+                return held.stream().map(h -> h.outcome).toList();
+            }
+        }
+
         /**
          * One Kafka request reaches the cluster: it is observed, matched against the armed rules, and
          * faulted if a rule that applies a fault reaches its occurrence. Returns the error answered, if any.
@@ -192,8 +338,13 @@ final class ScriptedCluster implements ClusterBackend {
             synchronized (lock) {
                 operations.add("request");
                 RequestId request = new RequestId("r" + (++requests));
-                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
+                EventId observed = record(seq -> advertised.contains(ObservationCapabilities.REQUEST_CONNECTION)
+                        ? new ScenarioEvent.RequestObserved(
+                                eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false,
+                                Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                                Optional.of(CONNECTION), Optional.empty())
+                        : new ScenarioEvent.RequestObserved(
+                                eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
                 Optional<KafkaErrorCode> answered = Optional.empty();
                 boolean appliedToThisRequest = false;
                 for (FaultRule rule : List.copyOf(rules)) {
@@ -207,12 +358,23 @@ final class ScriptedCluster implements ClusterBackend {
                         continue;
                     }
                     EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed)));
+                            eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed),
+                            stamp(armings.getOrDefault(rule.id(), 0))));
                     if (!(rule.action() instanceof RuleAction.Observe) && !skipApply
                             && !(applyOnlyFirstPerRequest && appliedToThisRequest)) {
                         appliedToThisRequest = true;
-                        record(seq -> new ScenarioEvent.FaultApplied(
-                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched)));
+                        EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
+                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched),
+                                stamp(armings.getOrDefault(rule.id(), 0))));
+                        if (rule.action() instanceof RuleAction.HoldRequest) {
+                            held.add(new Held(rule.id(), request, new HoldId("hold-" + (++holdsMade)), false, faultApplied));
+                        } else if (rule.action() instanceof RuleAction.WithholdResponse) {
+                            HoldId hold = new HoldId("hold-" + (++holdsMade));
+                            EventId withheld = record(seq -> new ScenarioEvent.ResponseWithheld(
+                                    eventId(seq), seq, Instant.now(), hold, rule.id(), request, Optional.of(faultApplied),
+                                    stamp(armings.getOrDefault(rule.id(), 0))));
+                            held.add(new Held(rule.id(), request, hold, true, withheld));
+                        }
                         if (rule.action() instanceof RuleAction.ReturnError error) {
                             answered = Optional.of(error.error());
                         }
@@ -246,6 +408,12 @@ final class ScriptedCluster implements ClusterBackend {
         }
 
         private String kind(RuleAction action) {
+            if (action instanceof RuleAction.HoldRequest) {
+                return "hold-request";
+            }
+            if (action instanceof RuleAction.WithholdResponse) {
+                return "withhold-response";
+            }
             return action instanceof RuleAction.ReturnError ? "return-error" : "disconnect";
         }
 
@@ -311,16 +479,45 @@ final class ScriptedCluster implements ClusterBackend {
                     synchronized (lock) {
                         operations.add("arm:" + rule.id());
                         rules.add(rule);
+                        counts.remove(rule.id()); // a new arming counts from nothing
+                        armings.merge(rule.id(), 1, Integer::sum);
                         if (installThenFailArmOf != null && installThenFailArmOf.equals(rule.id().value())) {
                             throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
                         }
                         EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
-                                eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                                eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(armings.get(rule.id()))));
                         long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
                         if (acknowledgeAs != null) {
                             return ArmedRule.acknowledged(new RuleId(acknowledgeAs));
                         }
                         return noCursor ? ArmedRule.acknowledged(rule.id()) : new ArmedRule(rule.id(), OptionalLong.of(cursor));
+                    }
+                }
+
+                @Override
+                public List<HoldOutcome> release(RuleId rule) {
+                    java.util.concurrent.CountDownLatch gate = releaseGate;
+                    if (gate != null) {
+                        releaseEntered.countDown();
+                        try {
+                            gate.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    synchronized (lock) {
+                        operations.add("release:" + rule);
+                        List<Held> mine = held.stream()
+                                .filter(h -> h.rule.equals(rule) && h.arming == armings.getOrDefault(rule, 0))
+                                .toList();
+                        if (mine.isEmpty()) {
+                            throw new BackendError.NotFound("rule " + rule + " holds nothing");
+                        }
+                        List<HoldOutcome> outcomes = new ArrayList<>();
+                        for (Held h : mine) {
+                            outcomes.add(h.resolve(HoldState.RELEASED, HoldCause.RELEASE_REQUESTED));
+                        }
+                        return outcomes;
                     }
                 }
 
@@ -376,8 +573,19 @@ final class ScriptedCluster implements ClusterBackend {
 
         @Override
         public StateInspectionPort state() {
-            return (StateQuery query) -> {
-                throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state");
+            return (StateRequest request) -> {
+                synchronized (lock) {
+                    operations.add("state:" + request.query().kind());
+                    if (closed) {
+                        stateReadAfterClose = true;
+                        throw new BackendError.Closed("state read after the session closed");
+                    }
+                }
+                java.util.function.Function<StateRequest, StateSnapshot> script = stateScript;
+                if (script == null) {
+                    throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state scripted");
+                }
+                return script.apply(request);
             };
         }
 
@@ -386,6 +594,13 @@ final class ScriptedCluster implements ClusterBackend {
             synchronized (lock) {
                 if (closed) {
                     return;
+                }
+                if (failClose) {
+                    throw new BackendError.TransportFailure("closing the session failed", null);
+                }
+                // A hold still held when the session closes is discarded, and recorded, before the stream ends.
+                for (Held h : held) {
+                    h.resolve(HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
                 }
                 closed = true;
                 operationsAtClose = List.copyOf(operations);

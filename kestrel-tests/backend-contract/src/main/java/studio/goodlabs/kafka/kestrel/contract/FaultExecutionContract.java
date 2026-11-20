@@ -104,6 +104,10 @@ public interface FaultExecutionContract extends ObservationFixture {
     private List<CapabilityId> advertisedFaultIds() {
         return createBackend().capabilities().supported().stream()
                 .filter(FaultExecutionContract::isFaultExecutionId)
+                // The faults of OffsetCommit are proven by their own contract, which drives that API.
+                .filter(id -> !OffsetCommitFaultContract.isOffsetCommitId(id))
+                // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
+                .filter(id -> !HoldContract.isHoldId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
     }

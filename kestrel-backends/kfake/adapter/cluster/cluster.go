@@ -392,6 +392,12 @@ func (c *Cluster) MoveLeader(topic string, partition, node int32) error {
 type Decision struct {
 	Kind      DecisionKind
 	ErrorCode int16 // for Answer
+
+	// Wait blocks until a held request is resolved, for Hold. It runs while the request sleeps, so it does not
+	// stop kfake from serving any other request, and it must return when the cluster is closed.
+	Wait func()
+	// Released says, once Wait returned, whether the held request is processed (true) or discarded (false).
+	Released func() bool
 }
 
 // DecisionKind says what happens to a request before it is applied.
@@ -404,6 +410,9 @@ const (
 	Answer
 	// Disconnect closes the connection and does not apply the request.
 	Disconnect
+	// Hold delays the request until Decision.Wait returns. It is then processed when Decision.Released says so, and
+	// otherwise dropped without ever being processed and its connection is closed (ADR-0015 section 3a).
+	Hold
 )
 
 // Request is what the executor knows about the request it is deciding for.
@@ -436,14 +445,27 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 			return nil, errors.New("kestrel: no error response can be built for this request"), true
 		case Disconnect:
 			return nil, errors.New("kestrel: connection closed by a fault rule"), true
+		case Hold:
+			// Sleep the request: kfake yields to every other connection (and, with SleepOutOfOrder, to later
+			// requests on this one) until Wait returns. A release lets kfake process it as if nothing had
+			// happened; a discard answers with an error, which closes the connection and never processes it.
+			c.c.SleepControl(d.Wait)
+			if !d.Released() {
+				return nil, errors.New("kestrel: a held request was discarded without being processed"), true
+			}
+			return nil, nil, false
 		}
 		return nil, nil, false
 	})
 }
 
-// answerWithError builds the response to r that carries code for every entity r addresses. Only
-// Produce is supported; nil means r cannot be answered.
+// answerWithError builds the response to r that carries code for every entity r addresses. Produce and
+// OffsetCommit are supported; nil means r cannot be answered. An OffsetCommit answered this way is not
+// applied: kfake never sees it, so no committed offset moves.
 func answerWithError(r kmsg.Request, code int16) kmsg.Response {
+	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
+		return answerOffsetCommit(commit, code)
+	}
 	req, ok := r.(*kmsg.ProduceRequest)
 	if !ok {
 		return nil
@@ -459,6 +481,26 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 			rp.Partition = p.Partition
 			rp.ErrorCode = code
 			rp.BaseOffset = -1
+			rt.Partitions = append(rt.Partitions, rp)
+		}
+		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerOffsetCommit answers every partition of an OffsetCommit with code, in the shape of the request's version
+// (a topic by name, or by id from version 10).
+func answerOffsetCommit(req *kmsg.OffsetCommitRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.OffsetCommitResponse)
+	resp.SetVersion(req.GetVersion())
+	for _, t := range req.Topics {
+		rt := kmsg.NewOffsetCommitResponseTopic()
+		rt.Topic = t.Topic
+		rt.TopicID = t.TopicID
+		for _, p := range t.Partitions {
+			rp := kmsg.NewOffsetCommitResponseTopicPartition()
+			rp.Partition = p.Partition
+			rp.ErrorCode = code
 			rt.Partitions = append(rt.Partitions, rp)
 		}
 		resp.Topics = append(resp.Topics, rt)

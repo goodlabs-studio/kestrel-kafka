@@ -54,7 +54,8 @@ Arming a rule that could never fire is an error, not a silently inert rule. That
 
 - Scope semantics are fixed and testable independently of kfake: the same scenarios must count the same way on any backend.
 - The engine must be installed before any other control and before traffic. A control registered before it could hide requests, and the engine cannot detect that.
-- Only Produce and Fetch have topic-partition extraction so far. Other APIs match by API alone and are refused for topic or per-partition rules. Add an extractor when a scenario needs another API.
+- Only Produce, Fetch and OffsetCommit have topic-partition extraction so far (OffsetCommit added by C1, #56). Other APIs match by API alone and are refused for topic or per-partition rules. Add an extractor when a scenario needs another API.
+- A request can also be selected by the consumer group it carries (`Selector.Group`, exact match, OffsetCommit only so far). The group narrows which requests are counted; it does not change what is counted: an occurrence is still one request, and a commit addressing two partitions is one. A group selector on an API with no group is refused as unmatchable, like a topic selector without entities.
 - Every callback receives its own copy of the request, so a subscriber cannot change what a later match or another subscriber sees.
 - Identity is assigned at arrival within one cluster. It is not a global id across clusters or restarts.
 - A request held by another control has already been counted. That matches "counted on arrival" but means a count can run ahead of what has been processed.

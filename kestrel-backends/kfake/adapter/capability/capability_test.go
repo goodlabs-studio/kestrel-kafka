@@ -3,6 +3,7 @@ package capability
 import (
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -35,8 +36,8 @@ func TestIdsFollowTheJavaSchemeWithNumericKafkaIds(t *testing.T) {
 }
 
 func TestMissingNamesExactlyWhatIsNotAdvertisedOnce(t *testing.T) {
-	got := Missing([]string{FaultArming, "state.inspection", "state.inspection", "a.b"})
-	if want := []string{"a.b", "state.inspection"}; !reflect.DeepEqual(got, want) {
+	got := Missing([]string{FaultArming, "state.read.log", "state.read.log", "a.b"})
+	if want := []string{"a.b", "state.read.log"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
@@ -57,6 +58,65 @@ func TestOnlyTheAfterApplyFaultTheTransportProvesIsAdvertised(t *testing.T) {
 	} {
 		if got[id] {
 			t.Errorf("%s has no contract and must not be advertised", id)
+		}
+	}
+}
+
+func TestOffsetCommitFaultsAreAdvertisedOnlyBeforeApplyAndForTheProvenCodes(t *testing.T) {
+	got := map[string]bool{}
+	for _, id := range Advertised() {
+		got[id] = true
+	}
+	for _, code := range OffsetCommitErrorCodes {
+		if id := ErrorID(PhaseBeforeApply, OffsetCommitAPI, code); !got[id] {
+			t.Errorf("%s is proven by the offset-commit contract and must be advertised", id)
+		}
+		if id := ErrorID(PhaseAfterApply, OffsetCommitAPI, code); got[id] {
+			t.Errorf("%s has no contract (kfake cannot patch a response) and must not be advertised", id)
+		}
+	}
+	if id := MatchID(OffsetCommitAPI, MatchGroup); !got[id] || id != "fault.match.api-8.group" {
+		t.Errorf("matching by group is advertised as fault.match.api-8.group, got %s", id)
+	}
+	if got[MatchID(ProduceAPI, MatchGroup)] {
+		t.Error("a Produce carries no group, so it cannot be matched by one")
+	}
+}
+
+// Holds are advertised only where a contract proves them (#125, #58): the two APIs with a witness of their effect,
+// release on signal only, request holds before apply and response holds before send. ApiVersions and Metadata,
+// whose connection cannot be attributed by design, and every API no contract drives, are not.
+func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
+	got := map[string]bool{}
+	for _, id := range Advertised() {
+		got[id] = true
+	}
+	for _, api := range []int16{ProduceAPI, OffsetCommitAPI} {
+		for _, id := range []string{HoldID(api), WithholdID(api)} {
+			if !got[id] {
+				t.Errorf("%s is proven by the hold contract and must be advertised", id)
+			}
+		}
+	}
+	if HoldID(0) != "fault.before-apply.hold.api-0.signal" || WithholdID(8) != "fault.before-send.withhold.api-8.signal" {
+		t.Errorf("the ids follow the scheme of ADR-0015 section 3: %s %s", HoldID(0), WithholdID(8))
+	}
+	for _, api := range []int16{18 /* ApiVersions */, 3 /* Metadata */, 1 /* Fetch */, 2 /* ListOffsets */} {
+		for _, id := range []string{HoldID(api), WithholdID(api)} {
+			if got[id] {
+				t.Errorf("%s has no contract and must not be advertised", id)
+			}
+		}
+	}
+	for _, id := range []string{RequestHoldResolved, ResponseWithheld, ResponseReleased} {
+		if !got[id] {
+			t.Errorf("%s is recorded by the holds and must be advertised with them", id)
+		}
+	}
+	// No timed release and no hold at another phase: only what the contract drives.
+	for id := range got {
+		if strings.Contains(id, ".hold.") && !strings.HasSuffix(id, ".signal") || strings.Contains(id, ".withhold.") && !strings.HasSuffix(id, ".signal") {
+			t.Errorf("%s: only release on signal is proven", id)
 		}
 	}
 }

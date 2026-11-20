@@ -60,6 +60,16 @@ final class OutcomeMapping {
         throw new ScenarioNotVerifiedError(head + "ended with an outcome this adapter does not know: " + outcome, result);
     }
 
+    /**
+     * A cluster that was asked for and not opened (it never ran a scenario). Mapped by the same table, so an unsupported
+     * cluster fails or aborts by the same explicit policy; it can never return, because a result that is not a handle
+     * is never a pass.
+     */
+    static void notOpened(String what, ScenarioResult result, SuitePolicy unsupported, InapplicablePolicy inapplicable) {
+        map(what, result, unsupported, inapplicable);
+        throw new ScenarioNotVerifiedError(what + " was not opened but the outcome said it passed: " + result, result);
+    }
+
     private static String assertions(ScenarioOutcome.Failed failed) {
         if (failed.assertions().isEmpty()) {
             return "";

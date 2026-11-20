@@ -1,0 +1,82 @@
+# The shared consumer contract of the remote API (kestrel.remote.v1, ADR-0017, #54).
+#
+# One row per behavioural contract. The Java suite (kestrel-host, HostContractTest) and the Go suite
+# (kestrel-tests/remote-go/conformance) each implement EVERY row under the same id, so the two surfaces cannot silently
+# diverge; each suite fails if a row has no test or a test names no row. The normalised triple is what both must agree
+# on: the outcome or state, the lifecycle end state of the resource the contract is about, and the failure kind. Message
+# text, status code spelling, field order and identifiers are never compared.
+#
+# Columns (tab separated): id, subject, outcome-or-state, end-state, failure-kind, what the contract says.
+# "reader" rows are rules about how a consumer reads what the host sends (the tiered rule of java-remote-mapping.md
+# section 3); they are asserted on crafted wire messages, so an older or newer schema is represented without a second host.
+# The semantic-equivalence table is java-remote-mapping.md section 4; this file is its executable form for B1.
+C01	host	succeeded	open	none	Creating a session opens a cluster and returns its bootstrap servers and capabilities
+C02	host	succeeded	open	none	A retried create with the same key and an equal request returns the established session and creates no second one
+C03	host	refused	none	key-reused-with-different-request	The same key with a different request is refused and creates nothing
+C04	host	succeeded	open	none	Operations.Get by creation key reconciles a lost acknowledgment
+C05	host	refused	none	not-found	An unknown key and an unauthorised caller get the same refusal, so the call is no existence oracle
+C06	host	refused	none	unsupported	A required feature the host lacks is refused before any change, and creates nothing
+C07	host	refused	none	unauthenticated	A missing or wrong principal credential is refused; a wrong session credential is the unknown-session refusal
+C08	host	succeeded	open	none	The observation stream starts with Subscribed, carries typed fields that are absent rather than defaulted, and is a live prefix until the session ends
+C09	host	succeeded	open	none	Await returns an event that already happened, and a timeout says nothing about absence
+C10	host	succeeded	closed	none	FinishSession closes the cluster and returns a complete trace; a second call under the same key returns the same result
+C11	host	succeeded	closed	none	Close is valid in any state: a repeated close returns the established state, and the same key returns the recorded operation
+C12	host	refused	closed	session-ended	After the session closed, subscribing and awaiting are refused as ended
+C13	reader	ignored-and-counted	open	none	An unknown event body is ignored but counted, the cursor still advances, and a negative claim over it is undecided
+C14	reader	unrecognised	unknown	unrecognised	An unknown subscription-ending message or terminal state fails closed and is never a pass
+C15	host	succeeded	none	none	An opening the backend cannot honour is a successful operation with an unsupported result, never an error and never opened
+C16	host	refused	none	resource-exhausted	At the cap a new key is refused and every recorded key is still answered
+C17	reader	unrecognised	unknown	unrecognised	An unset or unknown operation state, opening member or error kind is never a success and, for a mutation, the effect is unknown
+C18	host	refused	none	host-restarted	A request that names another host instance is refused as a restart
+C19	host	refused	none	invalid-argument	A create without the session credential verifier, or with a malformed one, is refused; an unknown algorithm is unsupported
+C20	host	succeeded	closed	none	Closing a session releases the cluster, and the host leaves no session open at shutdown
+C21	host	refused	closed	busy	A lifecycle command that finds another in flight on the session is refused busy and creates no record; the same key is the retry
+C22	host	succeeded	closed	none	Closing an already ended session under a new key is answered statelessly at and after the operation cap (no record, no quota; Operations.Get of that key is not found), while a recorded key of another command is still refused
+C23	host	succeeded	closed	none	A finish result too large for a message is reported incomplete (too large) and stays retrievable by Operations.Get
+C24	host	succeeded	open	none	Reading committed offsets returns a witness that lists a committed partition with its offset, leaves an uncommitted one absent (never zero), and states its guarantee, frontier and provenance (B4b, Proposed)
+C25	host	succeeded	open	none	Reading partition offsets returns each partition's log start and high watermark with the frontier and the guarantee the session gave, and never a weaker guarantee than asked (B4b, Proposed)
+C26	host	refused	open	unsupported	A witness kind the session does not advertise is refused unsupported with the missing capability ids, never answered with a weaker or an empty witness (B4b, Proposed)
+C27	host	refused	open	unsupported	A guarantee the session cannot give is refused unsupported with the missing capability ids, never answered with a weaker witness (B4b, Proposed)
+C28	host	refused	open	not-found	A witness of a partition that does not exist is refused not-found, never answered with zero offsets (B4b, Proposed)
+C29	host	refused	closed	session-ended	After the session ended, reading a witness is refused as ended (B4b, Proposed)
+C30	host	refused	open	invalid-argument	A witness request without a query, without a minimum guarantee, or with an unspecified or empty argument is refused and nothing is read (B4b, Proposed)
+C31	host	refused	open	unsupported	A client that requires a witness feature the host lacks, or that talks to a host without witnesses, gets a typed refusal before any read, and the host without them still serves every B1 call (B4b, Proposed)
+C32	host	succeeded	open	none	Reading a witness is a read: it creates no operation record and takes no conflict boundary, so any number of reads leaves the operation cap and a following close untouched (B4b, Proposed)
+C33	reader	unrecognised	unknown	unrecognised	An unsupported or unavailable witness is never read as present, empty or zero, and an unset or unknown answer, value or guarantee is unrecognised and never a pass (B4b, Proposed)
+C34	reader	absent-preserved	open	none	A frontier that is not set is not zero and gives only the unordered guarantee, a partition with no commit is absent, and a null record key is not an empty one (B4b, Proposed)
+C35	host	succeeded	open	none	Arming a fault is a mutation that returns the rule id and a replay cursor naming its RuleArmed event, and the ledger lists the rule armed with nothing seen yet (B5, Proposed)
+C36	host	succeeded	open	none	A retried arm with the same key and an equal request returns the recorded operation and arms once, Operation.Get reconciles it, and the same key with a different request or another command is refused (B5, Proposed)
+C37	host	succeeded	open	none	Waiting for a fault replays from the arming cursor, so it finds an event that preceded the call as well as one that arrives during it, and states the rule's state and counts (B5, Proposed)
+C38	host	succeeded	open	none	A wait that times out is a typed timed-out result, never a fire and never a pass, and says nothing about absence: only the complete trace of a finish shows the rule never matched (B5, Proposed)
+C39	host	succeeded	open	none	An observe-only rule reaches matched and never applied, and its wait for fired is satisfied by the match (B5, Proposed)
+C40	host	succeeded	open	none	Disarming a rule removes it from the backend and the ledger, the rule stops firing, and a disarm once it has succeeded is idempotent (B5, Proposed)
+C41	host	succeeded	open	none	Disarming everything leaves nothing armed through the service and reports what it disarmed with no residual; a repeat has nothing to do and says so (B5, Proposed)
+C42	host	succeeded	closed	none	End to end: a before-apply fault is armed, fires on the workload's Produce, a witness shows it was not applied, and the finished complete trace shows the rule armed, matched and applied at the before-apply phase with nothing left armed (B5, Proposed)
+C43	host	succeeded	closed	none	End to end: the loss of the acknowledgment of an applied Produce is armed and fires, a witness shows the record was applied, and the finished complete trace shows the fault applied at the after-apply phase with nothing left armed (B5, Proposed)
+C44	host	refused	open	unsupported	A fault the session cannot honour, a phase or feature the host does not know, or a session that advertises no faults is refused unsupported naming what is missing, before any change: nothing is armed, the backend is not asked and no record exists (B5, Proposed)
+C45	host	refused	open	invalid-argument	A rule that does not say what it means (no rule id, selector, api key, occurrence, scope, phase or action, an error action with no code, a partition without a topic, an observe rule that is not before apply) is refused and nothing is armed (B5, Proposed)
+C46	host	refused	open	already-exists	Arming a rule id that is already armed is refused already-exists, creates no record and leaves the first rule untouched, and the id is reusable once it was disarmed (B5, Proposed)
+C47	host	refused	open	not-found	A rule that was never armed is not found by a wait, a read or a disarm, and a disarmed rule stays readable as disarmed and its wait is released, never a fire (B5, Proposed)
+C48	host	refused	closed	session-ended	After the session ended every fault command and read is refused as ended, nothing is armed or changed, and a recorded key is still answered (B5, Proposed)
+C49	host	succeeded	open	none	Cancelling a wait releases the waiter, leaves the rule armed, a later wait is served, and a disarm of everything then leaves nothing armed and no subscription running (B5, Proposed)
+C50	host	refused	open	resource-exhausted	Fault mutations consume operation records and at the cap a new key is refused while waits and reads are free, recorded keys are still answered and a close is still admitted (B5, Proposed)
+C51	host	refused	open	busy	Two commands on one rule under different keys never both run: the one that finds the other in flight (or already landed) is refused busy or already-exists with no record, and another rule is not blocked (B5, Proposed)
+C52	host	unresolved	open	unresolved	An arm whose effect is unknown is an unresolved operation, never a success; the same key returns the record, the rule keeps its boundary until the session ends (another arm or disarm of it is refused unresolved-conflict), and disarming everything is still admitted (B5, Proposed)
+C53	host	succeeded	open	none	Disarming everything that cannot be disarmed is a successful operation whose report lists each residual rule with its reason, and the rules stay in the ledger until a later disarm succeeds (B5, Proposed)
+C54	reader	unrecognised	unknown	unrecognised	An unset or unknown wait result, a fired result that carries no fire, an unspecified or unknown fault state and a disarm report that is not a plain success with no residual are never read as a fire, a known state or a clean disarm (B5, Proposed)
+C55	host	refused	open	unsupported	A host started without faults is exactly the previous surface: it advertises no fault feature, refuses a client that requires one before any change, does not serve the service, and serves every earlier call unchanged; a host with faults advertises the fault features (B5, Proposed)
+C56	host	succeeded	open	none	Arming a request hold or a response hold succeeds only for the cells the session advertises, the backend holds exactly the rule that was sent, a retried arm returns the record, and a host with holds advertises fault.hold.v1 and the two action features (C2b, Proposed)
+C57	host	succeeded	open	none	Releasing a hold is a mutation whose established outcome is retained and repeatable: the same key and request returns the record and releases once, a second release under a new key returns the same outcome and records one resolution, and a key is not reusable for another request (C2b, Proposed)
+C58	host	succeeded	open	none	Waiting for a resolution replays from the arming cursor, times out while the hold is held without saying anything about absence, and finds the recorded RequestHoldResolved of a request hold and the ResponseReleased of a response hold (C2b, Proposed)
+C59	host	succeeded	closed	none	The finished complete trace carries the three hold events with their typed fields and causes (a resolution caused by the FaultApplied that established the hold, a release caused by the withholding), and the close of the session discards and records a hold nobody released (C2b, Proposed)
+C60	host	refused	open	unsupported	A hold the session cannot honour, on a cell it does not advertise, is refused unsupported naming the missing capability ids before any record and nothing is armed (C2b, Proposed)
+C61	host	refused	open	not-found	A release of a rule that was never armed is not found with no record, and a release of an armed rule that holds nothing yet is a failed operation of kind not-found that is retained and can be retried under a new key once the hold exists (C2b, Proposed)
+C62	host	refused	open	invalid-argument	A release or a resolved wait on a rule that is not a hold rule, and a hold action at a phase it does not have, are refused invalid-argument before any change (C2b, Proposed)
+C63	host	succeeded	closed	none	A release resolves only the holds of the arming of the rule it goes through: a disarmed rule is not found and releases nothing, and an earlier arming's hold stays held until the session ends, where it is discarded and recorded (C2b, Proposed)
+C64	host	refused	closed	session-ended	After the session ended a release and a resolved wait are refused as ended, nothing is changed, and a recorded release key is still answered (C2b, Proposed)
+C65	host	unresolved	open	unresolved	A release whose effect is unknown is an unresolved operation, never a success, the rule keeps its conflict boundary until the session ends, another rule does not, and the trace is the evidence that reconciles it (C2b, Proposed)
+C66	host	refused	open	unsupported	A host started without holds is the fault surface before them: it advertises no hold feature, refuses a client that requires one and every hold call naming the feature it lacks, and serves the rest of the faults unchanged; a host without faults has no holds either (C2b, Proposed)
+C67	reader	unrecognised	unknown	unrecognised	An unset or unknown hold state or cause, a state and cause that disagree, a resolution that names no connection and a release that carries a discard or an unknown outcome are never read as a release or as a resolution (C2b, Proposed)
+C68	host	succeeded	closed	none	End to end: a request hold on a Produce holds it, the client is not answered and a witness shows it was not applied; released, it is applied exactly once, the client is answered and the trace shows the hold's whole life (C2b, Proposed)
+C69	host	succeeded	closed	none	End to end: the loss of the client connection of a held request discards it, it is never applied (a witness), a later release returns the discard and the trace records one resolution (C2b, Proposed)
+C70	host	succeeded	closed	none	End to end: a withheld response has its effect already applied (a witness) while the client does not see the response until it is released, and the release applies nothing a second time (C2b, Proposed)

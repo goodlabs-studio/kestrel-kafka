@@ -491,12 +491,12 @@ func TestPreflightNamesExactlyTheCapabilitiesTheBackendLacks(t *testing.T) {
 	h := newHarness(t, control.Options{})
 
 	resp, err := h.client.Preflight(context.Background(), &wire.PreflightRequest{Spec: spec(1, nil),
-		RequiredCapabilityIds: []string{"fault.arming", "state.inspection", "fault.before-send.disconnect.api-0"}})
+		RequiredCapabilityIds: []string{"fault.arming", "state.read.log", "fault.before-send.disconnect.api-0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resp.Supported || len(resp.MissingCapabilityIds) != 2 ||
-		resp.MissingCapabilityIds[0] != "fault.before-send.disconnect.api-0" || resp.MissingCapabilityIds[1] != "state.inspection" {
+		resp.MissingCapabilityIds[0] != "fault.before-send.disconnect.api-0" || resp.MissingCapabilityIds[1] != "state.read.log" {
 		t.Fatalf("expected exactly the two unadvertised ids, got %v", resp)
 	}
 }
@@ -507,7 +507,7 @@ func TestTheBackendNeverAdvertisesWhatItCannotRecordOrDo(t *testing.T) {
 		caps[id] = true
 	}
 	for _, id := range []string{
-		"state.inspection", "fault.before-send.disconnect.api-0",
+		"state.read.log", "state.guarantee.atomic-at-frontier", "fault.before-send.disconnect.api-0",
 		"fault.after-apply-before-response.error.api-0.code-7",
 	} {
 		if caps[id] {
@@ -519,16 +519,34 @@ func TestTheBackendNeverAdvertisesWhatItCannotRecordOrDo(t *testing.T) {
 func TestNegotiationRejectsAnIncompatibleClientWithBothRanges(t *testing.T) {
 	h := newHarness(t, control.Options{Version: "test"})
 
-	resp, err := h.client.Negotiate(context.Background(), &wire.NegotiateRequest{MinProtocolVersion: 2, MaxProtocolVersion: 3})
+	resp, err := h.client.Negotiate(context.Background(), &wire.NegotiateRequest{MinProtocolVersion: 3, MaxProtocolVersion: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Compatible || resp.MinSupportedVersion != 1 || resp.MaxSupportedVersion != 1 || resp.Reason == "" {
+	if resp.Compatible || resp.MinSupportedVersion != 1 || resp.MaxSupportedVersion != 2 || resp.Reason == "" {
 		t.Fatalf("expected an explained incompatibility naming the backend range: %v", resp)
 	}
-	ok, _ := h.client.Negotiate(context.Background(), &wire.NegotiateRequest{MinProtocolVersion: 1, MaxProtocolVersion: 4})
-	if !ok.Compatible || ok.ProtocolVersion != 1 {
-		t.Fatalf("expected version 1, got %v", ok)
+}
+
+// Version 2 only adds ReadState, so a version 1 client keeps working and is told it is on version 1; a client
+// that speaks both is moved to the highest common version.
+func TestNegotiationChoosesTheHighestCommonVersionAndKeepsVersionOneClientsWorking(t *testing.T) {
+	h := newHarness(t, control.Options{Version: "test"})
+	for _, tc := range []struct {
+		min, max uint32
+		want     uint32
+	}{{1, 1, 1}, {1, 2, 2}, {1, 4, 2}, {2, 2, 2}, {2, 3, 2}} {
+		got, err := h.client.Negotiate(context.Background(), &wire.NegotiateRequest{MinProtocolVersion: tc.min, MaxProtocolVersion: tc.max})
+		if err != nil || !got.Compatible || got.ProtocolVersion != tc.want {
+			t.Errorf("client %d..%d: want version %d, got %v (%v)", tc.min, tc.max, tc.want, got, err)
+		}
+	}
+	// A version 1 client's session works exactly as before, and a state read that does not say version 2 is refused.
+	h.start("old", spec(1, nil))
+	_, err := h.client.ReadState(context.Background(), &wire.ReadStateRequest{
+		SessionId: "old", Query: offsetsQuery(tpRef("t", 0)), Minimum: wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_UNORDERED, ProtocolVersion: 1})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("a version 1 request for a state read must be refused as invalid: %v", err)
 	}
 }
 
@@ -791,7 +809,7 @@ func TestAnObservationNotAskingForMoreCompletesWhenTheSessionClosesWithNothingLe
 	}
 }
 
-func TestAProduceWithNoAcknowledgementIsNeverAnsweredByAnErrorFault(t *testing.T) {
+func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheRun(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
 	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
@@ -838,10 +856,27 @@ func TestAProduceWithNoAcknowledgementIsNeverAnsweredByAnErrorFault(t *testing.T
 		t.Fatal("the fault must close the connection: the request is not applied and cannot be answered")
 	}
 
-	// FaultApplied names the action actually executed, which here is the disconnect, not the error asked for.
-	events := h.collectUntil("s1", isApplied)
-	if kind := events[len(events)-1].GetFaultApplied().ActionKind; kind != "disconnect" {
-		t.Fatalf("an error fault on a Produce nobody answers is executed and recorded as a disconnect, not %q", kind)
+	// ADR-0015 section 8 (#56): the requested fault cannot be executed, and it is never reported as the
+	// disconnect it used to be substituted by. The run fails explicitly: the observation fails, and no
+	// FaultApplied claims an action that was not the one asked for.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream := h.observe(ctx, "s1", int64(1), 1<<20)
+	var applied int
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			if status.Code(err) == codes.OutOfRange || status.Code(err) == codes.OK {
+				t.Fatalf("the failure of the run must be a failure, not a loss of retained events: %v", err)
+			}
+			break
+		}
+		if msg.GetEvent() != nil && isApplied(msg.GetEvent()) {
+			applied++
+		}
+	}
+	if applied != 0 {
+		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
 	}
 }
 

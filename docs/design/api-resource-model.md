@@ -77,7 +77,7 @@ What is **new** (proposed) is the attachment, the execution as a first-class ide
 | operation id | consumer | session (and its terminal record) | never within the retention window; **reuse with different intent or arguments is rejected** | opaque string |
 | witness id | backend | session | never | opaque string |
 | attachment credential | host | host | never | opaque secret |
-| data-plane connection id (`ConnectionId`) | backend | session | never; a reconnect is a new id | opaque string; optional field, absent means not reported (see ADR-0016 section 3, Proposed) |
+| data-plane connection id (`ConnectionId`) | backend | session | never; a reconnect is a new id | opaque string; optional field, absent means not reported (see ADR-0016 section 3, Accepted as the foundation; implemented by #120) |
 
 ### 1.4 State machines (conceptual)
 

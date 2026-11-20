@@ -57,6 +57,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     private int consumed;
     private Flow.Subscription subscription;
     private Throwable failure;
+    private boolean gapped;
     private boolean completed;
 
     private ObservedTrace(Signal signal) {
@@ -93,6 +94,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
             if (event.sequence() != expected) {
                 failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
                         + expected + " but received " + event.sequence());
+                gapped = true;
                 toCancel = subscription;
             } else {
                 events.add(event);
@@ -152,6 +154,11 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         return Optional.ofNullable(failure);
     }
 
+    /** True when the trace failed because the stream skipped or repeated a sequence number. Lock held. */
+    boolean isGap() {
+        return gapped;
+    }
+
     /** True once the subscription completed normally: the trace is everything the session recorded. Lock held. */
     boolean isComplete() {
         return completed && failure == null;
@@ -164,6 +171,16 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                     && event instanceof ScenarioEvent.RuleMatched matched
                     && matched.ruleId().equals(rule)) {
                 return Optional.of(matched);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The {@code FaultApplied} of {@code rule} that has been delivered, if any. Lock held. */
+    Optional<ScenarioEvent.FaultApplied> appliedOf(RuleId rule) {
+        for (ScenarioEvent event : events) {
+            if (event instanceof ScenarioEvent.FaultApplied applied && applied.ruleId().equals(rule)) {
+                return Optional.of(applied);
             }
         }
         return Optional.empty();

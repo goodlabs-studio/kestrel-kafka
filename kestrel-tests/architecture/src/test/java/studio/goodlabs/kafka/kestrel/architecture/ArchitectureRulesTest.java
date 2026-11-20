@@ -65,10 +65,14 @@ class ArchitectureRulesTest {
             .haveFullyQualifiedName("java.util.ServiceLoader")
             .because("backend discovery belongs to the composition root, studio.goodlabs.kafka.kestrel.bootstrap");
 
+    /**
+     * Protobuf and gRPC live in the backend adapter and in the remote host (ADR-0017, "Changes it needs": a second slice
+     * permitted to use them), and nowhere else; the host's generated types are as much a wire contract as the adapter's.
+     */
     @ArchTest
-    static final ArchRule only_the_grpc_adapter_touches_transport_types = noClasses()
+    static final ArchRule only_the_grpc_adapter_and_the_host_touch_transport_types = noClasses()
             .that()
-            .resideOutsideOfPackage("studio.goodlabs.kafka.kestrel.adapters.grpc..")
+            .resideOutsideOfPackages("studio.goodlabs.kafka.kestrel.adapters.grpc..", "studio.goodlabs.kafka.kestrel.host..")
             .should()
             .dependOnClassesThat()
             .resideInAnyPackage(TRANSPORT)
@@ -77,6 +81,8 @@ class ArchitectureRulesTest {
 
     /** The generated protobuf and gRPC classes, which live inside the adapter and nowhere else. */
     private static final String WIRE = "studio.goodlabs.kafka.kestrel.adapters.grpc.wire";
+
+    private static final String HOST_WIRE = "studio.goodlabs.kafka.kestrel.host.wire";
 
     private static final ArchCondition<JavaCodeUnit> NOT_EXPOSE_GENERATED_TYPES =
             new ArchCondition<>("not expose generated wire types in their signature") {
@@ -87,7 +93,7 @@ class ArchitectureRulesTest {
                         types.add(method.getRawReturnType());
                     }
                     for (JavaClass type : types) {
-                        if (type.getPackageName().startsWith(WIRE)) {
+                        if (type.getPackageName().startsWith(WIRE) || type.getPackageName().startsWith(HOST_WIRE)) {
                             events.add(SimpleConditionEvent.violated(unit, unit.getFullName() + " exposes " + type.getName()));
                         }
                     }
@@ -105,6 +111,17 @@ class ArchitectureRulesTest {
             .allowEmptyShould(true)
             .because("callers of the adapter see only the application ports, never the wire types");
 
+    @ArchTest
+    static final ArchRule the_host_public_api_exposes_no_generated_types = codeUnits()
+            .that()
+            .areDeclaredInClassesThat()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.host")
+            .and()
+            .arePublic()
+            .should(NOT_EXPOSE_GENERATED_TYPES)
+            .allowEmptyShould(true)
+            .because("a caller of the host starts it and reads its address; the consumer contract is the schema, not a Java type");
+
     /**
      * The packages whose types are stable public API (ADR-0008): the domain, the ports, the composition entry
      * and the two adapters' own packages. Not {@code application.service}, the in-memory double or anything
@@ -117,7 +134,8 @@ class ArchitectureRulesTest {
             "studio.goodlabs.kafka.kestrel.bootstrap",
             "studio.goodlabs.kafka.kestrel.adapters.compatibility",
             "studio.goodlabs.kafka.kestrel.adapters.grpc",
-            "studio.goodlabs.kafka.kestrel.adapters.junit5");
+            "studio.goodlabs.kafka.kestrel.adapters.junit5",
+            "studio.goodlabs.kafka.kestrel.host");
 
     /** The JUnit adapter is optional (ADR-0008): neither the core nor the composition root may depend on it or on JUnit. */
     @ArchTest
@@ -131,6 +149,36 @@ class ArchitectureRulesTest {
             .should()
             .dependOnClassesThat()
             .resideInAnyPackage("org.junit..", "org.opentest4j..", "studio.goodlabs.kafka.kestrel.adapters.junit5..");
+
+    /** The host is a driving adapter above the composition root: nothing of the core, the backends or the wiring may know it. */
+    @ArchTest
+    static final ArchRule nothing_depends_on_the_host = noClasses()
+            .that()
+            .resideOutsideOfPackage("studio.goodlabs.kafka.kestrel.host..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.host..")
+            .allowEmptyShould(true);
+
+    /** The host drives the application through its ports and the composition root; it holds no backend, adapter or engine. */
+    @ArchTest
+    static final ArchRule the_host_drives_through_ports_and_the_composition_root = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.host..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.host..",
+                    "studio.goodlabs.kafka.kestrel.domain..",
+                    "studio.goodlabs.kafka.kestrel.application.port..",
+                    "studio.goodlabs.kafka.kestrel.bootstrap",
+                    "io.grpc..",
+                    "com.google.protobuf..",
+                    "com.google.rpc..",
+                    "com.google.common..",
+                    "javax.annotation..",
+                    "java..")
+            .allowEmptyShould(true);
 
     /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */
     @ArchTest

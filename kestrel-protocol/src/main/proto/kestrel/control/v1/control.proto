@@ -1,4 +1,7 @@
-// KESTREL control protocol, version 1 (ADR-0010).
+// KESTREL control protocol, versions 1 and 2 (ADR-0010). The package name `v1` names the schema line, not the
+// negotiated version: version 2 only adds ReadState and the messages of the state witness (see the section
+// "State witnesses"); every version 1 message and RPC is unchanged, so a version 1 peer works as before and
+// never calls ReadState.
 //
 // This is an infrastructure contract between the Java core's gRPC adapter and a backend running in
 // another process (the Go kfake sidecar). It is NOT the domain model: ids stay opaque strings and
@@ -55,6 +58,10 @@ service KestrelControl {
   rpc ArmRule(ArmRuleRequest) returns (ArmRuleResponse);
 
   rpc DisarmRule(DisarmRuleRequest) returns (DisarmRuleResponse);
+  // Releases what a hold rule holds now (#125, #58, ADR-0015 section 3a): a request held before apply or a response
+  // withheld. A mutating call. Additive within version 2: a backend that does not advertise a hold capability
+  // never has a hold, so a client that has not seen one advertised never calls it.
+  rpc ReleaseHold(ReleaseHoldRequest) returns (ReleaseHoldResponse);
 
   // Applies a cluster mutation and responds once it has been applied.
   rpc ExecuteMutation(ExecuteMutationRequest) returns (ExecuteMutationResponse);
@@ -71,6 +78,13 @@ service KestrelControl {
   // subscription lag and, once the backend retention runs out, fail. Transport windows are measured
   // in bytes, so they cannot do this for small events; credit can.
   rpc Observe(stream ObserveClientMessage) returns (stream ObserveResponse);
+
+  // Reads one state witness while the session is open (ADR-0006 section 3, ADR-0012; protocol version 2). It
+  // is a read: it changes nothing and is never unresolved. Valid only on a connection that negotiated
+  // version 2; the request says so (protocol_version) and a backend refuses any other value with
+  // KIND_INVALID_ARGUMENT. A kind or a guarantee the session does not advertise is KIND_CAPABILITY_MISSING, never
+  // a weaker answer; an unknown partition is KIND_NOT_FOUND; a closed session is KIND_CLOSED.
+  rpc ReadState(ReadStateRequest) returns (ReadStateResponse);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -339,6 +353,11 @@ message RequestSelector {
   // in the scope named (ADR-0005).
   uint32 occurrence_nth = 4;
   OccurrenceScope occurrence_scope = 5;
+  // Selects only requests that carry this consumer group id (exact match). Absent selects any group.
+  // Additive within version 2 (#56): a rule that sets it requires the capability
+  // fault.match.api-N.group, so a backend that predates the field is refused at preflight and can never
+  // ignore it and match every group.
+  optional string group = 6;
 }
 
 message RuleAction {
@@ -350,11 +369,22 @@ message RuleAction {
   message ApplyMutation {
     ClusterMutation mutation = 1;
   }
+  // Delay the processing of the matched request until it is released (release on signal) or its connection is
+  // definitively lost (it is then discarded and never processed). Only at REQUEST_PHASE_BEFORE_APPLY (ADR-0015
+  // section 3a). Additive within version 2: its capability is fault.before-apply.hold.api-N.signal.
+  message HoldRequest {}
+  // Retain the genuine response of the matched request, after it was processed, until it is released (release on
+  // signal) or its connection is lost (it is then dropped; the effect is never undone). Only at
+  // REQUEST_PHASE_BEFORE_SEND. Additive within version 2: its capability is
+  // fault.before-send.withhold.api-N.signal.
+  message WithholdResponse {}
   oneof action {
     ReturnError return_error = 1;
     Disconnect disconnect = 2;
     Observe observe = 3;
     ApplyMutation apply_mutation = 4;
+    HoldRequest hold_request = 5;
+    WithholdResponse withhold_response = 6;
   }
 }
 
@@ -383,6 +413,43 @@ message DisarmRuleRequest {
 }
 
 message DisarmRuleResponse {}
+
+// How a hold ended (ADR-0015 section 3a): exactly one terminal state. For a held request RELEASED means processing
+// resumed (not that it took effect) and DISCARDED that it was dropped without ever being processed. For a withheld
+// response RELEASED means it was written and DISCARDED that it was dropped; the effect is never undone.
+enum HoldState {
+  HOLD_STATE_UNSPECIFIED = 0;
+  HOLD_STATE_RELEASED = 1;
+  HOLD_STATE_DISCARDED = 2;
+}
+
+enum HoldCause {
+  HOLD_CAUSE_UNSPECIFIED = 0;
+  // An explicit release.
+  HOLD_CAUSE_RELEASE_REQUESTED = 1;
+  // The data-plane connection that carried the request was definitively lost.
+  HOLD_CAUSE_CONNECTION_LOST = 2;
+  // The session closed with the hold unresolved.
+  HOLD_CAUSE_SESSION_CLOSED = 3;
+}
+
+message HoldResolution {
+  string hold_id = 1;
+  string request_id = 2;
+  HoldState state = 3;
+  HoldCause cause = 4;
+}
+
+message ReleaseHoldRequest {
+  string session_id = 1;
+  string rule_id = 2;
+}
+
+// The established resolution of every hold the rule has made so far, in the order they began. A repeated release
+// returns the same resolutions (it is not an error); a rule that holds nothing yet, or no such rule, is NOT_FOUND.
+message ReleaseHoldResponse {
+  repeated HoldResolution holds = 1;
+}
 
 message ExecuteMutationRequest {
   string session_id = 1;
@@ -514,6 +581,9 @@ message GroupMember {
 message ScenarioEvent {
   message RuleArmed {
     string rule_id = 1;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 2;
   }
   message RequestObserved {
     string request_id = 1;
@@ -552,12 +622,18 @@ message ScenarioEvent {
     string rule_id = 1;
     string request_id = 2;
     string scope_key = 3;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 4;
   }
   message FaultApplied {
     string rule_id = 1;
     string request_id = 2;
     RequestPhase phase = 3;
     string action_kind = 4;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 5;
   }
   message ResponseWritten {
     string request_id = 1;
@@ -585,6 +661,39 @@ message ScenarioEvent {
   int64 sequence = 2;
   google.protobuf.Timestamp timestamp = 3;
   optional string caused_by = 4;
+  // A request held before apply reached its single terminal resolution (ADR-0015 section 3a, ADR-0006). Caused by
+  // the FaultApplied that established the hold. Capability observation.event.request-hold-resolved.
+  message RequestHoldResolved {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+    // The data-plane connection that carried the request: a hold exists only for a request bound to one.
+    string connection_id = 4;
+    HoldState state = 5;
+    HoldCause cause = 6;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 7;
+  }
+  // The genuine response is retained and will not be written yet (capability observation.event.response-withheld).
+  // Caused by the FaultApplied.
+  message ResponseWithheld {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 4;
+  }
+  // A withheld response was released and is about to be written, or dropped (capability
+  // observation.event.response-released). Caused by its ResponseWithheld. A ResponseWritten follows only for
+  // HOLD_STATE_RELEASED.
+  message ResponseReleased {
+    string hold_id = 1;
+    string request_id = 2;
+    HoldState state = 3;
+    HoldCause cause = 4;
+  }
   oneof body {
     RuleArmed rule_armed = 10;
     RequestObserved request_observed = 11;
@@ -592,6 +701,9 @@ message ScenarioEvent {
     FaultApplied fault_applied = 13;
     ResponseWritten response_written = 14;
     ConnectionClosed connection_closed = 15;
+    RequestHoldResolved request_hold_resolved = 16;
+    ResponseWithheld response_withheld = 17;
+    ResponseReleased response_released = 18;
   }
 }
 
@@ -608,6 +720,140 @@ message ObserveResponse {
     Subscribed subscribed = 1;
     ScenarioEvent event = 2;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// State witnesses (protocol version 2; ADR-0006 section 3, ADR-0012, #62)
+//
+// A witness is a record of its own, not an observation event: it has no sequence and no cause, and it is
+// placed against the trace by its frontier alone. Absent stays absent: an unset frontier means the backend
+// did not state one (it never means 0), an unset key or value is a record without one (never empty bytes),
+// and a partition without a commit is not in the answer (never offset 0). Unknown enum values, unset oneofs and
+// a present answer without its value are protocol violations, never defaults.
+
+enum ConsistencyGuarantee {
+  CONSISTENCY_GUARANTEE_UNSPECIFIED = 0;
+  // No ordering against any event is promised. A witness with no frontier can give nothing else.
+  CONSISTENCY_GUARANTEE_UNORDERED = 1;
+  // Reflects every event recorded up to and including the frontier, and perhaps later effects.
+  CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER = 2;
+  // Exactly the state after the event at the frontier.
+  CONSISTENCY_GUARANTEE_ATOMIC_AT_FRONTIER = 3;
+}
+
+enum ReadIsolation {
+  READ_ISOLATION_UNSPECIFIED = 0;
+  READ_ISOLATION_UNCOMMITTED = 1;
+  READ_ISOLATION_COMMITTED = 2;
+}
+
+message PartitionRef {
+  string topic = 1;
+  int32 partition = 2;
+}
+
+message StateQuery {
+  oneof query {
+    CommittedOffsetsQuery committed_offsets = 1;
+    PartitionOffsetsQuery partition_offsets = 2;
+    LogReadQuery log_read = 3;
+  }
+}
+
+// No partitions: every partition the group has a commit for.
+message CommittedOffsetsQuery {
+  string group = 1;
+  repeated PartitionRef partitions = 2;
+}
+
+message PartitionOffsetsQuery {
+  repeated PartitionRef partitions = 1;
+}
+
+message LogReadQuery {
+  PartitionRef partition = 1;
+  int32 max_records = 2;
+  ReadIsolation isolation = 3;
+}
+
+message ReadStateRequest {
+  string session_id = 1;
+  StateQuery query = 2;
+  // The weakest guarantee the asker accepts. Required.
+  ConsistencyGuarantee minimum = 3;
+  // Must be 2: the request exists only in version 2.
+  uint32 protocol_version = 4;
+}
+
+message ReadStateResponse {
+  StateSnapshot snapshot = 1;
+}
+
+message StateSnapshot {
+  // The query the backend answered, echoed so the caller can check it is the one it asked.
+  StateQuery query = 1;
+  oneof answer {
+    StateValue present = 2;
+    // The kind is advertised but this question cannot be answered for this input.
+    StateRefusal unsupported = 3;
+    // It could be answered but cannot be now; retrying may help.
+    StateRefusal unavailable = 4;
+  }
+  // The sequence, in the backend's own space, the witness relates to. Unset: not stated.
+  optional int64 frontier = 5;
+  // What the backend promises about the witness's position against the trace. Required; a guarantee above
+  // UNORDERED needs a frontier.
+  ConsistencyGuarantee guarantee = 6;
+  // The backend and the mechanism that read the state. Required.
+  string provenance = 7;
+}
+
+message StateRefusal {
+  string reason = 1;
+}
+
+message StateValue {
+  oneof value {
+    CommittedOffsetsValue committed_offsets = 1;
+    PartitionOffsetsValue partition_offsets = 2;
+    LogValue log = 3;
+  }
+}
+
+message CommittedOffsetsValue {
+  repeated CommittedOffset offsets = 1;
+}
+
+message CommittedOffset {
+  PartitionRef partition = 1;
+  int64 offset = 2;
+}
+
+message PartitionOffsetsValue {
+  repeated PartitionOffsetEntry offsets = 1;
+}
+
+message PartitionOffsetEntry {
+  PartitionRef partition = 1;
+  int64 log_start = 2;
+  int64 high_watermark = 3;
+  // Unset: the backend does not report one.
+  optional int64 last_stable_offset = 4;
+}
+
+message LogValue {
+  int64 log_start = 1;
+  int64 end = 2;
+  repeated LogRecord records = 3;
+  // The records cover everything the isolation shows between log_start and end. False when the read stopped
+  // at its bound.
+  bool complete = 4;
+}
+
+message LogRecord {
+  int64 offset = 1;
+  optional bytes key = 2;
+  optional bytes value = 3;
 }
 
 // ---------------------------------------------------------------------------------------------

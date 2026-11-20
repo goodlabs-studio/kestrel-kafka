@@ -1,0 +1,319 @@
+package studio.goodlabs.kafka.kestrel.host;
+
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+/**
+ * How a consumer reads what the host sends: the tiered rule for unknown received items (docs/design/java-remote-mapping.md
+ * section 3, ADR-0017 section 3), written as the smallest reader that satisfies it. A consumer in another language writes
+ * the same few rules against its own generated bindings (the Go suite does); this one is what the shared contract rows
+ * C13, C14 and C17 are asserted against, on messages built to look like those of an older or a newer schema.
+ *
+ * <ul>
+ *   <li>Tier 1, an event body this reader does not know: ignored, but <em>counted</em>, the cursor advances, and a claim
+ *       that something never happened is undecided for anything it could satisfy.
+ *   <li>Tier 2, a stream message, operation state, opening member, trace member, await result or error kind it does not
+ *       know: <em>unrecognised</em>: a non-pass, a non-success, never ignored and never retried; the effect of a mutation
+ *       is unknown.
+ * </ul>
+ */
+final class RemoteReader {
+
+    /** What a consumer concludes about a received item. */
+    enum Reading {
+        KNOWN,
+        IGNORED_AND_COUNTED,
+        UNRECOGNISED
+    }
+
+    private int unrecognisedEvents;
+    private com.google.protobuf.ByteString cursor = com.google.protobuf.ByteString.EMPTY;
+
+    /** Tier 1. */
+    Reading event(RemoteProto.ObservedEvent event) {
+        // The cursor advances for EVERY event, so ignoring one is not a gap.
+        cursor = event.getCursor();
+        if (event.getBodyCase() == RemoteProto.ObservedEvent.BodyCase.BODY_NOT_SET) {
+            unrecognisedEvents++;
+            return Reading.IGNORED_AND_COUNTED;
+        }
+        return Reading.KNOWN;
+    }
+
+    int unrecognisedEvents() {
+        return unrecognisedEvents;
+    }
+
+    com.google.protobuf.ByteString cursor() {
+        return cursor;
+    }
+
+    /** A claim that nothing matching happened is decidable only when no unrecognised event could have matched. */
+    boolean neverIsDecidable() {
+        return unrecognisedEvents == 0;
+    }
+
+    /** Tier 2: every message of a stream but an event ends or changes it, so an unknown one is never ignored. */
+    Reading stream(RemoteProto.SubscribeResponse message) {
+        switch (message.getMessageCase()) {
+            case SUBSCRIBED:
+            case COMPLETED:
+            case LOST:
+            case ENDED:
+                return Reading.KNOWN;
+            case EVENT:
+                return event(message.getEvent());
+            default:
+                return Reading.UNRECOGNISED;
+        }
+    }
+
+    /** Tier 2: only SUCCEEDED and a recognised member is a success. */
+    boolean isSuccess(RemoteProto.Operation operation) {
+        return operation.getState() == RemoteProto.OperationState.SUCCEEDED
+                && operation.getResultCase() != RemoteProto.Operation.ResultCase.RESULT_NOT_SET;
+    }
+
+    /** Whether the effect of a mutation is unknown: anything that is not a definite success or a definite failure. */
+    boolean effectUnknown(RemoteProto.Operation operation) {
+        switch (operation.getState()) {
+            case SUCCEEDED:
+            case FAILED:
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    /** Only an {@code opened} member is an open cluster; an unset or unknown member never is. */
+    boolean isOpened(RemoteProto.CreateSessionResult result) {
+        return result.getOpeningCase() == RemoteProto.CreateSessionResult.OpeningCase.OPENED;
+    }
+
+    /** Only a {@code complete} member is a complete trace. */
+    boolean isCompleteTrace(RemoteProto.FinishSessionResult result) {
+        return result.getTraceCase() == RemoteProto.FinishSessionResult.TraceCase.COMPLETE;
+    }
+
+    /** Only {@code matched} says the event happened. */
+    boolean isMatch(RemoteProto.AwaitResponse response) {
+        return response.getResultCase() == RemoteProto.AwaitResponse.ResultCase.MATCHED;
+    }
+
+    /** An error kind a reader does not know is a failure of unknown cause, never a pass. */
+    boolean isKnownKind(RemoteProto.ErrorDetail detail) {
+        return detail.getKind() != RemoteProto.ErrorKind.UNRECOGNIZED
+                && detail.getKind() != RemoteProto.ErrorKind.ERROR_KIND_UNSPECIFIED;
+    }
+
+    // ---- state witnesses (B4b, Proposed): tier 2 for the answer, the value and the guarantee ---------------------------
+
+    /** What a consumer concludes about a witness it received. */
+    enum WitnessReading {
+        PRESENT,
+        UNSUPPORTED,
+        UNAVAILABLE,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a recognised answer with what it needs is a reading. Present needs a value this reader knows; a
+     * guarantee this reader does not know, or one above unordered with no frontier, makes the witness malformed.
+     */
+    WitnessReading witness(RemoteProto.StateWitness witness) {
+        if (!knownGuarantee(witness.getGuarantee())) {
+            return WitnessReading.UNRECOGNISED;
+        }
+        if (witness.getGuarantee() != RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED && !witness.hasFrontier()) {
+            return WitnessReading.UNRECOGNISED;
+        }
+        switch (witness.getAnswerCase()) {
+            case PRESENT:
+                return witness.getPresent().getValueCase() == RemoteProto.StateValue.ValueCase.VALUE_NOT_SET
+                        ? WitnessReading.UNRECOGNISED
+                        : WitnessReading.PRESENT;
+            case UNSUPPORTED:
+                return WitnessReading.UNSUPPORTED;
+            case UNAVAILABLE:
+                return WitnessReading.UNAVAILABLE;
+            default:
+                return WitnessReading.UNRECOGNISED;
+        }
+    }
+
+    private static boolean knownGuarantee(RemoteProto.StateGuarantee guarantee) {
+        return guarantee != RemoteProto.StateGuarantee.UNRECOGNIZED
+                && guarantee != RemoteProto.StateGuarantee.STATE_GUARANTEE_UNSPECIFIED;
+    }
+
+    // ---- faults (B5, Proposed): tier 2 for a wait result, a fault state and a disarm report ---------------------------------
+
+    /** What a consumer concludes about a wait on a fault. */
+    enum FaultWaitReading {
+        FIRED,
+        TIMED_OUT,
+        RELEASED,
+        OBSERVATION_FAILED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a fired result that carries a fire (a match or an applied fault) is a fire. An unset or unknown member, a
+     * fired result whose event this reader cannot read and a RuleArmed (which is not a fire) are unrecognised.
+     */
+    FaultWaitReading faultWait(RemoteProto.WaitFaultResponse response) {
+        switch (response.getResultCase()) {
+            case FIRED:
+                RemoteProto.ObservedEvent.BodyCase body = response.getFired().getBodyCase();
+                return body == RemoteProto.ObservedEvent.BodyCase.RULE_MATCHED || body == RemoteProto.ObservedEvent.BodyCase.FAULT_APPLIED
+                        ? FaultWaitReading.FIRED
+                        : FaultWaitReading.UNRECOGNISED;
+            case TIMED_OUT:
+                return FaultWaitReading.TIMED_OUT;
+            case RELEASED:
+                return FaultWaitReading.RELEASED;
+            case OBSERVATION_FAILED:
+                return FaultWaitReading.OBSERVATION_FAILED;
+            default:
+                return FaultWaitReading.UNRECOGNISED;
+        }
+    }
+
+    /** Only a fire says the rule fired; a timeout, a release and a failed observation say nothing about absence. */
+    boolean isFire(RemoteProto.WaitFaultResponse response) {
+        return faultWait(response) == FaultWaitReading.FIRED;
+    }
+
+    /** What a consumer concludes about a fault's state. */
+    enum FaultReading {
+        ARMED,
+        MATCHED,
+        APPLIED,
+        DISARMED,
+        UNRECOGNISED
+    }
+
+    FaultReading faultState(RemoteProto.FaultStatus status) {
+        switch (status.getState()) {
+            case FAULT_STATE_ARMED:
+                return FaultReading.ARMED;
+            case FAULT_STATE_MATCHED:
+                return FaultReading.MATCHED;
+            case FAULT_STATE_APPLIED:
+                return FaultReading.APPLIED;
+            case FAULT_STATE_DISARMED:
+                return FaultReading.DISARMED;
+            default:
+                return FaultReading.UNRECOGNISED;
+        }
+    }
+
+    /**
+     * A plain success that carries the report, with no residual. A residual, an unresolved or unknown state and a success
+     * with no report are never a clean disarm: the operation state alone says only that the command ran.
+     */
+    boolean isCleanDisarm(RemoteProto.Operation operation) {
+        return operation.getState() == RemoteProto.OperationState.SUCCEEDED
+                && operation.getResultCase() == RemoteProto.Operation.ResultCase.DISARM_ALL_FAULTS
+                && operation.getDisarmAllFaults().getResidualCount() == 0;
+    }
+
+    /** The frontier, or empty when it was not stated: never zero. */
+    java.util.OptionalLong frontier(RemoteProto.StateWitness witness) {
+        return witness.hasFrontier() ? java.util.OptionalLong.of(witness.getFrontier()) : java.util.OptionalLong.empty();
+    }
+
+    /** Whether the witness gives at least {@code required}; an unknown guarantee or a malformed witness never does. */
+    boolean meets(RemoteProto.StateWitness witness, RemoteProto.StateGuarantee required) {
+        if (witness(witness) == WitnessReading.UNRECOGNISED || !knownGuarantee(required)) {
+            return false;
+        }
+        return witness.getGuaranteeValue() >= required.getNumber();
+    }
+
+    /** The committed offset of a partition, or empty when it has none (absent is not zero). */
+    java.util.OptionalLong committedOffset(RemoteProto.StateWitness witness, String topic, int partition) {
+        if (witness.getAnswerCase() != RemoteProto.StateWitness.AnswerCase.PRESENT) {
+            return java.util.OptionalLong.empty();
+        }
+        for (RemoteProto.CommittedOffsetsValue.Entry entry : witness.getPresent().getCommittedOffsets().getOffsetsList()) {
+            if (entry.getPartition().getTopic().equals(topic) && entry.getPartition().getPartition() == partition) {
+                return java.util.OptionalLong.of(entry.getOffset());
+            }
+        }
+        return java.util.OptionalLong.empty();
+    }
+    /** What a consumer concludes about a hold resolution. */
+    enum HoldReading {
+        RELEASED,
+        DISCARDED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a state and a cause this reader knows, that agree (a release is requested, a discard is a lost
+     * connection or a closed session), are a reading. An unset or newer value, a mismatch and a state that names no
+     * connection where one is required are unrecognised, never a release.
+     */
+    HoldReading holdReading(RemoteProto.HoldState state, RemoteProto.HoldCause cause) {
+        boolean knownCause = cause == RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+        if (!knownCause) {
+            return HoldReading.UNRECOGNISED;
+        }
+        boolean requested = cause == RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED;
+        if (state == RemoteProto.HoldState.HOLD_STATE_RELEASED && requested) {
+            return HoldReading.RELEASED;
+        }
+        if (state == RemoteProto.HoldState.HOLD_STATE_DISCARDED && !requested) {
+            return HoldReading.DISCARDED;
+        }
+        return HoldReading.UNRECOGNISED;
+    }
+
+    /** The resolution a hold event states, or unrecognised when it is not a well formed one. */
+    HoldReading resolution(RemoteProto.ObservedEvent event) {
+        switch (event.getBodyCase()) {
+            case REQUEST_HOLD_RESOLVED:
+                RemoteProto.ObservedEvent.RequestHoldResolved request = event.getRequestHoldResolved();
+                if (request.getHoldId().isEmpty() || request.getRequestId().isEmpty() || request.getConnectionId().isEmpty()) {
+                    return HoldReading.UNRECOGNISED;
+                }
+                return holdReading(request.getState(), request.getCause());
+            case RESPONSE_RELEASED:
+                RemoteProto.ObservedEvent.ResponseReleased response = event.getResponseReleased();
+                if (response.getHoldId().isEmpty() || response.getRequestId().isEmpty()) {
+                    return HoldReading.UNRECOGNISED;
+                }
+                return holdReading(response.getState(), response.getCause());
+            default:
+                return HoldReading.UNRECOGNISED;
+        }
+    }
+
+    /** A wait for a resolution is a fire only when the event it carries is a well formed resolution. */
+    FaultWaitReading resolvedWait(RemoteProto.WaitFaultResponse response) {
+        if (response.getResultCase() == RemoteProto.WaitFaultResponse.ResultCase.FIRED) {
+            return resolution(response.getFired()) == HoldReading.UNRECOGNISED ? FaultWaitReading.UNRECOGNISED : FaultWaitReading.FIRED;
+        }
+        return faultWait(response);
+    }
+
+    /**
+     * A release succeeded only when the operation is a plain success that carries outcomes and every outcome is a well
+     * formed release. A discard (a lost connection, a closed session), an unknown outcome and an unknown effect are not.
+     */
+    boolean isReleased(RemoteProto.Operation operation) {
+        if (operation.getState() != RemoteProto.OperationState.SUCCEEDED
+                || operation.getResultCase() != RemoteProto.Operation.ResultCase.RELEASE_HOLD
+                || operation.getReleaseHold().getHoldsCount() == 0) {
+            return false;
+        }
+        for (RemoteProto.HoldOutcome outcome : operation.getReleaseHold().getHoldsList()) {
+            if (outcome.getHoldId().isEmpty() || holdReading(outcome.getState(), outcome.getCause()) != HoldReading.RELEASED) {
+                return false;
+            }
+        }
+        return true;
+    }
+}

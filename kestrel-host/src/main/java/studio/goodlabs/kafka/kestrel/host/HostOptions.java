@@ -1,0 +1,58 @@
+package studio.goodlabs.kafka.kestrel.host;
+
+import java.util.Objects;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+
+/**
+ * What a host needs to start (ADR-0017 section 2). The host listens on loopback only: a non-loopback listener needs TLS
+ * and provisioned principals, which this slice does not have, so there is no option to ask for one.
+ *
+ * @param registry the registry whose backends the host opens clusters on; whoever supplies it closes it
+ * @param principalVerifier the launching principal's credential verifier, {@code sha-256:<64 hex digits>}; the secret
+ *     itself is the bearer value of the principal's calls and is never given to the host
+ * @param port the loopback port, or 0 to let the system pick
+ * @param limits the advertised bounds
+ * @param witnesses whether the host serves the state witness API (B4b, Proposed); false is a host without it, which
+ *     neither advertises nor implements the witness features
+ * @param faults whether the host serves the fault API (B5, Proposed); false is a host without it, which neither advertises
+ *     nor serves the fault features and is exactly the surface before it
+ * @param holds whether the host serves the hold surface of the fault API (C2b, Proposed): the hold actions, the release of
+ *     a hold and the wait for its resolution. False is a host with faults but no holds, which neither advertises nor serves
+ *     them; it has no effect on a host without faults, which has no holds either
+ */
+public record HostOptions(
+        BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses, boolean faults,
+        boolean holds) {
+
+    public HostOptions {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(principalVerifier, "principalVerifier");
+        Objects.requireNonNull(limits, "limits");
+        if (port < 0 || port > 65535) {
+            throw new IllegalArgumentException("port out of range: " + port);
+        }
+    }
+
+    public static HostOptions of(BackendRegistry registry, String principalVerifier) {
+        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true, true);
+    }
+
+    public HostOptions withLimits(HostLimits limits) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+    }
+
+    /** A host with or without the state witness API; without it the host is the surface before B4b. */
+    public HostOptions withWitnesses(boolean witnesses) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+    }
+
+    /** A host with or without the fault API; without it the host is exactly the surface before B5. */
+    public HostOptions withFaults(boolean faults) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+    }
+
+    /** A host with or without the hold surface; without it the host is the fault surface before C2b. */
+    public HostOptions withHolds(boolean holds) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+    }
+}

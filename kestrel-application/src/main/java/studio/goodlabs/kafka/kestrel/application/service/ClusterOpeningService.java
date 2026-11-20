@@ -4,7 +4,14 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.Flow;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import studio.goodlabs.kafka.kestrel.application.port.in.AwaitQuery;
+import studio.goodlabs.kafka.kestrel.application.port.in.Awaited;
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterEvents;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.in.OpenCluster;
@@ -15,12 +22,16 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.event.EventTrace;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
@@ -39,13 +50,26 @@ public final class ClusterOpeningService implements OpenCluster {
      */
     private static final Duration NO_RUN = Duration.ofSeconds(1);
 
+    /** How long {@code finish()} waits for the trace to complete once the session is released (ADR-0012's default). */
+    public static final Duration DEFAULT_FINISH_DRAIN = StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT;
+
     private final ClusterBackend backend;
     private final CompatibilityGate compatibility;
     private final ClusterGate gate = new ClusterGate();
+    private final Duration finishDrain;
 
     public ClusterOpeningService(ClusterBackend backend, CompatibilityRegistry registry) {
+        this(backend, registry, DEFAULT_FINISH_DRAIN);
+    }
+
+    /** @param finishDrain how long a handle's {@code finish()} waits for its trace to complete after the release */
+    public ClusterOpeningService(ClusterBackend backend, CompatibilityRegistry registry, Duration finishDrain) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.compatibility = new CompatibilityGate(Objects.requireNonNull(registry, "registry"));
+        this.finishDrain = Objects.requireNonNull(finishDrain, "finishDrain");
+        if (finishDrain.isZero() || finishDrain.isNegative()) {
+            throw new IllegalArgumentException("finishDrain must be positive: " + finishDrain);
+        }
     }
 
     @Override
@@ -75,7 +99,7 @@ public final class ClusterOpeningService implements OpenCluster {
             if (opening instanceof ClusterGate.Opening.Stopped stopped) {
                 return unopened(stopped.outcome());
             }
-            return new ClusterOpening.Opened(OpenHandle.of(((ClusterGate.Opening.Ready) opening).session()));
+            return new ClusterOpening.Opened(OpenHandle.of(((ClusterGate.Opening.Ready) opening).session(), finishDrain));
         } catch (BackendError e) {
             return unopened(ClusterGate.failed(e, ClusterGate.Stage.PREFLIGHT));
         }
@@ -105,6 +129,8 @@ public final class ClusterOpeningService implements OpenCluster {
      */
     private static final class OpenHandle implements ClusterHandle {
 
+        private static final int BATCH = 128;
+
         private final ClusterSession session;
         private final ClusterSessionId id;
         private final BootstrapEndpoints endpoints;
@@ -113,22 +139,37 @@ public final class ClusterOpeningService implements OpenCluster {
         private final SessionFaultLifecycle lifecycle;
         private final UnresolvedMutations unresolved = new UnresolvedMutations();
         private final ClusterMutationPort guardedMutations = mutation -> {
-            String boundary = unresolved.reserve(mutation);
-            BackendError.Unresolved effectUnknown = null;
+            beginMutation();
             try {
-                open().mutations().execute(mutation);
-            } catch (BackendError.Unresolved e) {
-                effectUnknown = e;
-                throw e;
+                String boundary = unresolved.reserve(mutation);
+                BackendError.Unresolved effectUnknown = null;
+                try {
+                    open().mutations().execute(mutation);
+                } catch (BackendError.Unresolved e) {
+                    effectUnknown = e;
+                    throw e;
+                } finally {
+                    // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
+                    // between the end of this call and the record of its unknown effect.
+                    unresolved.release(boundary, effectUnknown);
+                }
             } finally {
-                // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
-                // between the end of this call and the record of its unknown effect.
-                unresolved.release(boundary, effectUnknown);
+                endMutation();
             }
         };
+        /** Guards {@code inFlight} and {@code closing}: a close waits for mutations in flight and refuses new ones (ADR-0014 P3). */
+        private final Object mutationLock = new Object();
+        private int inFlight;
+        private boolean closing;
+        private final Duration finishDrain;
+        private final Object finishLock = new Object();
+        /** The recorded result of {@code finish()}; guarded by {@code finishLock}. */
+        private FinishedTrace finished;
+        private final ClusterEvents events = this::awaitEvent;
         private volatile boolean closed;
 
-        private OpenHandle(ClusterSession session) {
+        private OpenHandle(ClusterSession session, Duration finishDrain) {
+            this.finishDrain = finishDrain;
             this.session = session;
             this.id = session.id();
             this.endpoints = session.bootstrapEndpoints();
@@ -138,9 +179,9 @@ public final class ClusterOpeningService implements OpenCluster {
         }
 
         /** A session that cannot be read as it opens is released, never left with nobody to close it. */
-        static OpenHandle of(ClusterSession session) {
+        static OpenHandle of(ClusterSession session, Duration finishDrain) {
             try {
-                return new OpenHandle(session);
+                return new OpenHandle(session, finishDrain);
             } catch (RuntimeException | Error e) {
                 try {
                     session.close();
@@ -206,6 +247,262 @@ public final class ClusterOpeningService implements OpenCluster {
             return open().observations();
         }
 
+        @Override
+        public StateInspectionPort state() {
+            return open().state();
+        }
+
+
+        @Override
+        public ClusterEvents events() {
+            open();
+            return events;
+        }
+
+        /** The canonical await (ADR-0014 P1): a subscription from the position, a filter, a bound, on the caller's thread. */
+        private Awaited awaitEvent(AwaitQuery query, Duration bound) {
+            Objects.requireNonNull(query, "query");
+            Objects.requireNonNull(bound, "bound");
+            if (bound.isZero() || bound.isNegative()) {
+                throw new IllegalArgumentException("an await needs a positive bound: " + bound);
+            }
+            ClusterSession live = open();
+            long limit;
+            try {
+                limit = Math.addExact(System.nanoTime(), bound.toNanos());
+            } catch (ArithmeticException tooLong) {
+                limit = Long.MAX_VALUE;
+            }
+            AwaitSubscriber waiter = new AwaitSubscriber(query);
+            live.observations().events(query.from()).subscribe(waiter);
+            try {
+                return waiter.awaitResult(limit);
+            } finally {
+                waiter.cancel();
+            }
+        }
+
+        /** One await's subscription: reads from the position until a match, a failure, the end of the stream or the bound. */
+        private static final class AwaitSubscriber implements Flow.Subscriber<ScenarioEvent> {
+            private final AwaitQuery query;
+            private final ReentrantLock lock = new ReentrantLock();
+            private final Condition changed = lock.newCondition();
+            private Flow.Subscription subscription;
+            private long expected;
+            private int consumed;
+            private ScenarioEvent matched;
+            private Throwable failure;
+            private boolean completed;
+
+            AwaitSubscriber(AwaitQuery query) {
+                this.query = query;
+                this.expected = query.from() instanceof ReplayPosition.From from ? from.sequence() : -1;
+            }
+
+            @Override
+            public void onSubscribe(Flow.Subscription s) {
+                lock.lock();
+                try {
+                    subscription = s;
+                } finally {
+                    lock.unlock();
+                }
+                s.request(BATCH);
+            }
+
+            @Override
+            public void onNext(ScenarioEvent event) {
+                boolean more = false;
+                lock.lock();
+                try {
+                    if (matched != null || failure != null || completed) {
+                        return;
+                    }
+                    if (expected != -1 && event.sequence() != expected) {
+                        failure = new BackendError.ObservationLost(expected, event.sequence());
+                    } else {
+                        expected = event.sequence() + 1;
+                        if (query.match().matches(event)) {
+                            matched = event;
+                        } else {
+                            more = ++consumed % (BATCH / 2) == 0;
+                        }
+                    }
+                    changed.signalAll();
+                } finally {
+                    lock.unlock();
+                }
+                if (more) {
+                    subscription.request(BATCH / 2);
+                }
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                lock.lock();
+                try {
+                    if (failure == null) {
+                        failure = error;
+                    }
+                    changed.signalAll();
+                } finally {
+                    lock.unlock();
+                }
+            }
+
+            @Override
+            public void onComplete() {
+                lock.lock();
+                try {
+                    completed = true;
+                    changed.signalAll();
+                } finally {
+                    lock.unlock();
+                }
+            }
+
+            void cancel() {
+                Flow.Subscription s;
+                lock.lock();
+                try {
+                    s = subscription;
+                } finally {
+                    lock.unlock();
+                }
+                if (s != null) {
+                    s.cancel();
+                }
+            }
+
+            /** The position after the last event looked at: where a later wait resumes. Lock held. */
+            private ReplayPosition position() {
+                return expected == -1 ? query.from() : ReplayPosition.from(expected);
+            }
+
+            Awaited awaitResult(long limit) {
+                lock.lock();
+                try {
+                    while (true) {
+                        if (matched != null) {
+                            return new Awaited.Matched(matched, ReplayPosition.from(matched.sequence()));
+                        }
+                        if (failure != null) {
+                            if (failure instanceof BackendError.ObservationLost lost) {
+                                return new Awaited.Lost(lost);
+                            }
+                            if (failure instanceof BackendError error) {
+                                throw error;
+                            }
+                            throw new BackendError.TransportFailure("the observation stream failed: " + failure, failure);
+                        }
+                        if (completed) {
+                            return new Awaited.Closed(position());
+                        }
+                        long remaining = limit - System.nanoTime();
+                        if (remaining <= 0) {
+                            return new Awaited.TimedOut(position());
+                        }
+                        try {
+                            changed.awaitNanos(remaining);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new BackendError.Cancelled("the await was interrupted");
+                        }
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+        }
+
+        /**
+         * The trace finisher (ADR-0014 P2). The recording subscription from sequence 1 exists <em>before</em> the
+         * release, so closing first (which is what lets the stream complete) never leaves nothing to drain; nothing
+         * is drained before the session is released. A release that fails leaves the handle open and records
+         * nothing. One-shot: the recorded result is returned again and nothing is closed twice.
+         */
+        @Override
+        public FinishedTrace finish() {
+            synchronized (finishLock) {
+                if (finished != null) {
+                    return finished;
+                }
+                if (closed) {
+                    finished = new FinishedTrace.Incomplete(FinishedTrace.Reason.CLOSED_BEFORE_FINISH, List.of());
+                    return finished;
+                }
+                ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock());
+                ObservedTrace trace = ObservedTrace.subscribe(session, signal);
+                try {
+                    close();
+                } catch (RuntimeException | Error e) {
+                    trace.cancel();
+                    throw e;
+                }
+                try {
+                    finished = drain(trace, signal);
+                } finally {
+                    trace.cancel();
+                }
+                return finished;
+            }
+        }
+
+        private FinishedTrace drain(ObservedTrace trace, ObservedTrace.Signal signal) {
+            long limit;
+            try {
+                limit = Math.addExact(System.nanoTime(), finishDrain.toNanos());
+            } catch (ArithmeticException tooLong) {
+                limit = Long.MAX_VALUE;
+            }
+            signal.lock.lock();
+            try {
+                while (trace.failure().isEmpty() && !trace.isComplete()) {
+                    long remaining = limit - System.nanoTime();
+                    if (remaining <= 0) {
+                        return new FinishedTrace.Incomplete(FinishedTrace.Reason.NO_COMPLETION, trace.events());
+                    }
+                    try {
+                        signal.changed.awaitNanos(remaining);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return new FinishedTrace.Incomplete(FinishedTrace.Reason.CANCELLED, trace.events());
+                    }
+                }
+                if (trace.failure().isPresent()) {
+                    Throwable failure = trace.failure().get();
+                    FinishedTrace.Reason reason = failure instanceof BackendError.ObservationLost
+                            ? FinishedTrace.Reason.LOST
+                            : trace.isGap() ? FinishedTrace.Reason.GAP : FinishedTrace.Reason.INFRASTRUCTURE;
+                    return new FinishedTrace.Incomplete(reason, trace.events());
+                }
+                try {
+                    return new FinishedTrace.Complete(EventTrace.completed(trace.events()));
+                } catch (IllegalArgumentException inconsistent) {
+                    // Gap-free but not a coherent trace: never presented as complete.
+                    return new FinishedTrace.Incomplete(FinishedTrace.Reason.INFRASTRUCTURE, trace.events());
+                }
+            } finally {
+                signal.lock.unlock();
+            }
+        }
+
+        private void beginMutation() {
+            synchronized (mutationLock) {
+                if (closing || closed) {
+                    throw new BackendError.Closed("the cluster " + id + " is closed");
+                }
+                inFlight++;
+            }
+        }
+
+        private void endMutation() {
+            synchronized (mutationLock) {
+                inFlight--;
+                mutationLock.notifyAll();
+            }
+        }
+
         /**
          * Closed only once the backend confirmed the release: a close that fails (a timeout, a lost
          * connection) leaves the session possibly alive, so the caller must be able to try again.
@@ -216,9 +513,32 @@ public final class ClusterOpeningService implements OpenCluster {
             if (closed) {
                 return;
             }
-            lifecycle.disarmAll();
-            session.close();
-            closed = true;
+            synchronized (mutationLock) {
+                // From here a new mutation fails Closed, and the release waits for the ones in flight: a racing mutation
+                // either completes before the release or never starts, and never reaches a released session.
+                closing = true;
+                while (inFlight > 0) {
+                    try {
+                        mutationLock.wait();
+                    } catch (InterruptedException e) {
+                        closing = false;
+                        Thread.currentThread().interrupt();
+                        throw new BackendError.Cancelled("the close was interrupted while a mutation was in flight");
+                    }
+                }
+            }
+            try {
+                lifecycle.disarmAll();
+                session.close();
+                closed = true;
+            } finally {
+                if (!closed) {
+                    // A release that failed leaves the cluster possibly alive and the handle open: mutations resume.
+                    synchronized (mutationLock) {
+                        closing = false;
+                    }
+                }
+            }
         }
     }
 

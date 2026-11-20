@@ -1,0 +1,1057 @@
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import com.google.protobuf.ByteString;
+import io.grpc.StatusRuntimeException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import studio.goodlabs.kafka.kestrel.application.port.in.AwaitQuery;
+import studio.goodlabs.kafka.kestrel.application.port.in.Awaited;
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
+import studio.goodlabs.kafka.kestrel.application.port.in.EventMatch;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
+import studio.goodlabs.kafka.kestrel.application.port.in.FaultWait;
+import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
+import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.host.HostLimits;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+/**
+ * The host's state and the semantics of its commands, with no gRPC in them (ADR-0017 sections 5 to 7). Every mutation is
+ * {@code (scope, idempotency key, request)}:
+ *
+ * <ul>
+ *   <li>deciding that a key is new and reserving it as {@code PENDING} is one atomic step under the lock, before the
+ *       backend is called; a client's deadline or cancellation never resets it;
+ *   <li>the same key and an equal request returns the recorded operation and never executes twice (a retry that arrives
+ *       while the first still runs sees {@code PENDING}); the same key with a different request is refused;
+ *   <li>a refusal changes nothing and creates no record; a record is never evicted, and at the cap a <em>new</em> key is
+ *       refused while existing keys are still answered;
+ *   <li>an uncertain backend outcome is {@code UNRESOLVED}, never success and never failure.
+ * </ul>
+ *
+ * <p>The lock guards this class's state only, never a call into the backend.
+ */
+public final class HostCore {
+
+    static final List<String> FEATURES = List.of(
+            "sessions.v1", "operations.v1", "idempotency-key.v1", "observation.stream.v1", "await.v1", "finish.v1",
+            "credential.sha-256");
+    /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
+    static final List<String> WITNESS_FEATURES = List.of(
+            "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1");
+    /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
+    static final List<String> FAULT_FEATURES = List.of(
+            "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1");
+    static final String FEATURE_HOLD = "fault.hold.v1";
+    static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
+    static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
+    /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
+    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE);
+    static final int PROTOCOL_MINOR = 0;
+
+    private final String instanceId = UUID.randomUUID().toString();
+    private final BackendRegistry registry;
+    private final Verifier principal;
+    private final HostLimits limits;
+    private final boolean witnesses;
+    private final boolean faults;
+    private final boolean holds;
+    private final Object lock = new Object();
+    private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
+    private final Map<String, HostSession> sessions = new LinkedHashMap<>();
+
+    public HostCore(
+            BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds) {
+        this.registry = Objects.requireNonNull(registry, "registry");
+        this.principal = Objects.requireNonNull(principal, "principal");
+        this.limits = Objects.requireNonNull(limits, "limits");
+        this.witnesses = witnesses;
+        this.faults = faults;
+        this.holds = faults && holds;
+    }
+
+    /** Whether this host serves the state witness API. A host that does not is exactly the B1 surface. */
+    public boolean witnesses() {
+        return witnesses;
+    }
+
+    /** What this host implements: the B1 features, and the witness features only when it serves witnesses. */
+    public List<String> features() {
+        List<String> all = new ArrayList<>(FEATURES);
+        if (witnesses) {
+            all.addAll(WITNESS_FEATURES);
+        }
+        if (faults) {
+            all.addAll(FAULT_FEATURES);
+        }
+        if (holds) {
+            all.addAll(HOLD_FEATURES);
+        }
+        return List.copyOf(all);
+    }
+
+    /** Whether this host serves holds (C2b, Proposed). A host that does not is the fault surface before them. */
+    public boolean holds() {
+        return holds;
+    }
+
+    private static io.grpc.StatusRuntimeException noHolds() {
+        return RemoteErrors.unsupportedFeatures(List.of(FEATURE_HOLD));
+    }
+
+    /** Whether this host serves the fault API (B5, Proposed). A host that does not is exactly the surface before it. */
+    public boolean faults() {
+        return faults;
+    }
+
+    public String instanceId() {
+        return instanceId;
+    }
+
+    public HostLimits limits() {
+        return limits;
+    }
+
+    public Set<String> backends() {
+        return registry.names();
+    }
+
+    // ---- admission checks (before any change) -------------------------------------------------------------------
+
+    /** The principal's credential, for calls that are the principal's. */
+    public void authenticatePrincipal(byte[] secret) {
+        if (!principal.accepts(secret)) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED, "the credential is missing or not the principal's");
+        }
+    }
+
+    /** A request that names another host instance is refused: the host never infers that an earlier operation happened. */
+    public void checkInstance(String stated) {
+        if (!stated.isEmpty() && !stated.equals(instanceId)) {
+            throw RemoteErrors.refusal(
+                    RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED,
+                    "the request names host instance " + stated + " but this host is " + instanceId
+                            + "; sessions of the earlier instance are gone and nothing is inferred about its operations");
+        }
+    }
+
+    /** Tier 3: a feature the client requires that this host lacks is refused before any change. */
+    public void checkFeatures(List<String> required) {
+        List<String> missing = new ArrayList<>();
+        List<String> implemented = features();
+        for (String feature : required) {
+            if (!implemented.contains(feature)) {
+                missing.add(feature);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw RemoteErrors.unsupportedFeatures(missing);
+        }
+    }
+
+    /**
+     * A session's credential, for everything inside the session. A session that does not exist and a credential that is
+     * not its own are the same refusal, so the call is no existence oracle.
+     */
+    public HostSession authorised(String sessionId, byte[] secret) {
+        HostSession session;
+        synchronized (lock) {
+            session = sessions.get(sessionId);
+        }
+        Verifier verifier = session == null ? Verifier.sha256Of(new byte[0]) : session.verifier();
+        boolean accepted = verifier.accepts(secret);
+        if (session == null || !accepted) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such session, or not yours");
+        }
+        return session;
+    }
+
+    // ---- create ---------------------------------------------------------------------------------------------------
+
+    /** What a create request asks for, validated and converted before anything is reserved. */
+    public record CreateAsk(
+            String key, String backend, Map<String, String> options, ClusterRequest request, Verifier session,
+            Verifier recovery, String fingerprint) {}
+
+    public CreateAsk validate(RemoteProto.CreateSessionRequest request) {
+        if (request.getIdempotencyKey().isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        if (!request.hasSessionCredentialVerifier()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "the session credential verifier is required: it is what confers rights within the session");
+        }
+        Verifier session = verifier(request.getSessionCredentialVerifier(), "session credential verifier");
+        Verifier recovery = request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier(), "recovery verifier") : null;
+        if (!registry.names().contains(request.getBackend())) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "no backend named '" + request.getBackend() + "'; available: " + registry.names());
+        }
+        ClusterRequest cluster;
+        try {
+            cluster = clusterRequest(request);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "the request is not valid: " + bad.getMessage());
+        }
+        return new CreateAsk(
+                request.getIdempotencyKey(),
+                request.getBackend(),
+                new TreeMap<>(request.getBackendOptionsMap()),
+                cluster,
+                session,
+                recovery,
+                Fingerprint.ofCreate(request));
+    }
+
+    private static Verifier verifier(RemoteProto.CredentialVerifier wire, String what) {
+        if (!Verifier.knows(wire.getAlgorithm())) {
+            throw RemoteErrors.unsupportedFeatures(List.of("credential." + wire.getAlgorithm()));
+        }
+        if (wire.getDigest().size() != 32) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "the " + what + " is not a sha-256 digest");
+        }
+        return new Verifier(wire.getAlgorithm(), wire.getDigest().toByteArray());
+    }
+
+    private static ClusterRequest clusterRequest(RemoteProto.CreateSessionRequest request) {
+        RemoteProto.ClusterSpec spec = request.getSpecification();
+        if (!request.hasSpecification() || !spec.hasKafkaRelease()) {
+            throw new IllegalArgumentException("the cluster specification names no Kafka release");
+        }
+        List<TopicSpec> topics = new ArrayList<>();
+        for (RemoteProto.TopicSpec topic : spec.getTopicsList()) {
+            topics.add(new TopicSpec(topic.getName(), topic.getPartitions(), topic.getConfigsMap()));
+        }
+        KafkaTarget target = new KafkaTarget(
+                new KafkaRelease(spec.getKafkaRelease().getMajor(), spec.getKafkaRelease().getMinor()), spec.getBrokerSettingsMap());
+        BrokerEndpoints endpoints = BrokerEndpoints.LOOPBACK;
+        if (spec.hasEndpoints()) {
+            RemoteProto.EndpointSpec wire = spec.getEndpoints();
+            String bind = wire.getBindHost().isEmpty() ? BrokerEndpoints.LOOPBACK.bindHost() : wire.getBindHost();
+            String advertised = wire.getAdvertisedHost().isEmpty() ? bind : wire.getAdvertisedHost();
+            endpoints = new BrokerEndpoints(
+                    bind, advertised, wire.getBasePort() == 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(wire.getBasePort()));
+        }
+        TopicAutoCreation auto = TopicAutoCreation.DISABLED;
+        if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
+            auto = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
+        }
+        ClusterRequest cluster = ClusterRequest.of(new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, auto));
+        Set<CapabilityId> declared = new TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
+        for (String id : request.getDeclaredCapabilityIdsList()) {
+            declared.add(new CapabilityId(id));
+        }
+        return cluster.requiring(declared.toArray(new CapabilityId[0]));
+    }
+
+    /**
+     * Creates a session, once per key. Admission (the lookup, the cap and the reservation) is one step under the lock;
+     * the backend is called after it, outside the lock.
+     */
+    public RemoteProto.Operation create(CreateAsk ask) {
+        OperationRecord record;
+        synchronized (lock) {
+            OperationRecord existing = creations.get(ask.key());
+            if (existing != null) {
+                if (!existing.fingerprint().equals(ask.fingerprint())) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST,
+                            "the idempotency key '" + ask.key() + "' was used for a different request; nothing was changed");
+                }
+                return existing.operation();
+            }
+            if (creations.size() >= limits.maxSessionsCreatedPerPrincipal()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED)
+                        .setHint("this principal has created " + creations.size() + " sessions, the host's lifetime limit; "
+                                + "records are never evicted, so a new key is refused (the limit is per host lifetime)")
+                        .build());
+            }
+            record = new OperationRecord(ask.key(), ask.fingerprint());
+            creations.put(ask.key(), record);
+        }
+        return record.settle(execute(ask));
+    }
+
+    private RemoteProto.Operation.Builder execute(CreateAsk ask) {
+        RemoteProto.Operation.Builder operation = RemoteProto.Operation.newBuilder().setIdempotencyKey(ask.key());
+        ClusterOpening opening;
+        try {
+            opening = KestrelBootstrap.openCluster(registry, ask.backend(), ask.options()).open(ask.request());
+        } catch (IllegalArgumentException refused) {
+            // The backend refused its options or the registry its name: nothing was opened.
+            return failed(operation, RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, refused.getMessage());
+        } catch (BackendError.Closed closed) {
+            return failed(operation, RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, closed.getMessage());
+        } catch (BackendError e) {
+            return unresolvedOrFailed(operation, e);
+        } catch (RuntimeException e) {
+            // Whether a backend session was started cannot be told, and it is not guessed: effect unknown.
+            return operation.setState(RemoteProto.OperationState.UNRESOLVED)
+                    .setError(RemoteProto.ErrorDetail.newBuilder()
+                            .setKind(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE)
+                            .setUnresolvedCause(RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_BACKEND_REPORTED)
+                            .setHint("opening the cluster failed unexpectedly (" + e.getClass().getSimpleName() + ": "
+                                    + e.getMessage() + "); whether a backend session was started is unknown"));
+        }
+        RemoteProto.CreateSessionResult.Builder result = RemoteProto.CreateSessionResult.newBuilder();
+        if (opening instanceof ClusterOpening.Opened opened) {
+            ClusterHandle handle = opened.handle();
+            String id = "s-" + UUID.randomUUID();
+            HostSession session = new HostSession(id, handle, ask.session(), ask.recovery());
+            synchronized (lock) {
+                sessions.put(id, session);
+            }
+            RemoteProto.Opened.Builder wire = RemoteProto.Opened.newBuilder().setSessionId(id);
+            handle.bootstrapEndpoints().addresses().forEach(wire::addBootstrapServers);
+            handle.capabilities().supported().stream().map(CapabilityId::value).sorted().forEach(wire::addCapabilityIds);
+            result.setOpened(wire);
+        } else if (opening instanceof ClusterOpening.Unsupported unsupported) {
+            RemoteProto.Unsupported.Builder wire = RemoteProto.Unsupported.newBuilder()
+                    .setStage(unsupported.stage() == UnsupportedStage.PREFLIGHT
+                            ? RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT
+                            : RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_RUNTIME)
+                    .setDetail(unsupported.detail());
+            unsupported.missing().stream().map(CapabilityId::value).sorted().forEach(wire::addMissingCapabilityIds);
+            result.setUnsupported(wire);
+        } else if (opening instanceof ClusterOpening.Inapplicable inapplicable) {
+            result.setInapplicable(RemoteProto.Inapplicable.newBuilder().setDetail(inapplicable.detail()));
+        } else if (opening instanceof ClusterOpening.Cancelled cancelled) {
+            result.setCancelled(RemoteProto.Cancelled.newBuilder().setDetail(cancelled.detail()));
+        } else if (opening instanceof ClusterOpening.InfrastructureError error) {
+            result.setInfrastructureError(RemoteProto.InfrastructureError.newBuilder().setDetail(error.detail()));
+        } else {
+            // A way of ending an opening this host does not know: never read as an opening.
+            return failed(operation, RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                    "opening a cluster ended in " + opening.getClass().getSimpleName() + ", which this host does not map");
+        }
+        return operation.setState(RemoteProto.OperationState.SUCCEEDED).setCreateSession(result);
+    }
+
+    // ---- lifecycle: close and finish ------------------------------------------------------------------------------
+
+    /**
+     * A lifecycle command of a session, once per key. A key reused for another lifecycle command is refused; closing an
+     * already closed session returns the established state under a new key without consuming a regular record.
+     */
+    public RemoteProto.Operation lifecycle(HostSession session, String key, boolean finish) {
+        if (key.isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        String fingerprint = (finish ? "finish:" : "close:") + session.id();
+        OperationRecord record;
+        synchronized (session) {
+            OperationRecord existing = session.operations().get(key);
+            if (existing != null) {
+                if (!existing.fingerprint().equals(fingerprint)) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST,
+                            "the idempotency key '" + key + "' was used for a different request; nothing was changed");
+                }
+                return existing.operation();
+            }
+            if (!finish && session.ended()) {
+                // The established state is answered under a previously unseen key statelessly: no record is inserted and no
+                // quota is consumed, so repeated closes cannot grow the map past its cap. A recorded key was validated
+                // above; this key is not readable afterwards (Operation.Get is NOT_FOUND), which is the cost of not
+                // remembering it.
+                return RemoteProto.Operation.newBuilder()
+                        .setIdempotencyKey(key)
+                        .setState(RemoteProto.OperationState.SUCCEEDED)
+                        .setCloseSession(RemoteProto.CloseSessionResult.newBuilder().setEnd(RemoteProto.SessionEnd.SESSION_END_CLOSED))
+                        .build();
+            }
+            // The session's lifecycle conflict boundary (ADR-0017 section 7): one command at a time. A refusal creates no
+            // record, and the same key is the retry that reads the operation as it stands.
+            if (session.lifecycleInFlight() != null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY)
+                        .setRetryable(true)
+                        .setHint("lifecycle command '" + session.lifecycleInFlight() + "' is in flight on this session; "
+                                + "nothing was changed, retry with the same key")
+                        .build());
+            }
+            // After a lifecycle command whose effect is unknown only a close (a termination) is admitted: the cluster may
+            // be released or not, and a finish would ask for a trace of a state nobody knows.
+            if (finish && session.unresolved()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT,
+                        "an earlier lifecycle command of this session ended with an unknown effect; only a close under a new "
+                                + "key is admitted until one succeeds");
+            }
+            boolean termination = !finish;
+            if (!termination && session.operations().size() >= limits.maxOperationRecordsPerSession()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
+                        "the session holds " + session.operations().size() + " operation records, the limit; a close of an open "
+                                + "session is still admitted, and every recorded key is still answered");
+            }
+            record = new OperationRecord(key, fingerprint);
+            session.operations().put(key, record);
+            session.lifecycleInFlight(key);
+        }
+        try {
+            return record.settle(executeLifecycle(session, key, finish));
+        } finally {
+            synchronized (session) {
+                session.lifecycleInFlight(null);
+            }
+        }
+    }
+
+    private RemoteProto.Operation.Builder executeLifecycle(HostSession session, String key, boolean finish) {
+        RemoteProto.Operation.Builder operation = RemoteProto.Operation.newBuilder().setIdempotencyKey(key);
+        try {
+            if (finish) {
+                FinishedTrace trace = session.handle().finish();
+                session.markEnded();
+                operation.setState(RemoteProto.OperationState.SUCCEEDED).setFinishSession(finishResult(trace));
+            } else {
+                session.handle().close();
+                session.markEnded();
+                operation.setState(RemoteProto.OperationState.SUCCEEDED)
+                        .setCloseSession(RemoteProto.CloseSessionResult.newBuilder().setEnd(RemoteProto.SessionEnd.SESSION_END_CLOSED));
+            }
+        } catch (BackendError e) {
+            // The release failed: the handle stays open and the backend may still hold the session. The effect is not
+            // known to be absent, so it is reconciled by asking, and a close with a new key may be sent again.
+            unresolvedOrFailed(operation, e);
+        } catch (RuntimeException e) {
+            operation.setState(RemoteProto.OperationState.UNRESOLVED)
+                    .setError(RemoteProto.ErrorDetail.newBuilder()
+                            .setKind(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE)
+                            .setUnresolvedCause(RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_BACKEND_REPORTED)
+                            .setHint("releasing the cluster failed unexpectedly (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")"));
+        }
+        synchronized (session) {
+            session.unresolved(operation.getState() == RemoteProto.OperationState.UNRESOLVED
+                    || (session.unresolved() && operation.getState() != RemoteProto.OperationState.SUCCEEDED));
+        }
+        return operation;
+    }
+
+    private RemoteProto.FinishSessionResult finishResult(FinishedTrace trace) {
+        RemoteProto.FinishSessionResult.Builder result = RemoteProto.FinishSessionResult.newBuilder();
+        if (trace instanceof FinishedTrace.Complete complete) {
+            List<ScenarioEvent> events = complete.trace().events();
+            if (events.size() > limits.maxFinishEvents()) {
+                // Never a shortened "complete": the trace is reported as what it is, one that cannot be carried.
+                return result.setIncomplete(RemoteProto.IncompleteTrace.newBuilder()
+                        .setReason(RemoteProto.IncompleteReason.INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE)).build();
+            }
+            RemoteProto.CompleteTrace.Builder wire = RemoteProto.CompleteTrace.newBuilder();
+            events.forEach(event -> wire.addEvents(RemoteEvents.toWire(event)));
+            RemoteProto.FinishSessionResult carried = result.setComplete(wire).build();
+            if (carried.getSerializedSize() > limits.maxFinishBytes()) {
+                // Too large to be carried and so to be read back by Operations.Get: reported as what it is, never shortened.
+                return RemoteProto.FinishSessionResult.newBuilder().setIncomplete(RemoteProto.IncompleteTrace.newBuilder()
+                        .setReason(RemoteProto.IncompleteReason.INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE)).build();
+            }
+            return carried;
+        }
+        FinishedTrace.Incomplete incomplete = (FinishedTrace.Incomplete) trace;
+        RemoteProto.IncompleteTrace.Builder wire = RemoteProto.IncompleteTrace.newBuilder().setReason(reason(incomplete.reason()));
+        if (incomplete.prefix().size() <= limits.maxFinishEvents()) {
+            incomplete.prefix().forEach(event -> wire.addPrefix(RemoteEvents.toWire(event)));
+        }
+        RemoteProto.FinishSessionResult carried = result.setIncomplete(wire).build();
+        if (carried.getSerializedSize() > limits.maxFinishBytes()) {
+            // The prefix is evidence, not the verdict: dropped whole rather than shortened, the reason kept.
+            return result.setIncomplete(wire.clearPrefix()).build();
+        }
+        return carried;
+    }
+
+    private static RemoteProto.IncompleteReason reason(FinishedTrace.Reason reason) {
+        switch (reason) {
+            case LOST:
+                return RemoteProto.IncompleteReason.INCOMPLETE_REASON_LOST;
+            case GAP:
+                return RemoteProto.IncompleteReason.INCOMPLETE_REASON_GAP;
+            case NO_COMPLETION:
+                return RemoteProto.IncompleteReason.INCOMPLETE_REASON_NO_COMPLETION;
+            case CANCELLED:
+                return RemoteProto.IncompleteReason.INCOMPLETE_REASON_CANCELLED;
+            case CLOSED_BEFORE_FINISH:
+                return RemoteProto.IncompleteReason.INCOMPLETE_REASON_CLOSED_BEFORE_FINISH;
+            case INFRASTRUCTURE:
+                return RemoteProto.IncompleteReason.INCOMPLETE_REASON_INFRASTRUCTURE;
+            default:
+                throw new IllegalStateException("unmapped incomplete reason " + reason);
+        }
+    }
+
+    // ---- operations -------------------------------------------------------------------------------------------------
+
+    public RemoteProto.Operation operationOfCreation(String key) {
+        synchronized (lock) {
+            OperationRecord record = creations.get(key);
+            if (record == null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such operation, or not yours");
+            }
+            return record.operation();
+        }
+    }
+
+    public RemoteProto.Operation operationOfSession(HostSession session, String key) {
+        synchronized (session) {
+            OperationRecord record = session.operations().get(key);
+            if (record == null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such operation, or not yours");
+            }
+            return record.operation();
+        }
+    }
+
+    // ---- state witnesses (B4b, Proposed) ---------------------------------------------------------------------------------
+
+    /**
+     * Reads one witness: a read, so it reserves nothing, creates no operation record and takes no conflict boundary, and
+     * repeating it is always safe. The session's own port decides what it can substantiate: a kind or a guarantee it does
+     * not advertise is refused (unsupported, with the missing ids), an unknown partition is not found, and after the
+     * release the handle is closed. What comes back is checked against the request before it is trusted: a witness that
+     * is not the answer to the question, or that gives less than was asked, is an infrastructure failure and never a
+     * weaker witness presented as the one requested.
+     */
+    public RemoteProto.StateWitness readState(HostSession session, RemoteProto.ReadStateRequest request) {
+        if (session.ended()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+        }
+        StateRequest ask = RemoteWitnesses.toDomain(request);
+        StateSnapshot snapshot;
+        try {
+            snapshot = session.handle().state().snapshot(ask);
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+        if (!snapshot.query().equals(ask.query()) || !snapshot.guarantee().satisfies(ask.minimum())) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                    "the backend answered a different question or gave a weaker guarantee than the request required ("
+                            + snapshot.guarantee().id() + " for a minimum of " + ask.minimum().id() + "); nothing is passed on");
+        }
+        RemoteProto.StateWitness witness = RemoteWitnesses.toWire(snapshot);
+        if (witness.getSerializedSize() > limits.maxWitnessBytes()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
+                    "the witness is " + witness.getSerializedSize() + " bytes, over the host limit of " + limits.maxWitnessBytes()
+                            + "; ask for less (a smaller max_records or fewer partitions). It is never shortened.");
+        }
+        return witness;
+    }
+
+    // ---- faults (B5, Proposed) -------------------------------------------------------------------------------------------
+
+    /** The seam between the admission of a fault mutation and the work it does: what it needs checked, under the lock, first. */
+    private interface Admission {
+        void check();
+    }
+
+    /**
+     * A fault mutation of a session, once per key: the key, the retained record and the semantic fingerprint are those of
+     * every other command. Admission (the record lookup, the session's state, the conflict boundary, the cap and the
+     * reservation) is one step under the session's monitor, before the backend is called; the work runs after it, outside
+     * every lock, and a refusal creates no record. {@code rule} is the boundary the command takes (the rule id), or null for
+     * a command on every rule.
+     */
+    private RemoteProto.Operation mutate(
+            HostSession session, String key, String fingerprint, String rule, boolean needsRule, Admission admission,
+            java.util.function.Supplier<RemoteProto.Operation.Builder> work) {
+        if (key.isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        OperationRecord record;
+        synchronized (session) {
+            OperationRecord existing = session.operations().get(key);
+            if (existing != null) {
+                if (!existing.fingerprint().equals(fingerprint)) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST,
+                            "the idempotency key '" + key + "' was used for a different request; nothing was changed");
+                }
+                return existing.operation();
+            }
+            if (session.ended()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+            }
+            // A close or finish in flight owns the session's lifecycle boundary.
+            if (session.lifecycleInFlight() != null) {
+                throw busy("lifecycle command '" + session.lifecycleInFlight() + "' is in flight on this session");
+            }
+            if (needsRule && session.unresolvedFaults().contains(rule)) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT,
+                        "an earlier command on rule '" + rule + "' ended with an unknown effect; its boundary is held until the "
+                                + "session ends (disarming everything is still admitted)");
+            }
+            if (session.faultsAllInFlight()) {
+                throw busy("a disarm of every rule is in flight on this session");
+            }
+            if (needsRule ? session.faultsInFlight().contains(rule) : !session.faultsInFlight().isEmpty()) {
+                throw busy(needsRule ? "another command on rule '" + rule + "' is in flight" : "a command on a rule is in flight");
+            }
+            admission.check();
+            if (session.operations().size() >= limits.maxOperationRecordsPerSession()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
+                        "the session holds " + session.operations().size() + " operation records, the limit; a close of an open "
+                                + "session is still admitted, every recorded key is still answered, and waits and reads are free");
+            }
+            record = new OperationRecord(key, fingerprint);
+            session.operations().put(key, record);
+            if (needsRule) {
+                session.faultsInFlight().add(rule);
+            } else {
+                session.faultsAllInFlight(true);
+            }
+        }
+        RemoteProto.Operation.Builder outcome;
+        try {
+            outcome = work.get();
+        } catch (BackendError e) {
+            outcome = unresolvedOrFailed(RemoteProto.Operation.newBuilder().setIdempotencyKey(key), e);
+        } catch (RuntimeException e) {
+            // Any other exception after dispatch (an IllegalStateException included) says nothing about whether the backend
+            // installed or removed a rule, and a rollback may itself have failed: the effect is unknown, never a definite
+            // failure. A duplicate rule id is established before dispatch (the admission check), never inferred from here.
+            outcome = RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                    .setState(RemoteProto.OperationState.UNRESOLVED)
+                    .setError(RemoteProto.ErrorDetail.newBuilder()
+                            .setKind(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE)
+                            .setUnresolvedCause(RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_BACKEND_REPORTED)
+                            .setHint("the fault command failed unexpectedly (" + e.getClass().getSimpleName() + ": " + e.getMessage()
+                                    + "); whether it took effect is unknown"));
+        }
+        synchronized (session) {
+            if (needsRule) {
+                session.faultsInFlight().remove(rule);
+                if (outcome.getState() == RemoteProto.OperationState.UNRESOLVED) {
+                    // The effect is unknown: nothing infers that the rule is not armed, so its boundary is held until the
+                    // session ends. Recorded in the same step that releases the in-flight mark, so nothing slips between.
+                    session.unresolvedFaults().add(rule);
+                }
+            } else {
+                session.faultsAllInFlight(false);
+            }
+        }
+        return record.settle(outcome);
+    }
+
+    private static io.grpc.StatusRuntimeException busy(String why) {
+        return RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY)
+                .setRetryable(true)
+                .setHint(why + "; nothing was changed, retry with the same key")
+                .build());
+    }
+
+    /** A rule the host cannot honour is refused before any change, naming what is missing (ADR-0004: never weaken). */
+    private static void requireCapabilities(HostSession session, FaultRule rule) {
+        java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+        for (CapabilityId needed : rule.requiredCapabilities()) {
+            if (!session.handle().capabilities().supports(needed)) {
+                missing.add(needed.value());
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                    .setHint("this session does not advertise what the rule needs; nothing was armed")
+                    .addAllMissingCapabilityIds(missing)
+                    .build());
+        }
+    }
+
+    private static void requireOpen(HostSession session) {
+        if (session.ended()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+        }
+    }
+
+    public RemoteProto.Operation arm(HostSession session, RemoteProto.ArmFaultRequest request) {
+        FaultRule rule = RemoteFaults.toDomain(request.getRule(), holds);
+        String key = request.getIdempotencyKey();
+        String id = rule.id().value();
+        return mutate(session, key, Fingerprint.ofArm(session.id(), request.getRule()), id, true,
+                () -> {
+                    requireCapabilities(session, rule);
+                    List<RuleId> armed;
+                    try {
+                        armed = session.handle().faultLifecycle().armed();
+                    } catch (BackendError.Closed closed) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+                    }
+                    if (armed.contains(rule.id())) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS,
+                                "rule '" + id + "' is already armed in this session; nothing was changed");
+                    }
+                },
+                () -> {
+                    FaultHandle handle = session.handle().faultLifecycle().arm(rule);
+                    synchronized (session) {
+                        session.faults().put(id, handle);
+                        if (rule.action() instanceof RuleAction.HoldRequest || rule.action() instanceof RuleAction.WithholdResponse) {
+                            session.holdRules().add(id);
+                        } else {
+                            session.holdRules().remove(id);
+                        }
+                    }
+                    RemoteProto.ArmFaultResult.Builder result = RemoteProto.ArmFaultResult.newBuilder().setRuleId(id);
+                    handle.replayCursor().ifPresent(sequence -> result.setReplayCursor(Cursors.of(sequence)));
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setArmFault(result);
+                });
+    }
+
+    public RemoteProto.Operation disarm(HostSession session, RemoteProto.DisarmFaultRequest request) {
+        String ruleId = request.getRuleId();
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofDisarm(session.id(), ruleId), ruleId, true,
+                () -> faultOf(session, ruleId),
+                () -> {
+                    faultOf(session, ruleId).disarm();
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED)
+                            .setDisarmFault(RemoteProto.DisarmFaultResult.newBuilder().setRuleId(ruleId));
+                });
+    }
+
+    public RemoteProto.Operation disarmAll(HostSession session, RemoteProto.DisarmAllFaultsRequest request) {
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofDisarmAll(session.id()), null, false, () -> {}, () -> {
+            FaultLifecycle.DisarmReport report = session.handle().faultLifecycle().disarmAll();
+            RemoteProto.DisarmAllFaultsResult.Builder result = RemoteProto.DisarmAllFaultsResult.newBuilder();
+            report.disarmed().forEach(id -> result.addDisarmed(id.value()));
+            new TreeMap<>(report.residual().entrySet().stream()
+                    .collect(java.util.stream.Collectors.toMap(e -> e.getKey().value(), java.util.Map.Entry::getValue)))
+                    .forEach((id, why) -> result.addResidual(RemoteProto.ResidualFault.newBuilder().setRuleId(id).setReason(why)));
+            return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                    .setState(RemoteProto.OperationState.SUCCEEDED).setDisarmAllFaults(result);
+        });
+    }
+
+    /**
+     * Releases what a hold rule holds now (C2b, Proposed). A mutation like every other: key, retained result, the rule's
+     * conflict boundary. A rule that was never armed, and one that was disarmed (a handle is the lifetime of one arming, so
+     * it is never asked to release what a later arming of the same id might hold), is NOT_FOUND before any record; a rule
+     * that is not a hold rule is INVALID_ARGUMENT. A rule that holds nothing yet is the backend's NOT_FOUND, a failed
+     * operation (the effect is known: nothing happened) that can be retried under a new key once the hold exists.
+     */
+    public RemoteProto.Operation release(HostSession session, RemoteProto.ReleaseHoldRequest request) {
+        if (!holds) {
+            throw noHolds();
+        }
+        String ruleId = request.getRuleId();
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofRelease(session.id(), ruleId), ruleId, true,
+                () -> {
+                    FaultHandle handle = faultOf(session, ruleId);
+                    requireHoldRule(session, ruleId);
+                    boolean disarmed;
+                    try {
+                        disarmed = handle.state() == studio.goodlabs.kafka.kestrel.application.port.in.FaultState.DISARMED;
+                    } catch (BackendError e) {
+                        throw RemoteErrors.refusal(RemoteErrors.detail(e));
+                    }
+                    if (disarmed) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND,
+                                "rule '" + ruleId + "' was disarmed: a release goes through an armed rule, and what the "
+                                        + "disarmed arming held ends with its connection or the session");
+                    }
+                },
+                () -> {
+                    List<HoldOutcome> outcomes = faultOf(session, ruleId).release();
+                    RemoteProto.ReleaseHoldResult.Builder result = RemoteProto.ReleaseHoldResult.newBuilder().setRuleId(ruleId);
+                    for (HoldOutcome outcome : outcomes) {
+                        result.addHolds(RemoteProto.HoldOutcome.newBuilder()
+                                .setHoldId(outcome.hold().value())
+                                .setRequestId(outcome.request().value())
+                                .setState(RemoteFaults.toWire(outcome.state()))
+                                .setCause(RemoteFaults.toWire(outcome.cause())));
+                    }
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setReleaseHold(result);
+                });
+    }
+
+    private static void requireHoldRule(HostSession session, String ruleId) {
+        synchronized (session) {
+            if (!session.holdRules().contains(ruleId)) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "rule '" + ruleId + "' is not a hold rule: only a request hold or a response hold has a hold to release or "
+                                + "to wait for");
+            }
+        }
+    }
+
+    /** The handle this session armed for a rule id, or {@code NOT_FOUND}. */
+    private static FaultHandle faultOf(HostSession session, String ruleId) {
+        synchronized (session) {
+            FaultHandle handle = session.faults().get(ruleId);
+            if (handle == null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no rule '" + ruleId + "' was armed in this session");
+            }
+            return handle;
+        }
+    }
+
+    /** A read: a bounded wait on one rule, replayed from the cursor arming returned. No key, no record, no boundary. */
+    public RemoteProto.WaitFaultResponse waitFault(HostSession session, RemoteProto.WaitFaultRequest request) {
+        requireOpen(session);
+        if (request.getKind() == RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED && !holds) {
+            throw noHolds();
+        }
+        FaultHandle handle = faultOf(session, request.getRuleId());
+        if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "timeout_millis must be between 1 and " + limits.maxAwaitMillis() + " (the host's limit)");
+        }
+        Duration timeout = Duration.ofMillis(request.getTimeoutMillis());
+        FaultWait waited;
+        try {
+            switch (request.getKind()) {
+                case FAULT_WAIT_KIND_MATCHED:
+                    waited = handle.waitMatched(timeout);
+                    break;
+                case FAULT_WAIT_KIND_FIRED:
+                    waited = handle.waitFired(timeout);
+                    break;
+                case FAULT_WAIT_KIND_RESOLVED:
+                    requireHoldRule(session, request.getRuleId());
+                    waited = handle.waitResolved(timeout);
+                    break;
+                default:
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                            "a wait states what it waits for (matched, fired or, for a hold rule, resolved), got " + request.getKind());
+            }
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+        RemoteProto.WaitFaultResponse.Builder response = RemoteProto.WaitFaultResponse.newBuilder();
+        if (waited instanceof FaultWait.Fired fired) {
+            return response.setFired(RemoteEvents.toWire(fired.event())).build();
+        } else if (waited instanceof FaultWait.TimedOut timedOut) {
+            return response.setTimedOut(RemoteProto.FaultWaitTimedOut.newBuilder().setHits(timedOut.hits())).build();
+        } else if (waited instanceof FaultWait.ObservationFailed failed) {
+            RemoteProto.FaultObservationFailed.Builder wire = RemoteProto.FaultObservationFailed.newBuilder()
+                    .setDetail(String.valueOf(failed.cause().getMessage()));
+            failed.requested().ifPresent(sequence -> wire.setRequestedCursor(Cursors.of(sequence)));
+            failed.oldestRetained().ifPresent(sequence -> wire.setOldestRetainedCursor(Cursors.of(sequence)));
+            return response.setObservationFailed(wire).build();
+        } else if (waited instanceof FaultWait.Released) {
+            return response.setReleased(RemoteProto.FaultWaitReleased.getDefaultInstance()).build();
+        } else if (waited instanceof FaultWait.Interrupted) {
+            Thread.interrupted();
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_CANCELLED, "the wait was interrupted");
+        }
+        // A way of ending a wait this host does not know is never presented as a fire.
+        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                "a wait ended in " + waited.getClass().getSimpleName() + ", which this host does not map");
+    }
+
+    /** A read: what one handle has seen. */
+    public RemoteProto.FaultStatus faultStatus(HostSession session, RemoteProto.GetFaultRequest request) {
+        requireOpen(session);
+        FaultHandle handle = faultOf(session, request.getRuleId());
+        try {
+            RemoteProto.FaultStatus.Builder status = RemoteProto.FaultStatus.newBuilder()
+                    .setRuleId(request.getRuleId())
+                    .setState(RemoteFaults.toWire(handle.state()))
+                    .setHits(handle.hits())
+                    .setApplied(handle.applied());
+            handle.replayCursor().ifPresent(sequence -> status.setReplayCursor(Cursors.of(sequence)));
+            return status.build();
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+    }
+
+    /** A read: the rules armed through this service and not known to be disarmed. */
+    public RemoteProto.ListFaultsResponse listFaults(HostSession session) {
+        requireOpen(session);
+        RemoteProto.ListFaultsResponse.Builder list = RemoteProto.ListFaultsResponse.newBuilder();
+        try {
+            session.handle().faultLifecycle().armed().forEach(id -> list.addArmedRuleIds(id.value()));
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+        return list.build();
+    }
+
+    // ---- await --------------------------------------------------------------------------------------------------------
+
+    public RemoteProto.AwaitResponse await(HostSession session, RemoteProto.AwaitRequest request) {
+        if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "timeout_millis must be between 1 and " + limits.maxAwaitMillis() + " (the host's limit)");
+        }
+        ReplayPosition from;
+        try {
+            from = request.getFromStart()
+                    ? ReplayPosition.startOfSession()
+                    : request.getFromCursor().isEmpty() ? ReplayPosition.live() : ReplayPosition.from(Cursors.sequenceOf(request.getFromCursor()));
+        } catch (IllegalArgumentException bad) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
+        }
+        EventMatch match = match(request.getMatch());
+        try {
+            Awaited awaited = session.handle().events().await(new AwaitQuery(from, match), Duration.ofMillis(request.getTimeoutMillis()));
+            RemoteProto.AwaitResponse.Builder response = RemoteProto.AwaitResponse.newBuilder();
+            if (awaited instanceof Awaited.Matched matched) {
+                return response.setMatched(RemoteEvents.toWire(matched.event())).build();
+            } else if (awaited instanceof Awaited.TimedOut timedOut) {
+                return response.setTimedOut(RemoteProto.TimedOut.newBuilder().setLastObservedCursor(Cursors.of(timedOut.lastObserved()))).build();
+            } else if (awaited instanceof Awaited.Lost lost) {
+                return response.setLost(RemoteProto.Lost.newBuilder()
+                        .setRequestedCursor(Cursors.of(lost.loss().requested()))
+                        .setOldestRetainedCursor(Cursors.of(lost.loss().oldestRetained()))).build();
+            } else if (awaited instanceof Awaited.Closed closed) {
+                return response.setClosed(RemoteProto.ClosedDuringWait.newBuilder().setLastObservedCursor(Cursors.of(closed.lastObserved()))).build();
+            }
+            // A result this host does not map is never presented as a match.
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                    "an await ended in " + awaited.getClass().getSimpleName() + ", which this host does not map");
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+    }
+
+    private static EventMatch match(RemoteProto.EventMatch wire) {
+        EventMatch match = EventMatch.any();
+        switch (wire.getType()) {
+            case EVENT_TYPE_UNSPECIFIED:
+                break;
+            case EVENT_TYPE_RULE_ARMED:
+                match = match.withType(EventMatch.Type.RULE_ARMED);
+                break;
+            case EVENT_TYPE_REQUEST_OBSERVED:
+                match = match.withType(EventMatch.Type.REQUEST_OBSERVED);
+                break;
+            case EVENT_TYPE_RULE_MATCHED:
+                match = match.withType(EventMatch.Type.RULE_MATCHED);
+                break;
+            case EVENT_TYPE_FAULT_APPLIED:
+                match = match.withType(EventMatch.Type.FAULT_APPLIED);
+                break;
+            case EVENT_TYPE_RESPONSE_WRITTEN:
+                match = match.withType(EventMatch.Type.RESPONSE_WRITTEN);
+                break;
+            case EVENT_TYPE_CONNECTION_CLOSED:
+                match = match.withType(EventMatch.Type.CONNECTION_CLOSED);
+                break;
+            default:
+                // An event type this host does not know cannot be waited for: refused, never read as "any".
+                throw RemoteErrors.unsupportedFeatures(List.of("await.event-type." + wire.getTypeValue()));
+        }
+        try {
+            if (wire.hasRequestId()) {
+                match = match.withRequest(new RequestId(wire.getRequestId()));
+            }
+            if (wire.hasRuleId()) {
+                match = match.withRule(new RuleId(wire.getRuleId()));
+            }
+            if (wire.hasCausedBy()) {
+                match = match.withCausedBy(new EventId(wire.getCausedBy()));
+            }
+            if (wire.hasApiKey()) {
+                match = match.withApi(KafkaApiKey.of(wire.getApiKey()));
+            }
+        } catch (IllegalArgumentException bad) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
+        }
+        return match;
+    }
+
+    // ---- observation --------------------------------------------------------------------------------------------------
+
+    /** The position a subscription starts at, and its cursor (empty for live: the port reports no live position). */
+    public static ReplayPosition position(RemoteProto.SubscribeRequest request) {
+        if (request.getFromStart()) {
+            return ReplayPosition.startOfSession();
+        }
+        if (request.getResumeCursor().isEmpty()) {
+            return ReplayPosition.live();
+        }
+        try {
+            return ReplayPosition.from(Cursors.sequenceOf(request.getResumeCursor()));
+        } catch (IllegalArgumentException bad) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
+        }
+    }
+
+    // ---- shutdown -----------------------------------------------------------------------------------------------------
+
+    /** Releases every session this host still holds open, best effort; the registry is the final owner. */
+    public void releaseAll() {
+        List<HostSession> open;
+        synchronized (lock) {
+            open = new ArrayList<>(sessions.values());
+        }
+        for (HostSession session : open) {
+            try {
+                session.handle().close();
+            } catch (RuntimeException ignored) {
+                // the registry closes whatever remains
+            }
+        }
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------------------
+
+    private static RemoteProto.Operation.Builder failed(RemoteProto.Operation.Builder operation, RemoteProto.ErrorKind kind, String hint) {
+        return operation.setState(RemoteProto.OperationState.FAILED)
+                .setError(RemoteProto.ErrorDetail.newBuilder().setKind(kind).setHint(String.valueOf(hint)));
+    }
+
+    /**
+     * A backend failure on a mutating call: whether it took effect is known only for a definite refusal. A timeout, a
+     * lost connection or an unresolved call leaves the effect unknown, and is never reported as a failure.
+     */
+    private static RemoteProto.Operation.Builder unresolvedOrFailed(RemoteProto.Operation.Builder operation, BackendError e) {
+        RemoteProto.ErrorDetail detail = RemoteErrors.detail(e);
+        if (e instanceof BackendError.Unresolved
+                || e instanceof BackendError.Timeout
+                || e instanceof BackendError.TransportFailure
+                || e instanceof BackendError.Unrecognised) {
+            RemoteProto.ErrorDetail.Builder unresolved = detail.toBuilder();
+            if (detail.getUnresolvedCause() == RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_UNSPECIFIED) {
+                unresolved.setUnresolvedCause(
+                        e instanceof BackendError.Timeout
+                                ? RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_TIMEOUT
+                                : e instanceof BackendError.Unrecognised
+                                        ? RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_UNRECOGNISED_ERROR_KIND
+                                        : RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_TRANSPORT);
+            }
+            return operation.setState(RemoteProto.OperationState.UNRESOLVED).setError(unresolved);
+        }
+        return operation.setState(RemoteProto.OperationState.FAILED).setError(detail);
+    }
+
+    /** A session's events as a cursor is needed by the stream; exposed for the services. */
+    static ByteString cursor(long next) {
+        return Cursors.of(next);
+    }
+}

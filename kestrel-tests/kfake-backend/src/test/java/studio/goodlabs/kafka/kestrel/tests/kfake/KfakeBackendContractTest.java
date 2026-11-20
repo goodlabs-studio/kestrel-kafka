@@ -17,10 +17,14 @@ import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
 import studio.goodlabs.kafka.kestrel.contract.MutationCapabilityContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
@@ -29,7 +33,10 @@ import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
+import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 
 /**
  * The production kfake backend against the whole backend contract suite: the sidecar is a real
@@ -56,6 +63,7 @@ class KfakeBackendContractTest
                 RuleArmedEventContract,
                 RequestObservedEventContract,
                 RuleMatchedEventContract,
+                RuleArmingContract,
                 FaultAppliedEventContract,
                 ResponseWrittenEventContract,
                 ConnectionClosedEventContract,
@@ -65,7 +73,10 @@ class KfakeBackendContractTest
                 ResponseErrorsContract,
                 FrameBytesContract,
                 ConnectionIdentityContract,
-                AfterApplyFaultContract {
+                AfterApplyFaultContract,
+                OffsetCommitFaultContract,
+                HoldContract,
+                StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
     private static final int RETENTION = 16;
@@ -101,6 +112,21 @@ class KfakeBackendContractTest
             traffic = new KafkaTraffic(sidecar);
         }
         return traffic;
+    }
+
+    @Override
+    public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<HoldTraffic> holdTraffic() {
+        return Optional.of(traffic());
     }
 
     @Override
@@ -158,7 +184,8 @@ class KfakeBackendContractTest
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .doesNotContain(
-                        "state.inspection",
+                        "state.read.log",
+                        "state.guarantee.atomic-at-frontier",
                         "fault.before-send.disconnect.api-0",
                         "fault.after-apply-before-response.error.api-0.code-7");
     }

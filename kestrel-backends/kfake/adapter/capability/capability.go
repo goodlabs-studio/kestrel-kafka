@@ -32,6 +32,16 @@ const (
 
 	Observation = "observation.events"
 
+	// State witnesses (#62): typed reads of what kfake holds, each with the frontier it relates to. The log is
+	// deliberately not here: kfake exposes no record contents, and reading them with a client would put the read
+	// itself in the trace and in the rules' counts. The atomic guarantee is not here either: it has no contract.
+	StateInspection       = "state.inspection"
+	StateCommittedOffsets = "state.read.committed-offsets"
+	StatePartitionOffsets = "state.read.partition-offsets"
+	StateLog              = "state.read.log"
+	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
+	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
+
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
 
@@ -41,6 +51,13 @@ const (
 	FaultApplied     = "observation.event.fault-applied"
 	ResponseWritten  = "observation.event.response-written"
 	ConnectionClosed = "observation.event.connection-closed"
+
+	// The hold events (#125, #58): a request held before apply reached its terminal resolution; a genuine response
+	// is withheld; a withheld response was released or dropped. Each is advertised with the hold capability that
+	// records it and the contract that proves it.
+	RequestHoldResolved = "observation.event.request-hold-resolved"
+	ResponseWithheld    = "observation.event.response-withheld"
+	ResponseReleased    = "observation.event.response-released"
 
 	// ProducerIdentity is a typed field of RequestObserved, advertised with its contract
 	// (ADR-0006).
@@ -55,16 +72,31 @@ const (
 	RequestConnection        = "observation.field.request-observed.connection"
 	ResponseConnection       = "observation.field.response-written.connection"
 	ConnectionClosedIdentity = "observation.field.connection-closed.connection"
+	// RuleArming: every rule-bound event carries the generation of the arming of its rule id (ADR-0015 section 3a).
+	RuleArming = "observation.field.rule.arming"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
 const (
 	PhaseBeforeApply = "before-apply"
 	PhaseAfterApply  = "after-apply-before-response"
+	PhaseBeforeSend  = "before-send"
 )
 
-// ProduceAPI is the only API whose faults are advertised so far.
-const ProduceAPI int16 = 0
+// HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the two with a
+// witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets), proven by the hold
+// contract. ApiVersions and Metadata are not here by design: their connection cannot be attributed, and a request
+// without a binding is never held (ADR-0015 section 3a).
+var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI}
+
+// ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
+const (
+	ProduceAPI      int16 = 0
+	OffsetCommitAPI int16 = 8
+)
+
+// MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
+const MatchGroup = "group"
 
 // ErrorCodes are the Kafka error codes a Produce can be answered with before it is applied. The set is
 // a finite, deliberately chosen list: every id advertised must be proven, and an unbounded family
@@ -77,21 +109,47 @@ var ErrorCodes = []int16{
 	10, // MESSAGE_TOO_LARGE (non-retriable, so a client sees it)
 }
 
+// OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
+// every partition of the request carrying the code and the commit not applied (#56). Each was driven through an
+// unmodified Kafka client by the offset-commit fault contract: 12 and 29 and 30 surface to the application as an
+// exception, 15 and 16 are retriable so the client retries and the next commit succeeds. The set is finite and
+// proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
+// concern a member of a group, which no contract drives yet.
+var OffsetCommitErrorCodes = []int16{
+	12, // OFFSET_METADATA_TOO_LARGE
+	15, // COORDINATOR_NOT_AVAILABLE
+	16, // NOT_COORDINATOR
+	29, // TOPIC_AUTHORIZATION_FAILED
+	30, // GROUP_AUTHORIZATION_FAILED
+}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
+		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
-		RequestConnection, ResponseConnection, ConnectionClosedIdentity,
+		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
+		ObserveID(OffsetCommitAPI),
+		// Matching an OffsetCommit by the group it carries; topic and partition stay under ADR-0005's extractor
+		// refusal and have no ids.
+		MatchID(OffsetCommitAPI, MatchGroup),
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.
 		DisconnectID(PhaseAfterApply, ProduceAPI),
 	}
+	for _, api := range HoldAPIs {
+		ids = append(ids, HoldID(api), WithholdID(api))
+	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	for _, code := range OffsetCommitErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetCommitAPI, code))
 	}
 	sort.Strings(ids)
 	return ids
@@ -105,6 +163,22 @@ func ErrorID(phase string, api int16, code int16) string {
 // DisconnectID is the capability to disconnect at phase on api.
 func DisconnectID(phase string, api int16) string {
 	return fmt.Sprintf("fault.%s.disconnect.api-%d", phase, api)
+}
+
+// HoldID is the capability to hold a request of api before it is applied until it is released on signal.
+func HoldID(api int16) string {
+	return fmt.Sprintf("fault.%s.hold.api-%d.signal", PhaseBeforeApply, api)
+}
+
+// WithholdID is the capability to withhold the genuine response of a request of api, after it was processed,
+// until it is released on signal.
+func WithholdID(api int16) string {
+	return fmt.Sprintf("fault.%s.withhold.api-%d.signal", PhaseBeforeSend, api)
+}
+
+// MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.
+func MatchID(api int16, predicate string) string {
+	return fmt.Sprintf("fault.match.api-%d.%s", api, predicate)
 }
 
 // ObserveID is the capability to count and record a match for api, applying nothing.

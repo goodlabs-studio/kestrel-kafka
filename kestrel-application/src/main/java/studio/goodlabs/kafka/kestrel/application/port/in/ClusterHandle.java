@@ -4,6 +4,7 @@ import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
@@ -16,10 +17,12 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
  * support throws {@code BackendError.CapabilityMissing}, never does nothing.
  *
  * <p>The handle runs no steps, evaluates no assertions and classifies no outcome; the caller's
- * test decides what passed. It does not complete a trace either: what {@link #observations()}
- * gives is a live prefix, so "never happened" cannot be concluded from an open handle. A caller
- * that wants a negative assertion must subscribe early, keep what it receives, drain after
- * {@link #close()} and check that the stream completed, as {@code ObservedTrace} requires.
+ * test decides what passed. It does not wait for or complete a trace unless the caller invokes
+ * {@link #events()} ({@code await}) or {@link #finish()}, which compose existing contracts
+ * (ADR-0014 amendment P5). What {@link #observations()} gives is a live prefix, so "never happened"
+ * cannot be concluded from an open handle. A caller that wants a negative assertion uses
+ * {@link #finish()}, or must subscribe early, keep what it receives, drain after {@link #close()}
+ * and check that the stream completed, as {@code ObservedTrace} requires.
  *
  * <p>{@link #close()} only releases the cluster. It is idempotent and valid in any state, and the
  * session id is never reused. After it, the accessors of the ports throw
@@ -65,6 +68,55 @@ public interface ClusterHandle extends AutoCloseable {
     }
 
     ClusterObservationPort observations();
+
+    /**
+     * Reads state witnesses (#62, ADR-0006 section 7): the session's {@link StateInspectionPort} as it is, a composition
+     * that adds no semantics (ADR-0014). A witness is a record of its own and never an observation event; a kind or a
+     * guarantee the session does not advertise is refused with {@code BackendError.CapabilityMissing}, never answered
+     * with a weaker or empty witness. After {@link #close()} this throws {@code BackendError.Closed}. A read is not a
+     * mutation: it takes no part in the unresolved-mutation guard.
+     *
+     * <p>A default that throws, so a handle implemented outside this library keeps compiling and never pretends to
+     * read state it cannot.
+     *
+     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing if this handle
+     *     offers none
+     */
+    default StateInspectionPort state() {
+        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing(
+                java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.STATE_INSPECTION),
+                "this cluster handle offers no state inspection");
+    }
+
+    /**
+     * The canonical await by position (ADR-0014 amendment P1): a subscription, a filter and a bound, composed
+     * from {@link #observations()}. A default that throws, so a handle implemented outside this library keeps
+     * compiling and never pretends to wait.
+     *
+     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing if this handle
+     *     offers none
+     */
+    default ClusterEvents events() {
+        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing(
+                java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.OBSERVATION),
+                "this cluster handle offers no await");
+    }
+
+    /**
+     * The trace finisher (ADR-0014 amendment P2): opens a recording subscription from sequence 1, <em>then</em>
+     * releases the cluster, then waits for the subscription to complete. One-shot: a second call returns the
+     * recorded result and does not close again. It returns evidence ({@link FinishedTrace}); it runs no steps,
+     * evaluates no assertion and classifies no outcome. A close that fails throws, as {@link #close()} does, and
+     * leaves the handle open.
+     *
+     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing if this handle
+     *     offers none
+     */
+    default FinishedTrace finish() {
+        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing(
+                java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.OBSERVATION),
+                "this cluster handle offers no trace finisher");
+    }
 
     /**
      * Releases the cluster. Idempotent once it has succeeded. A close that fails (a timeout, a lost

@@ -20,8 +20,8 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0011](adr/0011-kfake-backend.md): The production kfake backend
 - [ADR-0012](adr/0012-scenario-runner.md): The scenario runner
 - [ADR-0013](adr/0013-kfake-transport-view.md): The transport view of the kfake backend
-- [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test (accepted; the shared gate, `OpenCluster` and `ClusterHandle` exist, the registry owns and shuts down what it starts, and the kfake provider launches and stops the sidecar; accepted from the staged artifacts by a separate consumer project)
-- [ADR-0015](adr/0015-fault-model.md): The fault model (accepted, partly implemented: the fault lifecycle of #68 exists, the rest is planned; the four dimensions, phase guarantees, one withholding family, fault mechanism versus error origin, the evidence each record may prove; #119)
+- [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test (accepted; the shared gate, `OpenCluster` and `ClusterHandle` exist, the handle awaits by position and finishes a trace (B1 stage 1, #54), the registry owns and shuts down what it starts, and the kfake provider launches and stops the sidecar; accepted from the staged artifacts by a separate consumer project)
+- [ADR-0015](adr/0015-fault-model.md): The fault model (accepted, partly implemented: the fault lifecycle of #68 and, on kfake, request and response holds (C2, #125) exist, the rest is planned; the four dimensions, phase guarantees, one withholding family, fault mechanism versus error origin, the evidence each record may prove; #119)
 - [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API (accepted as the foundation at the G2 review of 2026-11-19, not implemented: resources, evidence, identity, lifetimes, retry-safety invariant; #54)
 - [ADR-0017](adr/0017-remote-control-api.md): The remote control API (foundation accepted at the G2 review of 2026-11-19, not implemented: hosting, gRPC transport usable directly through generated bindings, attachment-based authorisation, idempotency-key retry safety, the tiered rule for unknown items; the remote surfaces for faults, holds, witnesses, topology and scenario execution remain proposed; #130, #131)
 
@@ -36,7 +36,7 @@ KESTREL tests Kafka clients, applications, Kafka Streams, Flink Kafka integratio
 The core is Java, organised as ports and adapters. Dependencies point inward.
 
 ```text
-   Driving adapters                JUnit 5 | CLI (later) | scenario files (later)
+   Driving adapters       JUnit 5 | kestrel-host (remote API, gRPC) | CLI (later) | scenario files (later)
           |
           v
    +-----------------------------------------------------------+
@@ -60,6 +60,8 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
 
    System under test ---- Kafka wire protocol (TCP) ----> simulated brokers   (never through the control plane)
 ```
+
+`kestrel-host` (B1, #54, [ADR-0017](adr/0017-remote-control-api.md)) is a driving adapter beside JUnit: it serves the versioned consumer API `kestrel.remote.v1` over gRPC on loopback and maps each command onto the same `OpenCluster` and `ClusterHandle` the Java API uses (`events().await`, `finish()`), so Java owns the semantics and a Go test, or any language with gRPC, uses them through generated bindings. It is the second place permitted to use gRPC and protobuf (the first is the backend adapter), it is not a published artifact yet, and only the walking skeleton exists: sessions, the trace finisher, an observation stream, a bounded await, idempotency keys with `Operation.Get`, and, **Proposed** (B4b, #62), `State.ReadState`, a read of one state witness (a record of its own, never an observation event, with no key and no operation record; absent, unsupported and unavailable stay representable and nothing is defaulted to zero) behind the `witness.v1` feature, and, **Proposed** (B5, #68, #143), the `Faults` service, the remote projection of the B3 fault lifecycle: arm, disarm and disarm-all are mutations (key, record, per-rule conflict boundary, an unknown effect is `UNRESOLVED` and holds that rule's boundary until the session ends), wait, state and list are reads (a wait replays from the arming cursor and says nothing about absence; only the complete trace of a finish shows a rule never matched), and what a session cannot honour is refused `unsupported` naming the missing capability ids, behind the `fault.v1` feature; the end to end path (arm, fire on an unmodified client's Produce, wait, read a partition offsets witness, finish) is verified against the real sidecar. and, **Proposed** (C2b, #125, #58), the hold surface of the same service (the actions `HoldRequest` and `WithholdResponse`, `ReleaseHold` as a mutation, the `RESOLVED` wait and the three hold events, behind `fault.hold.v1`; a release resolves only the holds of the arming of the rule it goes through, ADR-0015 section 3a), verified end to end against the real sidecar with an unmodified Kafka client. Topology (and so a rule whose action is a cluster mutation) and remote scenario execution are not built remotely. The shared consumer contract that keeps the Java and remote surfaces from diverging is `kestrel-tests/remote-go/contracts/contracts.tsv`, implemented by both suites.
 
 The diagram shows module dependencies. Who drives the system under test, and which plane carries what, is in [Customer testing model](#customer-testing-model).
 
@@ -173,7 +175,7 @@ A `WorkloadDriver` is a caller-supplied integration adapter. It may drive an in-
 
 ### Who owns which assertion
 
-KESTREL distinguishes customer-supplied evidence from protocol observations and from authoritative backend-state witnesses, and does not infer one from another.
+KESTREL distinguishes customer-supplied evidence from protocol observations and from authoritative backend-state witnesses, and does not infer one from another. A state witness is a record of its own (`StateSnapshot`), taken while a session is open and judged after the trace is complete; its frontier is optional and backend-supplied, its consistency guarantee is named and refusable, and unsupported, unavailable or absent evidence never becomes a pass (ADR-0006 section 7, ADR-0012).
 
 | Assertion | Owner of its meaning | Evidence provider |
 | --- | --- | --- |
@@ -196,7 +198,8 @@ The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's pub
 
 - **Supported through public API:** request matching and counting, before-apply faults, after-apply *errors* for a short allow-list of (API, error) pairs, leader changes (including atomically with a fault, and while a request is held), request holding, session isolation, and an unmodified Java client.
 - **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping the kfake listener (`ListenFn`), in production since #45 ([ADR-0013](adr/0013-kfake-transport-view.md)). It rests on undocumented behavior, so a documented upstream hook is the proper fix. Prefer narrowly scoped upstream contributions to an early fork.
-- **Partial:** state inspection (no record contents) and observation (no native event stream; events must be built from the transport layer).
+- **Partial:** state inspection (no record contents: committed offsets and partition offsets are read as witnesses, the log is not, ADR-0006 section 7) and observation (no native event stream; events must be built from the transport layer).
+- **Extended (C1, #56, [ADR-0011](adr/0011-kfake-backend.md)):** OffsetCommit has topic-partition and consumer-group extraction and typed before-apply errors (codes 12, 15, 16, 29, 30) behind `fault.before-apply.error.api-8.code-N` and `fault.match.api-8.group`, proven by the generic `OffsetCommitFaultContract` against the double, the hosted double and the real sidecar; overlapping rules are decided by the earliest armed, and an error fault on an `acks=0` Produce fails the run instead of being substituted by a disconnect (ADR-0015 section 8). An after-apply error answer and a partial failure need response patching and stay refused.
 - **Resolved (#5, [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model, which records `RequestObserved`, `RuleArmed` and `RuleMatched` through a backend-local recorder (`adapter/recorder`, `adapter/observe`, [ADR-0006](adr/0006-observation-contract.md)).
 
 The three request-lifecycle cases are not interchangeable and map to different mechanisms: answering **before** processing (`Fault`, `ControlKey`), changing state **then** altering the acknowledgment (`Fault` for allow-listed errors, the transport wrapper for disconnect and drop), and acting **after** a state transition. A scenario needing a stage the backend cannot honor is unsupported, and capabilities are qualified by phase, API and action so that nothing is overclaimed.

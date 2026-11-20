@@ -22,6 +22,11 @@ final class HostedFixture implements AutoCloseable {
         this(new HostedBackend(backend));
     }
 
+    /** A host that speaks control-protocol versions {@code min} to {@code max}, to show how a peer of another version is treated. */
+    HostedFixture(ClusterBackend backend, int min, int max) {
+        this(new HostedBackend(backend, "hosted-test-backend", "test", min, max));
+    }
+
     HostedFixture(HostedBackend host) {
         this(host, host);
     }

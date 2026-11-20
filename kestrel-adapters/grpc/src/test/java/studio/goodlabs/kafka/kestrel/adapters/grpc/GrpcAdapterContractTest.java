@@ -11,17 +11,24 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
+import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
+import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservingBackend;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 
@@ -30,7 +37,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
  * guarantee of the ports (arming, observation with strict replay, typed failures, honesty about
  * what is advertised) must survive the trip over the control protocol.
  */
-class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract, RuleArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
         ProducerIdentityContract,
@@ -38,12 +45,32 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
-        ConnectionIdentityContract {
+        ConnectionIdentityContract,
+        StateWitnessContract,
+        OffsetCommitFaultContract,
+        HoldContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 64;
 
-    private final ObservingBackend double_ =
-            new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE);
+    private final ObservingBackend double_ = new ObservingBackend(
+            ObservingBackend.ALL_CAPABILITIES,
+            RETENTION,
+            ObservingBackend.Flaw.NONE);
+
+    @Override
+    public Optional<HoldTraffic> holdTraffic() {
+        return Optional.of(new HostedHoldTraffic(fixture.host, double_.holdTraffic()));
+    }
+
+    @Override
+    public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
+        return Optional.of(new HostedOffsetCommitTraffic(fixture.host, double_.offsetCommitTraffic()));
+    }
+
+    @Override
+    public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(new HostedStateTraffic(fixture.host, double_.stateTraffic()));
+    }
     private final HostedFixture fixture = new HostedFixture(double_);
 
     @AfterEach
@@ -192,5 +219,76 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void closeConnection(ClusterSession session) {
         direct.closeConnection(hosted(session));
+    }
+}
+
+/** OffsetCommit traffic on the hosted double directly: ordinary clients never go through the control protocol. */
+final class HostedOffsetCommitTraffic implements OffsetCommitTraffic {
+
+    private final HostedBackend host;
+    private final OffsetCommitTraffic direct;
+
+    HostedOffsetCommitTraffic(HostedBackend host, OffsetCommitTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(host.session(session.id()));
+    }
+
+    @Override
+    public CommitResult commit(ClusterSession session, String group, long offset) {
+        return direct.commit(host.session(session.id()), group, offset);
+    }
+}
+
+/** Hold traffic on the hosted double directly: ordinary clients never go through the control protocol. */
+final class HostedHoldTraffic implements HoldTraffic {
+
+    private final HostedBackend host;
+    private final HoldTraffic direct;
+
+    HostedHoldTraffic(HostedBackend host, HoldTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(host.session(session.id()));
+    }
+
+    @Override
+    public PendingRequest start(ClusterSession session, Api api) {
+        return direct.start(host.session(session.id()), api);
+    }
+}
+
+/** State traffic on the hosted double directly: ordinary clients never go through the control protocol. */
+final class HostedStateTraffic implements StateTraffic {
+
+    private final HostedBackend host;
+    private final StateTraffic direct;
+
+    HostedStateTraffic(HostedBackend host, StateTraffic direct) {
+        this.host = host;
+        this.direct = direct;
+    }
+
+    @Override
+    public long lastRecordedSequence(ClusterSession session) {
+        return direct.lastRecordedSequence(host.session(session.id()));
+    }
+
+    @Override
+    public void produceKeyed(ClusterSession session, java.util.List<String> keys) {
+        direct.produceKeyed(host.session(session.id()), keys);
+    }
+
+    @Override
+    public void consumeAndCommit(ClusterSession session, String group, int records) {
+        direct.consumeAndCommit(host.session(session.id()), group, records);
     }
 }

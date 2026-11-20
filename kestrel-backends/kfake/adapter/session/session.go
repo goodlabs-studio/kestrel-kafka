@@ -15,6 +15,7 @@ import (
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/observe"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
@@ -36,6 +37,12 @@ const (
 	ActionReturnError
 	ActionDisconnect
 	ActionApplyMutation
+	// ActionHoldRequest delays the request before it is applied until it is released or its connection is lost
+	// (ADR-0015 section 3a). Only at before-apply.
+	ActionHoldRequest
+	// ActionWithholdResponse retains the genuine response, after the request was processed, until it is released or
+	// its connection is lost. Only at before-send.
+	ActionWithholdResponse
 )
 
 // Rule is a fault rule in backend vocabulary.
@@ -44,6 +51,7 @@ type Rule struct {
 	API       int16
 	Topic     string // "" for any
 	Partition *int32 // nil for any
+	Group     string // "" for any; only requests that carry a consumer group id
 	Nth       int
 	Scope     requestmatch.Scope
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
@@ -54,6 +62,9 @@ type Rule struct {
 // Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
 func (r Rule) Required() ([]string, error) {
 	ids := []string{capability.FaultArming}
+	if r.Group != "" {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchGroup))
+	}
 	switch r.Action {
 	case ActionObserve:
 		ids = append(ids, capability.ObserveID(r.API))
@@ -63,6 +74,12 @@ func (r Rule) Required() ([]string, error) {
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
 	case ActionApplyMutation:
 		ids = append(ids, fmt.Sprintf("fault.%s.mutation.api-%d.move-leader", r.Phase, r.API))
+	case ActionHoldRequest:
+		// A hold exists only at before-apply and a withheld response only at before-send: another phase is not
+		// moved to the neighbour, it is not a rule (Arm refuses it).
+		ids = append(ids, capability.HoldID(r.API))
+	case ActionWithholdResponse:
+		ids = append(ids, capability.WithholdID(r.API))
 	default:
 		return nil, fmt.Errorf("unknown action %d", r.Action)
 	}
@@ -79,6 +96,8 @@ type Session struct {
 
 	done chan struct{} // closed by Close
 
+	holds *hold.Registry // the requests held and the responses withheld, resolved once each
+
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
 	closed  bool
@@ -91,6 +110,7 @@ type pendingFault struct {
 	action  ActionKind
 	code    int16
 	matched uint64 // sequence of the RuleMatched event
+	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
 }
 
 // New starts a session on a fresh cluster. retention is the recorder's event capacity (0 for the default).
@@ -115,11 +135,13 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	rec := recorder.New(opts...)
 	s := &Session{id: id, cl: cl, rec: rec, effective: effective, done: make(chan struct{})}
 	s.obs = observe.New(cl.Engine(), rec)
+	s.holds = hold.NewRegistry(s.holdResolved)
 	// Attached after the probe above, so the backend own connections are never reported.
 	cl.Transport().Observe(transportObserver{s.obs})
 	// The executor for Produce, registered after the engine's controls so it runs after the request
 	// was counted and its matches were reported.
 	cl.Execute(capability.ProduceAPI, s.decide)
+	cl.Execute(capability.OffsetCommitAPI, s.decide)
 	return s, nil
 }
 
@@ -138,6 +160,12 @@ func (s *Session) Recorder() *recorder.Recorder { return s.rec }
 // Arm installs r and returns the sequence of its RuleArmed event. It returns only after the rule is
 // active: a request that arrives afterwards is counted against it.
 func (s *Session) Arm(r Rule) (uint64, error) {
+	switch {
+	case r.Action == ActionHoldRequest && r.Phase != capability.PhaseBeforeApply:
+		return 0, fmt.Errorf("%w: a request is held before it is applied, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
+		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	}
 	required, err := r.Required()
 	if err != nil {
 		return 0, err
@@ -147,14 +175,17 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,
-		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition},
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group},
 		Nth:      r.Nth,
 		Scope:    r.Scope,
 	}
-	cursor, err := s.obs.ArmWithAction(rule, func(m requestmatch.Match, matched uint64) { s.matched(r, m, matched) })
+	// Each arming is a distinct generation: the holds it makes are released only through it (ADR-0015 3a).
+	gen := s.holds.NextGeneration(r.ID)
+	cursor, err := s.obs.ArmWithAction(rule, gen, func(m requestmatch.Match, matched uint64) { s.matched(r, gen, m, matched) })
 	if err != nil {
 		return 0, err
 	}
+	s.holds.Armed(r.ID, gen)
 	return cursor, nil
 }
 
@@ -174,7 +205,7 @@ func (s *Session) Disarm(id string) error {
 // its RuleMatched is the whole effect. A faulting rule hands its action to the executor, which runs
 // next for the same request. Only one fault is applied to a request: a second matching rule is
 // recorded as matched (visible in the stream) and applies nothing.
-func (s *Session) matched(r Rule, m requestmatch.Match, matched uint64) {
+func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint64) {
 	if r.Action == ActionObserve {
 		return
 	}
@@ -183,7 +214,7 @@ func (s *Session) matched(r Rule, m requestmatch.Match, matched uint64) {
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched, gen: gen}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -199,25 +230,35 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 	switch p.action {
 	case ActionReturnError:
 		if req.NoResponse {
-			// An error cannot be delivered for a request nobody answers, so what is executed, and
-			// what is recorded, is the disconnect: FaultApplied names the action actually taken.
-			tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched))
+			// An error cannot be delivered for a request nobody answers, and an unsolicited frame would
+			// desynchronise the client. The requested fault cannot be executed (ADR-0015 section 8, #56), so
+			// it is not recorded as applied and no other action is substituted for it: the run fails. The
+			// request is not applied; the connection is closed only so the client is not left waiting, and
+			// that close is cleanup, never recorded as this fault.
+			s.obs.Fail(fmt.Errorf("rule %s: a ReturnError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
-		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
+		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+	case ActionHoldRequest:
+		return s.holdRequest(tr, p)
+	case ActionWithholdResponse:
+		// The request proceeds and is processed. Its response is retained when it is about to be written, which is
+		// where the fault is recorded, only if there is a response to retain.
+		tr.HoldResponse(p.request, func(lost <-chan struct{}, conn string) bool { return s.withholdResponse(p, lost, conn) })
+		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionDisconnect:
 		if p.phase == capability.PhaseAfterApply {
 			// The request proceeds and is applied. Its acknowledgment is what is lost: the transport
 			// runs this when the response is about to be written, so FaultApplied is recorded then,
 			// after the request took effect, and only if there is a response to lose.
 			tr.Withhold(p.request, func() uint64 {
-				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen)
 			})
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
-		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched))
+		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}
@@ -345,6 +386,10 @@ func (s *Session) Close() {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	// Whatever is still held is discarded, and recorded, before the cluster goes: the resolution is the evidence a
+	// discarded request was never processed, and the recorder ends only after it. A held request or a blocked write
+	// is woken by it, so releasing the cluster cannot hang on one.
+	s.holds.DiscardAll(hold.CauseSessionClosed)
 	s.cl.Close()
 	s.rec.Close()
 	close(s.done)

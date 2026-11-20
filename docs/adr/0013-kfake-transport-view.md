@@ -6,6 +6,8 @@
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
+> **Extended by C2 (#125, #58).** The transport gains a per-connection loss signal, a hold target that refuses a request without a binding to one observed connection, frame retirement for a discarded hold, response retention in the writer, and a claim that survives a request pipelined behind a held one: the frame a request belongs to is the oldest one **no earlier request has claimed**, where it was the oldest. The paragraph that says one request is in flight per connection holds for kfake in its default mode; with `SleepOutOfOrder` (set by production) a held request lets the next one through, which is why. See "Holds (C2, #125, #58)" in ADR-0011.
+
 ## Context
 
 kfake gives a request loop and a view of requests, not of connections. It cannot apply a request and then lose its acknowledgment, cannot say that a response was written, and cannot say that a connection closed or why. KESTREL's original goal, client recovery under realistic failures, needs exactly these: the defining Kafka failure is a Produce that **was applied** and whose acknowledgment never arrives, after which the client retries.

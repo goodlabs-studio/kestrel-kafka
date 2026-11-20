@@ -18,6 +18,10 @@ class ObservationCapabilitiesTest {
         assertThat(ObservationCapabilities.FAULT_APPLIED.value()).isEqualTo("observation.event.fault-applied");
         assertThat(ObservationCapabilities.RESPONSE_WRITTEN.value()).isEqualTo("observation.event.response-written");
         assertThat(ObservationCapabilities.CONNECTION_CLOSED.value()).isEqualTo("observation.event.connection-closed");
+        assertThat(ObservationCapabilities.REQUEST_HOLD_RESOLVED.value())
+                .isEqualTo("observation.event.request-hold-resolved");
+        assertThat(ObservationCapabilities.RESPONSE_WITHHELD.value()).isEqualTo("observation.event.response-withheld");
+        assertThat(ObservationCapabilities.RESPONSE_RELEASED.value()).isEqualTo("observation.event.response-released");
     }
 
     @Test

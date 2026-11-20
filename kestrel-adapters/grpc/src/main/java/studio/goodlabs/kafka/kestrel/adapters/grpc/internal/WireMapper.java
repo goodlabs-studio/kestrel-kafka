@@ -32,6 +32,10 @@ import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -50,6 +54,13 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 
 /**
  * The one place domain types are mapped to and from the generated wire types (ADR-0010).
@@ -483,6 +494,7 @@ public final class WireMapper {
                 .setOccurrenceScope(toWire(selector.occurrence().scope()));
         selector.topic().ifPresent(wireSelector::setTopic);
         selector.partition().ifPresent(wireSelector::setPartition);
+        selector.group().ifPresent(wireSelector::setGroup);
         return ControlProto.FaultRule.newBuilder()
                 .setRuleId(rule.id().value())
                 .setSelector(wireSelector)
@@ -501,6 +513,10 @@ public final class WireMapper {
             builder.setObserve(ControlProto.RuleAction.Observe.getDefaultInstance());
         } else if (action instanceof RuleAction.ApplyMutation m) {
             builder.setApplyMutation(ControlProto.RuleAction.ApplyMutation.newBuilder().setMutation(toWire(m.mutation())));
+        } else if (action instanceof RuleAction.HoldRequest) {
+            builder.setHoldRequest(ControlProto.RuleAction.HoldRequest.getDefaultInstance());
+        } else if (action instanceof RuleAction.WithholdResponse) {
+            builder.setWithholdResponse(ControlProto.RuleAction.WithholdResponse.getDefaultInstance());
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -518,6 +534,7 @@ public final class WireMapper {
                     KafkaApiKey.of(selector.getApiKey()),
                     selector.hasTopic() ? Optional.of(selector.getTopic()) : Optional.empty(),
                     selector.hasPartition() ? Optional.of(selector.getPartition()) : Optional.empty(),
+                    selector.hasGroup() ? Optional.of(selector.getGroup()) : Optional.empty(),
                     new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope())));
             return new FaultRule(
                     new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
@@ -534,6 +551,10 @@ public final class WireMapper {
                 return new RuleAction.Observe();
             case APPLY_MUTATION:
                 return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
+            case HOLD_REQUEST:
+                return new RuleAction.HoldRequest();
+            case WITHHOLD_RESPONSE:
+                return new RuleAction.WithholdResponse();
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -582,7 +603,10 @@ public final class WireMapper {
                 .setTimestamp(toWire(event.timestamp()));
         event.causedBy().ifPresent(cause -> builder.setCausedBy(cause.value()));
         if (event instanceof ScenarioEvent.RuleArmed e) {
-            builder.setRuleArmed(ControlProto.ScenarioEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value()));
+            ControlProto.ScenarioEvent.RuleArmed.Builder armed =
+                    ControlProto.ScenarioEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value());
+            e.arming().ifPresent(armed::setArming);
+            builder.setRuleArmed(armed);
         } else if (event instanceof ScenarioEvent.RequestObserved e) {
             ControlProto.ScenarioEvent.RequestObserved.Builder observed =
                     ControlProto.ScenarioEvent.RequestObserved.newBuilder()
@@ -605,16 +629,20 @@ public final class WireMapper {
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
-            builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
+            ControlProto.ScenarioEvent.RuleMatched.Builder matched = ControlProto.ScenarioEvent.RuleMatched.newBuilder()
                     .setRuleId(e.ruleId().value())
                     .setRequestId(e.requestId().value())
-                    .setScopeKey(e.scopeKey()));
+                    .setScopeKey(e.scopeKey());
+            e.arming().ifPresent(matched::setArming);
+            builder.setRuleMatched(matched);
         } else if (event instanceof ScenarioEvent.FaultApplied e) {
-            builder.setFaultApplied(ControlProto.ScenarioEvent.FaultApplied.newBuilder()
+            ControlProto.ScenarioEvent.FaultApplied.Builder applied = ControlProto.ScenarioEvent.FaultApplied.newBuilder()
                     .setRuleId(e.ruleId().value())
                     .setRequestId(e.requestId().value())
                     .setPhase(toWire(e.phase()))
-                    .setActionKind(e.actionKind()));
+                    .setActionKind(e.actionKind());
+            e.arming().ifPresent(applied::setArming);
+            builder.setFaultApplied(applied);
         } else if (event instanceof ScenarioEvent.ResponseWritten e) {
             ControlProto.ScenarioEvent.ResponseWritten.Builder written =
                     ControlProto.ScenarioEvent.ResponseWritten.newBuilder().setRequestId(e.requestId().value());
@@ -629,6 +657,30 @@ public final class WireMapper {
             e.requestId().ifPresent(request -> closed.setRequestId(request.value()));
             e.connection().ifPresent(connection -> closed.setConnectionId(connection.value()));
             builder.setConnectionClosed(closed);
+        } else if (event instanceof ScenarioEvent.RequestHoldResolved e) {
+            ControlProto.ScenarioEvent.RequestHoldResolved.Builder resolved =
+                    ControlProto.ScenarioEvent.RequestHoldResolved.newBuilder()
+                            .setHoldId(e.holdId().value())
+                            .setRuleId(e.ruleId().value())
+                            .setRequestId(e.requestId().value())
+                            .setConnectionId(e.connection().value())
+                            .setState(toWire(e.state()))
+                            .setCause(toWire(e.cause()));
+            e.arming().ifPresent(resolved::setArming);
+            builder.setRequestHoldResolved(resolved);
+        } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
+            ControlProto.ScenarioEvent.ResponseWithheld.Builder withheld = ControlProto.ScenarioEvent.ResponseWithheld.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value());
+            e.arming().ifPresent(withheld::setArming);
+            builder.setResponseWithheld(withheld);
+        } else if (event instanceof ScenarioEvent.ResponseReleased e) {
+            builder.setResponseReleased(ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRequestId(e.requestId().value())
+                    .setState(toWire(e.state()))
+                    .setCause(toWire(e.cause())));
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -815,7 +867,8 @@ public final class WireMapper {
             switch (event.getBodyCase()) {
                 case RULE_ARMED:
                     return new ScenarioEvent.RuleArmed(
-                            id, sequence, timestamp, new RuleId(event.getRuleArmed().getRuleId()), causedBy);
+                            id, sequence, timestamp, new RuleId(event.getRuleArmed().getRuleId()), causedBy,
+                            arming(event.getRuleArmed().hasArming(), event.getRuleArmed().getArming()));
                 case REQUEST_OBSERVED: {
                     ControlProto.ScenarioEvent.RequestObserved e = event.getRequestObserved();
                     List<PartitionReference> partitions = new ArrayList<>();
@@ -852,7 +905,8 @@ public final class WireMapper {
                             new RuleId(e.getRuleId()),
                             new RequestId(e.getRequestId()),
                             e.getScopeKey(),
-                            causedBy);
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
                 }
                 case FAULT_APPLIED: {
                     ControlProto.ScenarioEvent.FaultApplied e = event.getFaultApplied();
@@ -864,7 +918,8 @@ public final class WireMapper {
                             new RequestId(e.getRequestId()),
                             fromWire(e.getPhase()),
                             e.getActionKind(),
-                            causedBy);
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
                 }
                 case RESPONSE_WRITTEN: {
                     ControlProto.ScenarioEvent.ResponseWritten e = event.getResponseWritten();
@@ -890,9 +945,371 @@ public final class WireMapper {
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }
+                case REQUEST_HOLD_RESOLVED: {
+                    ControlProto.ScenarioEvent.RequestHoldResolved e = event.getRequestHoldResolved();
+                    // A hold exists only for a request bound to a connection, so a resolution without one is not a
+                    // resolution: absent is never read as a default.
+                    return new ScenarioEvent.RequestHoldResolved(
+                            id,
+                            sequence,
+                            timestamp,
+                            new HoldId(e.getHoldId()),
+                            new RuleId(e.getRuleId()),
+                            new RequestId(e.getRequestId()),
+                            new ConnectionId(e.getConnectionId()),
+                            fromWire(e.getState()),
+                            fromWire(e.getCause()),
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
+                }
+                case RESPONSE_WITHHELD: {
+                    ControlProto.ScenarioEvent.ResponseWithheld e = event.getResponseWithheld();
+                    return new ScenarioEvent.ResponseWithheld(
+                            id,
+                            sequence,
+                            timestamp,
+                            new HoldId(e.getHoldId()),
+                            new RuleId(e.getRuleId()),
+                            new RequestId(e.getRequestId()),
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
+                }
+                case RESPONSE_RELEASED: {
+                    ControlProto.ScenarioEvent.ResponseReleased e = event.getResponseReleased();
+                    return new ScenarioEvent.ResponseReleased(
+                            id,
+                            sequence,
+                            timestamp,
+                            new HoldId(e.getHoldId()),
+                            new RequestId(e.getRequestId()),
+                            fromWire(e.getState()),
+                            fromWire(e.getCause()),
+                            causedBy);
+                }
                 default:
                     throw new IllegalArgumentException("the event has no body or one this version does not know");
             }
         });
+    }
+
+    // --- holds (#125, #58) ---
+
+    private static ControlProto.HoldState toWire(HoldState state) {
+        switch (state) {
+            case RELEASED:
+                return ControlProto.HoldState.HOLD_STATE_RELEASED;
+            case DISCARDED:
+                return ControlProto.HoldState.HOLD_STATE_DISCARDED;
+            default:
+                throw new IllegalStateException("unmapped hold state " + state);
+        }
+    }
+
+    private static HoldState fromWire(ControlProto.HoldState state) {
+        switch (state) {
+            case HOLD_STATE_RELEASED:
+                return HoldState.RELEASED;
+            case HOLD_STATE_DISCARDED:
+                return HoldState.DISCARDED;
+            default:
+                throw new IllegalArgumentException("the hold state is not a known value: " + state);
+        }
+    }
+
+    private static ControlProto.HoldCause toWire(HoldCause cause) {
+        switch (cause) {
+            case RELEASE_REQUESTED:
+                return ControlProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED;
+            case CONNECTION_LOST:
+                return ControlProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
+            case SESSION_CLOSED:
+                return ControlProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            default:
+                throw new IllegalStateException("unmapped hold cause " + cause);
+        }
+    }
+
+    private static HoldCause fromWire(ControlProto.HoldCause cause) {
+        switch (cause) {
+            case HOLD_CAUSE_RELEASE_REQUESTED:
+                return HoldCause.RELEASE_REQUESTED;
+            case HOLD_CAUSE_CONNECTION_LOST:
+                return HoldCause.CONNECTION_LOST;
+            case HOLD_CAUSE_SESSION_CLOSED:
+                return HoldCause.SESSION_CLOSED;
+            default:
+                throw new IllegalArgumentException("the hold cause is not a known value: " + cause);
+        }
+    }
+
+    public static ControlProto.HoldResolution toWire(HoldOutcome outcome) {
+        return ControlProto.HoldResolution.newBuilder()
+                .setHoldId(outcome.hold().value())
+                .setRequestId(outcome.request().value())
+                .setState(toWire(outcome.state()))
+                .setCause(toWire(outcome.cause()))
+                .build();
+    }
+
+    public static HoldOutcome fromWire(ControlProto.HoldResolution resolution) {
+        return checked("hold resolution", () -> new HoldOutcome(
+                new HoldId(resolution.getHoldId()),
+                new RequestId(resolution.getRequestId()),
+                fromWire(resolution.getState()),
+                fromWire(resolution.getCause())));
+    }
+
+    // --- state witnesses (protocol version 2, #62) ---
+
+    public static ControlProto.ConsistencyGuarantee toWire(ConsistencyGuarantee guarantee) {
+        switch (guarantee) {
+            case UNORDERED:
+                return ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_UNORDERED;
+            case AT_LEAST_FRONTIER:
+                return ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER;
+            case ATOMIC_AT_FRONTIER:
+                return ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_ATOMIC_AT_FRONTIER;
+            default:
+                throw new IllegalStateException("unmapped consistency guarantee " + guarantee);
+        }
+    }
+
+    private static ConsistencyGuarantee fromWire(ControlProto.ConsistencyGuarantee guarantee) {
+        switch (guarantee) {
+            case CONSISTENCY_GUARANTEE_UNORDERED:
+                return ConsistencyGuarantee.UNORDERED;
+            case CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER:
+                return ConsistencyGuarantee.AT_LEAST_FRONTIER;
+            case CONSISTENCY_GUARANTEE_ATOMIC_AT_FRONTIER:
+                return ConsistencyGuarantee.ATOMIC_AT_FRONTIER;
+            default:
+                throw new IllegalArgumentException("the consistency guarantee is not a known value: " + guarantee);
+        }
+    }
+
+    private static ControlProto.PartitionRef toWire(TopicPartition partition) {
+        return ControlProto.PartitionRef.newBuilder()
+                .setTopic(partition.topic())
+                .setPartition(partition.partition())
+                .build();
+    }
+
+    private static TopicPartition fromWire(ControlProto.PartitionRef partition) {
+        return new TopicPartition(partition.getTopic(), partition.getPartition());
+    }
+
+    private static Set<TopicPartition> partitionsFromWire(List<ControlProto.PartitionRef> partitions) {
+        Set<TopicPartition> result = new LinkedHashSet<>();
+        for (ControlProto.PartitionRef partition : partitions) {
+            result.add(fromWire(partition));
+        }
+        return result;
+    }
+
+    public static ControlProto.StateQuery toWire(StateQuery query) {
+        ControlProto.StateQuery.Builder wire = ControlProto.StateQuery.newBuilder();
+        if (query instanceof StateQuery.CommittedOffsets committed) {
+            ControlProto.CommittedOffsetsQuery.Builder body =
+                    ControlProto.CommittedOffsetsQuery.newBuilder().setGroup(committed.group());
+            committed.partitions().forEach(partition -> body.addPartitions(toWire(partition)));
+            return wire.setCommittedOffsets(body).build();
+        }
+        if (query instanceof StateQuery.PartitionOffsets offsets) {
+            ControlProto.PartitionOffsetsQuery.Builder body = ControlProto.PartitionOffsetsQuery.newBuilder();
+            offsets.partitions().forEach(partition -> body.addPartitions(toWire(partition)));
+            return wire.setPartitionOffsets(body).build();
+        }
+        if (query instanceof StateQuery.LogRead read) {
+            return wire.setLogRead(ControlProto.LogReadQuery.newBuilder()
+                            .setPartition(toWire(read.partition()))
+                            .setMaxRecords(read.maxRecords())
+                            .setIsolation(read.isolation() == ReadIsolation.READ_COMMITTED
+                                    ? ControlProto.ReadIsolation.READ_ISOLATION_COMMITTED
+                                    : ControlProto.ReadIsolation.READ_ISOLATION_UNCOMMITTED))
+                    .build();
+        }
+        throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
+                + ": add it to the control protocol and to WireMapper");
+    }
+
+    public static StateQuery fromWire(ControlProto.StateQuery query) {
+        return checked("state query", () -> {
+            switch (query.getQueryCase()) {
+                case COMMITTED_OFFSETS:
+                    return new StateQuery.CommittedOffsets(
+                            query.getCommittedOffsets().getGroup(),
+                            partitionsFromWire(query.getCommittedOffsets().getPartitionsList()));
+                case PARTITION_OFFSETS:
+                    return new StateQuery.PartitionOffsets(
+                            partitionsFromWire(query.getPartitionOffsets().getPartitionsList()));
+                case LOG_READ: {
+                    ControlProto.LogReadQuery read = query.getLogRead();
+                    if (!read.hasPartition()) {
+                        throw new IllegalArgumentException("a log read names its partition");
+                    }
+                    ReadIsolation isolation;
+                    switch (read.getIsolation()) {
+                        case READ_ISOLATION_UNCOMMITTED:
+                            isolation = ReadIsolation.READ_UNCOMMITTED;
+                            break;
+                        case READ_ISOLATION_COMMITTED:
+                            isolation = ReadIsolation.READ_COMMITTED;
+                            break;
+                        default:
+                            throw new IllegalArgumentException("the read isolation is not a known value");
+                    }
+                    return new StateQuery.LogRead(fromWire(read.getPartition()), read.getMaxRecords(), isolation);
+                }
+                default:
+                    throw new IllegalArgumentException("the state query has no body or one this version does not know");
+            }
+        });
+    }
+
+    /** The request a host receives: the query and the weakest guarantee the asker accepts, both required. */
+    public static StateRequest fromWire(ControlProto.ReadStateRequest request) {
+        return checked("state request", () -> {
+            if (!request.hasQuery()) {
+                throw new IllegalArgumentException("a state read names its query");
+            }
+            return new StateRequest(fromWire(request.getQuery()), fromWire(request.getMinimum()));
+        });
+    }
+
+    public static ControlProto.StateSnapshot toWire(StateSnapshot snapshot) {
+        ControlProto.StateSnapshot.Builder wire = ControlProto.StateSnapshot.newBuilder()
+                .setQuery(toWire(snapshot.query()))
+                .setGuarantee(toWire(snapshot.guarantee()))
+                .setProvenance(snapshot.provenance());
+        snapshot.frontier().ifPresent(wire::setFrontier);
+        StateAnswer answer = snapshot.answer();
+        if (answer instanceof StateAnswer.Present present) {
+            wire.setPresent(toWire(present.value()));
+        } else if (answer instanceof StateAnswer.Unsupported unsupported) {
+            wire.setUnsupported(ControlProto.StateRefusal.newBuilder().setReason(unsupported.reason()));
+        } else if (answer instanceof StateAnswer.Unavailable unavailable) {
+            wire.setUnavailable(ControlProto.StateRefusal.newBuilder().setReason(unavailable.reason()));
+        } else {
+            throw new IllegalStateException("no wire mapping for state answer " + answer.getClass().getName());
+        }
+        return wire.build();
+    }
+
+    private static ControlProto.StateValue toWire(StateValue value) {
+        ControlProto.StateValue.Builder wire = ControlProto.StateValue.newBuilder();
+        if (value instanceof StateValue.CommittedOffsetsValue committed) {
+            ControlProto.CommittedOffsetsValue.Builder body = ControlProto.CommittedOffsetsValue.newBuilder();
+            committed.offsets().forEach((partition, offset) -> body.addOffsets(ControlProto.CommittedOffset.newBuilder()
+                    .setPartition(toWire(partition))
+                    .setOffset(offset)));
+            return wire.setCommittedOffsets(body).build();
+        }
+        if (value instanceof StateValue.PartitionOffsetsValue offsets) {
+            ControlProto.PartitionOffsetsValue.Builder body = ControlProto.PartitionOffsetsValue.newBuilder();
+            offsets.offsets().forEach((partition, offset) -> {
+                ControlProto.PartitionOffsetEntry.Builder entry = ControlProto.PartitionOffsetEntry.newBuilder()
+                        .setPartition(toWire(partition))
+                        .setLogStart(offset.logStart())
+                        .setHighWatermark(offset.highWatermark());
+                offset.lastStableOffset().ifPresent(entry::setLastStableOffset);
+                body.addOffsets(entry);
+            });
+            return wire.setPartitionOffsets(body).build();
+        }
+        if (value instanceof StateValue.LogValue log) {
+            ControlProto.LogValue.Builder body = ControlProto.LogValue.newBuilder()
+                    .setLogStart(log.logStart())
+                    .setEnd(log.end())
+                    .setComplete(log.complete());
+            for (StateValue.LogRecord record : log.records()) {
+                ControlProto.LogRecord.Builder entry = ControlProto.LogRecord.newBuilder().setOffset(record.offset());
+                byte[] key = record.key();
+                byte[] recordValue = record.value();
+                if (key != null) {
+                    entry.setKey(com.google.protobuf.ByteString.copyFrom(key));
+                }
+                if (recordValue != null) {
+                    entry.setValue(com.google.protobuf.ByteString.copyFrom(recordValue));
+                }
+                body.addRecords(entry);
+            }
+            return wire.setLog(body).build();
+        }
+        throw new IllegalStateException("no wire mapping for state value " + value.getClass().getName());
+    }
+
+    public static StateSnapshot fromWire(ControlProto.StateSnapshot snapshot) {
+        return checked("state snapshot", () -> {
+            if (!snapshot.hasQuery()) {
+                throw new IllegalArgumentException("a snapshot names the query it answers");
+            }
+            StateAnswer answer;
+            switch (snapshot.getAnswerCase()) {
+                case PRESENT:
+                    answer = new StateAnswer.Present(fromWire(snapshot.getPresent()));
+                    break;
+                case UNSUPPORTED:
+                    answer = new StateAnswer.Unsupported(snapshot.getUnsupported().getReason());
+                    break;
+                case UNAVAILABLE:
+                    answer = new StateAnswer.Unavailable(snapshot.getUnavailable().getReason());
+                    break;
+                default:
+                    throw new IllegalArgumentException("the snapshot has no answer or one this version does not know");
+            }
+            return new StateSnapshot(
+                    fromWire(snapshot.getQuery()),
+                    answer,
+                    snapshot.hasFrontier() ? java.util.OptionalLong.of(snapshot.getFrontier()) : java.util.OptionalLong.empty(),
+                    fromWire(snapshot.getGuarantee()),
+                    snapshot.getProvenance());
+        });
+    }
+
+    private static StateValue fromWire(ControlProto.StateValue value) {
+        switch (value.getValueCase()) {
+            case COMMITTED_OFFSETS: {
+                Map<TopicPartition, Long> offsets = new java.util.LinkedHashMap<>();
+                for (ControlProto.CommittedOffset entry : value.getCommittedOffsets().getOffsetsList()) {
+                    if (offsets.put(fromWire(entry.getPartition()), entry.getOffset()) != null) {
+                        throw new IllegalArgumentException("a partition is committed twice in one answer");
+                    }
+                }
+                return new StateValue.CommittedOffsetsValue(offsets);
+            }
+            case PARTITION_OFFSETS: {
+                Map<TopicPartition, StateValue.PartitionOffset> offsets = new java.util.LinkedHashMap<>();
+                for (ControlProto.PartitionOffsetEntry entry : value.getPartitionOffsets().getOffsetsList()) {
+                    StateValue.PartitionOffset offset = new StateValue.PartitionOffset(
+                            entry.getLogStart(),
+                            entry.getHighWatermark(),
+                            entry.hasLastStableOffset()
+                                    ? java.util.OptionalLong.of(entry.getLastStableOffset())
+                                    : java.util.OptionalLong.empty());
+                    if (offsets.put(fromWire(entry.getPartition()), offset) != null) {
+                        throw new IllegalArgumentException("a partition is reported twice in one answer");
+                    }
+                }
+                return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case LOG: {
+                ControlProto.LogValue log = value.getLog();
+                List<StateValue.LogRecord> records = new java.util.ArrayList<>();
+                for (ControlProto.LogRecord record : log.getRecordsList()) {
+                    records.add(new StateValue.LogRecord(
+                            record.getOffset(),
+                            record.hasKey() ? record.getKey().toByteArray() : null,
+                            record.hasValue() ? record.getValue().toByteArray() : null));
+                }
+                return new StateValue.LogValue(log.getLogStart(), log.getEnd(), records, log.getComplete());
+            }
+            default:
+                throw new IllegalArgumentException("the state value has no body or one this version does not know");
+        }
+    }
+
+    /** An arming generation as the wire states it: not set is not reported, never a default (0 is refused by the event). */
+    private static java.util.OptionalLong arming(boolean present, long value) {
+        return present ? java.util.OptionalLong.of(value) : java.util.OptionalLong.empty();
     }
 }
