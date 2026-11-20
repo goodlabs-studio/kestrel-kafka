@@ -21,7 +21,8 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * <p>Options: {@code --max-sessions N}, {@code --max-records N} and {@code --max-finish-events N} lower the advertised
  * limits (provisional benchmarks) so an acceptance suite can reach them. {@code --no-witnesses} starts a host of the B1
  * surface only (no state witness API), which is what a consumer of an older host sees; {@code --no-faults} starts a host
- * without the fault API, which is the surface before B5.
+ * without the fault API, which is the surface before B5; {@code --no-holds} starts a host with the fault API but without the
+ * hold actions, the release of a hold and the wait for its resolution, which is the fault surface before C2b.
  */
 public final class HostMain {
 
@@ -31,9 +32,14 @@ public final class HostMain {
         HostLimits limits = HostLimits.defaults();
         boolean witnesses = true;
         boolean faults = true;
+        boolean holds = true;
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--no-faults")) {
                 faults = false;
+                continue;
+            }
+            if (args[i].equals("--no-holds")) {
+                holds = false;
                 continue;
             }
             if (args[i].equals("--no-witnesses")) {
@@ -70,7 +76,7 @@ public final class HostMain {
         }
         BackendRegistry registry = BackendRegistry.discover();
         int status = 0;
-        try (KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifier.trim()).withLimits(limits).withWitnesses(witnesses).withFaults(faults))) {
+        try (KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifier.trim()).withLimits(limits).withWitnesses(witnesses).withFaults(faults).withHolds(holds))) {
             System.out.println("kestrel-host-ready address=" + host.address() + " instance=" + host.hostInstanceId()
                     + " protocol=kestrel.remote.v1");
             System.out.flush();
@@ -92,7 +98,7 @@ public final class HostMain {
     }
 
     private static void usage(String problem) {
-        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults]");
+        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds]");
         System.exit(2);
     }
 }

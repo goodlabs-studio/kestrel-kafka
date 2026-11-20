@@ -242,4 +242,78 @@ final class RemoteReader {
         }
         return java.util.OptionalLong.empty();
     }
+    /** What a consumer concludes about a hold resolution. */
+    enum HoldReading {
+        RELEASED,
+        DISCARDED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a state and a cause this reader knows, that agree (a release is requested, a discard is a lost
+     * connection or a closed session), are a reading. An unset or newer value, a mismatch and a state that names no
+     * connection where one is required are unrecognised, never a release.
+     */
+    HoldReading holdReading(RemoteProto.HoldState state, RemoteProto.HoldCause cause) {
+        boolean knownCause = cause == RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+        if (!knownCause) {
+            return HoldReading.UNRECOGNISED;
+        }
+        boolean requested = cause == RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED;
+        if (state == RemoteProto.HoldState.HOLD_STATE_RELEASED && requested) {
+            return HoldReading.RELEASED;
+        }
+        if (state == RemoteProto.HoldState.HOLD_STATE_DISCARDED && !requested) {
+            return HoldReading.DISCARDED;
+        }
+        return HoldReading.UNRECOGNISED;
+    }
+
+    /** The resolution a hold event states, or unrecognised when it is not a well formed one. */
+    HoldReading resolution(RemoteProto.ObservedEvent event) {
+        switch (event.getBodyCase()) {
+            case REQUEST_HOLD_RESOLVED:
+                RemoteProto.ObservedEvent.RequestHoldResolved request = event.getRequestHoldResolved();
+                if (request.getHoldId().isEmpty() || request.getRequestId().isEmpty() || request.getConnectionId().isEmpty()) {
+                    return HoldReading.UNRECOGNISED;
+                }
+                return holdReading(request.getState(), request.getCause());
+            case RESPONSE_RELEASED:
+                RemoteProto.ObservedEvent.ResponseReleased response = event.getResponseReleased();
+                if (response.getHoldId().isEmpty() || response.getRequestId().isEmpty()) {
+                    return HoldReading.UNRECOGNISED;
+                }
+                return holdReading(response.getState(), response.getCause());
+            default:
+                return HoldReading.UNRECOGNISED;
+        }
+    }
+
+    /** A wait for a resolution is a fire only when the event it carries is a well formed resolution. */
+    FaultWaitReading resolvedWait(RemoteProto.WaitFaultResponse response) {
+        if (response.getResultCase() == RemoteProto.WaitFaultResponse.ResultCase.FIRED) {
+            return resolution(response.getFired()) == HoldReading.UNRECOGNISED ? FaultWaitReading.UNRECOGNISED : FaultWaitReading.FIRED;
+        }
+        return faultWait(response);
+    }
+
+    /**
+     * A release succeeded only when the operation is a plain success that carries outcomes and every outcome is a well
+     * formed release. A discard (a lost connection, a closed session), an unknown outcome and an unknown effect are not.
+     */
+    boolean isReleased(RemoteProto.Operation operation) {
+        if (operation.getState() != RemoteProto.OperationState.SUCCEEDED
+                || operation.getResultCase() != RemoteProto.Operation.ResultCase.RELEASE_HOLD
+                || operation.getReleaseHold().getHoldsCount() == 0) {
+            return false;
+        }
+        for (RemoteProto.HoldOutcome outcome : operation.getReleaseHold().getHoldsList()) {
+            if (outcome.getHoldId().isEmpty() || holdReading(outcome.getState(), outcome.getCause()) != HoldReading.RELEASED) {
+                return false;
+            }
+        }
+        return true;
+    }
 }

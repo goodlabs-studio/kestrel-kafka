@@ -158,7 +158,9 @@ val goTest by tasks.registering(Exec::class) {
         environment("KESTREL_JAVA", javaBinary)
         environment("KESTREL_HOST_CLASSPATH", hostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
         environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
-        commandLine("go", "test", "-count=1", "-race", "./...")
+        // -Pkestrel.goRun=<regexp> runs only the matching tests (a way to repeat a few rows; a CI run never sets it).
+        val only = providers.gradleProperty("kestrel.goRun").orNull
+        commandLine(listOf("go", "test", "-count=1", "-race") + (if (only == null) emptyList() else listOf("-run", only)) + "./...")
     }
 }
 

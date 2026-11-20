@@ -78,6 +78,12 @@ final class Fingerprint {
             case OBSERVE:
                 kind = "observe";
                 break;
+            case HOLD_REQUEST:
+                kind = "hold-request";
+                break;
+            case WITHHOLD_RESPONSE:
+                kind = "withhold-response";
+                break;
             default:
                 kind = "unset";
                 break;
@@ -88,6 +94,10 @@ final class Fingerprint {
 
     static String ofDisarm(String sessionId, String ruleId) {
         return sha256("disarm/v1\n" + framed(sessionId) + framed(ruleId));
+    }
+
+    static String ofRelease(String sessionId, String ruleId) {
+        return sha256("release-hold/v1\n" + framed(sessionId) + framed(ruleId));
     }
 
     static String ofDisarmAll(String sessionId) {

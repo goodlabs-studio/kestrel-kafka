@@ -289,6 +289,16 @@ public final class RemoteServices {
         }
 
         @Override
+        public void releaseHold(RemoteProto.ReleaseHoldRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.release(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
         public void waitFault(RemoteProto.WaitFaultRequest request, StreamObserver<RemoteProto.WaitFaultResponse> out) {
             unary(out, () -> {
                 requireCredential();

@@ -35,7 +35,9 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
@@ -72,6 +74,11 @@ public final class HostCore {
     /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1");
+    static final String FEATURE_HOLD = "fault.hold.v1";
+    static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
+    static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
+    /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
+    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE);
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -80,16 +87,19 @@ public final class HostCore {
     private final HostLimits limits;
     private final boolean witnesses;
     private final boolean faults;
+    private final boolean holds;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
 
-    public HostCore(BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults) {
+    public HostCore(
+            BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.principal = Objects.requireNonNull(principal, "principal");
         this.limits = Objects.requireNonNull(limits, "limits");
         this.witnesses = witnesses;
         this.faults = faults;
+        this.holds = faults && holds;
     }
 
     /** Whether this host serves the state witness API. A host that does not is exactly the B1 surface. */
@@ -106,7 +116,19 @@ public final class HostCore {
         if (faults) {
             all.addAll(FAULT_FEATURES);
         }
+        if (holds) {
+            all.addAll(HOLD_FEATURES);
+        }
         return List.copyOf(all);
+    }
+
+    /** Whether this host serves holds (C2b, Proposed). A host that does not is the fault surface before them. */
+    public boolean holds() {
+        return holds;
+    }
+
+    private static io.grpc.StatusRuntimeException noHolds() {
+        return RemoteErrors.unsupportedFeatures(List.of(FEATURE_HOLD));
     }
 
     /** Whether this host serves the fault API (B5, Proposed). A host that does not is exactly the surface before it. */
@@ -670,7 +692,7 @@ public final class HostCore {
     }
 
     public RemoteProto.Operation arm(HostSession session, RemoteProto.ArmFaultRequest request) {
-        FaultRule rule = RemoteFaults.toDomain(request.getRule());
+        FaultRule rule = RemoteFaults.toDomain(request.getRule(), holds);
         String key = request.getIdempotencyKey();
         String id = rule.id().value();
         return mutate(session, key, Fingerprint.ofArm(session.id(), request.getRule()), id, true,
@@ -691,6 +713,11 @@ public final class HostCore {
                     FaultHandle handle = session.handle().faultLifecycle().arm(rule);
                     synchronized (session) {
                         session.faults().put(id, handle);
+                        if (rule.action() instanceof RuleAction.HoldRequest || rule.action() instanceof RuleAction.WithholdResponse) {
+                            session.holdRules().add(id);
+                        } else {
+                            session.holdRules().remove(id);
+                        }
                     }
                     RemoteProto.ArmFaultResult.Builder result = RemoteProto.ArmFaultResult.newBuilder().setRuleId(id);
                     handle.replayCursor().ifPresent(sequence -> result.setReplayCursor(Cursors.of(sequence)));
@@ -726,6 +753,60 @@ public final class HostCore {
         });
     }
 
+    /**
+     * Releases what a hold rule holds now (C2b, Proposed). A mutation like every other: key, retained result, the rule's
+     * conflict boundary. A rule that was never armed, and one that was disarmed (a handle is the lifetime of one arming, so
+     * it is never asked to release what a later arming of the same id might hold), is NOT_FOUND before any record; a rule
+     * that is not a hold rule is INVALID_ARGUMENT. A rule that holds nothing yet is the backend's NOT_FOUND, a failed
+     * operation (the effect is known: nothing happened) that can be retried under a new key once the hold exists.
+     */
+    public RemoteProto.Operation release(HostSession session, RemoteProto.ReleaseHoldRequest request) {
+        if (!holds) {
+            throw noHolds();
+        }
+        String ruleId = request.getRuleId();
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofRelease(session.id(), ruleId), ruleId, true,
+                () -> {
+                    FaultHandle handle = faultOf(session, ruleId);
+                    requireHoldRule(session, ruleId);
+                    boolean disarmed;
+                    try {
+                        disarmed = handle.state() == studio.goodlabs.kafka.kestrel.application.port.in.FaultState.DISARMED;
+                    } catch (BackendError e) {
+                        throw RemoteErrors.refusal(RemoteErrors.detail(e));
+                    }
+                    if (disarmed) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND,
+                                "rule '" + ruleId + "' was disarmed: a release goes through an armed rule, and what the "
+                                        + "disarmed arming held ends with its connection or the session");
+                    }
+                },
+                () -> {
+                    List<HoldOutcome> outcomes = faultOf(session, ruleId).release();
+                    RemoteProto.ReleaseHoldResult.Builder result = RemoteProto.ReleaseHoldResult.newBuilder().setRuleId(ruleId);
+                    for (HoldOutcome outcome : outcomes) {
+                        result.addHolds(RemoteProto.HoldOutcome.newBuilder()
+                                .setHoldId(outcome.hold().value())
+                                .setRequestId(outcome.request().value())
+                                .setState(RemoteFaults.toWire(outcome.state()))
+                                .setCause(RemoteFaults.toWire(outcome.cause())));
+                    }
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setReleaseHold(result);
+                });
+    }
+
+    private static void requireHoldRule(HostSession session, String ruleId) {
+        synchronized (session) {
+            if (!session.holdRules().contains(ruleId)) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "rule '" + ruleId + "' is not a hold rule: only a request hold or a response hold has a hold to release or "
+                                + "to wait for");
+            }
+        }
+    }
+
     /** The handle this session armed for a rule id, or {@code NOT_FOUND}. */
     private static FaultHandle faultOf(HostSession session, String ruleId) {
         synchronized (session) {
@@ -740,6 +821,9 @@ public final class HostCore {
     /** A read: a bounded wait on one rule, replayed from the cursor arming returned. No key, no record, no boundary. */
     public RemoteProto.WaitFaultResponse waitFault(HostSession session, RemoteProto.WaitFaultRequest request) {
         requireOpen(session);
+        if (request.getKind() == RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED && !holds) {
+            throw noHolds();
+        }
         FaultHandle handle = faultOf(session, request.getRuleId());
         if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
@@ -755,9 +839,13 @@ public final class HostCore {
                 case FAULT_WAIT_KIND_FIRED:
                     waited = handle.waitFired(timeout);
                     break;
+                case FAULT_WAIT_KIND_RESOLVED:
+                    requireHoldRule(session, request.getRuleId());
+                    waited = handle.waitResolved(timeout);
+                    break;
                 default:
                     throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                            "a wait states what it waits for (matched or fired), got " + request.getKind());
+                            "a wait states what it waits for (matched, fired or, for a hold rule, resolved), got " + request.getKind());
             }
         } catch (BackendError e) {
             throw RemoteErrors.refusal(RemoteErrors.detail(e));

@@ -73,10 +73,14 @@ class HostContractTest {
     }
 
     private void startWith(HostLimits limits, boolean witnesses, boolean faults) throws IOException {
+        startWith(limits, witnesses, faults, true);
+    }
+
+    private void startWith(HostLimits limits, boolean witnesses, boolean faults, boolean holds) throws IOException {
         stop();
         registry = BackendRegistry.of(List.of(backend));
         host = KestrelHost.start(HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits)
-                .withWitnesses(witnesses).withFaults(faults));
+                .withWitnesses(witnesses).withFaults(faults).withHolds(holds));
         channel = Grpc.newChannelBuilder(host.address(), InsecureChannelCredentials.create()).build();
         principal = new RemoteClient(channel, PRINCIPAL);
         session = new RemoteClient(channel, SESSION);
@@ -1838,6 +1842,514 @@ class HostContractTest {
                 .as("the handle's subscription must not be cancelled when the ArmFault call ends").isFalse();
     }
 
+    // ---- C56 .. C70: holds (C2b, Proposed) ------------------------------------------------------------------------------------
+
+    private static RemoteProto.FaultRuleSpec holdsRequest(String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(RemoteProto.HoldRequestAction.getDefaultInstance()))
+                .build();
+    }
+
+    private static RemoteProto.FaultRuleSpec withholdsResponse(String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND)
+                .setAction(RemoteProto.FaultAction.newBuilder()
+                        .setWithholdResponse(RemoteProto.WithholdResponseAction.getDefaultInstance()))
+                .build();
+    }
+
+    private RemoteProto.Operation release(String sessionId, String key, String ruleId) {
+        return session.faults.releaseHold(RemoteProto.ReleaseHoldRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setRuleId(ruleId).build());
+    }
+
+    /** A session of a backend that honours the holds of the real sidecar (Produce's request hold and response hold). */
+    private String openWithHolds(String key) {
+        backend.holdsAdvertised = true;
+        return open(key).getSessionId();
+    }
+
+    private static final List<String> HOLD_FEATURES =
+            List.of("fault.hold.v1", "fault.action.hold-request.v1", "fault.action.withhold-response.v1");
+
+    private List<RemoteProto.ObservedEvent> finishedEvents(String sessionId, String key) {
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(sessionId).setIdempotencyKey(key).build());
+        assertThat(finished.getFinishSession().getTraceCase()).isEqualTo(RemoteProto.FinishSessionResult.TraceCase.COMPLETE);
+        return finished.getFinishSession().getComplete().getEventsList();
+    }
+
+    /** What a witness of t-0 says: the log holds {@code end} records. */
+    private void logHolds(java.util.concurrent.atomic.AtomicLong end) {
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, end.get(), OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+    }
+
+    private long logEnd(String sessionId) {
+        return session.state.readState(read(sessionId, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .getPresent().getPartitionOffsets().getOffsets(0).getHighWatermark();
+    }
+
+    @Test
+    void c56_aHoldIsArmedOnlyForTheCellsTheSessionAdvertisesAndTheBackendHoldsExactlyTheRuleThatWasSent() {
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .as("a host with holds advertises them, on top of the faults").containsAll(HOLD_FEATURES).contains("fault.v1");
+        String id = openWithHolds("k1");
+
+        RemoteProto.Operation held = arm(id, "a1", holdsRequest("h1"));
+        RemoteProto.Operation withheld = arm(id, "a2", withholdsResponse("w1"));
+
+        assertThat(stateOf(held)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(withheld)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("h1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest());
+        assertThat(backend.last().ruleOf("h1").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+        assertThat(backend.last().ruleOf("w1").action())
+                .isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse());
+        assertThat(backend.last().ruleOf("w1").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND);
+        assertThat(armedIn(id)).containsExactlyInAnyOrder("h1", "w1");
+        assertThat(statusOf(id, "h1").getState()).isEqualTo(RemoteProto.FaultState.FAULT_STATE_ARMED);
+        assertThat(arm(id, "a1", holdsRequest("h1"))).as("a retried arm returns the record").isEqualTo(held);
+        assertThat(backend.arms.get()).isEqualTo(2);
+    }
+
+    @Test
+    void c57_releasingAHoldIsAMutationWhoseEstablishedOutcomeIsRetainedAndRepeatableAndNeverResolvesAHoldTwice() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+        studio.goodlabs.kafka.kestrel.domain.event.RequestId request = backend.last().holdRequest("h1");
+        assertThat(waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000).getFired().getFaultApplied().getActionKind())
+                .isEqualTo("hold-request");
+
+        RemoteProto.Operation released = release(id, "x1", "h1");
+
+        assertThat(stateOf(released)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(released.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.RELEASE_HOLD);
+        assertThat(released.getReleaseHold().getRuleId()).isEqualTo("h1");
+        assertThat(released.getReleaseHold().getHoldsList()).singleElement().satisfies(outcome -> {
+            assertThat(outcome.getHoldId()).isNotBlank();
+            assertThat(outcome.getRequestId()).isEqualTo(request.value());
+            assertThat(outcome.getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+            assertThat(outcome.getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED);
+        });
+        RemoteProto.Operation retry = session.faults.releaseHold(RemoteProto.ReleaseHoldRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("x1").setRuleId("h1")
+                .addRequiredFeatures("fault.hold.v1").setHostInstanceId(host.hostInstanceId()).build());
+        assertThat(retry).as("a retry with the same key returns the record").isEqualTo(released);
+        assertThat(session.operations.get(RemoteProto.GetOperationRequest.newBuilder().setSessionId(id).setIdempotencyKey("x1").build()))
+                .as("Operation.Get reconciles a lost acknowledgment").isEqualTo(released);
+        assertThat(backend.releases.get()).as("the retry never executed twice").isEqualTo(1);
+
+        RemoteProto.Operation again = release(id, "x2", "h1");
+        assertThat(again.getReleaseHold()).as("a second release returns the established outcome").isEqualTo(released.getReleaseHold());
+        assertThat(finishedEvents(id, "f")).as("exactly one resolution, whatever was released twice")
+                .filteredOn(RemoteProto.ObservedEvent::hasRequestHoldResolved).hasSize(1);
+        assertThat(refusedWith(() -> release(id, "x1", "other")))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> disarm(id, "x1", "h1")))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+    }
+
+    @Test
+    void c58_waitingForAResolutionTimesOutWhileTheHoldIsHeldAndFindsTheRecordedResolutionOfARequestHoldAndOfAResponseHold() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+        arm(id, "a2", withholdsResponse("w1"));
+        backend.last().holdRequest("h1");
+        backend.last().withholdResponse("w1");
+
+        assertThat(waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 200).getResultCase())
+                .as("held, so not resolved: a timeout says nothing about absence")
+                .isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+        assertThat(waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 200).getResultCase())
+                .isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+        release(id, "x1", "h1");
+        release(id, "x2", "w1");
+
+        // The resolutions preceded these waits: they are replayed, never lost.
+        RemoteProto.ObservedEvent request = waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        RemoteProto.ObservedEvent response = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        assertThat(request.getType()).isEqualTo("request-hold-resolved");
+        assertThat(request.getRequestHoldResolved().getRuleId()).isEqualTo("h1");
+        assertThat(request.getRequestHoldResolved().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+        assertThat(response.getType()).isEqualTo("response-released");
+        assertThat(response.getResponseReleased().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+        assertThat(response.getResponseReleased().getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED);
+    }
+
+    @Test
+    void c59_theFinishedTraceCarriesTheThreeHoldEventsWithTheirTypedFieldsAndCausesAndTheCloseDiscardsWhatNobodyReleased() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+        arm(id, "a2", withholdsResponse("w1"));
+        backend.last().holdRequest("h1");
+        studio.goodlabs.kafka.kestrel.domain.event.RequestId withheldRequest = backend.last().withholdResponse("w1");
+        release(id, "x1", "w1");
+
+        // h1 is never released: finishing the session closes it, and the close discards what is still held.
+        List<RemoteProto.ObservedEvent> events = finishedEvents(id, "f");
+
+        RemoteProto.ObservedEvent held = events.stream()
+                .filter(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("h1")).findFirst().orElseThrow();
+        RemoteProto.ObservedEvent resolved = events.stream().filter(RemoteProto.ObservedEvent::hasRequestHoldResolved)
+                .findFirst().orElseThrow();
+        assertThat(resolved.getType()).isEqualTo("request-hold-resolved");
+        assertThat(resolved.getRequestHoldResolved().getHoldId()).isNotBlank();
+        assertThat(resolved.getRequestHoldResolved().getRuleId()).isEqualTo("h1");
+        assertThat(resolved.getRequestHoldResolved().getRequestId()).isEqualTo(held.getFaultApplied().getRequestId());
+        assertThat(resolved.getRequestHoldResolved().getConnectionId()).as("a hold exists only for a bound request").isNotBlank();
+        assertThat(resolved.getRequestHoldResolved().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_DISCARDED);
+        assertThat(resolved.getRequestHoldResolved().getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED);
+        assertThat(resolved.getCausedBy()).as("caused by the FaultApplied that established the hold").isEqualTo(held.getEventId());
+        assertThat(resolved.getSequence()).isGreaterThan(held.getSequence());
+
+        RemoteProto.ObservedEvent withheld = events.stream().filter(RemoteProto.ObservedEvent::hasResponseWithheld)
+                .findFirst().orElseThrow();
+        RemoteProto.ObservedEvent withholdApplied = events.stream()
+                .filter(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("w1")).findFirst().orElseThrow();
+        RemoteProto.ObservedEvent freed = events.stream().filter(RemoteProto.ObservedEvent::hasResponseReleased)
+                .findFirst().orElseThrow();
+        assertThat(withheld.getType()).isEqualTo("response-withheld");
+        assertThat(withheld.getResponseWithheld().getRuleId()).isEqualTo("w1");
+        assertThat(withheld.getResponseWithheld().getRequestId()).isEqualTo(withheldRequest.value());
+        assertThat(withheld.getCausedBy()).isEqualTo(withholdApplied.getEventId());
+        assertThat(freed.getType()).isEqualTo("response-released");
+        assertThat(freed.getResponseReleased().getHoldId()).isEqualTo(withheld.getResponseWithheld().getHoldId());
+        assertThat(freed.getResponseReleased().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+        assertThat(freed.getCausedBy()).as("caused by the withholding").isEqualTo(withheld.getEventId());
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasRequestHoldResolved).as("one resolution per hold").hasSize(1);
+    }
+
+    @Test
+    void c60_aHoldTheSessionCannotHonourIsRefusedUnsupportedNamingTheCellsItLacksAndNothingIsArmed() {
+        backend.faultsAdvertised = true; // faults, but no holds
+        String id = open("k1").getSessionId();
+
+        StatusRuntimeException request = refusal(() -> arm(id, "a1", holdsRequest("h1")));
+        StatusRuntimeException response = refusal(() -> arm(id, "a2", withholdsResponse("w1")));
+
+        assertThat(RemoteClient.kindOf(request)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(request).getMissingCapabilityIdsList()).contains("fault.before-apply.hold.api-0.signal");
+        assertThat(RemoteClient.kindOf(response)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(response).getMissingCapabilityIdsList()).contains("fault.before-send.withhold.api-0.signal");
+        assertNothingArmed(id);
+        assertNoRecord(id, "a1");
+        assertNoRecord(id, "a2");
+
+        // A session that holds Produce does not hold Fetch: the cell is named, never weakened.
+        backend.holdsAdvertised = true;
+        String holding = open("k2").getSessionId();
+        RemoteProto.FaultRuleSpec fetch = holdsRequest("h2").toBuilder()
+                .setSelector(produceOfT0().toBuilder().setApiKey(1)).build();
+        StatusRuntimeException other = refusal(() -> arm(holding, "a3", fetch));
+        assertThat(RemoteClient.kindOf(other)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(other).getMissingCapabilityIdsList()).contains("fault.before-apply.hold.api-1.signal");
+        assertThat(backend.last().armedRules()).isEmpty();
+    }
+
+    @Test
+    void c61_aReleaseOfARuleThatWasNeverArmedIsNotFoundWithoutARecordAndOfARuleThatHoldsNothingYetAFailedOperationThatCanBeRetried() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+
+        assertThat(refusedWith(() -> release(id, "x1", "nobody"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertNoRecord(id, "x1");
+        RemoteProto.Operation nothingYet = release(id, "x2", "h1");
+        assertThat(stateOf(nothingYet)).as("the backend said, so the effect is known: it did not happen")
+                .isEqualTo(RemoteProto.OperationState.FAILED);
+        assertThat(nothingYet.getError().getKind()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(nothingYet.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.RESULT_NOT_SET);
+
+        backend.last().holdRequest("h1");
+        assertThat(release(id, "x2", "h1")).as("the same key returns the failure, it is not executed again").isEqualTo(nothingYet);
+        assertThat(backend.releases.get()).isEqualTo(1);
+        RemoteProto.Operation released = release(id, "x3", "h1");
+        assertThat(stateOf(released)).as("a new key, once the hold exists").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(released.getReleaseHold().getHoldsCount()).isEqualTo(1);
+    }
+
+    @Test
+    void c62_aReleaseOrAResolvedWaitOnARuleThatIsNotAHoldAndAHoldActionAtAPhaseItDoesNotHaveAreInvalidAndChangeNothing() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", observes("o1"));
+
+        assertThat(refusedWith(() -> release(id, "x1", "o1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitFor(id, "o1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 100)))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "x1");
+        assertThat(backend.releases.get()).as("the backend was never asked").isZero();
+
+        RemoteProto.FaultRuleSpec requestAfterApply = holdsRequest("h1").toBuilder()
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND).build();
+        RemoteProto.FaultRuleSpec responseBeforeApply = withholdsResponse("w1").toBuilder()
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY).build();
+        assertThat(refusedWith(() -> arm(id, "a2", requestAfterApply))).as("a request is held before it is applied")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", responseBeforeApply))).as("a response is withheld before it is sent")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.last().armedRules()).extracting(studio.goodlabs.kafka.kestrel.domain.fault.RuleId::value).containsExactly("o1");
+        assertNoRecord(id, "a2");
+        assertNoRecord(id, "a3");
+    }
+
+    @Test
+    void c63_aReleaseResolvesOnlyTheHoldsOfTheArmingItGoesThroughAndAnEarlierArmingsHoldStaysHeldUntilTheSessionEnds() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+        studio.goodlabs.kafka.kestrel.domain.event.RequestId earlier = backend.last().holdRequest("h1");
+        assertThat(disarm(id, "d1", "h1").getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+
+        // A disarmed rule is not asked to release anything, so what an armed rule of the same id holds later is safe.
+        assertThat(refusedWith(() -> release(id, "x0", "h1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(backend.releases.get()).isZero();
+        assertNoRecord(id, "x0");
+
+        arm(id, "a2", holdsRequest("h1"));
+        studio.goodlabs.kafka.kestrel.domain.event.RequestId later = backend.last().holdRequest("h1");
+        RemoteProto.Operation released = release(id, "x1", "h1");
+
+        assertThat(released.getReleaseHold().getHoldsList()).as("only the new arming's hold").singleElement()
+                .satisfies(outcome -> assertThat(outcome.getRequestId()).isEqualTo(later.value()));
+        List<RemoteProto.ObservedEvent> events = finishedEvents(id, "f");
+        assertThat(events).filteredOn(e -> e.hasRequestHoldResolved() && e.getRequestHoldResolved().getRequestId().equals(earlier.value()))
+                .as("the earlier arming's hold was not released: the close discarded it").singleElement().satisfies(e -> {
+                    assertThat(e.getRequestHoldResolved().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_DISCARDED);
+                    assertThat(e.getRequestHoldResolved().getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED);
+                });
+        assertThat(events).filteredOn(e -> e.hasRequestHoldResolved() && e.getRequestHoldResolved().getRequestId().equals(later.value()))
+                .singleElement().satisfies(e -> assertThat(e.getRequestHoldResolved().getState())
+                        .isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED));
+    }
+
+    @Test
+    void c64_afterTheSessionEndedAReleaseAndAResolvedWaitAreRefusedAsEndedAndARecordedReleaseKeyIsStillAnswered() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+        backend.last().holdRequest("h1");
+        RemoteProto.Operation released = release(id, "x1", "h1");
+        session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c").build());
+
+        assertThat(refusedWith(() -> release(id, "x2", "h1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 100)))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertNoRecord(id, "x2");
+        assertThat(release(id, "x1", "h1")).as("a retry of a recorded key still returns the record").isEqualTo(released);
+        assertThat(backend.releases.get()).isEqualTo(1);
+    }
+
+    @Test
+    void c65_aReleaseWhoseEffectIsUnknownIsUnresolvedNeverASuccessKeepsItsRulesBoundaryAndTheTraceReconcilesIt() {
+        String id = openWithHolds("k1");
+        arm(id, "a1", holdsRequest("h1"));
+        arm(id, "a2", holdsRequest("h2"));
+        backend.last().holdRequest("h1");
+        backend.releaseApplies = true;
+        backend.releaseFailure = () -> new BackendError.Unresolved("releasing rule h1", BackendError.Unresolved.Cause.TRANSPORT,
+                "the connection broke", null);
+
+        RemoteProto.Operation unknown = release(id, "x1", "h1");
+        backend.releaseFailure = null;
+
+        assertThat(stateOf(unknown)).isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+        assertThat(unknown.getResultCase()).as("never a success").isEqualTo(RemoteProto.Operation.ResultCase.RESULT_NOT_SET);
+        assertThat(unknown.getError().getUnresolvedCause()).isEqualTo(RemoteProto.UnresolvedCause.UNRESOLVED_CAUSE_TRANSPORT);
+        assertThat(release(id, "x1", "h1")).as("the same key returns the record and never executes twice").isEqualTo(unknown);
+        assertThat(backend.releases.get()).isEqualTo(1);
+        // The rule's boundary is held until the session ends, though the backend is healthy again.
+        assertThat(refusedWith(() -> release(id, "x2", "h1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertThat(refusedWith(() -> disarm(id, "d1", "h1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertNoRecord(id, "x2");
+        // The trace is the evidence to reconcile by: the hold was in fact released. Another rule is another boundary.
+        RemoteProto.ObservedEvent resolved = waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        assertThat(resolved.getRequestHoldResolved().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+        backend.last().holdRequest("h2");
+        assertThat(stateOf(release(id, "x3", "h2"))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c66_aHostStartedWithoutHoldsIsTheFaultSurfaceBeforeThemAndRefusesEveryHoldCallNamingTheFeatureItLacks() throws IOException {
+        startWith(HostLimits.defaults(), true, true, false);
+        RemoteProto.GetCapabilitiesResponse capabilities = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
+        assertThat(capabilities.getSupportedFeaturesList()).contains("fault.v1", "fault.action.return-error.v1")
+                .doesNotContainAnyElementsOf(HOLD_FEATURES);
+        StatusRuntimeException required = refusal(() -> principal.host.getCapabilities(
+                RemoteProto.GetCapabilitiesRequest.newBuilder().addRequiredFeatures("fault.hold.v1").build()));
+        assertThat(RemoteClient.kindOf(required)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(required).getMissingCapabilityIdsList()).containsExactly("fault.hold.v1");
+
+        String id = openWithHolds("k1");
+        StatusRuntimeException hold = refusal(() -> arm(id, "a1", holdsRequest("h1")));
+        StatusRuntimeException withhold = refusal(() -> arm(id, "a2", withholdsResponse("w1")));
+        StatusRuntimeException release = refusal(() -> release(id, "x1", "h1"));
+        StatusRuntimeException resolved = refusal(() -> waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 100));
+        assertThat(RemoteClient.kindOf(hold)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(hold).getMissingCapabilityIdsList()).containsExactly("fault.action.hold-request.v1");
+        assertThat(RemoteClient.detailOf(withhold).getMissingCapabilityIdsList()).containsExactly("fault.action.withhold-response.v1");
+        assertThat(RemoteClient.kindOf(release)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(release).getMissingCapabilityIdsList()).containsExactly("fault.hold.v1");
+        assertThat(RemoteClient.kindOf(resolved)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNothingArmed(id);
+        assertThat(backend.arms.get()).as("nothing reached the backend").isZero();
+        assertThat(stateOf(arm(id, "a3", returnsError("r1")))).as("the rest of the fault surface is served unchanged")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+
+        startWith(HostLimits.defaults(), true, false, true);
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .as("a host without faults has no holds either").noneMatch(feature -> feature.startsWith("fault."));
+    }
+
+    @Test
+    void c67_anUnsetOrUnknownHoldStateOrCauseAMismatchOfThemAndAResolutionWithNoConnectionAreNeverReadAsAReleaseOrAResolution() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ObservedEvent.RequestHoldResolved.Builder good = RemoteProto.ObservedEvent.RequestHoldResolved.newBuilder()
+                .setHoldId("hold-1").setRuleId("r1").setRequestId("req-1").setConnectionId("conn-1")
+                .setState(RemoteProto.HoldState.HOLD_STATE_RELEASED).setCause(RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED);
+        java.util.function.Function<RemoteProto.ObservedEvent.RequestHoldResolved.Builder, RemoteProto.ObservedEvent> request =
+                b -> RemoteProto.ObservedEvent.newBuilder().setRequestHoldResolved(b).build();
+
+        assertThat(reader.resolution(request.apply(good))).isEqualTo(RemoteReader.HoldReading.RELEASED);
+        assertThat(reader.resolution(request.apply(good.clone().setState(RemoteProto.HoldState.HOLD_STATE_DISCARDED)
+                .setCause(RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST)))).isEqualTo(RemoteReader.HoldReading.DISCARDED);
+        assertThat(reader.resolution(request.apply(good.clone().setState(RemoteProto.HoldState.HOLD_STATE_UNSPECIFIED))))
+                .as("an unset state").isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(request.apply(good.clone().setStateValue(77)))).as("a state of a newer schema")
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(request.apply(good.clone().setCause(RemoteProto.HoldCause.HOLD_CAUSE_UNSPECIFIED))))
+                .as("an unset cause").isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(request.apply(good.clone().setCauseValue(77)))).as("a cause of a newer schema")
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(request.apply(good.clone().setCause(RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST))))
+                .as("a release that names a lost connection is no release").isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(request.apply(good.clone().setState(RemoteProto.HoldState.HOLD_STATE_DISCARDED))))
+                .as("a discard that names a release is no discard").isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(request.apply(good.clone().clearConnectionId()))).as("a hold exists only for a bound request")
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(RemoteProto.ObservedEvent.getDefaultInstance())).isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.resolution(RemoteProto.ObservedEvent.newBuilder().setResponseReleased(
+                        RemoteProto.ObservedEvent.ResponseReleased.newBuilder().setHoldId("hold-2").setRequestId("req-2")
+                                .setState(RemoteProto.HoldState.HOLD_STATE_RELEASED)
+                                .setCause(RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED)).build()))
+                .isEqualTo(RemoteReader.HoldReading.RELEASED);
+        assertThat(reader.resolution(RemoteProto.ObservedEvent.newBuilder().setResponseReleased(
+                        RemoteProto.ObservedEvent.ResponseReleased.newBuilder().setHoldId("hold-2").setRequestId("req-2")).build()))
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+
+        // A resolved wait is a fire only when the event it carries is a well formed resolution.
+        assertThat(reader.resolvedWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(request.apply(good)).build()))
+                .isEqualTo(RemoteReader.FaultWaitReading.FIRED);
+        assertThat(reader.resolvedWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(request.apply(good.clone().setStateValue(77))).build()))
+                .isEqualTo(RemoteReader.FaultWaitReading.UNRECOGNISED);
+        assertThat(reader.resolvedWait(RemoteProto.WaitFaultResponse.newBuilder().setFired(RemoteProto.ObservedEvent.newBuilder()
+                        .setFaultApplied(RemoteProto.ObservedEvent.FaultApplied.newBuilder().setRuleId("r1")).build()).build()))
+                .as("the hold being applied is not its resolution").isEqualTo(RemoteReader.FaultWaitReading.UNRECOGNISED);
+        assertThat(reader.resolvedWait(RemoteProto.WaitFaultResponse.newBuilder()
+                        .setTimedOut(RemoteProto.FaultWaitTimedOut.getDefaultInstance()).build()))
+                .isEqualTo(RemoteReader.FaultWaitReading.TIMED_OUT);
+
+        // A release is read as a release only when every outcome in it is one: a discard is not a release, an unknown one is neither.
+        RemoteProto.HoldOutcome released = RemoteProto.HoldOutcome.newBuilder().setHoldId("hold-1").setRequestId("req-1")
+                .setState(RemoteProto.HoldState.HOLD_STATE_RELEASED).setCause(RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED).build();
+        RemoteProto.HoldOutcome discarded = released.toBuilder().setState(RemoteProto.HoldState.HOLD_STATE_DISCARDED)
+                .setCause(RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED).build();
+        java.util.function.Function<RemoteProto.HoldOutcome[], RemoteProto.Operation> operation = outcomes -> {
+            RemoteProto.ReleaseHoldResult.Builder result = RemoteProto.ReleaseHoldResult.newBuilder().setRuleId("r1");
+            for (RemoteProto.HoldOutcome outcome : outcomes) {
+                result.addHolds(outcome);
+            }
+            return RemoteProto.Operation.newBuilder().setState(RemoteProto.OperationState.SUCCEEDED).setReleaseHold(result).build();
+        };
+        assertThat(reader.isReleased(operation.apply(new RemoteProto.HoldOutcome[] {released}))).isTrue();
+        assertThat(reader.isReleased(operation.apply(new RemoteProto.HoldOutcome[] {released, discarded}))).isFalse();
+        assertThat(reader.isReleased(operation.apply(new RemoteProto.HoldOutcome[] {released.toBuilder().setStateValue(77).build()}))).isFalse();
+        assertThat(reader.isReleased(operation.apply(new RemoteProto.HoldOutcome[] {}))).as("a release of nothing").isFalse();
+        assertThat(reader.isReleased(RemoteProto.Operation.newBuilder().setState(RemoteProto.OperationState.SUCCEEDED).build())).isFalse();
+        assertThat(reader.isReleased(operation.apply(new RemoteProto.HoldOutcome[] {released}).toBuilder()
+                .setState(RemoteProto.OperationState.UNRESOLVED).build())).as("an unknown effect").isFalse();
+    }
+
+    @Test
+    void c68_aRequestHoldIsHeldNotAppliedUntilReleasedThenAppliedOnceAndTheTraceShowsItsWholeLife() {
+        String id = openWithHolds("k1");
+        java.util.concurrent.atomic.AtomicLong end = new java.util.concurrent.atomic.AtomicLong();
+        logHolds(end);
+        arm(id, "a1", holdsRequest("h1"));
+        backend.last().holdRequest("h1");
+
+        RemoteProto.WaitFaultResponse held = waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        long whileHeld = logEnd(id);
+        RemoteProto.Operation released = release(id, "x1", "h1");
+        end.set(1); // the released request is processed: the log now holds the record, once
+        RemoteProto.WaitFaultResponse resolved = waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000);
+        long afterwards = logEnd(id);
+        List<RemoteProto.ObservedEvent> events = finishedEvents(id, "f");
+
+        assertThat(held.getFired().getFaultApplied().getActionKind()).isEqualTo("hold-request");
+        assertThat(whileHeld).as("a held request has had no effect").isZero();
+        assertThat(released.getReleaseHold().getHoldsList()).singleElement()
+                .satisfies(o -> assertThat(o.getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED));
+        assertThat(resolved.getFired().getRequestHoldResolved().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+        assertThat(afterwards).as("applied exactly once").isEqualTo(1);
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasRequestHoldResolved).hasSize(1);
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("h1")).hasSize(1);
+    }
+
+    @Test
+    void c69_theLossOfTheConnectionOfAHeldRequestDiscardsItItIsNeverAppliedAndALaterReleaseReturnsTheDiscard() {
+        String id = openWithHolds("k1");
+        java.util.concurrent.atomic.AtomicLong end = new java.util.concurrent.atomic.AtomicLong();
+        logHolds(end);
+        arm(id, "a1", holdsRequest("h1"));
+        backend.last().holdRequest("h1");
+        waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+
+        backend.last().loseConnections();
+        RemoteProto.ObservedEvent resolved = waitFor(id, "h1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        RemoteProto.Operation late = release(id, "x1", "h1");
+
+        assertThat(resolved.getRequestHoldResolved().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_DISCARDED);
+        assertThat(resolved.getRequestHoldResolved().getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST);
+        assertThat(late.getReleaseHold().getHoldsList()).as("a release after a discard returns the discard and processes nothing")
+                .singleElement().satisfies(o -> {
+                    assertThat(o.getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_DISCARDED);
+                    assertThat(o.getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST);
+                });
+        assertThat(new RemoteReader().isReleased(late)).as("a discard is never read as a release").isFalse();
+        assertThat(logEnd(id)).as("a discarded request was never applied").isZero();
+        assertThat(finishedEvents(id, "f")).filteredOn(RemoteProto.ObservedEvent::hasRequestHoldResolved).hasSize(1);
+    }
+
+    @Test
+    void c70_aWithheldResponseHasItsEffectAlreadyAppliedAndIsNotSeenUntilItIsReleased() {
+        String id = openWithHolds("k1");
+        java.util.concurrent.atomic.AtomicLong end = new java.util.concurrent.atomic.AtomicLong(1); // processed before the response
+        logHolds(end);
+        arm(id, "a1", withholdsResponse("w1"));
+        backend.last().withholdResponse("w1");
+
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        long whileWithheld = logEnd(id);
+        RemoteProto.WaitFaultResponse unresolved = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 200);
+        RemoteProto.Operation released = release(id, "x1", "w1");
+        RemoteProto.ObservedEvent resolved = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        long afterwards = logEnd(id);
+        List<RemoteProto.ObservedEvent> events = finishedEvents(id, "f");
+
+        assertThat(fired.getFired().getFaultApplied().getActionKind()).isEqualTo("withhold-response");
+        assertThat(whileWithheld).as("the effect is already applied while the response is withheld").isEqualTo(1);
+        assertThat(unresolved.getResultCase()).as("not seen by the client, so not released").isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+        assertThat(released.getReleaseHold().getHoldsList()).singleElement()
+                .satisfies(o -> assertThat(o.getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED));
+        assertThat(resolved.getType()).isEqualTo("response-released");
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasResponseWithheld).hasSize(1);
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasResponseReleased).hasSize(1);
+        assertThat(afterwards).as("a release never applies the effect a second time").isEqualTo(1);
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test
@@ -1868,7 +2380,8 @@ class HostContractTest {
         List<String> requests = List.of(
                 "GetCapabilitiesRequest", "GetOperationRequest", "CreateSessionRequest", "CloseSessionRequest",
                 "FinishSessionRequest", "SubscribeRequest", "AwaitRequest", "ReadStateRequest", "ArmFaultRequest",
-                "DisarmFaultRequest", "DisarmAllFaultsRequest", "WaitFaultRequest", "GetFaultRequest", "ListFaultsRequest");
+                "DisarmFaultRequest", "DisarmAllFaultsRequest", "WaitFaultRequest", "GetFaultRequest", "ListFaultsRequest",
+                "ReleaseHoldRequest");
         for (String name : requests) {
             assertThat(RemoteProto.getDescriptor().findMessageTypeByName(name).findFieldByName("required_features"))
                     .as(name + " must state required_features").isNotNull();

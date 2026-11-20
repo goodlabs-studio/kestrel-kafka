@@ -16,9 +16,13 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  *     neither advertises nor implements the witness features
  * @param faults whether the host serves the fault API (B5, Proposed); false is a host without it, which neither advertises
  *     nor serves the fault features and is exactly the surface before it
+ * @param holds whether the host serves the hold surface of the fault API (C2b, Proposed): the hold actions, the release of
+ *     a hold and the wait for its resolution. False is a host with faults but no holds, which neither advertises nor serves
+ *     them; it has no effect on a host without faults, which has no holds either
  */
 public record HostOptions(
-        BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses, boolean faults) {
+        BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses, boolean faults,
+        boolean holds) {
 
     public HostOptions {
         Objects.requireNonNull(registry, "registry");
@@ -30,20 +34,25 @@ public record HostOptions(
     }
 
     public static HostOptions of(BackendRegistry registry, String principalVerifier) {
-        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true);
+        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true, true);
     }
 
     public HostOptions withLimits(HostLimits limits) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
     }
 
     /** A host with or without the state witness API; without it the host is the surface before B4b. */
     public HostOptions withWitnesses(boolean witnesses) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
     }
 
     /** A host with or without the fault API; without it the host is exactly the surface before B5. */
     public HostOptions withFaults(boolean faults) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+    }
+
+    /** A host with or without the hold surface; without it the host is the fault surface before C2b. */
+    public HostOptions withHolds(boolean holds) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
     }
 }

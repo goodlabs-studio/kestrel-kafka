@@ -34,6 +34,10 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
@@ -60,10 +64,25 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
             new CapabilityId("fault.observe.api-0"));
 
+    /** What a backend that honours holds advertises on top of the faults (C2b): Produce's request hold and response hold, and their events. */
+    static final Set<CapabilityId> HOLDS = Set.of(
+            new CapabilityId("fault.before-apply.hold.api-0.signal"),
+            new CapabilityId("fault.before-send.withhold.api-0.signal"),
+            ObservationCapabilities.REQUEST_HOLD_RESOLVED,
+            ObservationCapabilities.RESPONSE_WITHHELD,
+            ObservationCapabilities.RESPONSE_RELEASED);
+
     final List<Session> sessions = new ArrayList<>();
     final AtomicInteger closes = new AtomicInteger();
     /** Whether the backend advertises fault arming and the Produce rules of {@link #FAULTS}; set before a session opens. */
     volatile boolean faultsAdvertised;
+    /** Whether the backend also advertises the holds of {@link #HOLDS} (implies the faults); set before a session opens. */
+    volatile boolean holdsAdvertised;
+    /** Releases that reached a session fault port, whatever they ended in. */
+    final AtomicInteger releases = new AtomicInteger();
+    /** When set, a release throws this after it was counted and (if {@link #releaseApplies}) resolved the holds. */
+    volatile java.util.function.Supplier<RuntimeException> releaseFailure;
+    volatile boolean releaseApplies;
     /** Arms that reached a session's fault port, and disarms, whatever they ended in. */
     final AtomicInteger arms = new AtomicInteger();
     final AtomicInteger disarms = new AtomicInteger();
@@ -110,12 +129,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     @Override
     public BackendCapabilities capabilities() {
-        if (!faultsAdvertised) {
+        if (!faultsAdvertised && !holdsAdvertised) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
         all.addAll(ADVERTISED);
         all.addAll(FAULTS);
+        if (holdsAdvertised) {
+            all.addAll(HOLDS);
+        }
         return new BackendCapabilities(all);
     }
 
@@ -152,6 +174,97 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         /** The rules the backend holds, by id. Guarded by {@code lock}. */
         private final Map<RuleId, FaultRule> armed = new LinkedHashMap<>();
         private final BackendCapabilities capabilities;
+        /** The latest arming of each rule id, and the holds made so far: a hold belongs to the arming that made it. */
+        private final Map<RuleId, Integer> armings = new LinkedHashMap<>();
+        private final List<Held> holds = new ArrayList<>();
+        private int holdsMade;
+
+        /** One hold of the scripted backend: a request held before apply, or a response withheld. */
+        private final class Held {
+            final RuleId rule;
+            final RequestId request;
+            final HoldId id;
+            final boolean response;
+            final int arming;
+            EventId cause;
+            HoldOutcome outcome;
+
+            Held(RuleId rule, RequestId request, boolean response) {
+                this.rule = rule;
+                this.request = request;
+                this.id = new HoldId("hold-" + (++holdsMade));
+                this.response = response;
+                this.arming = armings.getOrDefault(rule, 0);
+            }
+        }
+
+        /** The workload's Produce is held before it is applied by the armed rule: observed, matched, held. Returns the request. */
+        RequestId holdRequest(String rule) {
+            synchronized (lock) {
+                EventId matched = recordMatched(rule);
+                RequestId request = new RequestId("r" + requests);
+                long seq = log.size() + 1;
+                EventId applied = new EventId("e" + seq);
+                log.add(new ScenarioEvent.FaultApplied(
+                        applied, seq, Instant.now(), new RuleId(rule), request, RequestPhase.BEFORE_APPLY, "hold-request",
+                        Optional.of(matched)));
+                Held held = new Held(new RuleId(rule), request, false);
+                held.cause = applied;
+                holds.add(held);
+                lock.notifyAll();
+                return request;
+            }
+        }
+
+        /** The workload's Produce was applied and its response is withheld by the armed rule. Returns the request. */
+        RequestId withholdResponse(String rule) {
+            synchronized (lock) {
+                EventId matched = recordMatched(rule);
+                RequestId request = new RequestId("r" + requests);
+                long seq = log.size() + 1;
+                EventId applied = new EventId("e" + seq);
+                log.add(new ScenarioEvent.FaultApplied(
+                        applied, seq, Instant.now(), new RuleId(rule), request, RequestPhase.BEFORE_SEND, "withhold-response",
+                        Optional.of(matched)));
+                Held held = new Held(new RuleId(rule), request, true);
+                EventId withheld = new EventId("e" + (seq + 1));
+                log.add(new ScenarioEvent.ResponseWithheld(
+                        withheld, seq + 1, Instant.now(), held.id, held.rule, request, Optional.of(applied)));
+                held.cause = withheld;
+                holds.add(held);
+                lock.notifyAll();
+                return request;
+            }
+        }
+
+        /** The data-plane connection of every held request is lost: each unresolved hold is discarded. */
+        void loseConnections() {
+            synchronized (lock) {
+                for (Held held : holds) {
+                    resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+                lock.notifyAll();
+            }
+        }
+
+        /** Resolves a hold once: the first resolution decides. Call with {@code lock} held. */
+        private HoldOutcome resolve(Held held, HoldState state, HoldCause cause) {
+            if (held.outcome != null) {
+                return held.outcome;
+            }
+            held.outcome = new HoldOutcome(held.id, held.request, state, cause);
+            long seq = log.size() + 1;
+            if (held.response) {
+                log.add(new ScenarioEvent.ResponseReleased(
+                        new EventId("e" + seq), seq, Instant.now(), held.id, held.request, state, cause, Optional.of(held.cause)));
+            } else {
+                log.add(new ScenarioEvent.RequestHoldResolved(
+                        new EventId("e" + seq), seq, Instant.now(), held.id, held.rule, held.request,
+                        new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("conn-1"), state, cause,
+                        Optional.of(held.cause)));
+            }
+            return held.outcome;
+        }
 
         Session(String id) {
             this.id = new ClusterSessionId(id);
@@ -200,9 +313,11 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             long seq = log.size() + 1;
             RequestId request = new RequestId("r" + (++requests));
             EventId observed = new EventId("e" + seq);
+            // The request is bound to a connection, as a request a hold can hold must be (a resolution names it).
             log.add(new ScenarioEvent.RequestObserved(
                     observed, seq, Instant.now(), request, KafkaApiKey.of(0), (short) 9, 1, List.of(), false,
-                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
+                    Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                    Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("conn-1")), Optional.empty()));
             long matchedSeq = seq + 1;
             EventId matched = new EventId("e" + matchedSeq);
             log.add(new ScenarioEvent.RuleMatched(
@@ -309,10 +424,43 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                             throw failure.get();
                         }
                         armed.put(rule.id(), rule);
+                        armings.merge(rule.id(), 1, Integer::sum);
                         long seq = log.size() + 1;
                         log.add(new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, Instant.now(), rule.id(), Optional.empty()));
                         lock.notifyAll();
                         return new ArmedRule(rule.id(), OptionalLong.of(seq));
+                    }
+                }
+
+                @Override
+                public List<HoldOutcome> release(RuleId rule) {
+                    releases.incrementAndGet();
+                    if (!capabilities.supports(new CapabilityId("fault.before-apply.hold.api-0.signal"))) {
+                        throw new BackendError.CapabilityMissing(Set.of(), "this session offers no holds");
+                    }
+                    synchronized (lock) {
+                        if (closed) {
+                            throw new BackendError.Closed("releasing after the session closed");
+                        }
+                        List<Held> mine = holds.stream()
+                                .filter(h -> h.rule.equals(rule) && h.arming == armings.getOrDefault(rule, 0))
+                                .toList();
+                        if (mine.isEmpty()) {
+                            throw new BackendError.NotFound("rule " + rule + " holds nothing");
+                        }
+                        java.util.function.Supplier<RuntimeException> failure = releaseFailure;
+                        if (failure != null && !releaseApplies) {
+                            throw failure.get();
+                        }
+                        List<HoldOutcome> outcomes = new ArrayList<>();
+                        for (Held held : mine) {
+                            outcomes.add(resolve(held, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED));
+                        }
+                        lock.notifyAll();
+                        if (failure != null) {
+                            throw failure.get();
+                        }
+                        return outcomes;
                     }
                 }
 
@@ -376,6 +524,9 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 }
                 if (failClose) {
                     throw new BackendError.TransportFailure("closing the session failed", null);
+                }
+                for (Held held : holds) {
+                    resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
                 }
                 closed = true;
                 closes.incrementAndGet();

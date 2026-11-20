@@ -6,8 +6,8 @@
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
 // await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
-// service that arms a fault, waits for it, reads its counts and releases it (B5). Holds, topology and remote scenario
-// execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
+// release of a hold and the hold events. Topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
 // before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
 // (B4b)" and "Decisions for review (B5)").
 //
@@ -701,6 +701,7 @@ const (
 	Faults_WaitFault_FullMethodName       = "/kestrel.remote.v1.Faults/WaitFault"
 	Faults_GetFault_FullMethodName        = "/kestrel.remote.v1.Faults/GetFault"
 	Faults_ListFaults_FullMethodName      = "/kestrel.remote.v1.Faults/ListFaults"
+	Faults_ReleaseHold_FullMethodName     = "/kestrel.remote.v1.Faults/ReleaseHold"
 )
 
 // FaultsClient is the client API for Faults service.
@@ -719,6 +720,11 @@ type FaultsClient interface {
 	GetFault(ctx context.Context, in *GetFaultRequest, opts ...grpc.CallOption) (*FaultStatus, error)
 	// The rules armed through this service and not known to be disarmed. A read.
 	ListFaults(ctx context.Context, in *ListFaultsRequest, opts ...grpc.CallOption) (*ListFaultsResponse, error)
+	// C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+	// conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
+	// reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
+	// sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
+	ReleaseHold(ctx context.Context, in *ReleaseHoldRequest, opts ...grpc.CallOption) (*Operation, error)
 }
 
 type faultsClient struct {
@@ -789,6 +795,16 @@ func (c *faultsClient) ListFaults(ctx context.Context, in *ListFaultsRequest, op
 	return out, nil
 }
 
+func (c *faultsClient) ReleaseHold(ctx context.Context, in *ReleaseHoldRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Faults_ReleaseHold_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // FaultsServer is the server API for Faults service.
 // All implementations must embed UnimplementedFaultsServer
 // for forward compatibility.
@@ -805,6 +821,11 @@ type FaultsServer interface {
 	GetFault(context.Context, *GetFaultRequest) (*FaultStatus, error)
 	// The rules armed through this service and not known to be disarmed. A read.
 	ListFaults(context.Context, *ListFaultsRequest) (*ListFaultsResponse, error)
+	// C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+	// conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
+	// reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
+	// sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
+	ReleaseHold(context.Context, *ReleaseHoldRequest) (*Operation, error)
 	mustEmbedUnimplementedFaultsServer()
 }
 
@@ -832,6 +853,9 @@ func (UnimplementedFaultsServer) GetFault(context.Context, *GetFaultRequest) (*F
 }
 func (UnimplementedFaultsServer) ListFaults(context.Context, *ListFaultsRequest) (*ListFaultsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListFaults not implemented")
+}
+func (UnimplementedFaultsServer) ReleaseHold(context.Context, *ReleaseHoldRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReleaseHold not implemented")
 }
 func (UnimplementedFaultsServer) mustEmbedUnimplementedFaultsServer() {}
 func (UnimplementedFaultsServer) testEmbeddedByValue()                {}
@@ -962,6 +986,24 @@ func _Faults_ListFaults_Handler(srv interface{}, ctx context.Context, dec func(i
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Faults_ReleaseHold_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseHoldRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).ReleaseHold(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_ReleaseHold_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).ReleaseHold(ctx, req.(*ReleaseHoldRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Faults_ServiceDesc is the grpc.ServiceDesc for Faults service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -992,6 +1034,10 @@ var Faults_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListFaults",
 			Handler:    _Faults_ListFaults_Handler,
+		},
+		{
+			MethodName: "ReleaseHold",
+			Handler:    _Faults_ReleaseHold_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

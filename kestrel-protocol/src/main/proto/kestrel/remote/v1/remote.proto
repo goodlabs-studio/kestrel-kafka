@@ -6,8 +6,8 @@
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
 // await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
-// service that arms a fault, waits for it, reads its counts and releases it (B5). Holds, topology and remote scenario
-// execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
+// release of a hold and the hold events. Topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
 // before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
 // (B4b)" and "Decisions for review (B5)").
 //
@@ -98,6 +98,8 @@ message Operation {
     ArmFaultResult arm_fault = 13;
     DisarmFaultResult disarm_fault = 14;
     DisarmAllFaultsResult disarm_all_faults = 15;
+    // C2b, Proposed: the result of a hold release (the Faults service).
+    ReleaseHoldResult release_hold = 16;
   }
   // Set when state is FAILED, or UNRESOLVED (the cause).
   ErrorDetail error = 3;
@@ -432,6 +434,11 @@ message ObservedEvent {
     FaultApplied fault_applied = 13;
     ResponseWritten response_written = 14;
     ConnectionClosed connection_closed = 15;
+    // C2b, Proposed: the three hold events (ADR-0006, ADR-0015 section 3a). A reader that does not know one counts it and
+    // advances the cursor; an unspecified or unknown state or cause inside one is unrecognised, never read as released.
+    RequestHoldResolved request_hold_resolved = 16;
+    ResponseWithheld response_withheld = 17;
+    ResponseReleased response_released = 18;
   }
 
   message RuleArmed {
@@ -474,6 +481,49 @@ message ObservedEvent {
     optional string request_id = 2;
     optional string connection_id = 3;
   }
+  // How a held request ended, once: released for processing (which is not "applied") or discarded without ever being
+  // processed. Caused by the FaultApplied that established the hold. A discard is the positive evidence that "never
+  // answered" rests on, and only a completed trace supports it.
+  message RequestHoldResolved {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+    // The data-plane connection the held request arrived on. Required: a hold exists only for a bound request.
+    string connection_id = 4;
+    HoldState state = 5;
+    HoldCause cause = 6;
+  }
+  // The genuine response of an already processed request is retained and will not be written yet. Caused by the
+  // FaultApplied.
+  message ResponseWithheld {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+  }
+  // A withheld response ended once: RELEASED (a ResponseWritten follows) or DISCARDED (dropped; the effect already
+  // happened and is never undone). Caused by the withholding.
+  message ResponseReleased {
+    string hold_id = 1;
+    string request_id = 2;
+    HoldState state = 3;
+    HoldCause cause = 4;
+  }
+}
+
+enum HoldState {
+  HOLD_STATE_UNSPECIFIED = 0;  // never valid
+  HOLD_STATE_RELEASED = 1;
+  HOLD_STATE_DISCARDED = 2;
+}
+
+enum HoldCause {
+  HOLD_CAUSE_UNSPECIFIED = 0;  // never valid
+  // An explicit release. Only RELEASED has this cause, and RELEASED has no other.
+  HOLD_CAUSE_RELEASE_REQUESTED = 1;
+  // The data-plane connection that carried the request was definitively lost.
+  HOLD_CAUSE_CONNECTION_LOST = 2;
+  // The session closed with the hold unresolved.
+  HOLD_CAUSE_SESSION_CLOSED = 3;
 }
 
 enum RequestPhase {
@@ -720,7 +770,9 @@ message LogValue {
 // every enum has UNSPECIFIED = 0 which is never valid, and TIER 2 applies to a reader: an unset or unknown member of a wait
 // response is never `fired`, an unknown fault state is unrecognised, and a non-empty `residual` is never a clean disarm.
 //
-// Features (TIER 3): `fault.v1` (the service) and `fault.action.<kind>.v1` for the wire shape of each action kind. Whether
+// Features (TIER 3): `fault.v1` (the service) and `fault.action.<kind>.v1` for the wire shape of each action kind; holds
+// (C2b, Proposed) add `fault.hold.v1` (ReleaseHold, the RESOLVED wait and the hold events) and the action kinds
+// `fault.action.hold-request.v1` and `fault.action.withhold-response.v1`. Whether
 // the SESSION can honour a rule is a capability the refusal names (fault.arming, fault.<phase>.error.<api>.<code>, ...).
 
 service Faults {
@@ -736,6 +788,11 @@ service Faults {
   rpc GetFault(GetFaultRequest) returns (FaultStatus);
   // The rules armed through this service and not known to be disarmed. A read.
   rpc ListFaults(ListFaultsRequest) returns (ListFaultsResponse);
+  // C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+  // conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
+  // reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
+  // sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
+  rpc ReleaseHold(ReleaseHoldRequest) returns (Operation);
 }
 
 enum OccurrenceScope {
@@ -764,6 +821,12 @@ message FaultAction {
     DisconnectConnectionAction disconnect_connection = 2;
     // Count and record a match, apply nothing (the trigger behind a barrier). Its phase is BEFORE_APPLY.
     ObserveAction observe = 3;
+    // C2b, Proposed (feature fault.action.hold-request.v1): delay the request before it is applied, until it is released
+    // on signal. Its phase is BEFORE_APPLY. Only the cells the session advertises are armed.
+    HoldRequestAction hold_request = 4;
+    // C2b, Proposed (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
+    // it is released. Its phase is BEFORE_SEND. The effect is applied and never undone.
+    WithholdResponseAction withhold_response = 5;
   }
 }
 
@@ -773,6 +836,8 @@ message ReturnErrorAction {
 }
 message DisconnectConnectionAction {}
 message ObserveAction {}
+message HoldRequestAction {}
+message WithholdResponseAction {}
 
 message FaultRuleSpec {
   // Chosen by the client and unique among the rules armed in the session.
@@ -840,6 +905,10 @@ enum FaultWaitKind {
   // Until the rule fired: for an acting rule its action was recorded as executed (FaultApplied); for an observe-only rule
   // its match.
   FAULT_WAIT_KIND_FIRED = 2;
+  // C2b, Proposed. Until the hold the rule made has its terminal resolution RECORDED (RequestHoldResolved for a request
+  // hold, ResponseReleased for a withheld response). Only a hold rule can wait for it. Like every wait it is a read of the
+  // trace: a timeout is not "never".
+  FAULT_WAIT_KIND_RESOLVED = 3;
 }
 
 message WaitFaultRequest {
@@ -910,6 +979,30 @@ message FaultStatus {
   uint32 hits = 3;
   uint32 applied = 4;
   bytes replay_cursor = 5;
+}
+
+message ReleaseHoldRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  string rule_id = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+// The established outcome of every hold the rule's current arming has made, in the order they began. RELEASED says
+// processing resumed or the response is written, not that the request took effect: that is for a witness. A hold an earlier
+// arming of the same rule id made is never released through a later one (it ends with its connection or the session).
+message ReleaseHoldResult {
+  string rule_id = 1;
+  repeated HoldOutcome holds = 2;
+}
+
+message HoldOutcome {
+  string hold_id = 1;
+  string request_id = 2;
+  // TIER 2: an unspecified or unknown state or cause is unrecognised, never read as released.
+  HoldState state = 3;
+  HoldCause cause = 4;
 }
 
 message ListFaultsRequest {

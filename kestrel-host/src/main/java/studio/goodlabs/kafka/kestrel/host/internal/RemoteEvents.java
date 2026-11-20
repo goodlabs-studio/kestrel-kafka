@@ -35,6 +35,12 @@ final class RemoteEvents {
             return "response-written";
         } else if (event instanceof ScenarioEvent.ConnectionClosed) {
             return "connection-closed";
+        } else if (event instanceof ScenarioEvent.RequestHoldResolved) {
+            return "request-hold-resolved";
+        } else if (event instanceof ScenarioEvent.ResponseWithheld) {
+            return "response-withheld";
+        } else if (event instanceof ScenarioEvent.ResponseReleased) {
+            return "response-released";
         }
         throw new IllegalStateException("no remote type name for event " + event.getClass().getName());
     }
@@ -127,6 +133,25 @@ final class RemoteEvents {
             e.requestId().ifPresent(request -> closed.setRequestId(request.value()));
             e.connection().ifPresent(connection -> closed.setConnectionId(connection.value()));
             builder.setConnectionClosed(closed);
+        } else if (event instanceof ScenarioEvent.RequestHoldResolved e) {
+            builder.setRequestHoldResolved(RemoteProto.ObservedEvent.RequestHoldResolved.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value())
+                    .setConnectionId(e.connection().value())
+                    .setState(RemoteFaults.toWire(e.state()))
+                    .setCause(RemoteFaults.toWire(e.cause())));
+        } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
+            builder.setResponseWithheld(RemoteProto.ObservedEvent.ResponseWithheld.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value()));
+        } else if (event instanceof ScenarioEvent.ResponseReleased e) {
+            builder.setResponseReleased(RemoteProto.ObservedEvent.ResponseReleased.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRequestId(e.requestId().value())
+                    .setState(RemoteFaults.toWire(e.state()))
+                    .setCause(RemoteFaults.toWire(e.cause())));
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the remote schema and to RemoteEvents");

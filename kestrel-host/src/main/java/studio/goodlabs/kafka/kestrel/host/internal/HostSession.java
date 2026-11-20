@@ -29,6 +29,8 @@ public final class HostSession {
     private boolean faultsAllInFlight;
     /** Rules whose last command ended with an unknown effect; held until the session ends. Guarded by this monitor. */
     private final Set<String> unresolvedFaults = new LinkedHashSet<>();
+    /** The rule ids whose current arming is a hold rule (a request hold or a response hold): only these have a hold to release. */
+    private final Set<String> holdRules = new LinkedHashSet<>();
     private volatile boolean ended;
     /** The key of the lifecycle command in flight, or null: the session's lifecycle conflict boundary. Guarded by this monitor. */
     private String lifecycleInFlight;
@@ -73,6 +75,10 @@ public final class HostSession {
 
     Set<String> unresolvedFaults() {
         return unresolvedFaults;
+    }
+
+    Set<String> holdRules() {
+        return holdRules;
     }
 
     Map<String, FaultHandle> faults() {

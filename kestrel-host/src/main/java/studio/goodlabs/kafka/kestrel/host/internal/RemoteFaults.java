@@ -24,14 +24,18 @@ final class RemoteFaults {
 
     private RemoteFaults() {}
 
-    /** The domain rule, or a refusal for anything that does not state a complete rule this host knows. */
-    static FaultRule toDomain(RemoteProto.FaultRuleSpec spec) {
+    /**
+     * The domain rule, or a refusal for anything that does not state a complete rule this host knows. {@code holds} says
+     * whether this host serves the hold actions: one that does not refuses them UNSUPPORTED naming the feature, never as an
+     * action it does not know.
+     */
+    static FaultRule toDomain(RemoteProto.FaultRuleSpec spec, boolean holds) {
         try {
             if (!spec.hasSelector()) {
                 throw new IllegalArgumentException("the rule must state its selector");
             }
             RequestPhase phase = phase(spec.getPhase(), spec.getPhaseValue());
-            return new FaultRule(new RuleId(spec.getRuleId()), selector(spec.getSelector()), phase, action(spec.getAction(), phase));
+            return new FaultRule(new RuleId(spec.getRuleId()), selector(spec.getSelector()), phase, action(spec.getAction(), phase, holds));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid(String.valueOf(bad.getMessage()));
         }
@@ -82,7 +86,7 @@ final class RemoteFaults {
         }
     }
 
-    private static RuleAction action(RemoteProto.FaultAction wire, RequestPhase phase) {
+    private static RuleAction action(RemoteProto.FaultAction wire, RequestPhase phase, boolean holds) {
         switch (wire.getKindCase()) {
             case RETURN_ERROR:
                 if (!wire.getReturnError().hasErrorCode()) {
@@ -96,8 +100,48 @@ final class RemoteFaults {
                     throw new IllegalArgumentException("an observe rule counts a match as the request arrives: its phase is before apply");
                 }
                 return new RuleAction.Observe();
+            case HOLD_REQUEST:
+                if (!holds) {
+                    throw RemoteErrors.unsupportedFeatures(java.util.List.of(HostCore.FEATURE_HOLD_REQUEST));
+                }
+                if (phase != RequestPhase.BEFORE_APPLY) {
+                    throw new IllegalArgumentException("a request is held before it is applied: its phase is before apply");
+                }
+                return new RuleAction.HoldRequest();
+            case WITHHOLD_RESPONSE:
+                if (!holds) {
+                    throw RemoteErrors.unsupportedFeatures(java.util.List.of(HostCore.FEATURE_WITHHOLD_RESPONSE));
+                }
+                if (phase != RequestPhase.BEFORE_SEND) {
+                    throw new IllegalArgumentException("a response is withheld before it is sent: its phase is before send");
+                }
+                return new RuleAction.WithholdResponse();
             default:
                 throw new IllegalArgumentException("the rule must state an action this host knows");
+        }
+    }
+
+    static RemoteProto.HoldState toWire(studio.goodlabs.kafka.kestrel.domain.event.HoldState state) {
+        switch (state) {
+            case RELEASED:
+                return RemoteProto.HoldState.HOLD_STATE_RELEASED;
+            case DISCARDED:
+                return RemoteProto.HoldState.HOLD_STATE_DISCARDED;
+            default:
+                throw new IllegalStateException("unmapped hold state " + state);
+        }
+    }
+
+    static RemoteProto.HoldCause toWire(studio.goodlabs.kafka.kestrel.domain.event.HoldCause cause) {
+        switch (cause) {
+            case RELEASE_REQUESTED:
+                return RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED;
+            case CONNECTION_LOST:
+                return RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
+            case SESSION_CLOSED:
+                return RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            default:
+                throw new IllegalStateException("unmapped hold cause " + cause);
         }
     }
 
