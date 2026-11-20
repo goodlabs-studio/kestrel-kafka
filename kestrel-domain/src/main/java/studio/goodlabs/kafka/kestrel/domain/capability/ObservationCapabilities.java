@@ -19,6 +19,12 @@ public final class ObservationCapabilities {
     public static final CapabilityId FAULT_APPLIED = event("fault-applied");
     public static final CapabilityId RESPONSE_WRITTEN = event("response-written");
     public static final CapabilityId CONNECTION_CLOSED = event("connection-closed");
+    /** A request held before apply reached its single terminal resolution (ADR-0015 section 3a). */
+    public static final CapabilityId REQUEST_HOLD_RESOLVED = event("request-hold-resolved");
+    /** A genuine response is retained and will not be written yet. */
+    public static final CapabilityId RESPONSE_WITHHELD = event("response-withheld");
+    /** A withheld response was released (to be written) or dropped. */
+    public static final CapabilityId RESPONSE_RELEASED = event("response-released");
 
     /**
      * Typed fields on an event, beyond its type (ADR-0006). A field capability promises that the

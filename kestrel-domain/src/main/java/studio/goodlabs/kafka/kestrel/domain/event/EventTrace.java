@@ -94,6 +94,24 @@ public final class EventTrace {
             if (!(cause instanceof ScenarioEvent.FaultApplied f) || !f.requestId().equals(e.requestId().get())) {
                 throw wrongCause(event, cause, "the FaultApplied of request " + e.requestId().get());
             }
+        } else if (event instanceof ScenarioEvent.RequestHoldResolved e) {
+            if (!(cause instanceof ScenarioEvent.FaultApplied f)
+                    || !f.requestId().equals(e.requestId())
+                    || !f.ruleId().equals(e.ruleId())) {
+                throw wrongCause(event, cause, "the FaultApplied of rule " + e.ruleId() + " on request " + e.requestId());
+            }
+        } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
+            if (!(cause instanceof ScenarioEvent.FaultApplied f)
+                    || !f.requestId().equals(e.requestId())
+                    || !f.ruleId().equals(e.ruleId())) {
+                throw wrongCause(event, cause, "the FaultApplied of rule " + e.ruleId() + " on request " + e.requestId());
+            }
+        } else if (event instanceof ScenarioEvent.ResponseReleased e) {
+            if (!(cause instanceof ScenarioEvent.ResponseWithheld w)
+                    || !w.requestId().equals(e.requestId())
+                    || !w.holdId().equals(e.holdId())) {
+                throw wrongCause(event, cause, "the ResponseWithheld of hold " + e.holdId() + " on request " + e.requestId());
+            }
         }
     }
 
@@ -135,7 +153,32 @@ public final class EventTrace {
         Map<RequestId, List<ScenarioEvent.FaultApplied>> faults = new HashMap<>();
         Map<RequestId, ScenarioEvent.ResponseWritten> responses = new HashMap<>();
         Map<RequestId, List<ScenarioEvent.ConnectionClosed>> closes = new HashMap<>();
+        Map<RequestId, ScenarioEvent.RequestHoldResolved> holdResolutions = new HashMap<>();
+        Map<RequestId, ScenarioEvent.ResponseWithheld> withheld = new HashMap<>();
+        Map<RequestId, ScenarioEvent.ResponseReleased> released = new HashMap<>();
+        java.util.Set<HoldId> resolvedHolds = new java.util.HashSet<>();
         for (ScenarioEvent event : events) {
+            if (event instanceof ScenarioEvent.RequestHoldResolved e) {
+                requireKnown(requests, e.requestId(), e);
+                requireAttributable(requests, e.requestId(), e);
+                requireSameConnection(requests.get(e.requestId()).connection(), Optional.of(e.connection()), e, e.requestId());
+                if (!resolvedHolds.add(e.holdId()) || holdResolutions.put(e.requestId(), e) != null) {
+                    throw new IllegalArgumentException("hold " + e.holdId() + " of request " + e.requestId()
+                            + " was resolved twice: a hold ends in exactly one terminal state");
+                }
+            } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
+                requireKnown(requests, e.requestId(), e);
+                requireAttributable(requests, e.requestId(), e);
+                if (withheld.put(e.requestId(), e) != null) {
+                    throw new IllegalArgumentException("the response of " + e.requestId() + " was withheld twice");
+                }
+            } else if (event instanceof ScenarioEvent.ResponseReleased e) {
+                requireKnown(requests, e.requestId(), e);
+                if (!resolvedHolds.add(e.holdId()) || released.put(e.requestId(), e) != null) {
+                    throw new IllegalArgumentException("hold " + e.holdId() + " of request " + e.requestId()
+                            + " was resolved twice: a hold ends in exactly one terminal state");
+                }
+            }
             if (event instanceof ScenarioEvent.RuleMatched e) {
                 requireKnown(requests, e.requestId(), e);
                 matches.computeIfAbsent(e.requestId(), k -> new ArrayList<>()).add(e);
@@ -170,6 +213,18 @@ public final class EventTrace {
                 already.add(e);
             }
         }
+        for (ScenarioEvent.ResponseWritten response : responses.values()) {
+            ScenarioEvent.RequestHoldResolved resolution = holdResolutions.get(response.requestId());
+            if (resolution != null && resolution.state() == HoldState.DISCARDED) {
+                throw new IllegalArgumentException(response.eventId() + " is a response written for request "
+                        + response.requestId() + ", which was discarded: a discarded request is never processed and never answered");
+            }
+            ScenarioEvent.ResponseReleased drop = released.get(response.requestId());
+            if (drop != null && drop.state() == HoldState.DISCARDED) {
+                throw new IllegalArgumentException(response.eventId() + " is a response written for request "
+                        + response.requestId() + ", whose withheld response was dropped");
+            }
+        }
         for (Map.Entry<RequestId, ScenarioEvent.RequestObserved> entry : requests.entrySet()) {
             RequestId id = entry.getKey();
             views.put(id, new RequestView(
@@ -178,6 +233,9 @@ public final class EventTrace {
                     faults.getOrDefault(id, List.of()),
                     Optional.ofNullable(responses.get(id)),
                     closes.getOrDefault(id, List.of()),
+                    Optional.ofNullable(holdResolutions.get(id)),
+                    Optional.ofNullable(withheld.get(id)),
+                    Optional.ofNullable(released.get(id)),
                     complete));
         }
     }

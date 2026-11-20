@@ -25,6 +25,24 @@ public sealed interface RuleAction {
      */
     record Observe() implements RuleAction {}
 
+    /**
+     * Delay the <em>processing</em> of the matched request until it is released on signal ({@code FaultHandle.release}),
+     * or discard it, without it ever being processed, when the SUT's data-plane connection is definitively lost or the
+     * session closes (ADR-0015 section 3a). Valid only at {@code BEFORE_APPLY}: nothing has changed broker state. A
+     * hold resolves exactly once; releasing it is not the same as the request having taken effect. Capability
+     * {@code fault.before-apply.hold.<api>.signal}.
+     */
+    record HoldRequest() implements RuleAction {}
+
+    /**
+     * Let the matched request be processed and retain its genuine response until it is released on signal, or drop it
+     * when the connection is lost or the session closes; the effect of the request is never undone (ADR-0015
+     * sections 3 and 7). Valid only at {@code BEFORE_SEND}. A withheld response blocks later responses on the same
+     * connection, as on a real broker; a scenario that needs a request to overtake it uses another connection.
+     * Capability {@code fault.before-send.withhold.<api>.signal}.
+     */
+    record WithholdResponse() implements RuleAction {}
+
     /** Apply a cluster mutation. */
     record ApplyMutation(ClusterMutation mutation) implements RuleAction {
         public ApplyMutation {

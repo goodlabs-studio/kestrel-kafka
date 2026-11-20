@@ -22,6 +22,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  *   fault.&lt;phase&gt;.disconnect.&lt;api&gt;                disconnect the connection
  *   fault.&lt;phase&gt;.mutation.&lt;api&gt;.&lt;kind&gt;          apply a cluster mutation when a request matches
  *   fault.observe.&lt;api&gt;                         count and record a match, apply nothing
+ *   fault.before-apply.hold.&lt;api&gt;.signal       hold the request before it is applied, release on signal
+ *   fault.before-send.withhold.&lt;api&gt;.signal    withhold the genuine response, release on signal
  *   fault.match.&lt;api&gt;.group                     the rule selects requests by consumer group
  * </pre>
  *
@@ -64,6 +66,10 @@ public final class FaultCapabilities {
         } else if (action instanceof RuleAction.Observe) {
             // Observing needs no fault, and so no phase: the match is recorded as the request arrives.
             required.add(id("fault.observe." + api));
+        } else if (action instanceof RuleAction.HoldRequest) {
+            required.add(id(prefix + "hold." + api + ".signal"));
+        } else if (action instanceof RuleAction.WithholdResponse) {
+            required.add(id(prefix + "withhold." + api + ".signal"));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
             required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
         } else {

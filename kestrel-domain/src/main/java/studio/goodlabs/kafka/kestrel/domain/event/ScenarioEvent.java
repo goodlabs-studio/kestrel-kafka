@@ -387,4 +387,84 @@ public sealed interface ScenarioEvent {
             this(eventId, sequence, timestamp, reason, requestId, Optional.empty(), causedBy);
         }
     }
+
+    /**
+     * A request held before it was applied reached its <em>single terminal resolution</em> (ADR-0015 section 3a, ADR-0006
+     * amendment): {@link HoldState#RELEASED} (processing resumed, which is not the same as the request having taken
+     * effect) or {@link HoldState#DISCARDED} (dropped without ever being processed, by the loss of the connection that
+     * carried it or the close of the session). Caused by the {@code FaultApplied} that established the hold, for the
+     * same request and rule. After a discard nothing the request would have caused follows, and the connection's close
+     * does not name it. It is the positive evidence that a discarded request was never processed: a scenario that
+     * relies on non-application waits for it. A hold exists only for a request bound to one connection, so it names it.
+     */
+    record RequestHoldResolved(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            HoldId holdId,
+            RuleId ruleId,
+            RequestId requestId,
+            ConnectionId connection,
+            HoldState state,
+            HoldCause cause,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public RequestHoldResolved {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "RequestHoldResolved", "FaultApplied");
+            Objects.requireNonNull(holdId, "holdId");
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(connection, "connection");
+            HoldOutcome.checkResolution(state, cause);
+        }
+    }
+
+    /**
+     * The backend has the genuine response of {@code requestId}, its content fixed and its effect already on state, and
+     * will not write it yet (ADR-0015 sections 3 and 6). Positive evidence of suppression, so a live trace need not
+     * infer it from an absent {@code ResponseWritten}. Caused by the {@code FaultApplied} of the same request and rule.
+     */
+    record ResponseWithheld(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            HoldId holdId,
+            RuleId ruleId,
+            RequestId requestId,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ResponseWithheld {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ResponseWithheld", "FaultApplied");
+            Objects.requireNonNull(holdId, "holdId");
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(requestId, "requestId");
+        }
+    }
+
+    /**
+     * A withheld response reached its single terminal resolution: {@link HoldState#RELEASED} (it is about to be written;
+     * a {@code ResponseWritten} follows) or {@link HoldState#DISCARDED} (dropped because the connection was lost or the
+     * session closed; no {@code ResponseWritten} follows, and the effect of the request is never undone). Caused by its
+     * {@code ResponseWithheld}.
+     */
+    record ResponseReleased(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            HoldId holdId,
+            RequestId requestId,
+            HoldState state,
+            HoldCause cause,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ResponseReleased {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ResponseReleased", "ResponseWithheld");
+            Objects.requireNonNull(holdId, "holdId");
+            Objects.requireNonNull(requestId, "requestId");
+            HoldOutcome.checkResolution(state, cause);
+        }
+    }
 }

@@ -19,11 +19,17 @@ public record RequestView(
         List<ScenarioEvent.FaultApplied> faults,
         Optional<ScenarioEvent.ResponseWritten> response,
         List<ScenarioEvent.ConnectionClosed> closes,
+        Optional<ScenarioEvent.RequestHoldResolved> holdResolution,
+        Optional<ScenarioEvent.ResponseWithheld> withheld,
+        Optional<ScenarioEvent.ResponseReleased> released,
         boolean traceComplete) {
 
     public RequestView {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(response, "response");
+        Objects.requireNonNull(holdResolution, "holdResolution");
+        Objects.requireNonNull(withheld, "withheld");
+        Objects.requireNonNull(released, "released");
         matches = List.copyOf(matches);
         faults = List.copyOf(faults);
         closes = List.copyOf(closes);
@@ -54,6 +60,13 @@ public record RequestView(
             // The backend said it could not tie any response to this request, so none being recorded
             // says nothing, even after the stream ended.
             return Optional.empty();
+        }
+        boolean discarded = holdResolution.map(r -> r.state() == HoldState.DISCARDED).orElse(false);
+        boolean dropped = released.map(r -> r.state() == HoldState.DISCARDED).orElse(false);
+        if (discarded || dropped) {
+            // Positive evidence: the backend recorded that the request was dropped before it was processed, or
+            // that its response was dropped, so no response can come, whatever the trace has not shown yet.
+            return Optional.of(true);
         }
         return traceComplete || !closes.isEmpty() ? Optional.of(true) : Optional.empty();
     }
