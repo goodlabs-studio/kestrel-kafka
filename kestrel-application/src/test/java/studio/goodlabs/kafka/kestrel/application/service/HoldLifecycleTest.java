@@ -134,6 +134,79 @@ class HoldLifecycleTest {
     }
 
     @Test
+    void anEarlierArmingsDelayedResolutionNeverSatisfiesALaterArmingsWaitForItsResolution() {
+        FaultHandle first = lifecycle.arm(hold("h"));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        assertThat(first.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        first.disarm();
+        FaultHandle second = lifecycle.arm(hold("h"));
+
+        // The first arming's hold is resolved only now, after the second arming exists: same rule id, another generation.
+        session.loseConnection();
+
+        assertThat(second.waitResolved(Duration.ofMillis(300)))
+                .as("a resolution that is not causally tied to a hold of this arming is never this arming's")
+                .isInstanceOf(FaultWait.TimedOut.class);
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        assertThat(second.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+        assertThat(second.release()).singleElement().satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
+        assertThat(second.waitResolved(LONG)).as("its own hold's resolution does")
+                .isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
+                        assertThat(((ScenarioEvent.RequestHoldResolved) fired.event()).state()).isEqualTo(HoldState.RELEASED));
+    }
+
+    @Test
+    void aReleaseInFlightWhenItsRuleIsDisarmedAndArmedAgainNeverReleasesTheNewArmingsHolds() throws Exception {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try {
+            FaultHandle old = lifecycle.arm(hold("h"));
+            session.request(KnownKafkaIds.PRODUCE, "t", 0);
+            assertThat(old.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+            java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+            cluster.releaseGate = gate;
+            cluster.releaseEntered = entered;
+            java.util.concurrent.Future<List<HoldOutcome>> releasing = pool.submit(old::release);
+            assertThat(entered.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            // The release is inside the backend. A disarm of the same handle must not slip past it and let the id be re-armed.
+            java.util.concurrent.atomic.AtomicReference<Thread> disarmer = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.Future<?> disarming = pool.submit(() -> {
+                disarmer.set(Thread.currentThread());
+                old.disarm();
+            });
+            long limit = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (!disarming.isDone() && !(disarmer.get() != null && disarmer.get().getState() == Thread.State.WAITING)) {
+                assertThat(System.nanoTime()).as("the disarm neither finished nor waited for the release").isLessThan(limit);
+                Thread.onSpinWait();
+            }
+            FaultHandle fresh = null;
+            if (disarming.isDone()) {
+                // The racing order: the rule is armed again, with a hold of its own, while the old release is still in flight.
+                fresh = lifecycle.arm(hold("h"));
+                session.request(KnownKafkaIds.PRODUCE, "t", 0);
+                assertThat(fresh.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+            }
+            gate.countDown();
+            List<HoldOutcome> outcomes = releasing.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            disarming.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            if (fresh == null) {
+                fresh = lifecycle.arm(hold("h"));
+                session.request(KnownKafkaIds.PRODUCE, "t", 0);
+                assertThat(fresh.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
+            }
+
+            assertThat(outcomes).as("the old release resolved only what the old arming held")
+                    .extracting(o -> o.request().value()).containsExactly("r1");
+            assertThat(fresh.waitResolved(Duration.ofMillis(300)))
+                    .as("the new arming's hold was never released by the old handle").isInstanceOf(FaultWait.TimedOut.class);
+        } finally {
+            cluster.releaseGate = null;
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void onlyAHoldRuleCanBeReleased() {
         FaultHandle handle = lifecycle.arm(new FaultRule(
                 new RuleId("o"), produce(1), RequestPhase.BEFORE_APPLY, new RuleAction.Observe()));

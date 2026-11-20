@@ -243,6 +243,13 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         private final boolean requestHold;
         private final boolean responseHold;
         private final java.util.Set<HoldId> withheldHolds = new java.util.HashSet<>();
+        /**
+         * The FaultApplied events this handle has seen for its rule. A hold resolution or a withholding is this arming's only
+         * when it is caused by one of them: the rule id alone cannot tell the arming that made a hold from a later arming of the
+         * same id, so an event whose cause is unknown or not ours is never attributed (fail closed).
+         */
+        private final java.util.Set<studio.goodlabs.kafka.kestrel.domain.event.EventId> appliedEvents = new java.util.HashSet<>();
+        private final ReentrantLock operation = new ReentrantLock();
         private ScenarioEvent firstResolved;
         private final OptionalLong cursor;
         private final ReentrantLock lock = new ReentrantLock();
@@ -369,20 +376,28 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             requireHold();
             // A handle is the lifetime of one arming. Once it was disarmed it asks the backend for nothing: the backend
             // resolves a release by rule id, and the same id may by now be armed again, so a release from here could
-            // reach the holds of that later arming. The holds this one made end with their connection or the session.
-            lock.lock();
+            // reach the holds of that later arming. The check and the backend call are one step against disarm (the
+            // operation gate): a disarm of this handle waits for a release in flight, so the id cannot be armed again
+            // while this release is inside the backend. The gate is per handle and is not the lock that event delivery
+            // takes, so a slow backend call never stops the handle from reading the trace.
+            operation.lock();
             try {
-                if (released) {
-                    throw new IllegalStateException("rule " + id + " was disarmed through this handle: a release is "
-                            + "made through the handle of the arming that holds, and what this arming held ends "
-                            + "with its connection or the session");
+                lock.lock();
+                try {
+                    if (released) {
+                        throw new IllegalStateException("rule " + id + " was disarmed through this handle: a release is "
+                                + "made through the handle of the arming that holds, and what this arming held ends "
+                                + "with its connection or the session");
+                    }
+                } finally {
+                    lock.unlock();
                 }
+                // A mutating call: what the backend answers is the established outcome, and a failure that does not say
+                // whether it took effect stays the typed Unresolved the port raises. Nothing is retried here.
+                return session.faults().release(id);
             } finally {
-                lock.unlock();
+                operation.unlock();
             }
-            // A mutating call: what the backend answers is the established outcome, and a failure that does not say
-            // whether it took effect stays the typed Unresolved the port raises. Nothing is retried here.
-            return session.faults().release(id);
         }
 
         private enum Wanted {
@@ -445,19 +460,24 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
 
         @Override
         public void disarm() {
-            lock.lock();
+            operation.lock(); // after a release in flight, never beside it (see release())
             try {
-                if (released) {
-                    return;
+                lock.lock();
+                try {
+                    if (released) {
+                        return;
+                    }
+                } finally {
+                    lock.unlock();
                 }
+                Disarming.toAbsence(session.faults(), id);
+                synchronized (ledger) {
+                    live.remove(id, this);
+                }
+                stopListening();
             } finally {
-                lock.unlock();
+                operation.unlock();
             }
-            Disarming.toAbsence(session.faults(), id);
-            synchronized (ledger) {
-                live.remove(id, this);
-            }
-            stopListening();
         }
 
         /** Marks the handle released and cancels its subscription. */
@@ -517,14 +537,17 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                         }
                     } else if (event instanceof ScenarioEvent.FaultApplied fault && fault.ruleId().equals(id)) {
                         applied++;
+                        appliedEvents.add(fault.eventId());
                         if (firstApplied == null) {
                             firstApplied = event;
                         }
-                    } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved && resolved.ruleId().equals(id)) {
+                    } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved && resolved.ruleId().equals(id)
+                            && resolved.causedBy().map(appliedEvents::contains).orElse(false)) {
                         if (firstResolved == null) {
                             firstResolved = event;
                         }
-                    } else if (event instanceof ScenarioEvent.ResponseWithheld withheld && withheld.ruleId().equals(id)) {
+                    } else if (event instanceof ScenarioEvent.ResponseWithheld withheld && withheld.ruleId().equals(id)
+                            && withheld.causedBy().map(appliedEvents::contains).orElse(false)) {
                         withheldHolds.add(withheld.holdId());
                     } else if (event instanceof ScenarioEvent.ResponseReleased freed && withheldHolds.contains(freed.holdId())) {
                         if (firstResolved == null) {

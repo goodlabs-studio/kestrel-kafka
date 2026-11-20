@@ -125,6 +125,9 @@ final class ScriptedCluster implements ClusterBackend {
     volatile java.util.concurrent.CountDownLatch armEntered;
     /** When set, an arm blocks (uninterruptibly) in the backend, before the rule is armed, until the gate opens. */
     volatile java.util.concurrent.CountDownLatch armGate;
+    /** When set, a release signals releaseEntered and blocks on releaseGate before it looks at any hold: a release in flight. */
+    volatile java.util.concurrent.CountDownLatch releaseGate;
+    volatile java.util.concurrent.CountDownLatch releaseEntered;
     /** Acknowledge every arm as another rule id, as a backend that contradicts itself would. */
     volatile String acknowledgeAs;
     /** How the session answers a state read; null leaves state inspection unscripted (the port refuses). */
@@ -435,6 +438,15 @@ final class ScriptedCluster implements ClusterBackend {
 
                 @Override
                 public List<HoldOutcome> release(RuleId rule) {
+                    java.util.concurrent.CountDownLatch gate = releaseGate;
+                    if (gate != null) {
+                        releaseEntered.countDown();
+                        try {
+                            gate.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                     synchronized (lock) {
                         operations.add("release:" + rule);
                         List<Held> mine = held.stream()
