@@ -40,8 +40,35 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request, learn func(id [16]byte, name s
 			}
 		}
 		return entities, true
+	case *kmsg.OffsetCommitRequest:
+		for _, t := range req.Topics {
+			// Version 10 names a topic by its id; an older one by its name.
+			name, unresolved := topicName(c, t.Topic, t.TopicID)
+			if learn != nil && name != "" && t.TopicID != zeroTopicID {
+				learn(t.TopicID, name)
+			}
+			for _, p := range t.Partitions {
+				entities = append(entities, entityOf(name, unresolved, p.Partition))
+			}
+		}
+		return entities, true
 	}
 	return nil, false
+}
+
+// groupIDOf is the consumer group a request addresses, for the APIs a rule can select by group. ok is false
+// for any other request, which carries no group a rule may select.
+func groupIDOf(r kmsg.Request) (group string, ok bool) {
+	switch req := r.(type) {
+	case *kmsg.OffsetCommitRequest:
+		return req.Group, true
+	}
+	return "", false
+}
+
+// hasGroup reports whether requests of this API can be selected by group.
+func hasGroup(api int16) bool {
+	return kmsg.Key(api) == kmsg.OffsetCommit
 }
 
 // zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an
@@ -51,7 +78,7 @@ var zeroTopicID [16]byte
 // hasEntities reports whether requests of this API can be matched by topic and partition.
 func hasEntities(api int16) bool {
 	switch kmsg.Key(api) {
-	case kmsg.Produce, kmsg.Fetch:
+	case kmsg.Produce, kmsg.Fetch, kmsg.OffsetCommit:
 		return true
 	}
 	return false

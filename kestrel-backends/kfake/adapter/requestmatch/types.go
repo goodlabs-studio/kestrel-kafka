@@ -41,6 +41,9 @@ type Selector struct {
 	API       int16  // Kafka API key
 	Topic     string // "" matches any topic
 	Partition *int32 // nil matches any partition; requires Topic
+	// Group, if set, selects only requests that carry this consumer group id (OffsetCommit and the other
+	// group requests). It is an exact match on the id, never a prefix.
+	Group string
 }
 
 // Entity is one topic-partition a request addresses.
@@ -77,6 +80,9 @@ type Request struct {
 	// carried, nil for a request kind or version that carries none. Read from the wire.
 	FetchSession *FetchSession
 	Group        *GroupMember
+	// GroupID is the consumer group the request addresses, empty for a request that carries none. Unlike
+	// Group it is present in every version of the request kind (OffsetCommit version 0 has no member).
+	GroupID string
 	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
 	// transport could not attribute a frame to the request. It is read from the wire, not computed.
 	Bytes *int
