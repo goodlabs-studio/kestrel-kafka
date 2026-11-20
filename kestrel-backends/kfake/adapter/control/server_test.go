@@ -809,7 +809,7 @@ func TestAnObservationNotAskingForMoreCompletesWhenTheSessionClosesWithNothingLe
 	}
 }
 
-func TestAProduceWithNoAcknowledgementIsNeverAnsweredByAnErrorFault(t *testing.T) {
+func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheRun(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
 	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
@@ -856,10 +856,27 @@ func TestAProduceWithNoAcknowledgementIsNeverAnsweredByAnErrorFault(t *testing.T
 		t.Fatal("the fault must close the connection: the request is not applied and cannot be answered")
 	}
 
-	// FaultApplied names the action actually executed, which here is the disconnect, not the error asked for.
-	events := h.collectUntil("s1", isApplied)
-	if kind := events[len(events)-1].GetFaultApplied().ActionKind; kind != "disconnect" {
-		t.Fatalf("an error fault on a Produce nobody answers is executed and recorded as a disconnect, not %q", kind)
+	// ADR-0015 section 8 (#56): the requested fault cannot be executed, and it is never reported as the
+	// disconnect it used to be substituted by. The run fails explicitly: the observation fails, and no
+	// FaultApplied claims an action that was not the one asked for.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream := h.observe(ctx, "s1", int64(1), 1<<20)
+	var applied int
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			if status.Code(err) == codes.OutOfRange || status.Code(err) == codes.OK {
+				t.Fatalf("the failure of the run must be a failure, not a loss of retained events: %v", err)
+			}
+			break
+		}
+		if msg.GetEvent() != nil && isApplied(msg.GetEvent()) {
+			applied++
+		}
+	}
+	if applied != 0 {
+		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
 	}
 }
 

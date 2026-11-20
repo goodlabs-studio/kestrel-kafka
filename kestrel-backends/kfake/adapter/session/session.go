@@ -199,9 +199,12 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 	switch p.action {
 	case ActionReturnError:
 		if req.NoResponse {
-			// An error cannot be delivered for a request nobody answers, so what is executed, and
-			// what is recorded, is the disconnect: FaultApplied names the action actually taken.
-			tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched))
+			// An error cannot be delivered for a request nobody answers, and an unsolicited frame would
+			// desynchronise the client. The requested fault cannot be executed (ADR-0015 section 8, #56), so
+			// it is not recorded as applied and no other action is substituted for it: the run fails. The
+			// request is not applied; the connection is closed only so the client is not left waiting, and
+			// that close is cleanup, never recorded as this fault.
+			s.obs.Fail(fmt.Errorf("rule %s: a ReturnError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
