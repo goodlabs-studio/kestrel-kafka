@@ -2439,8 +2439,17 @@ class HostContractTest {
                     RemoteProto.GetFaultRequest.newBuilder().setSessionId(id).setRuleId("r1").build())));
             assertFailedClosed("a retry of the finish", failureOf(() -> doomed.sessions.withDeadlineAfter(20, TimeUnit.SECONDS).finishSession(
                     RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build())));
-            assertThat(failureOf(() -> new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), proxy.port())))
-                    .as("nothing of the dead host is left listening").isInstanceOf(java.net.ConnectException.class);
+            // Nothing of the dead host is left listening (a listener closed while another thread is in accept may linger a moment).
+            awaitCondition("the dead host's listener to refuse connections", () -> {
+                try {
+                    new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), proxy.port()).close();
+                    return false;
+                } catch (java.net.ConnectException refused) {
+                    return true;
+                } catch (IOException other) {
+                    return false;
+                }
+            });
 
             // The effect of the mutation in flight is real on the host, which the client could not know: it is of unknown effect.
             // (The arm first: once the finish closes the session, an arm would meet a closed one.)
