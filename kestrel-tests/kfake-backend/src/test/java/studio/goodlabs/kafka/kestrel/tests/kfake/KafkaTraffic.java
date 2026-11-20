@@ -1,6 +1,7 @@
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,6 +23,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
+import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
@@ -38,6 +40,7 @@ final class KafkaTraffic
         implements ObservationTraffic,
                 StateTraffic,
                 OffsetCommitTraffic,
+                HoldTraffic,
                 ClusterMutationContract.LeaderView,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -447,8 +450,203 @@ final class KafkaTraffic
         return describe(session, topic);
     }
 
+    private final java.util.List<HeldClient> heldClients = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /**
+     * One request of an unmodified Kafka client on connections of its own: a producer sends one record, or a consumer
+     * assigned the partition and not a member of any group commits one offset. It is started and not awaited: a held
+     * request does not answer, so the client waits in the background (with timeouts far above the contract's own).
+     */
+    @Override
+    public PendingRequest start(ClusterSession session, Api api) {
+        HeldClient client = api == Api.PRODUCE ? new HeldProduce(session) : new HeldCommit(session);
+        heldClients.add(client);
+        client.begin();
+        return client;
+    }
+
+    /** A request of a client the test started, and the client behind it. */
+    private abstract static class HeldClient implements PendingRequest {
+        private volatile boolean connectionLost;
+
+        /** Starts the request. */
+        abstract void begin();
+
+        /** What the request came to once it is done: null if it succeeded, the failure otherwise. */
+        abstract Throwable result();
+
+        /** Whether the request has finished, one way or another. */
+        abstract boolean done();
+
+        /** Closes the client, which closes its connections, and returns once it has. */
+        abstract void terminate();
+
+        @Override
+        public Optional<Outcome> outcome() {
+            if (!done()) {
+                return Optional.empty();
+            }
+            Throwable failure = result();
+            if (failure == null) {
+                return Optional.of(Outcome.ACKNOWLEDGED);
+            }
+            return Optional.of(
+                    connectionLost || failure instanceof NetworkException ? Outcome.CONNECTION_LOST : Outcome.FAILED);
+        }
+
+        @Override
+        public Outcome awaitOutcome(java.time.Duration timeout) {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            while (System.nanoTime() < deadline) {
+                Optional<Outcome> outcome = outcome();
+                if (outcome.isPresent()) {
+                    return outcome.get();
+                }
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            return outcome().orElseThrow(() -> new AssertionError("the client learned nothing within " + timeout));
+        }
+
+        @Override
+        public void loseConnection() {
+            connectionLost = true;
+            terminate();
+        }
+    }
+
+    private static final class HeldProduce extends HeldClient {
+        private final KafkaProducer<byte[], byte[]> producer;
+        private volatile java.util.concurrent.Future<?> sent;
+
+        HeldProduce(ClusterSession session) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ProducerConfig.RETRIES_CONFIG, 0);
+            config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false);
+            config.put(ProducerConfig.ACKS_CONFIG, "1");
+            config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 120_000);
+            config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 130_000);
+            config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 20_000);
+            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            this.producer = new KafkaProducer<>(config);
+        }
+
+        @Override
+        void begin() {
+            sent = producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes()));
+        }
+
+        @Override
+        boolean done() {
+            return sent != null && sent.isDone();
+        }
+
+        @Override
+        Throwable result() {
+            try {
+                sent.get(1, TimeUnit.SECONDS);
+                return null;
+            } catch (ExecutionException e) {
+                return e.getCause();
+            } catch (java.util.concurrent.TimeoutException e) {
+                throw new IllegalStateException("a finished send did not yield its result", e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        void terminate() {
+            // Zero patience: pending sends fail and the connections are closed, which is the client going away.
+            producer.close(java.time.Duration.ZERO);
+        }
+    }
+
+    private static final class HeldCommit extends HeldClient {
+        private final KafkaConsumer<byte[], byte[]> consumer;
+        private final org.apache.kafka.common.TopicPartition partition =
+                new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        private final java.util.concurrent.CompletableFuture<Void> result = new java.util.concurrent.CompletableFuture<>();
+        private Thread thread;
+
+        HeldCommit(ClusterSession session) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract.GROUP);
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+            config.put(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, 120_000);
+            config.put(ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 120_000);
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            this.consumer = new KafkaConsumer<>(config);
+            this.consumer.assign(List.of(partition));
+        }
+
+        @Override
+        void begin() {
+            // A consumer is not thread-safe: it lives on this thread, which also closes it.
+            thread = new Thread(() -> {
+                try {
+                    consumer.commitSync(
+                            Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(COMMIT_OFFSET)),
+                            java.time.Duration.ofSeconds(120));
+                    result.complete(null);
+                } catch (Throwable t) {
+                    result.completeExceptionally(t);
+                } finally {
+                    consumer.close(java.time.Duration.ZERO);
+                }
+            }, "held-commit");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        @Override
+        boolean done() {
+            return result.isDone();
+        }
+
+        @Override
+        Throwable result() {
+            try {
+                result.join();
+                return null;
+            } catch (java.util.concurrent.CompletionException e) {
+                return e.getCause();
+            }
+        }
+
+        @Override
+        void terminate() {
+            consumer.wakeup();
+            try {
+                thread.join(15_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (thread.isAlive()) {
+                throw new AssertionError("the committing client did not close its connections");
+            }
+        }
+    }
+
     @Override
     public void close() {
+        heldClients.forEach(client -> {
+            try {
+                client.terminate();
+            } catch (RuntimeException | AssertionError ignored) {
+                // a client the test already closed
+            }
+        });
+        heldClients.clear();
         producers.values().forEach(p -> p.close(java.time.Duration.ofSeconds(2)));
         producers.clear();
         committers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
