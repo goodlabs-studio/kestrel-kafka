@@ -2357,6 +2357,371 @@ class HostContractTest {
         assertThat(afterwards).as("a release never applies the effect a second time").isEqualTo(1);
     }
 
+    // ---- C71 .. C73: host death and two concurrent consumers (G4 items 6 and 8, Proposed) ----------------------------------------
+
+    private static Throwable failureOf(java.util.concurrent.Callable<?> call) {
+        try {
+            call.call();
+        } catch (Throwable t) {
+            return t;
+        }
+        throw new AssertionError("the call returned instead of failing");
+    }
+
+    /** What a client of a dead host got from one call: it failed, with this status, and no typed result came with it. */
+    private static void assertFailedClosed(String call, Throwable failure) {
+        Throwable cause = failure instanceof java.util.concurrent.ExecutionException ? failure.getCause() : failure;
+        assertThat(cause).as(call + " must fail, never answer").isInstanceOf(StatusRuntimeException.class);
+        StatusRuntimeException status = (StatusRuntimeException) cause;
+        assertThat(status.getStatus().getCode()).as(call + ": a lost transport is unavailable").isEqualTo(io.grpc.Status.Code.UNAVAILABLE);
+        assertThat(RemoteClient.detailOf(status)).as(call + ": a transport failure carries no typed result, so no success, no disarm, no trace").isNull();
+    }
+
+    @Test
+    void c71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsDeadlineAMutationInFlightIsOfUnknownEffectAndNothingIsLeftListening()
+            throws Exception {
+        backend.holdsAdvertised = true;
+        KillableProxy proxy = new KillableProxy(host.port());
+        ManagedChannel doomedChannel = Grpc.newChannelBuilder(proxy.address(), InsecureChannelCredentials.create()).build();
+        RemoteClient doomedPrincipal = new RemoteClient(doomedChannel, PRINCIPAL);
+        RemoteClient doomed = new RemoteClient(doomedChannel, SESSION);
+        try {
+            String id = doomedPrincipal.sessions.createSession(RemoteClient.create("k1", SESSION).build())
+                    .getCreateSession().getOpened().getSessionId();
+            doomed.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder().setSessionId(id).setIdempotencyKey("a1").setRule(returnsError("r1")).build());
+
+            // The client's pending calls: an open observation stream, a bounded wait for a fault that never fires, a lifecycle call and a mutation.
+            RemoteClient.Stream stream = new RemoteClient.Stream();
+            doomed.eventsAsync.subscribe(RemoteProto.SubscribeRequest.newBuilder().setSessionId(id).setFromStart(true).build(), stream.observer());
+            assertThat(stream.next(10_000).hasSubscribed()).as("the stream is established").isTrue();
+            Future<RemoteProto.WaitFaultResponse> waiting = threads.submit(() -> doomed.faults.withDeadlineAfter(60, TimeUnit.SECONDS)
+                    .waitFault(RemoteProto.WaitFaultRequest.newBuilder().setSessionId(id).setRuleId("r1")
+                            .setKind(RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED).setTimeoutMillis(50_000).build()));
+            awaitCondition("the host to be waiting", HostContractTest::waiterInFlight);
+            backend.armGate = new CountDownLatch(1);
+            backend.armEntered = new CountDownLatch(1);
+            backend.armGateRule = "r2";
+            backend.closeGate = new CountDownLatch(1);
+            backend.closeEntered = new CountDownLatch(1);
+            Future<RemoteProto.Operation> arming = threads.submit(() -> doomed.faults.withDeadlineAfter(60, TimeUnit.SECONDS)
+                    .armFault(RemoteProto.ArmFaultRequest.newBuilder().setSessionId(id).setIdempotencyKey("a2").setRule(returnsError("r2")).build()));
+            assertThat(backend.armEntered.await(20, TimeUnit.SECONDS)).as("the arm is in the backend").isTrue();
+            Future<RemoteProto.Operation> finishing = threads.submit(() -> doomed.sessions.withDeadlineAfter(60, TimeUnit.SECONDS)
+                    .finishSession(RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build()));
+            assertThat(backend.closeEntered.await(20, TimeUnit.SECONDS)).as("the finish is in the backend").isTrue();
+
+            long started = System.nanoTime();
+            proxy.kill();
+
+            assertFailedClosed("the wait", failureOf(waiting::get));
+            assertFailedClosed("the arm in flight", failureOf(arming::get));
+            assertFailedClosed("the finish in flight", failureOf(finishing::get));
+            Throwable ended = null;
+            for (Object message = stream.messages.poll(20, TimeUnit.SECONDS); message != null && ended == null;
+                    message = stream.messages.poll(20, TimeUnit.SECONDS)) {
+                if (message instanceof Throwable failure) {
+                    ended = failure;
+                } else if (message instanceof RemoteProto.SubscribeResponse response) {
+                    stream.seen.add(response);
+                }
+            }
+            assertThat(ended).as("the stream ends with a failure, never with Completed").isNotNull();
+            assertFailedClosed("the stream", ended.getCause() instanceof StatusRuntimeException ? ended.getCause() : ended);
+            assertThat(stream.seen).as("nothing the stream carried says the trace is complete")
+                    .noneMatch(RemoteProto.SubscribeResponse::hasCompleted);
+            assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started))
+                    .as("every pending call failed because the transport did, not because a 60 second deadline ran out").isLessThan(30);
+
+            // Afterwards nothing the client asks is answered, and nothing it asks reads as done.
+            assertFailedClosed("a disarm", failureOf(() -> doomed.faults.withDeadlineAfter(20, TimeUnit.SECONDS).disarmFault(
+                    RemoteProto.DisarmFaultRequest.newBuilder().setSessionId(id).setIdempotencyKey("d1").setRuleId("r1").build())));
+            assertFailedClosed("a read of the rule", failureOf(() -> doomed.faults.withDeadlineAfter(20, TimeUnit.SECONDS).getFault(
+                    RemoteProto.GetFaultRequest.newBuilder().setSessionId(id).setRuleId("r1").build())));
+            assertFailedClosed("a retry of the finish", failureOf(() -> doomed.sessions.withDeadlineAfter(20, TimeUnit.SECONDS).finishSession(
+                    RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build())));
+            assertThat(failureOf(() -> new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), proxy.port())))
+                    .as("nothing of the dead host is left listening").isInstanceOf(java.net.ConnectException.class);
+
+            // The effect of the mutation in flight is real on the host, which the client could not know: it is of unknown effect.
+            // (The arm first: once the finish closes the session, an arm would meet a closed one.)
+            backend.armGate.countDown();
+            awaitCondition("the in-flight arm to land on the host", () -> backend.last().armedRules().stream()
+                    .anyMatch(rule -> rule.value().equals("r2")));
+            backend.closeGate.countDown();
+        } finally {
+            if (backend.armGate != null) {
+                backend.armGate.countDown();
+            }
+            if (backend.closeGate != null) {
+                backend.closeGate.countDown();
+            }
+            doomedChannel.shutdownNow();
+            proxy.close();
+        }
+    }
+
+    @Test
+    void c72_aHostStartedAfterTheDeathOfAnotherHonoursNothingOfItNeitherItsInstanceItsSessionNorAnyOfItsKeys() throws Exception {
+        String dead = host.hostInstanceId();
+        String id = openWithFaults("k1");
+        RemoteProto.Operation armed = arm(id, "a1", returnsError("r1"));
+
+        BackendRegistry successorRegistry = BackendRegistry.of(List.of(backend));
+        KestrelHost successor = KestrelHost.start(HostOptions.of(successorRegistry, RemoteClient.verifierText(PRINCIPAL)).withFaults(true));
+        ManagedChannel successorChannel = Grpc.newChannelBuilder(successor.address(), InsecureChannelCredentials.create()).build();
+        try {
+            RemoteClient newPrincipal = new RemoteClient(successorChannel, PRINCIPAL);
+            RemoteClient newSession = new RemoteClient(successorChannel, SESSION);
+            assertThat(successor.hostInstanceId()).as("a new start has a new identity").isNotEqualTo(dead);
+            int sessionsBefore = backend.sessions.size();
+
+            // A request naming the dead instance is refused as a restart: a retry of the arm, of the creation and a read.
+            assertThat(refusedWith(() -> newSession.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder().setSessionId(id)
+                    .setIdempotencyKey("a1").setRule(returnsError("r1")).setHostInstanceId(dead).build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+            assertThat(refusedWith(() -> newPrincipal.sessions.createSession(
+                    RemoteClient.create("k1", SESSION).setHostInstanceId(dead).build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+            assertThat(refusedWith(() -> newSession.faults.getFault(RemoteProto.GetFaultRequest.newBuilder()
+                    .setSessionId(id).setRuleId("r1").setHostInstanceId(dead).build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+            // One that names no instance finds no such session, and no key of the dead host is an established record.
+            assertThat(refusedWith(() -> newSession.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder().setSessionId(id)
+                    .setIdempotencyKey("a1").setRule(returnsError("r1")).build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> newSession.operations.get(
+                    RemoteProto.GetOperationRequest.newBuilder().setSessionId(id).setIdempotencyKey("a1").build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> newPrincipal.operations.get(
+                    RemoteProto.GetOperationRequest.newBuilder().setCreationScope("principal").setIdempotencyKey("k1").build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> newSession.sessions.finishSession(
+                    RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(backend.sessions).as("nothing was created or replayed by a refused request").hasSize(sessionsBefore);
+            assertThat(armed.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        } finally {
+            successorChannel.shutdownNow();
+            successor.close();
+            successorRegistry.close();
+        }
+    }
+
+    // The isolation scenario, written once and run against the host over the scripted backend and, in the bites-test, over the
+    // same backend with a deliberate flaw: its sessions share one ledger, one log and one set of holds.
+
+    private static String ruleEventOf(RemoteProto.ObservedEvent e) {
+        if (e.hasRuleArmed()) {
+            return "rule-armed:" + e.getRuleArmed().getRuleId();
+        } else if (e.hasRuleMatched()) {
+            return "rule-matched:" + e.getRuleMatched().getRuleId();
+        } else if (e.hasFaultApplied()) {
+            return "fault-applied:" + e.getFaultApplied().getRuleId() + ":" + e.getFaultApplied().getActionKind();
+        } else if (e.hasRequestHoldResolved()) {
+            return "request-hold-resolved:" + e.getRequestHoldResolved().getRuleId() + ":" + e.getRequestHoldResolved().getState().name();
+        }
+        return null;
+    }
+
+    private static List<String> ruleEventsOf(List<RemoteProto.ObservedEvent> events) {
+        return events.stream().map(HostContractTest::ruleEventOf).filter(java.util.Objects::nonNull).toList();
+    }
+
+    private record Own(List<String> armed, String state, int hits, int applied, long logEnd) {}
+
+    private Own ownOf(RemoteClient client, String id) {
+        RemoteProto.FaultStatus status = client.faults.getFault(RemoteProto.GetFaultRequest.newBuilder().setSessionId(id).setRuleId("r1").build());
+        List<String> armed = client.faults.listFaults(RemoteProto.ListFaultsRequest.newBuilder().setSessionId(id).build()).getArmedRuleIdsList();
+        long end = client.state.readState(read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .getPresent().getPartitionOffsets().getOffsets(0).getHighWatermark();
+        return new Own(List.copyOf(armed), status.getState().name(), status.getHits(), status.getApplied(), end);
+    }
+
+    /** What a session's live stream carries of its rules, from the start until its fault was applied. */
+    private static List<String> liveRuleEvents(RemoteClient client, String id) throws InterruptedException {
+        RemoteClient.Stream stream = new RemoteClient.Stream();
+        client.eventsAsync.subscribe(RemoteProto.SubscribeRequest.newBuilder().setSessionId(id).setFromStart(true).build(), stream.observer());
+        List<String> seen = new java.util.ArrayList<>();
+        for (RemoteProto.SubscribeResponse m = stream.next(10_000); m != null; m = stream.next(10_000)) {
+            String described = m.hasEvent() ? ruleEventOf(m.getEvent()) : null;
+            if (described != null) {
+                seen.add(described);
+                if (m.getEvent().hasFaultApplied()) {
+                    return seen;
+                }
+            }
+        }
+        seen.add("<the stream ended before the fault was applied>");
+        return seen;
+    }
+
+    /** Runs both steps at once behind a latch and waits for both: a barrier, so nothing of the next phase starts before they are done. */
+    private void inParallel(java.util.concurrent.Callable<?> holderStep, java.util.concurrent.Callable<?> errorerStep) throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        Future<?> a = threads.submit(() -> { start.await(); return holderStep.call(); });
+        Future<?> b = threads.submit(() -> { start.await(); return errorerStep.call(); });
+        start.countDown();
+        a.get(60, TimeUnit.SECONDS);
+        b.get(60, TimeUnit.SECONDS);
+    }
+
+    private List<String> isolationViolations() throws Exception {
+        List<String> v = new java.util.concurrent.CopyOnWriteArrayList<>();
+        backend.holdsAdvertised = true;
+        RemoteClient holder = session;
+        RemoteClient errorer = new RemoteClient(channel, OTHER);
+        String hId = principal.sessions.createSession(RemoteClient.create("open-holder", SESSION).build())
+                .getCreateSession().getOpened().getSessionId();
+        String eId = principal.sessions.createSession(RemoteClient.create("open-errorer", OTHER).build())
+                .getCreateSession().getOpened().getSessionId();
+        ScriptedBackend.Session hs = backend.sessions.get(0);
+        ScriptedBackend.Session es = backend.sessions.get(1);
+        java.util.concurrent.atomic.AtomicLong hEnd = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong eEnd = new java.util.concurrent.atomic.AtomicLong();
+        hs.ownStateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, hEnd.get(), OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        es.ownStateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, eEnd.get(), OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        // The same rule id and the same key a1 in both sessions, armed together; both rules then fire on their own traffic.
+        java.util.concurrent.atomic.AtomicReference<RemoteProto.Operation> holderArm = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<RemoteProto.Operation> errorerArm = new java.util.concurrent.atomic.AtomicReference<>();
+        inParallel(
+                () -> holderArm.updateAndGet(x -> holder.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder()
+                        .setSessionId(hId).setIdempotencyKey("a1").setRule(holdsRequest("r1")).build())),
+                () -> errorerArm.updateAndGet(x -> errorer.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder()
+                        .setSessionId(eId).setIdempotencyKey("a1").setRule(returnsError("r1")).build())));
+        for (Map.Entry<String, RemoteProto.Operation> arm : Map.of("holder", holderArm.get(), "errorer", errorerArm.get()).entrySet()) {
+            if (arm.getValue().getState() != RemoteProto.OperationState.SUCCEEDED) {
+                v.add(arm.getKey() + ": arming r1 under the key a1 did not succeed: " + arm.getValue().getState());
+            }
+        }
+        if (!v.isEmpty()) {
+            return v;
+        }
+        inParallel(
+                () -> hs.holdRequest("r1"),
+                () -> { es.matchedAndApplied("r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-error"); return null; });
+        inParallel(
+                () -> holder.faults.waitFault(RemoteProto.WaitFaultRequest.newBuilder().setSessionId(hId).setRuleId("r1")
+                        .setKind(RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED).setTimeoutMillis(10_000).build()),
+                () -> errorer.faults.waitFault(RemoteProto.WaitFaultRequest.newBuilder().setSessionId(eId).setRuleId("r1")
+                        .setKind(RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED).setTimeoutMillis(10_000).build()));
+
+        Own hold = ownOf(holder, hId);
+        Own fail = ownOf(errorer, eId);
+        for (Map.Entry<String, Own> entry : Map.of("holder", hold, "errorer", fail).entrySet()) {
+            Own own = entry.getValue();
+            if (!own.armed().equals(List.of("r1"))) {
+                v.add(entry.getKey() + ": armed rules " + own.armed() + ", want [r1]");
+            }
+            if (own.hits() != 1 || own.applied() != 1) {
+                v.add(entry.getKey() + ": r1 has " + own.hits() + " hits and " + own.applied() + " applications, want 1 and 1");
+            }
+            if (own.logEnd() != 0) {
+                v.add(entry.getKey() + ": the witness reads end offset " + own.logEnd() + ", nothing was applied yet");
+            }
+        }
+        List<String> holderLive = liveRuleEvents(holder, hId);
+        List<String> errorerLive = liveRuleEvents(errorer, eId);
+        if (!holderLive.equals(List.of("rule-armed:r1", "rule-matched:r1", "fault-applied:r1:hold-request"))) {
+            v.add("holder: live events " + holderLive + ", want its own arm, match and hold only");
+        }
+        if (!errorerLive.equals(List.of("rule-armed:r1", "rule-matched:r1", "fault-applied:r1:return-error"))) {
+            v.add("errorer: live events " + errorerLive + ", want its own arm, match and error answer only");
+        }
+
+        // The errorer releases r1 under the holder's key x1: its r1 is no hold rule, so it is refused and the holder's hold is untouched.
+        try {
+            errorer.faults.releaseHold(RemoteProto.ReleaseHoldRequest.newBuilder().setSessionId(eId).setIdempotencyKey("x1").setRuleId("r1").build());
+            v.add("errorer: releasing a rule that is no hold succeeded");
+        } catch (StatusRuntimeException refused) {
+            if (RemoteClient.kindOf(refused) != RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT) {
+                v.add("errorer: releasing a rule that is no hold was refused " + RemoteClient.kindOf(refused));
+            }
+        }
+        if (holder.faults.waitFault(RemoteProto.WaitFaultRequest.newBuilder().setSessionId(hId).setRuleId("r1")
+                .setKind(RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED).setTimeoutMillis(300).build()).getResultCase()
+                != RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT) {
+            v.add("holder: its hold was resolved by the other session's release");
+        }
+
+        // The errorer disarms its r1 (key d1): the holder's stays armed and unchanged.
+        errorer.faults.disarmFault(RemoteProto.DisarmFaultRequest.newBuilder().setSessionId(eId).setIdempotencyKey("d1").setRuleId("r1").build());
+        Own errorerAfter = ownOf(errorer, eId);
+        if (!errorerAfter.armed().isEmpty() || !errorerAfter.state().equals("FAULT_STATE_DISARMED")) {
+            v.add("errorer: after its disarm it reads " + errorerAfter);
+        }
+        if (!ownOf(holder, hId).equals(hold)) {
+            v.add("holder: changed when the other session disarmed its r1");
+        }
+
+        // The holder releases under the same key x1; its record is applied once; the errorer's witness and counts did not move.
+        try {
+            RemoteProto.Operation released = holder.faults.releaseHold(
+                    RemoteProto.ReleaseHoldRequest.newBuilder().setSessionId(hId).setIdempotencyKey("x1").setRuleId("r1").build());
+            if (released.getReleaseHold().getHoldsCount() != 1
+                    || released.getReleaseHold().getHolds(0).getState() != RemoteProto.HoldState.HOLD_STATE_RELEASED) {
+                v.add("holder: its release did not release its hold: " + released.getReleaseHold());
+            }
+        } catch (StatusRuntimeException refused) {
+            v.add("holder: its release under the key x1 was refused " + RemoteClient.kindOf(refused));
+        }
+        hEnd.set(1);
+        Own holderReleased = ownOf(holder, hId);
+        if (holderReleased.logEnd() != 1) {
+            v.add("holder: the witness reads end offset " + holderReleased.logEnd() + " after its release, want 1");
+        }
+        Own errorerLater = ownOf(errorer, eId);
+        if (errorerLater.logEnd() != 0 || errorerLater.hits() != 1 || errorerLater.applied() != 1) {
+            v.add("errorer: its witness or counts moved with the other session's release: " + errorerLater);
+        }
+
+        // The errorer finishes (its cluster is closed) while the holder keeps working under the same keys; each trace is its own.
+        java.util.concurrent.atomic.AtomicReference<List<String>> errorerEvents = new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        inParallel(
+                () -> {
+                    errorerEvents.set(ruleEventsOf(errorer.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder()
+                            .setSessionId(eId).setIdempotencyKey("f").build()).getFinishSession().getComplete().getEventsList()));
+                    return null;
+                },
+                () -> {
+                    if (!ownOf(holder, hId).armed().equals(List.of("r1"))) {
+                        v.add("holder: not armed while the other session finishes");
+                    }
+                    return holder.faults.disarmFault(RemoteProto.DisarmFaultRequest.newBuilder()
+                            .setSessionId(hId).setIdempotencyKey("d1").setRuleId("r1").build());
+                });
+        List<String> holderEvents = ruleEventsOf(holder.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder()
+                .setSessionId(hId).setIdempotencyKey("f").build()).getFinishSession().getComplete().getEventsList());
+        List<String> wantHolder = List.of("rule-armed:r1", "rule-matched:r1", "fault-applied:r1:hold-request",
+                "request-hold-resolved:r1:HOLD_STATE_RELEASED");
+        List<String> wantErrorer = List.of("rule-armed:r1", "rule-matched:r1", "fault-applied:r1:return-error");
+        if (!holderEvents.equals(wantHolder)) {
+            v.add("holder: finished trace " + holderEvents + ", want " + wantHolder);
+        }
+        if (!errorerEvents.get().equals(wantErrorer)) {
+            v.add("errorer: finished trace " + errorerEvents.get() + ", want " + wantErrorer);
+        }
+        return v;
+    }
+
+    @Test
+    void c73_twoIndependentConsumersOfOneHostWithTheSameRuleIdsAndKeysNeverSeeEachOthersRulesHoldsCountsEventsWitnessesOrResults() throws Exception {
+        assertThat(isolationViolations()).as("the consumers were not isolated").isEmpty();
+    }
+
+    @Test
+    void theIsolationScenarioBitesABackendWhoseSessionsShareTheirLedgerLogAndHolds() throws Exception {
+        backend.sharesStateAcrossSessions = true;
+
+        List<String> violations = isolationViolations();
+
+        assertThat(violations).as("the scenario must notice that two sessions share state").isNotEmpty();
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test
