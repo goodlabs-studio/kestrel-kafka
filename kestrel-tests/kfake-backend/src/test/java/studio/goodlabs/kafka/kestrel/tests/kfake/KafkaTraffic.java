@@ -46,6 +46,8 @@ final class KafkaTraffic
 
     private final SidecarProcess sidecar;
     private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
+    /** One committing consumer per session and group: its connections and metadata are made once, like the producer's. */
+    private final Map<String, KafkaConsumer<byte[], byte[]>> committers = new ConcurrentHashMap<>();
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
@@ -102,15 +104,19 @@ final class KafkaTraffic
      */
     @Override
     public CommitResult commit(ClusterSession session, String group, long offset) {
-        Properties config = new Properties();
-        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
-        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
-        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
-        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
-            consumer.assign(List.of(partition));
+        KafkaConsumer<byte[], byte[]> consumer = committers.computeIfAbsent(session.id().value() + "/" + group, key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            KafkaConsumer<byte[], byte[]> created = new KafkaConsumer<>(config);
+            created.assign(List.of(partition));
+            return created;
+        });
+        try {
             consumer.commitSync(
                     Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(offset)),
                     java.time.Duration.ofSeconds(15));
@@ -445,5 +451,7 @@ final class KafkaTraffic
     public void close() {
         producers.values().forEach(p -> p.close(java.time.Duration.ofSeconds(2)));
         producers.clear();
+        committers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
+        committers.clear();
     }
 }

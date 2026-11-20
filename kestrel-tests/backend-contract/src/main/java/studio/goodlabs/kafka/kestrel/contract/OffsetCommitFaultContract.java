@@ -161,6 +161,17 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
         return probe.events();
     }
 
+    /**
+     * One commit, after which the probe is brought up to the last event it caused: a backend retains a bounded
+     * number of events, so a subscriber that is not kept current between steps is the one that falls behind.
+     */
+    private OffsetCommitTraffic.CommitResult commitAndSettle(
+            OffsetCommitTraffic traffic, ClusterSession session, ObservationProbe probe, String group, long offset) {
+        OffsetCommitTraffic.CommitResult result = traffic.commit(session, group, offset);
+        traceUpToNow(traffic, session, probe);
+        return result;
+    }
+
     @Test
     default void everyAdvertisedErrorFailsTheNthCommitOfItsGroupAndNeverAppliesIt() {
         List<Integer> codes = beforeApplyCodes();
@@ -178,11 +189,11 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = armAndWatch(session, rule);
 
-                assertThat(traffic.commit(session, OTHER_GROUP, 100).acknowledged())
+                assertThat(commitAndSettle(traffic, session, probe, OTHER_GROUP, 100).acknowledged())
                         .as("%s: another group is untouched and is not counted", id).isTrue();
-                assertThat(traffic.commit(session, GROUP, 5).acknowledged())
+                assertThat(commitAndSettle(traffic, session, probe, GROUP, 5).acknowledged())
                         .as("%s: the first commit of the group is not the 2nd", id).isTrue();
-                OffsetCommitTraffic.CommitResult second = traffic.commit(session, GROUP, 9);
+                OffsetCommitTraffic.CommitResult second = commitAndSettle(traffic, session, probe, GROUP, 9);
                 if (CLIENT_RETRIED.contains(code)) {
                     assertThat(second.acknowledged())
                             .as("%s: the client retries a retriable error by itself and the retry is acknowledged", id)
@@ -227,7 +238,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
                 }
                 ObservationAsserts.assertOrderAndCausality(trace);
 
-                assertThat(traffic.commit(session, GROUP, 12).acknowledged())
+                assertThat(commitAndSettle(traffic, session, probe, GROUP, 12).acknowledged())
                         .as("%s: the rule fires once, so the next commit is acknowledged", id).isTrue();
                 committed(session, GROUP).ifPresent(offset -> assertThat(offset)
                         .as("%s: and applied", id).hasValue(12L));
@@ -248,8 +259,8 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = armAndWatch(session, rule);
 
-            assertThat(traffic.commit(session, GROUP, 3).acknowledged()).isTrue();
-            assertThat(traffic.commit(session, GROUP, 4).acknowledged()).isTrue();
+            assertThat(commitAndSettle(traffic, session, probe, GROUP, 3).acknowledged()).isTrue();
+            assertThat(commitAndSettle(traffic, session, probe, GROUP, 4).acknowledged()).isTrue();
 
             List<ScenarioEvent> trace = traceUpToNow(traffic, session, probe);
             assertThat(trace)
@@ -272,7 +283,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = armAndWatch(session, earlier, later);
 
-            OffsetCommitTraffic.CommitResult first = traffic.commit(session, GROUP, 7);
+            OffsetCommitTraffic.CommitResult first = commitAndSettle(traffic, session, probe, GROUP, 7);
 
             assertThat(first.errorCode())
                     .as("the earliest armed rule decides what the client is told, not the one with the other error")
@@ -291,7 +302,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
             ObservationAsserts.assertOrderAndCausality(trace);
             committed(session, GROUP).ifPresent(offset ->
                     assertThat(offset).as("the failed commit was not applied").isEmpty());
-            assertThat(traffic.commit(session, GROUP, 7).acknowledged())
+            assertThat(commitAndSettle(traffic, session, probe, GROUP, 7).acknowledged())
                     .as("both rules fired once, so the next commit is acknowledged").isTrue();
         }
     }
