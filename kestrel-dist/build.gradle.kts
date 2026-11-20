@@ -288,6 +288,119 @@ val verifyArtifactContents by tasks.registering {
     }
 }
 
+// ---- package classification (ADR-0008, #114) ----------------------------------------------------------
+//
+// Every package that holds a class in a published jar is classified in package-classification.txt, the one
+// home of the designated public-package list that the architecture tests read too. An unclassified package
+// is a new decision nobody took (is it API or implementation?) and fails the distribution. Offline and
+// deterministic: it reads the staged jars and one file.
+
+/** One line of the classification file: a pattern and whether it designates implementation. */
+data class PackageRule(val pattern: String, val internal: Boolean, val regex: Regex)
+
+/** The shapes of an ArchUnit package pattern: a name, `x..` (x and below) and `..x..` / `a..b` (any segments). */
+fun packagePatternRegex(pattern: String): Regex {
+    require('*' !in pattern && pattern.isNotEmpty()) { "unsupported package pattern '$pattern' (a name, x.., ..x.. or a..b)" }
+    val parts = pattern.split("..")
+    val sb = StringBuilder()
+    parts.forEachIndexed { i, part ->
+        when {
+            i == 0 -> if (part.isEmpty()) sb.append("(?:.*\\.)?") else sb.append(Regex.escape(part))
+            i == parts.size - 1 && part.isEmpty() -> sb.append("(?:\\..*)?")
+            part.isEmpty() -> throw IllegalArgumentException("unsupported package pattern '$pattern'")
+            parts[0].isEmpty() && i == 1 -> sb.append(Regex.escape(part))
+            else -> sb.append("\\.(?:.*\\.)?").append(Regex.escape(part))
+        }
+    }
+    return Regex(sb.toString())
+}
+
+fun parsePackageRules(lines: List<String>): List<PackageRule> = lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { line ->
+    val parts = line.split(Regex("\\s+"))
+    if (parts.size != 2 || parts[0] !in listOf("public", "internal")) throw GradleException("package-classification.txt: not '<public|internal> <pattern>': $line")
+    PackageRule(parts[1], parts[0] == "internal", packagePatternRegex(parts[1]))
+}
+
+/** "public", "internal" or "unclassified": internal wins over public, and no match is unclassified. */
+fun classifyPackage(rules: List<PackageRule>, pkg: String): String {
+    val matching = rules.filter { it.regex.matches(pkg) }
+    return when {
+        matching.any { it.internal } -> "internal"
+        matching.isNotEmpty() -> "public"
+        else -> "unclassified"
+    }
+}
+
+/** The packages of the classes in a jar (a versioned copy counts as its package), `""` for the default package. */
+fun packagesOf(jar: File): Set<String> = entries(jar).filter { it.endsWith(".class") && it.substringAfterLast('/') != "module-info.class" }
+    .map { it.removePrefix("META-INF/versions/").let { e -> if (e.length < it.length) e.substringAfter('/') else e } }
+    .map { if ('/' in it) it.substringBeforeLast('/').replace('/', '.') else "" }.toSortedSet()
+
+/** The problems of one jar: one per unclassified package. */
+fun unclassifiedPackageProblems(label: String, jar: File, rules: List<PackageRule>): List<String> =
+    packagesOf(jar).filter { classifyPackage(rules, it) == "unclassified" }
+        .map { "$label: the package '${it.ifEmpty { "(default package)" }}' is not classified in package-classification.txt (public or internal?)" }
+
+val packageClassificationFile = layout.projectDirectory.file("package-classification.txt")
+
+val verifyPackageClassification by tasks.registering {
+    description = "Every package in a published jar is classified (public or internal) in package-classification.txt."
+    dependsOn(verifyStagedRepository)
+    inputs.file(packageClassificationFile)
+    doLast {
+        val rules = parsePackageRules(packageClassificationFile.asFile.readLines())
+        if (rules.none { !it.internal } || rules.none { it.internal }) throw GradleException("package-classification.txt designates no public or no internal package")
+        val problems = mutableListOf<String>()
+        for (id in artifactIds) {
+            // The sidecar jars hold executables, not classes; the same check holds them to that.
+            for (s in staged(id).filter { it.type == "jar" && it.suffix == "" && it.classifier != "sources" && it.classifier != "javadoc" }) {
+                problems += unclassifiedPackageProblems(s.file.name, s.file, rules)
+            }
+        }
+        fail(problems, "a published jar contains a package that nobody classified")
+    }
+}
+
+// The check is only worth having if it bites: fixture jars, built here, one clean and several with a
+// deliberately unclassified package, must be judged as expected. No network, nothing from the staging repository.
+val verifyPackageClassificationBites by tasks.registering {
+    description = "Negative test of the package classification check, on fixture jars with a deliberately unclassified package."
+    inputs.file(packageClassificationFile)
+    doLast {
+        val rules = parsePackageRules(packageClassificationFile.asFile.readLines())
+        val k = "studio/goodlabs/kafka/kestrel/"
+        fun jar(name: String, vararg classes: String): File {
+            val f = File(temporaryDir, name)
+            java.util.zip.ZipOutputStream(f.outputStream()).use { z ->
+                classes.forEach { c -> z.putNextEntry(java.util.zip.ZipEntry(c)); z.write(byteArrayOf(0)); z.closeEntry() }
+            }
+            return f
+        }
+        val clean = jar("clean.jar", k + "domain/event/A.class", k + "application/port/out/B.class", k + "bootstrap/C.class",
+            k + "adapters/grpc/D.class", k + "adapters/grpc/internal/launcher/E.class", k + "adapters/grpc/wire/F.class",
+            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/H.class", "META-INF/MANIFEST.MF", "module-info.class")
+        val expectations = mapOf(
+            "an unknown package" to (jar("unknown.jar", k + "domain/event/A.class", k + "surprise/Oops.class") to "studio.goodlabs.kafka.kestrel.surprise"),
+            "a package below an exactly designated one" to (jar("below.jar", k + "bootstrap/sub/Oops.class") to "studio.goodlabs.kafka.kestrel.bootstrap.sub"),
+            "a class outside the namespace" to (jar("foreign.jar", "com/example/Oops.class") to "com.example"),
+            "a class in the default package" to (jar("default.jar", "Oops.class") to "(default package)"),
+            "a versioned copy of an unclassified package" to (jar("versioned.jar", "META-INF/versions/11/" + k + "surprise/Oops.class") to "studio.goodlabs.kafka.kestrel.surprise"),
+        )
+        val problems = mutableListOf<String>()
+        unclassifiedPackageProblems("clean.jar", clean, rules).forEach { problems += "the clean fixture was refused: $it" }
+        for ((what, fixture) in expectations) {
+            val found = unclassifiedPackageProblems(fixture.first.name, fixture.first, rules)
+            if (found.size != 1 || !found.single().contains("'${fixture.second}'")) problems += "$what was not reported as exactly '${fixture.second}': $found"
+        }
+        // The matcher's semantics, which the architecture tests (ArchUnit's matcher) must agree with.
+        val sample = parsePackageRules(listOf("public a.b..", "public a.c", "internal ..internal..", "internal ..x.y.."))
+        for ((pkg, kind) in listOf("a.b" to "public", "a.b.c" to "public", "a.c" to "public", "a.c.d" to "unclassified", "a.b.internal" to "internal",
+            "internal" to "internal", "a.internal.z" to "internal", "q.x.y" to "internal", "q.x.y.z" to "internal", "q.x" to "unclassified", "ab" to "unclassified")) {
+            if (classifyPackage(sample, pkg) != kind) problems += "classifying '$pkg' gave ${classifyPackage(sample, pkg)}, expected $kind"
+        }
+        fail(problems, "the package classification check does not do what it claims")
+    }
+}
 val verifySidecarImportGraph by tasks.registering {
     description = "The sidecar executable is built from cmd/kestrel-kfake only; the spike must not be in its import graph."
     dependsOn(":kestrel-backends:kfake:generateGoWire")
@@ -369,7 +482,7 @@ fun gitOutput(vararg args: String): String {
 /** Everything a pin verifies except the pinned consumption itself, which needs the archive. */
 val verifiedForPinning by tasks.registering {
     description = "What the pin depends on: the checks of verifyDistribution that do not consume the pin."
-    dependsOn(verifyVersionCoherence, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
+    dependsOn(verifyVersionCoherence, verifyPackageClassification, verifyPackageClassificationBites, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
 }
 
 val writePinManifest by tasks.registering {

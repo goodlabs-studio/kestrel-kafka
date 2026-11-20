@@ -65,6 +65,11 @@ tasks.test {
     ).withPropertyName("javaSources")
 }
 
+// PackageClassificationTest and the public API rule read the one list of designated packages (#114).
+tasks.test {
+    inputs.file(rootProject.layout.projectDirectory.file("kestrel-dist/package-classification.txt")).withPropertyName("packageClassification")
+}
+
 // WorkflowSecurityTest reads the workflow files, so changing one must re-run it.
 tasks.test {
     inputs.dir(rootProject.layout.projectDirectory.dir(".github/workflows")).withPropertyName("workflows")

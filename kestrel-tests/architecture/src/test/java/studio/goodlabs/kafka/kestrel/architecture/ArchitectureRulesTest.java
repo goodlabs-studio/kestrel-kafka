@@ -123,20 +123,14 @@ class ArchitectureRulesTest {
             .because("a caller of the host starts it and reads its address; the consumer contract is the schema, not a Java type");
 
     /**
-     * The packages whose types are stable public API (ADR-0008): the domain, the ports, the composition entry
-     * and the two adapters' own packages. Not {@code application.service}, the in-memory double or anything
-     * in an {@code internal} package, which are implementation.
+     * The packages whose types are stable public API (ADR-0008) and those that are implementation are
+     * designated in one place, {@code kestrel-dist/package-classification.txt} (#114), which
+     * {@code :kestrel-dist:verifyDistribution} reads too. Not {@code application.service}, the in-memory double
+     * or anything in an {@code internal} package, which are implementation.
      */
     @ArchTest
-    static final ArchRule public_api_exposes_no_internal_or_wire_type = PublicApiBoundary.rule(
-            "studio.goodlabs.kafka.kestrel.domain..",
-            "studio.goodlabs.kafka.kestrel.application.port..",
-            "studio.goodlabs.kafka.kestrel.bootstrap",
-            "studio.goodlabs.kafka.kestrel.adapters.compatibility",
-            "studio.goodlabs.kafka.kestrel.adapters.grpc",
-            "studio.goodlabs.kafka.kestrel.adapters.junit5",
-            "studio.goodlabs.kafka.kestrel.host");
-
+    static final ArchRule public_api_exposes_no_internal_or_wire_type =
+            PublicApiBoundary.rule(PackageClassification.ofRepository());
     /** The JUnit adapter is optional (ADR-0008): neither the core nor the composition root may depend on it or on JUnit. */
     @ArchTest
     static final ArchRule core_and_wiring_never_depend_on_junit_or_its_adapter = noClasses()
