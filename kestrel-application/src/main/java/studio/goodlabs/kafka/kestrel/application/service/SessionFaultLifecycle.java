@@ -24,6 +24,8 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -127,7 +129,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         }
         if (handle != null) {
             try {
-                handle.release();
+                handle.stopListening();
             } catch (RuntimeException e) {
                 original.addSuppressed(e);
             }
@@ -238,6 +240,10 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     private final class Handle implements FaultHandle, Flow.Subscriber<ScenarioEvent> {
         private final RuleId id;
         private final boolean acts;
+        private final boolean requestHold;
+        private final boolean responseHold;
+        private final java.util.Set<HoldId> withheldHolds = new java.util.HashSet<>();
+        private ScenarioEvent firstResolved;
         private final OptionalLong cursor;
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition changed = lock.newCondition();
@@ -256,6 +262,8 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         Handle(FaultRule rule, ArmedRule armed) {
             this.id = rule.id();
             this.acts = !(rule.action() instanceof RuleAction.Observe);
+            this.requestHold = rule.action() instanceof RuleAction.HoldRequest;
+            this.responseHold = rule.action() instanceof RuleAction.WithholdResponse;
             this.cursor = armed.replayCursor();
             this.expected = cursor.orElse(0);
         }
@@ -335,21 +343,50 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
 
         @Override
         public FaultWait waitMatched(Duration timeout) {
-            return await(timeout, false);
+            return await(timeout, Wanted.MATCH);
         }
 
         @Override
         public FaultWait waitFired(Duration timeout) {
-            return await(timeout, acts);
+            return await(timeout, acts ? Wanted.APPLIED : Wanted.MATCH);
         }
 
-        private FaultWait await(Duration timeout, boolean effect) {
+        private void requireHold() {
+            if (!requestHold && !responseHold) {
+                throw new IllegalStateException("rule " + id + " is not a hold rule: only HoldRequest and "
+                        + "WithholdResponse rules have a hold to release or to wait for");
+            }
+        }
+
+        @Override
+        public FaultWait waitResolved(Duration timeout) {
+            requireHold();
+            return await(timeout, Wanted.RESOLVED);
+        }
+
+        @Override
+        public List<HoldOutcome> release() {
+            requireHold();
+            // A mutating call: what the backend answers is the established outcome, and a failure that does not say
+            // whether it took effect stays the typed Unresolved the port raises. Nothing is retried here.
+            return session.faults().release(id);
+        }
+
+        private enum Wanted {
+            MATCH,
+            APPLIED,
+            RESOLVED
+        }
+
+        private FaultWait await(Duration timeout, Wanted wanted) {
             Objects.requireNonNull(timeout, "timeout");
             if (timeout.isZero() || timeout.isNegative()) {
                 throw new IllegalArgumentException("a wait needs a positive bound: " + timeout);
             }
             requireObservation();
-            requireEvent(effect ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RULE_MATCHED);
+            requireEvent(wanted == Wanted.RESOLVED
+                    ? (requestHold ? ObservationCapabilities.REQUEST_HOLD_RESOLVED : ObservationCapabilities.RESPONSE_RELEASED)
+                    : wanted == Wanted.APPLIED ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RULE_MATCHED);
             long limit;
             try {
                 limit = Math.addExact(System.nanoTime(), timeout.toNanos());
@@ -359,7 +396,9 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             lock.lock();
             try {
                 while (true) {
-                    ScenarioEvent event = effect ? firstApplied : firstMatch;
+                    ScenarioEvent event = wanted == Wanted.RESOLVED
+                            ? firstResolved
+                            : wanted == Wanted.APPLIED ? firstApplied : firstMatch;
                     if (event != null) {
                         return new FaultWait.Fired(event);
                     }
@@ -405,11 +444,11 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             synchronized (ledger) {
                 live.remove(id, this);
             }
-            release();
+            stopListening();
         }
 
         /** Marks the handle released and cancels its subscription. */
-        void release() {
+        void stopListening() {
             Flow.Subscription toCancel;
             lock.lock();
             try {
@@ -467,6 +506,16 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                         applied++;
                         if (firstApplied == null) {
                             firstApplied = event;
+                        }
+                    } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved && resolved.ruleId().equals(id)) {
+                        if (firstResolved == null) {
+                            firstResolved = event;
+                        }
+                    } else if (event instanceof ScenarioEvent.ResponseWithheld withheld && withheld.ruleId().equals(id)) {
+                        withheldHolds.add(withheld.holdId());
+                    } else if (event instanceof ScenarioEvent.ResponseReleased freed && withheldHolds.contains(freed.holdId())) {
+                        if (firstResolved == null) {
+                            firstResolved = event;
                         }
                     }
                 }

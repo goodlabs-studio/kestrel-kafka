@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import java.util.Objects;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
@@ -53,6 +54,30 @@ public sealed interface Step {
         @Override
         public Set<CapabilityId> requiredCapabilities() {
             return rule.requiredCapabilities();
+        }
+    }
+
+    /**
+     * Release what the hold rule {@code rule} (armed by an earlier {@link Inject} with {@code HoldRequest} or
+     * {@code WithholdResponse}) holds. The step first waits, bounded by the scenario's deadline, until the rule's
+     * {@code FaultApplied} has been observed (the hold is established), then releases it on signal. A release is a
+     * mutation of the cluster, so the run does not continue past one whose effect is unknown. Releasing a hold that
+     * was already discarded (the connection was lost) returns the discard and is not an error: the trace and the
+     * assertions say what happened.
+     */
+    record ReleaseHold(RuleId rule) implements Step {
+        public ReleaseHold {
+            Objects.requireNonNull(rule, "rule");
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            // Waiting for the hold to be established reads the trace; the hold cell itself is required by the Inject.
+            return Set.of(
+                    CoreCapabilities.FAULT_ARMING,
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.REQUEST_OBSERVED,
+                    ObservationCapabilities.FAULT_APPLIED);
         }
     }
 

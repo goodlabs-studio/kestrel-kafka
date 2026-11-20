@@ -1,7 +1,9 @@
 package studio.goodlabs.kafka.kestrel.application.port.in;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.OptionalLong;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 
 /**
@@ -53,6 +55,35 @@ public interface FaultHandle extends AutoCloseable {
      * @param timeout positive
      */
     FaultWait waitFired(Duration timeout);
+
+    /**
+     * Releases what this hold rule holds now and returns the established outcome of every hold it has made, in order
+     * (ADR-0015 section 3a). Only a rule armed with {@code HoldRequest} or {@code WithholdResponse} can be released;
+     * wait for it to fire ({@link #waitFired}) first, since a rule that holds nothing yet is
+     * {@code BackendError.NotFound}. Repeatable: a hold already released, or discarded by a lost connection or a
+     * closed session, reports what happened to it (a release after a discard returns the discard and processes
+     * nothing). {@code RELEASED} says processing resumed or the response is written, not that the request took
+     * effect: that is for a witness.
+     *
+     * <p>Release is a mutation, so a failure that does not say whether it took effect is
+     * {@code BackendError.Unresolved}; the trace (a {@code RequestHoldResolved} or {@code ResponseReleased}) is the
+     * evidence to reconcile by. {@code disarm()} never releases or discards a hold already made: an unreleased hold
+     * ends with the session, which discards it and records it.
+     *
+     * @throws IllegalStateException if this handle's rule is not a hold rule
+     */
+    List<HoldOutcome> release();
+
+    /**
+     * Waits until the hold this rule made has its terminal resolution <em>recorded</em>: a
+     * {@code RequestHoldResolved} for a request hold, a {@code ResponseReleased} for a withheld response. Succeeds at
+     * once if that already happened. Like every wait it is a read of the trace, so a timeout is not "never", and a
+     * discard is the positive evidence that a request was not processed.
+     *
+     * @param timeout positive
+     * @throws IllegalStateException if this handle's rule is not a hold rule
+     */
+    FaultWait waitResolved(Duration timeout);
 
     /**
      * Asks the backend to remove the rule. Idempotent once it has succeeded; if the backend fails the handle

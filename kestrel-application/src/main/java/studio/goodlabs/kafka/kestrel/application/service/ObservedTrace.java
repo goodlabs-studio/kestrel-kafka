@@ -176,6 +176,16 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         return Optional.empty();
     }
 
+    /** The {@code FaultApplied} of {@code rule} that has been delivered, if any. Lock held. */
+    Optional<ScenarioEvent.FaultApplied> appliedOf(RuleId rule) {
+        for (ScenarioEvent event : events) {
+            if (event instanceof ScenarioEvent.FaultApplied applied && applied.ruleId().equals(rule)) {
+                return Optional.of(applied);
+            }
+        }
+        return Optional.empty();
+    }
+
     /** A copy of what has been delivered so far. Lock held. */
     List<ScenarioEvent> events() {
         return List.copyOf(events);

@@ -30,7 +30,12 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
@@ -65,12 +70,30 @@ final class ScriptedCluster implements ClusterBackend {
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.before-apply.disconnect.api-0"));
 
+    /** What the double can do about holds: everything above, the hold cells of Produce, their events and the connection. */
+    static final Set<CapabilityId> WITH_HOLDS;
+
+    static {
+        Set<CapabilityId> all = new java.util.HashSet<>(EVERYTHING);
+        all.add(new CapabilityId("fault.before-apply.hold.api-0.signal"));
+        all.add(new CapabilityId("fault.before-send.withhold.api-0.signal"));
+        all.add(ObservationCapabilities.REQUEST_HOLD_RESOLVED);
+        all.add(ObservationCapabilities.RESPONSE_WITHHELD);
+        all.add(ObservationCapabilities.RESPONSE_RELEASED);
+        all.add(ObservationCapabilities.REQUEST_CONNECTION);
+        WITH_HOLDS = Set.copyOf(all);
+    }
+
+    private static final ConnectionId CONNECTION = new ConnectionId("conn-1");
+
     /** Deliver this many events, then fail the subscription with ObservationLost. 0 means never. */
     volatile int loseAfter;
     /** Skip a sequence number at this event (1-based). 0 means never. */
     volatile int gapAt;
     /** Never complete a subscription after the session closed. */
     volatile boolean neverComplete;
+    /** A hold is resolved (a release returns its outcome) but its resolution is never recorded: a backend that breaks the record. */
+    volatile boolean skipResolution;
     /** Acknowledge arming without a replay cursor. */
     volatile boolean noCursor;
     /** Milliseconds between deliveries, to model the lag of a networked backend. */
@@ -155,6 +178,8 @@ final class ScriptedCluster implements ClusterBackend {
         private final List<String> operations = new ArrayList<>();
         private long nextSequence = 1;
         private int requests;
+        private int holdsMade;
+        private final List<Held> held = new ArrayList<>();
         private boolean closed;
         private List<String> operationsAtClose = List.of();
 
@@ -190,6 +215,59 @@ final class ScriptedCluster implements ClusterBackend {
             }
         }
 
+        /** One hold: a request held before apply, or a response withheld, with what its resolution is caused by. */
+        private final class Held {
+            final RuleId rule;
+            final RequestId request;
+            final HoldId id;
+            final boolean response;
+            final EventId cause;
+            HoldOutcome outcome;
+
+            Held(RuleId rule, RequestId request, HoldId id, boolean response, EventId cause) {
+                this.rule = rule;
+                this.request = request;
+                this.id = id;
+                this.response = response;
+                this.cause = cause;
+            }
+
+            /** Resolves once: the first call decides, a later one returns what was decided. Call with the lock held. */
+            HoldOutcome resolve(HoldState state, HoldCause why) {
+                if (outcome != null) {
+                    return outcome;
+                }
+                outcome = new HoldOutcome(id, request, state, why);
+                if (skipResolution) {
+                    return outcome;
+                }
+                if (response) {
+                    record(seq -> new ScenarioEvent.ResponseReleased(
+                            eventId(seq), seq, Instant.now(), id, request, state, why, Optional.of(cause)));
+                } else {
+                    record(seq -> new ScenarioEvent.RequestHoldResolved(
+                            eventId(seq), seq, Instant.now(), id, rule, request, CONNECTION, state, why, Optional.of(cause)));
+                }
+                return outcome;
+            }
+        }
+
+        /** The SUT's data-plane connection is lost: every hold still held is discarded. */
+        void loseConnection() {
+            synchronized (lock) {
+                for (Held h : held) {
+                    h.resolve(HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+            }
+        }
+
+        /** The outcomes of the holds so far, in order, resolved or not (null while held). */
+        List<HoldOutcome> holdOutcomes() {
+            synchronized (lock) {
+                return held.stream().map(h -> h.outcome).toList();
+            }
+        }
+
         /**
          * One Kafka request reaches the cluster: it is observed, matched against the armed rules, and
          * faulted if a rule that applies a fault reaches its occurrence. Returns the error answered, if any.
@@ -198,8 +276,13 @@ final class ScriptedCluster implements ClusterBackend {
             synchronized (lock) {
                 operations.add("request");
                 RequestId request = new RequestId("r" + (++requests));
-                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
+                EventId observed = record(seq -> advertised.contains(ObservationCapabilities.REQUEST_CONNECTION)
+                        ? new ScenarioEvent.RequestObserved(
+                                eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false,
+                                Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                                Optional.of(CONNECTION), Optional.empty())
+                        : new ScenarioEvent.RequestObserved(
+                                eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
                 Optional<KafkaErrorCode> answered = Optional.empty();
                 boolean appliedToThisRequest = false;
                 for (FaultRule rule : List.copyOf(rules)) {
@@ -217,8 +300,16 @@ final class ScriptedCluster implements ClusterBackend {
                     if (!(rule.action() instanceof RuleAction.Observe) && !skipApply
                             && !(applyOnlyFirstPerRequest && appliedToThisRequest)) {
                         appliedToThisRequest = true;
-                        record(seq -> new ScenarioEvent.FaultApplied(
+                        EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched)));
+                        if (rule.action() instanceof RuleAction.HoldRequest) {
+                            held.add(new Held(rule.id(), request, new HoldId("hold-" + (++holdsMade)), false, faultApplied));
+                        } else if (rule.action() instanceof RuleAction.WithholdResponse) {
+                            HoldId hold = new HoldId("hold-" + (++holdsMade));
+                            EventId withheld = record(seq -> new ScenarioEvent.ResponseWithheld(
+                                    eventId(seq), seq, Instant.now(), hold, rule.id(), request, Optional.of(faultApplied)));
+                            held.add(new Held(rule.id(), request, hold, true, withheld));
+                        }
                         if (rule.action() instanceof RuleAction.ReturnError error) {
                             answered = Optional.of(error.error());
                         }
@@ -252,6 +343,12 @@ final class ScriptedCluster implements ClusterBackend {
         }
 
         private String kind(RuleAction action) {
+            if (action instanceof RuleAction.HoldRequest) {
+                return "hold-request";
+            }
+            if (action instanceof RuleAction.WithholdResponse) {
+                return "withhold-response";
+            }
             return action instanceof RuleAction.ReturnError ? "return-error" : "disconnect";
         }
 
@@ -331,6 +428,22 @@ final class ScriptedCluster implements ClusterBackend {
                 }
 
                 @Override
+                public List<HoldOutcome> release(RuleId rule) {
+                    synchronized (lock) {
+                        operations.add("release:" + rule);
+                        List<Held> mine = held.stream().filter(h -> h.rule.equals(rule)).toList();
+                        if (mine.isEmpty()) {
+                            throw new BackendError.NotFound("rule " + rule + " holds nothing");
+                        }
+                        List<HoldOutcome> outcomes = new ArrayList<>();
+                        for (Held h : mine) {
+                            outcomes.add(h.resolve(HoldState.RELEASED, HoldCause.RELEASE_REQUESTED));
+                        }
+                        return outcomes;
+                    }
+                }
+
+                @Override
                 public void disarm(RuleId rule) {
                     java.util.concurrent.CountDownLatch gate = disarmGate;
                     if (gate != null) {
@@ -406,6 +519,10 @@ final class ScriptedCluster implements ClusterBackend {
                 }
                 if (failClose) {
                     throw new BackendError.TransportFailure("closing the session failed", null);
+                }
+                // A hold still held when the session closes is discarded, and recorded, before the stream ends.
+                for (Held h : held) {
+                    h.resolve(HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
                 }
                 closed = true;
                 operationsAtClose = List.copyOf(operations);

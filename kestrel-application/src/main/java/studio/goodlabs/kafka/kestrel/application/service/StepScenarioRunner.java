@@ -162,6 +162,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         + "be taken for the other");
             }
         }
+        Optional<ScenarioOutcome> release = releaseOfANonHold(scenario);
+        if (release.isPresent()) {
+            return release;
+        }
         Optional<ScenarioOutcome> late = ruleAfterItsAwaitedRequest(scenario);
         if (late.isPresent()) {
             return late;
@@ -196,6 +200,33 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (declared.declared() && !declared.equals(workload.clientProfile())) {
                 return invalid("the scenario's compatibility was settled against client profile " + declared
                         + " but the workload declares " + workload.clientProfile());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * A {@code ReleaseHold} releases a hold rule an earlier {@code Inject} armed: one for a rule nobody armed, armed
+     * later, or armed with another action has nothing to release, so it could only fail at run time.
+     */
+    private static Optional<ScenarioOutcome> releaseOfANonHold(Scenario scenario) {
+        List<Step> steps = scenario.steps();
+        for (int i = 0; i < steps.size(); i++) {
+            if (!(steps.get(i) instanceof Step.ReleaseHold release)) {
+                continue;
+            }
+            boolean armedAsHold = false;
+            for (int earlier = 0; earlier < i; earlier++) {
+                if (steps.get(earlier) instanceof Step.Inject inject
+                        && inject.rule().id().equals(release.rule())
+                        && (inject.rule().action() instanceof RuleAction.HoldRequest
+                                || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
+                    armedAsHold = true;
+                }
+            }
+            if (!armedAsHold) {
+                return invalid("step " + (i + 1) + " releases rule " + release.rule() + ", which no earlier step armed "
+                        + "as a hold (HoldRequest or WithholdResponse), so there is nothing for it to release");
             }
         }
         return Optional.empty();
@@ -332,6 +363,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (unexecuted.isPresent()) {
                 return unexecuted.get();
             }
+            Optional<ScenarioOutcome> unresolved = unresolvedHold(complete);
+            if (unresolved.isPresent()) {
+                return unresolved.get();
+            }
             List<String> violated = PremiseEvaluator.violations(scenario.premises(), complete);
             requireRunning("runtime premise evaluation");
             if (!violated.isEmpty()) {
@@ -430,6 +465,46 @@ public final class StepScenarioRunner implements ScenarioRunner {
                                 + match.requestId() + " but rule " + other.get().ruleId() + " executed on it: the "
                                 + "backend applies one acting rule per request (ADR-0015 defers composition), so a "
                                 + "scenario that arms two for one request cannot be run as described"));
+                    }
+                }
+            }
+            return Optional.empty();
+        }
+
+        /**
+         * A hold the run established that has no recorded resolution on the complete trace: a hold ends in exactly one
+         * terminal state, recorded before the stream ends (a close discards what nobody released), so a trace that
+         * lacks it is a backend that broke its contract, and a verdict must not rest on a request whose fate is not
+         * known. Decided only on the complete trace.
+         */
+        private Optional<ScenarioOutcome> unresolvedHold(List<ScenarioEvent> complete) {
+            for (FaultRule rule : injected) {
+                boolean request = rule.action() instanceof RuleAction.HoldRequest;
+                boolean response = rule.action() instanceof RuleAction.WithholdResponse;
+                if (!request && !response) {
+                    continue;
+                }
+                for (ScenarioEvent event : complete) {
+                    if (!(event instanceof ScenarioEvent.FaultApplied applied) || !applied.ruleId().equals(rule.id())) {
+                        continue;
+                    }
+                    boolean resolved;
+                    if (request) {
+                        resolved = complete.stream().anyMatch(e -> e instanceof ScenarioEvent.RequestHoldResolved r
+                                && r.causedBy().equals(Optional.of(applied.eventId())));
+                    } else {
+                        resolved = complete.stream()
+                                .filter(e -> e instanceof ScenarioEvent.ResponseWithheld w
+                                        && w.causedBy().equals(Optional.of(applied.eventId())))
+                                .map(e -> (ScenarioEvent.ResponseWithheld) e)
+                                .anyMatch(w -> complete.stream().anyMatch(e -> e instanceof ScenarioEvent.ResponseReleased r
+                                        && r.causedBy().equals(Optional.of(w.eventId()))));
+                    }
+                    if (!resolved) {
+                        return Optional.of(new ScenarioOutcome.InfrastructureError("rule " + rule.id() + " held request "
+                                + applied.requestId() + " and the complete trace records no resolution of that hold: "
+                                + "a hold ends in exactly one terminal state (released, or discarded by a lost connection "
+                                + "or the close), so the backend did not keep its contract"));
                     }
                 }
             }
@@ -551,6 +626,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(number, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.ReleaseHold release) {
+                releaseHold(number, release);
             } else if (step instanceof Step.Mutate mutate) {
                 session.mutations().execute(mutate.mutation());
             } else if (step instanceof Step.WaitFor waitFor) {
@@ -633,6 +710,16 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " armed rule " + expected
                         + " and the backend acknowledged " + (armed == null ? "nothing" : armed.id())));
             }
+        }
+
+        /**
+         * Waits until the hold the rule made is established (its FaultApplied was observed, bounded by the deadline),
+         * then releases it. The outcome is not judged here: a hold the connection already took (a discard) is what the
+         * trace and the assertions say, and a release is never retried.
+         */
+        private void releaseHold(int number, Step.ReleaseHold release) {
+            await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
+            session.faults().release(release.rule());
         }
 
         private void waitFor(int number, Step.WaitFor waitFor) {
