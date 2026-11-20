@@ -20,7 +20,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/prototext"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
@@ -942,10 +941,8 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 	started := h.start("s1", spec(1, nil))
 	tl := h.follow("s1")
 	addrs := started.BootstrapAddresses
-	var marks []string
 	for round := 0; round < 20; round++ {
 		rule := fmt.Sprintf("orphan-%d", round)
-		marks = append(marks, fmt.Sprintf("r%d-start@%d", round, len(tl.snapshot())))
 		h.arm("s1", produceRule(rule, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdRequestAction()))
 		rc := dialRaw(t, addrs[0])
 		rc.send(rawProduceFrame(1, "orphan"))
@@ -965,7 +962,6 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 			t.Fatal(err)
 		}
 		meta.closeGracefully()
-		marks = append(marks, fmt.Sprintf("r%d-barrier@%d", round, len(tl.snapshot())))
 		var held bool
 		for _, ev := range tl.snapshot() {
 			if ev.GetFaultApplied() != nil && ev.GetFaultApplied().RuleId == rule {
@@ -978,10 +974,6 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 			})
 		}
 		if got := highWatermark(t, addrs); got != 0 {
-			for i, ev := range tl.snapshot() {
-				t.Logf("DIAG ev[%d] %s", i, prototext.MarshalOptions{Multiline: false}.Format(ev))
-			}
-			t.Logf("DIAG marks %v", marks)
 			t.Fatalf("round %d: a request whose connection was gone was applied: %d (held: %v)", round, got, held)
 		}
 		if tl.snapshotErr() != nil {
