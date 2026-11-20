@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os/exec"
 	"runtime"
@@ -13,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
@@ -113,7 +116,16 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 	// The client's calls, all in flight or about to be when the host dies. None may be given more time than the bound.
 	ctx, cancel := context.WithTimeout(as(f.sess), 90*time.Second)
 	defer cancel()
-	s := f.subscribe(t, f.sess, &remotev1.SubscribeRequest{SessionId: id, FromStart: true})
+	relay := startRelay(t, f.h.address)
+	relayConn, err := grpc.NewClient(relay.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dialling the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = relayConn.Close() })
+	faults, sessionsVia := remotev1.NewFaultsClient(relayConn), remotev1.NewSessionsClient(relayConn)
+	via := fixtureOn(f.h, f.sess)
+	via.clients.events = remotev1.NewEventsClient(relayConn)
+	s := via.subscribe(t, f.sess, &remotev1.SubscribeRequest{SessionId: id, FromStart: true})
 	if first, err := s.next(20 * time.Second); err != nil || first.GetSubscribed() == nil {
 		t.Fatalf("the stream is not established: %v %v", first, err)
 	}
@@ -126,49 +138,53 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 		results[call] = err
 		mu.Unlock()
 	}
-	var answeredArms syncatomic.Int32
-	pending.Add(2)
+	pending.Add(1)
 	go func() { // a bounded wait for a fault that never fires
 		defer pending.Done()
-		_, err := f.faultsClient().WaitFault(ctx, &remotev1.WaitFaultRequest{SessionId: id, RuleId: "r1", Kind: waitFired, TimeoutMillis: 80000})
+		_, err := faults.WaitFault(ctx, &remotev1.WaitFaultRequest{SessionId: id, RuleId: "r1", Kind: waitFired, TimeoutMillis: 80000})
 		record("the bounded wait for the fault", err)
 	}()
-	go func() { // mutations in flight: arms, one after the other, until the first that fails
-		defer pending.Done()
-		for i := 0; ; i++ {
-			op, err := f.faultsClient().ArmFault(ctx, &remotev1.ArmFaultRequest{
-				SessionId: id, IdempotencyKey: fmt.Sprintf("m%d", i), Rule: returnsError(fmt.Sprintf("m%d", i))})
-			if err != nil {
-				record("the arm in flight", err)
-				return
-			}
-			if op.GetState() != remotev1.OperationState_SUCCEEDED {
-				record("the arm in flight", fmt.Errorf("an arm the host answered did not succeed: %v", op))
-				return
-			}
-			answeredArms.Add(1)
-		}
-	}()
-	// The calls are on the wire before the process ends: the stream is established and the host has answered arms.
-	if !eventually(30*time.Second, func() bool { return answeredArms.Load() > 0 }) {
-		t.Fatal("no arm was ever answered, so no call was in flight")
+	// The host has answered the client once: the calls below are on a live path, not a dead one.
+	if op, err := faults.ArmFault(ctx, &remotev1.ArmFaultRequest{SessionId: id, IdempotencyKey: "m0", Rule: returnsError("m0")}); err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("the first arm through the relay was not answered: %v %v", op, err)
 	}
-	pending.Add(1)
-	go func() { // a lifecycle call: finishing closes the cluster, which takes the host longer than the kill takes to arrive
+
+	// From here the host's answers never reach the client (the relay withholds them and drops them when the host dies), so a
+	// call made now is in flight for exactly as long as the host lives: the host may have done it, and the client cannot know.
+	relay.withhold()
+	pending.Add(2)
+	go func() { // a mutation in flight
 		defer pending.Done()
-		_, err := f.clients.sessions.FinishSession(ctx, &remotev1.FinishSessionRequest{SessionId: other, IdempotencyKey: "f"})
+		_, err := faults.ArmFault(ctx, &remotev1.ArmFaultRequest{SessionId: id, IdempotencyKey: "m1", Rule: returnsError("m1")})
+		record("the arm in flight", err)
+	}()
+	go func() { // a lifecycle call: finishing closes the cluster
+		defer pending.Done()
+		_, err := sessionsVia.FinishSession(ctx, &remotev1.FinishSessionRequest{SessionId: other, IdempotencyKey: "f"})
 		record("the finish in flight", err)
 	}()
+	// The admission barrier, observed from outside the client's path and without a sleep: the host's own record of each key
+	// (Operations.Get over the direct connection, which the relay does not touch) says the host admitted the call, so the kill
+	// below lands on a mutation that is inside the host, not on one that never arrived. Each record is polled to a bound.
+	for _, admitted := range []struct{ call, session, key string }{
+		{"the arm in flight", id, "m1"}, {"the finish in flight", other, "f"},
+	} {
+		admitted := admitted
+		if !eventually(30*time.Second, func() bool {
+			_, err := f.clients.ops.Get(as(f.sess), &remotev1.GetOperationRequest{
+				Scope: &remotev1.GetOperationRequest_SessionId{SessionId: admitted.session}, IdempotencyKey: admitted.key})
+			return err == nil
+		}) {
+			t.Fatalf("%s was never admitted by the host, so the kill would prove nothing about a mutation in flight", admitted.call)
+		}
+	}
 
 	started := time.Now()
 	f.h.kill()
 	pending.Wait()
-	// A mutation either completed before the host died (it was answered, and a finish then answered with the trace it had) or
-	// is of unknown effect: an arm loop ends only on a failure, so its failure is the one that must be the transport's.
+	// Both mutations were admitted by the host (the barrier) and neither answer ever reached the client: each is of unknown
+	// effect to it, and each must fail with the transport's status, never with a result.
 	for call, err := range results {
-		if call == "the finish in flight" && err == nil {
-			continue
-		}
 		if msg := failedClosed(call, err); msg != "" {
 			t.Errorf("%s", msg)
 		}
@@ -296,5 +312,90 @@ func TestC72_aHostStartedAfterTheDeathOfAnotherHonoursNothingOfItNeitherItsInsta
 	}
 	if got := g.armed(t, again.GetSessionId()); len(got) != 0 {
 		t.Fatalf("the dead host's armed rule came back on the new host: %v", got)
+	}
+}
+
+// relay is a TCP relay in front of the host. While it withholds, what the host sends towards the client is held back; when
+// the host dies it drops what it held and ends the client's connections, which is what a client of a dead host sees. It is
+// the Go suite's equivalent of the Java suite's backend latches: a call made while it withholds is in flight until the host
+// dies, however fast the host answers it.
+type relay struct {
+	address string
+	mu      sync.Mutex
+	hold    chan struct{} // non-nil while withholding; never released, because the answers are dropped
+}
+
+func startRelay(t *testing.T, upstream string) *relay {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening for the relay: %v", err)
+	}
+	r := &relay{address: l.Addr().String()}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			client, err := l.Accept()
+			if err != nil {
+				return
+			}
+			host, err := net.Dial("tcp", upstream)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(host, client); _ = host.Close() }() // towards the host: never held
+			go r.towardsClient(client, host)
+		}
+	}()
+	return r
+}
+
+func (r *relay) withhold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hold == nil {
+		r.hold = make(chan struct{})
+	}
+}
+
+func (r *relay) gate() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hold
+}
+
+// towardsClient reads the host's bytes as they come and writes them only while nothing is withheld; the host ending drops
+// whatever is still held and ends the client's connection at once.
+func (r *relay) towardsClient(client, host net.Conn) {
+	chunks := make(chan []byte, 4096)
+	dead := make(chan struct{})
+	go func() {
+		defer close(dead)
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := host.Read(buf)
+			if n > 0 {
+				chunks <- append([]byte(nil), buf[:n]...)
+			}
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-dead:
+			return
+		case chunk := <-chunks:
+			if g := r.gate(); g != nil {
+				<-dead // withheld: nothing is written again, and the host's death drops it
+				return
+			}
+			if _, err := client.Write(chunk); err != nil {
+				return
+			}
+		}
 	}
 }
