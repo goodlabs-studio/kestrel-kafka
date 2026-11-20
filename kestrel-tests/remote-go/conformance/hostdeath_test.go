@@ -102,6 +102,9 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 	opened := f.create(t, "k1")
 	id, broker := opened.GetSessionId(), opened.GetBootstrapServers()[0]
 	f.arm(t, id, "a1", returnsError("r1")) // armed, and no traffic ever meets it
+	// A second session carries the lifecycle call in flight: finishing a session releases the waits on it, so the finish of the
+	// first could end the wait before the host died and prove nothing about the death.
+	other := f.create(t, "k2").GetSessionId()
 	sidecars := childPIDs(t, f.h.cmd.Process.Pid)
 	if len(sidecars) == 0 {
 		t.Fatalf("the host has no child process, so the sidecar this test must see end was not found")
@@ -153,7 +156,7 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 	pending.Add(1)
 	go func() { // a lifecycle call: finishing closes the cluster, which takes the host longer than the kill takes to arrive
 		defer pending.Done()
-		_, err := f.clients.sessions.FinishSession(ctx, &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "f"})
+		_, err := f.clients.sessions.FinishSession(ctx, &remotev1.FinishSessionRequest{SessionId: other, IdempotencyKey: "f"})
 		record("the finish in flight", err)
 	}()
 
@@ -212,7 +215,7 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 			return err
 		},
 		"a retry of the finish": func(c context.Context) error {
-			_, err := f.clients.sessions.FinishSession(c, &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "f"})
+			_, err := f.clients.sessions.FinishSession(c, &remotev1.FinishSessionRequest{SessionId: other, IdempotencyKey: "f"})
 			return err
 		},
 		"a retry of the arm": func(c context.Context) error {

@@ -2389,6 +2389,10 @@ class HostContractTest {
             String id = doomedPrincipal.sessions.createSession(RemoteClient.create("k1", SESSION).build())
                     .getCreateSession().getOpened().getSessionId();
             doomed.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder().setSessionId(id).setIdempotencyKey("a1").setRule(returnsError("r1")).build());
+            // A second session carries the lifecycle call in flight: finishing a session releases the waits on it, so the finish
+            // of the first would end the wait before the host died and prove nothing about it.
+            String other = doomedPrincipal.sessions.createSession(RemoteClient.create("k2", SESSION).build())
+                    .getCreateSession().getOpened().getSessionId();
 
             // The client's pending calls: an open observation stream, a bounded wait for a fault that never fires, a lifecycle call and a mutation.
             RemoteClient.Stream stream = new RemoteClient.Stream();
@@ -2407,7 +2411,7 @@ class HostContractTest {
                     .armFault(RemoteProto.ArmFaultRequest.newBuilder().setSessionId(id).setIdempotencyKey("a2").setRule(returnsError("r2")).build()));
             assertThat(backend.armEntered.await(20, TimeUnit.SECONDS)).as("the arm is in the backend").isTrue();
             Future<RemoteProto.Operation> finishing = threads.submit(() -> doomed.sessions.withDeadlineAfter(60, TimeUnit.SECONDS)
-                    .finishSession(RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build()));
+                    .finishSession(RemoteProto.FinishSessionRequest.newBuilder().setSessionId(other).setIdempotencyKey("f").build()));
             assertThat(backend.closeEntered.await(20, TimeUnit.SECONDS)).as("the finish is in the backend").isTrue();
 
             long started = System.nanoTime();
@@ -2438,7 +2442,7 @@ class HostContractTest {
             assertFailedClosed("a read of the rule", failureOf(() -> doomed.faults.withDeadlineAfter(20, TimeUnit.SECONDS).getFault(
                     RemoteProto.GetFaultRequest.newBuilder().setSessionId(id).setRuleId("r1").build())));
             assertFailedClosed("a retry of the finish", failureOf(() -> doomed.sessions.withDeadlineAfter(20, TimeUnit.SECONDS).finishSession(
-                    RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build())));
+                    RemoteProto.FinishSessionRequest.newBuilder().setSessionId(other).setIdempotencyKey("f").build())));
             // Nothing of the dead host is left listening (a listener closed while another thread is in accept may linger a moment).
             awaitCondition("the dead host's listener to refuse connections", () -> {
                 try {
@@ -2446,7 +2450,7 @@ class HostContractTest {
                     return false;
                 } catch (java.net.ConnectException refused) {
                     return true;
-                } catch (IOException other) {
+                } catch (IOException unexpected) {
                     return false;
                 }
             });
@@ -2454,7 +2458,7 @@ class HostContractTest {
             // The effect of the mutation in flight is real on the host, which the client could not know: it is of unknown effect.
             // (The arm first: once the finish closes the session, an arm would meet a closed one.)
             backend.armGate.countDown();
-            awaitCondition("the in-flight arm to land on the host", () -> backend.last().armedRules().stream()
+            awaitCondition("the in-flight arm to land on the host", () -> backend.sessions.get(0).armedRules().stream()
                     .anyMatch(rule -> rule.value().equals("r2")));
             backend.closeGate.countDown();
         } finally {
