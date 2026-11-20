@@ -58,6 +58,10 @@ service KestrelControl {
   rpc ArmRule(ArmRuleRequest) returns (ArmRuleResponse);
 
   rpc DisarmRule(DisarmRuleRequest) returns (DisarmRuleResponse);
+  // Releases what a hold rule holds now (#125, #58, ADR-0015 section 3a): a request held before apply or a response
+  // withheld. A mutating call. Additive within version 2: a backend that does not advertise a hold capability
+  // never has a hold, so a client that has not seen one advertised never calls it.
+  rpc ReleaseHold(ReleaseHoldRequest) returns (ReleaseHoldResponse);
 
   // Applies a cluster mutation and responds once it has been applied.
   rpc ExecuteMutation(ExecuteMutationRequest) returns (ExecuteMutationResponse);
@@ -365,11 +369,22 @@ message RuleAction {
   message ApplyMutation {
     ClusterMutation mutation = 1;
   }
+  // Delay the processing of the matched request until it is released (release on signal) or its connection is
+  // definitively lost (it is then discarded and never processed). Only at REQUEST_PHASE_BEFORE_APPLY (ADR-0015
+  // section 3a). Additive within version 2: its capability is fault.before-apply.hold.api-N.signal.
+  message HoldRequest {}
+  // Retain the genuine response of the matched request, after it was processed, until it is released (release on
+  // signal) or its connection is lost (it is then dropped; the effect is never undone). Only at
+  // REQUEST_PHASE_BEFORE_SEND. Additive within version 2: its capability is
+  // fault.before-send.withhold.api-N.signal.
+  message WithholdResponse {}
   oneof action {
     ReturnError return_error = 1;
     Disconnect disconnect = 2;
     Observe observe = 3;
     ApplyMutation apply_mutation = 4;
+    HoldRequest hold_request = 5;
+    WithholdResponse withhold_response = 6;
   }
 }
 
@@ -398,6 +413,43 @@ message DisarmRuleRequest {
 }
 
 message DisarmRuleResponse {}
+
+// How a hold ended (ADR-0015 section 3a): exactly one terminal state. For a held request RELEASED means processing
+// resumed (not that it took effect) and DISCARDED that it was dropped without ever being processed. For a withheld
+// response RELEASED means it was written and DISCARDED that it was dropped; the effect is never undone.
+enum HoldState {
+  HOLD_STATE_UNSPECIFIED = 0;
+  HOLD_STATE_RELEASED = 1;
+  HOLD_STATE_DISCARDED = 2;
+}
+
+enum HoldCause {
+  HOLD_CAUSE_UNSPECIFIED = 0;
+  // An explicit release.
+  HOLD_CAUSE_RELEASE_REQUESTED = 1;
+  // The data-plane connection that carried the request was definitively lost.
+  HOLD_CAUSE_CONNECTION_LOST = 2;
+  // The session closed with the hold unresolved.
+  HOLD_CAUSE_SESSION_CLOSED = 3;
+}
+
+message HoldResolution {
+  string hold_id = 1;
+  string request_id = 2;
+  HoldState state = 3;
+  HoldCause cause = 4;
+}
+
+message ReleaseHoldRequest {
+  string session_id = 1;
+  string rule_id = 2;
+}
+
+// The established resolution of every hold the rule has made so far, in the order they began. A repeated release
+// returns the same resolutions (it is not an error); a rule that holds nothing yet, or no such rule, is NOT_FOUND.
+message ReleaseHoldResponse {
+  repeated HoldResolution holds = 1;
+}
 
 message ExecuteMutationRequest {
   string session_id = 1;
@@ -600,6 +652,33 @@ message ScenarioEvent {
   int64 sequence = 2;
   google.protobuf.Timestamp timestamp = 3;
   optional string caused_by = 4;
+  // A request held before apply reached its single terminal resolution (ADR-0015 section 3a, ADR-0006). Caused by
+  // the FaultApplied that established the hold. Capability observation.event.request-hold-resolved.
+  message RequestHoldResolved {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+    // The data-plane connection that carried the request: a hold exists only for a request bound to one.
+    string connection_id = 4;
+    HoldState state = 5;
+    HoldCause cause = 6;
+  }
+  // The genuine response is retained and will not be written yet (capability observation.event.response-withheld).
+  // Caused by the FaultApplied.
+  message ResponseWithheld {
+    string hold_id = 1;
+    string rule_id = 2;
+    string request_id = 3;
+  }
+  // A withheld response was released and is about to be written, or dropped (capability
+  // observation.event.response-released). Caused by its ResponseWithheld. A ResponseWritten follows only for
+  // HOLD_STATE_RELEASED.
+  message ResponseReleased {
+    string hold_id = 1;
+    string request_id = 2;
+    HoldState state = 3;
+    HoldCause cause = 4;
+  }
   oneof body {
     RuleArmed rule_armed = 10;
     RequestObserved request_observed = 11;
@@ -607,6 +686,9 @@ message ScenarioEvent {
     FaultApplied fault_applied = 13;
     ResponseWritten response_written = 14;
     ConnectionClosed connection_closed = 15;
+    RequestHoldResolved request_hold_resolved = 16;
+    ResponseWithheld response_withheld = 17;
+    ResponseReleased response_released = 18;
   }
 }
 
