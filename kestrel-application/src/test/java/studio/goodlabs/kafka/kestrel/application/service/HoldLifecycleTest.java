@@ -57,6 +57,10 @@ class HoldLifecycleTest {
     private final ScriptedCluster.Session session = (ScriptedCluster.Session) cluster.start(SPEC);
     private final FaultLifecycle lifecycle = new SessionFaultLifecycle(session);
 
+    {
+        cluster.stampArmings = true; // the common case: a backend that stamps the arming; the unstamped tests say so
+    }
+
     @AfterEach
     void release() {
         lifecycle.disarmAll();
@@ -204,6 +208,61 @@ class HoldLifecycleTest {
             cluster.releaseGate = null;
             pool.shutdownNow();
         }
+    }
+
+    /**
+     * The interleaving of the review: arming 1 of the rule matches a request whose application (FaultApplied and the hold) is
+     * recorded late, after arming 1 was disarmed and arming 2 began. The late events carry arming 1's generation, and the
+     * hold then ends with a lost connection.
+     */
+    private FaultHandle secondArmingWithAFirstArmingsLateApplicationAndResolution() {
+        FaultHandle first = lifecycle.arm(hold("h"));
+        ScriptedCluster.Session.Matched matched = session.matchAndDelayApplication(new RuleId("h"));
+        first.disarm();
+        FaultHandle second = lifecycle.arm(hold("h"));
+        session.applyDelayed(matched);
+        session.loseConnection();
+        return second;
+    }
+
+    @Test
+    void anEarlierArmingsLateApplicationAndResolutionAreNeverThisArmingsWhenTheBackendStampsTheArming() {
+        FaultHandle second = secondArmingWithAFirstArmingsLateApplicationAndResolution();
+
+        // Its own request: the second arming's hold, applied after the first arming's late events.
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        assertThat(second.waitFired(LONG)).as("its own application").isInstanceOf(FaultWait.Fired.class);
+        assertThat(second.applied()).as("the first arming's late FaultApplied is not counted").isEqualTo(1);
+        assertThat(second.waitResolved(Duration.ofMillis(300)))
+                .as("the first arming's resolution is not the second arming's")
+                .isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(second.release()).singleElement().satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
+        assertThat(second.waitResolved(LONG)).as("its own resolution is")
+                .isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
+                        assertThat(((ScenarioEvent.RequestHoldResolved) fired.event()).state()).isEqualTo(HoldState.RELEASED));
+    }
+
+    @Test
+    void anEarlierArmingsLateApplicationAndResolutionAreNeverCountedWhenTheBackendStampsNoArmingAndTheArmingIsNotTheFirst() {
+        cluster.stampArmings = false;
+        FaultHandle second = secondArmingWithAFirstArmingsLateApplicationAndResolution();
+
+        // Nothing can prove which arming the late events belong to, so none of them is attributed: fail closed.
+        assertThat(second.waitFired(Duration.ofMillis(500))).isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(second.waitResolved(Duration.ofMillis(300))).isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(second.applied()).isZero();
+        assertThat(second.hits()).isZero();
+    }
+
+    @Test
+    void aBackendThatStampsNoArmingIsAttributedByRuleIdOnlyWhileTheArmingIsTheFirstOfItsId() {
+        cluster.stampArmings = false;
+        FaultHandle first = lifecycle.arm(hold("h"));
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
+
+        assertThat(first.waitFired(LONG)).as("no earlier arming of the id exists, so the events can only be its own")
+                .isInstanceOf(FaultWait.Fired.class);
+        assertThat(first.applied()).isEqualTo(1);
     }
 
     @Test

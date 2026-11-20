@@ -55,6 +55,8 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
      */
     private final Map<RuleId, String> stranded = new LinkedHashMap<>();
     private long tickets;
+    /** The rule ids this lifecycle has armed and had acknowledged, ever: an id seen here before has an earlier arming. */
+    private final java.util.Set<RuleId> everArmed = new java.util.HashSet<>();
 
     public SessionFaultLifecycle(ClusterSession session) {
         this(session, Duration.ofSeconds(10));
@@ -95,7 +97,11 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                                     + (armed == null ? "nothing" : armed.id()),
                             null);
                 }
-                handle = new Handle(rule, armed);
+                boolean first;
+                synchronized (ledger) {
+                    first = everArmed.add(rule.id());
+                }
+                handle = new Handle(rule, armed, first);
                 synchronized (ledger) {
                     live.put(rule.id(), handle);
                 }
@@ -266,7 +272,13 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         private boolean streamCompleted;
         private boolean released;
 
-        Handle(FaultRule rule, ArmedRule armed) {
+        /** Whether no arming of this rule id was acknowledged before this one through this lifecycle. */
+        private final boolean firstArming;
+        /** This arming's generation, learned from its own RuleArmed (the first event of its stream), if the backend stamps it. */
+        private OptionalLong generation = OptionalLong.empty();
+
+        Handle(FaultRule rule, ArmedRule armed, boolean firstArming) {
+            this.firstArming = firstArming;
             this.id = rule.id();
             this.acts = !(rule.action() instanceof RuleAction.Observe);
             this.requestHold = rule.action() instanceof RuleAction.HoldRequest;
@@ -530,23 +542,28 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                 } else {
                     expected++;
                     more = ++consumed % (BATCH / 2) == 0;
-                    if (event instanceof ScenarioEvent.RuleMatched matched && matched.ruleId().equals(id)) {
+                    if (event instanceof ScenarioEvent.RuleArmed armedEvent && armedEvent.ruleId().equals(id)
+                            && armedEvent.sequence() == cursor.orElse(-1)) {
+                        generation = armedEvent.arming();
+                    } else if (event instanceof ScenarioEvent.RuleMatched matched && ours(matched.ruleId(), matched.arming())) {
                         hits++;
                         if (firstMatch == null) {
                             firstMatch = event;
                         }
-                    } else if (event instanceof ScenarioEvent.FaultApplied fault && fault.ruleId().equals(id)) {
+                    } else if (event instanceof ScenarioEvent.FaultApplied fault && ours(fault.ruleId(), fault.arming())) {
                         applied++;
                         appliedEvents.add(fault.eventId());
                         if (firstApplied == null) {
                             firstApplied = event;
                         }
-                    } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved && resolved.ruleId().equals(id)
+                    } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved
+                            && ours(resolved.ruleId(), resolved.arming())
                             && resolved.causedBy().map(appliedEvents::contains).orElse(false)) {
                         if (firstResolved == null) {
                             firstResolved = event;
                         }
-                    } else if (event instanceof ScenarioEvent.ResponseWithheld withheld && withheld.ruleId().equals(id)
+                    } else if (event instanceof ScenarioEvent.ResponseWithheld withheld
+                            && ours(withheld.ruleId(), withheld.arming())
                             && withheld.causedBy().map(appliedEvents::contains).orElse(false)) {
                         withheldHolds.add(withheld.holdId());
                     } else if (event instanceof ScenarioEvent.ResponseReleased freed && withheldHolds.contains(freed.holdId())) {
@@ -564,6 +581,24 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             } else if (more) {
                 subscription.request(BATCH / 2);
             }
+        }
+
+        /**
+         * Whether an event of {@code rule} stamped with {@code stamp} belongs to this arming. A backend that stamps the
+         * arming is attributed by (rule id, generation), never by the rule id alone: an event of another generation, or one
+         * with no generation where this arming's is known, is not ours. A backend that stamps nothing is attributed by rule
+         * id only while this arming is the first of its id through this lifecycle (no earlier arming can have an event
+         * to confuse); otherwise nothing can prove whose an event is, and it is never counted (fail closed). Call with
+         * {@code lock} held.
+         */
+        private boolean ours(RuleId rule, OptionalLong stamp) {
+            if (!rule.equals(id)) {
+                return false;
+            }
+            if (generation.isPresent()) {
+                return stamp.isPresent() && stamp.getAsLong() == generation.getAsLong();
+            }
+            return stamp.isEmpty() && firstArming;
         }
 
         @Override

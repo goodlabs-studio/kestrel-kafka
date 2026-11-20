@@ -17,6 +17,7 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract,
+        RuleArmingContract,
         StateWitnessContract,
         OffsetCommitFaultContract,
         HoldContract {

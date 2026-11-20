@@ -28,6 +28,7 @@ import studio.goodlabs.kafka.kestrel.contract.ObservingBackend;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 
@@ -36,7 +37,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
  * guarantee of the ports (arming, observation with strict replay, typed failures, honesty about
  * what is advertised) must survive the trip over the control protocol.
  */
-class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract,
+class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, FaultArmingContract, RuleArmingContract,
         ObservationContract, RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract,
         FaultAppliedEventContract, ResponseWrittenEventContract, ConnectionClosedEventContract,
         ProducerIdentityContract,

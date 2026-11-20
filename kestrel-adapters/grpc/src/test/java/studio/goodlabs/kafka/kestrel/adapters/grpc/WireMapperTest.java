@@ -172,6 +172,29 @@ class WireMapperTest {
     }
 
     @Test
+    void theArmingOfARuleBoundEventSurvivesTheTripAndAbsentStaysAbsent() {
+        EventId applied = new EventId("e3");
+        RequestId request = new RequestId("req-1");
+        List<ScenarioEvent> events = List.of(
+                new ScenarioEvent.RuleArmed(new EventId("e1"), 1, WHEN, new RuleId("r"), Optional.empty(), java.util.OptionalLong.of(2)),
+                new ScenarioEvent.RuleArmed(new EventId("e1"), 1, WHEN, new RuleId("r"), Optional.empty()),
+                new ScenarioEvent.RuleMatched(new EventId("e2"), 2, WHEN, new RuleId("r"), request, "cluster",
+                        Optional.of(new EventId("e0")), java.util.OptionalLong.of(2)),
+                new ScenarioEvent.FaultApplied(applied, 3, WHEN, new RuleId("r"), request,
+                        studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "hold-request",
+                        Optional.of(new EventId("e2")), java.util.OptionalLong.of(2)),
+                new ScenarioEvent.RequestHoldResolved(new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("r"), request,
+                        new ConnectionId("conn-7"), HoldState.DISCARDED, HoldCause.CONNECTION_LOST, Optional.of(applied),
+                        java.util.OptionalLong.of(2)),
+                new ScenarioEvent.ResponseWithheld(new EventId("e4"), 4, WHEN, new HoldId("hold-2"), new RuleId("r"), request,
+                        Optional.of(applied), java.util.OptionalLong.of(3)));
+
+        for (ScenarioEvent event : events) {
+            assertThat(WireMapper.fromWire(WireMapper.toWire(event))).as("%s", event).isEqualTo(event);
+        }
+    }
+
+    @Test
     void aHoldEventWithAnUnspecifiedStateOrCauseOrNoConnectionIsAProtocolViolation() {
         ControlProto.ScenarioEvent good = WireMapper.toWire(new ScenarioEvent.RequestHoldResolved(
                 new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("hold"), new RequestId("req-1"),

@@ -124,6 +124,8 @@ final class ScriptedCluster implements ClusterBackend {
     /** Counted down when an arm reaches the backend, so a test knows it is in flight. */
     volatile java.util.concurrent.CountDownLatch armEntered;
     /** When set, an arm blocks (uninterruptibly) in the backend, before the rule is armed, until the gate opens. */
+    /** Whether the cluster stamps the arming generation on the rule-bound events it records (observation.field.rule.arming). */
+    volatile boolean stampArmings;
     volatile java.util.concurrent.CountDownLatch armGate;
     /** When set, a release signals releaseEntered and blocks on releaseGate before it looks at any hold: a release in flight. */
     volatile java.util.concurrent.CountDownLatch releaseGate;
@@ -199,6 +201,54 @@ final class ScriptedCluster implements ClusterBackend {
             }
         }
 
+        private OptionalLong stamp(int arming) {
+            return stampArmings ? OptionalLong.of(arming) : OptionalLong.empty();
+        }
+
+        /** A request that matched a rule whose action is applied later (the match is recorded, the application is not yet). */
+        final class Matched {
+            final RuleId rule;
+            final RequestId request;
+            final EventId matched;
+            final int arming;
+            final RequestPhase phase;
+
+            Matched(RuleId rule, RequestId request, EventId matched, int arming, RequestPhase phase) {
+                this.rule = rule;
+                this.request = request;
+                this.matched = matched;
+                this.arming = arming;
+                this.phase = phase;
+            }
+        }
+
+        /**
+         * A request matches the armed hold rule now and its application is delayed: the RuleMatched is recorded, the
+         * FaultApplied and the hold are not. The arming of the match is the one armed now.
+         */
+        Matched matchAndDelayApplication(RuleId rule) {
+            synchronized (lock) {
+                RequestId request = new RequestId("r" + (++requests));
+                int arming = armings.getOrDefault(rule, 0);
+                EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false,
+                        Optional.empty()));
+                EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), rule, request, "t-0", Optional.of(observed), stamp(arming)));
+                return new Matched(rule, request, matched, arming, RequestPhase.BEFORE_APPLY);
+            }
+        }
+
+        /** The delayed application of an earlier match is recorded now, with the arming that matched, and the hold begins. */
+        void applyDelayed(Matched match) {
+            synchronized (lock) {
+                EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), match.rule, match.request, match.phase, "hold-request",
+                        Optional.of(match.matched), stamp(match.arming)));
+                held.add(new Held(match.rule, match.request, new HoldId("hold-" + (++holdsMade)), false, faultApplied, match.arming));
+            }
+        }
+
         /** The rules the cluster still has armed. */
         List<RuleId> armedRules() {
             synchronized (lock) {
@@ -231,12 +281,16 @@ final class ScriptedCluster implements ClusterBackend {
             HoldOutcome outcome;
 
             Held(RuleId rule, RequestId request, HoldId id, boolean response, EventId cause) {
+                this(rule, request, id, response, cause, armings.getOrDefault(rule, 0));
+            }
+
+            Held(RuleId rule, RequestId request, HoldId id, boolean response, EventId cause, int arming) {
                 this.rule = rule;
                 this.request = request;
                 this.id = id;
                 this.response = response;
                 this.cause = cause;
-                this.arming = armings.getOrDefault(rule, 0);
+                this.arming = arming;
             }
 
             /** Resolves once: the first call decides, a later one returns what was decided. Call with the lock held. */
@@ -253,7 +307,8 @@ final class ScriptedCluster implements ClusterBackend {
                             eventId(seq), seq, Instant.now(), id, request, state, why, Optional.of(cause)));
                 } else {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
-                            eventId(seq), seq, Instant.now(), id, rule, request, CONNECTION, state, why, Optional.of(cause)));
+                            eventId(seq), seq, Instant.now(), id, rule, request, CONNECTION, state, why, Optional.of(cause),
+                            stamp(arming)));
                 }
                 return outcome;
             }
@@ -303,18 +358,21 @@ final class ScriptedCluster implements ClusterBackend {
                         continue;
                     }
                     EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed)));
+                            eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed),
+                            stamp(armings.getOrDefault(rule.id(), 0))));
                     if (!(rule.action() instanceof RuleAction.Observe) && !skipApply
                             && !(applyOnlyFirstPerRequest && appliedToThisRequest)) {
                         appliedToThisRequest = true;
                         EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
-                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched)));
+                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched),
+                                stamp(armings.getOrDefault(rule.id(), 0))));
                         if (rule.action() instanceof RuleAction.HoldRequest) {
                             held.add(new Held(rule.id(), request, new HoldId("hold-" + (++holdsMade)), false, faultApplied));
                         } else if (rule.action() instanceof RuleAction.WithholdResponse) {
                             HoldId hold = new HoldId("hold-" + (++holdsMade));
                             EventId withheld = record(seq -> new ScenarioEvent.ResponseWithheld(
-                                    eventId(seq), seq, Instant.now(), hold, rule.id(), request, Optional.of(faultApplied)));
+                                    eventId(seq), seq, Instant.now(), hold, rule.id(), request, Optional.of(faultApplied),
+                                    stamp(armings.getOrDefault(rule.id(), 0))));
                             held.add(new Held(rule.id(), request, hold, true, withheld));
                         }
                         if (rule.action() instanceof RuleAction.ReturnError error) {
@@ -427,7 +485,7 @@ final class ScriptedCluster implements ClusterBackend {
                             throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
                         }
                         EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
-                                eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                                eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(armings.get(rule.id()))));
                         long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
                         if (acknowledgeAs != null) {
                             return ArmedRule.acknowledged(new RuleId(acknowledgeAs));

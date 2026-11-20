@@ -105,6 +105,9 @@ func (h *Hold) ID() string { return h.id }
 // Rule is the rule that made the hold.
 func (h *Hold) Rule() string { return h.rule }
 
+// Gen is the arming of the rule that made the hold.
+func (h *Hold) Gen() uint64 { return h.gen }
+
 // Request is the request held, or whose response is withheld.
 func (h *Hold) Request() string { return h.request }
 

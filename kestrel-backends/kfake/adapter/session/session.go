@@ -181,7 +181,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	// Each arming is a distinct generation: the holds it makes are released only through it (ADR-0015 3a).
 	gen := s.holds.NextGeneration(r.ID)
-	cursor, err := s.obs.ArmWithAction(rule, func(m requestmatch.Match, matched uint64) { s.matched(r, gen, m, matched) })
+	cursor, err := s.obs.ArmWithAction(rule, gen, func(m requestmatch.Match, matched uint64) { s.matched(r, gen, m, matched) })
 	if err != nil {
 		return 0, err
 	}
@@ -238,7 +238,7 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			s.obs.Fail(fmt.Errorf("rule %s: a ReturnError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
-		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched)
+		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
 	case ActionHoldRequest:
@@ -254,11 +254,11 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			// runs this when the response is about to be written, so FaultApplied is recorded then,
 			// after the request took effect, and only if there is a response to lose.
 			tr.Withhold(p.request, func() uint64 {
-				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched)
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen)
 			})
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
-		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched))
+		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}

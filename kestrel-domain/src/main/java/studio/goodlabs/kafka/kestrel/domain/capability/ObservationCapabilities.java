@@ -47,6 +47,15 @@ public final class ObservationCapabilities {
     public static final CapabilityId RESPONSE_CONNECTION = field("response-written.connection");
     public static final CapabilityId CONNECTION_CLOSED_CONNECTION = field("connection-closed.connection");
 
+    /**
+     * The generation of the arming a rule-bound event belongs to (ADR-0015 section 3a): {@code RuleArmed},
+     * {@code RuleMatched}, {@code FaultApplied}, {@code RequestHoldResolved} and {@code ResponseWithheld} all carry the
+     * generation of the arming of their rule id, 1 for the first and increasing with each arming, so a rule id that is
+     * disarmed and armed again never has an event of one arming taken for the next one's. A backend that cannot promise it
+     * does not advertise it, and a consumer then attributes by the rule id only where nothing can be confused.
+     */
+    public static final CapabilityId RULE_ARMING = field("rule.arming");
+
     private ObservationCapabilities() {}
 
     private static CapabilityId field(String name) {

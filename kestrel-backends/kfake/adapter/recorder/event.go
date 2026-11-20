@@ -210,6 +210,9 @@ type Event struct {
 	RuleID    string
 	RequestID string
 	ScopeKey  string // RuleMatched
+	// Arming is the generation of the arming of RuleID that this event belongs to (RuleArmed, RuleMatched, FaultApplied,
+	// RequestHoldResolved, ResponseWithheld): 1 for the first, then increasing. 0 means not reported, never a default.
+	Arming uint64
 
 	// RequestObserved
 	API                 int16

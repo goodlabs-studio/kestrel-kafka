@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 /**
  * Something a backend observed (ADR-0006). Identity is split across three ids because they
@@ -53,10 +54,27 @@ public sealed interface ScenarioEvent {
     /** The observation that caused this one, if any. A cause is always delivered first. */
     Optional<EventId> causedBy();
 
-    /** A rule was installed and acknowledged by the backend. Rule-level: no request. */
-    record RuleArmed(EventId eventId, long sequence, Instant timestamp, RuleId ruleId, Optional<EventId> causedBy)
+    /**
+     * A rule was installed and acknowledged by the backend. Rule-level: no request.
+     *
+     * <p>{@code arming} is the generation of this arming of the rule id (1 for the first, then increasing; ADR-0015
+     * section 3a), from a backend that advertises {@code observation.field.rule.arming}. Every rule-bound event of the same
+     * arming ({@link RuleMatched}, {@link FaultApplied}, {@link RequestHoldResolved}, {@link ResponseWithheld}) carries
+     * the same number, so a rule id that is disarmed and armed again can never have one arming's event taken for the next
+     * one's. Absent means "not reported", never a default.
+     */
+    record RuleArmed(
+            EventId eventId, long sequence, Instant timestamp, RuleId ruleId, Optional<EventId> causedBy, OptionalLong arming)
             implements ScenarioEvent {
+        public RuleArmed(EventId eventId, long sequence, Instant timestamp, RuleId ruleId, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, ruleId, causedBy, OptionalLong.empty());
+        }
+
         public RuleArmed {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireNoCause(causedBy, "RuleArmed");
             Objects.requireNonNull(ruleId, "ruleId");
@@ -235,9 +253,20 @@ public sealed interface ScenarioEvent {
             RuleId ruleId,
             RequestId requestId,
             String scopeKey,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            OptionalLong arming)
             implements ScenarioEvent {
+        public RuleMatched(
+                EventId eventId, long sequence, Instant timestamp, RuleId ruleId, RequestId requestId, String scopeKey,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, ruleId, requestId, scopeKey, causedBy, OptionalLong.empty());
+        }
+
         public RuleMatched {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "RuleMatched", "RequestObserved");
             Objects.requireNonNull(ruleId, "ruleId");
@@ -258,9 +287,20 @@ public sealed interface ScenarioEvent {
             RequestId requestId,
             RequestPhase phase,
             String actionKind,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            OptionalLong arming)
             implements ScenarioEvent {
+        public FaultApplied(
+                EventId eventId, long sequence, Instant timestamp, RuleId ruleId, RequestId requestId, RequestPhase phase,
+                String actionKind, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, ruleId, requestId, phase, actionKind, causedBy, OptionalLong.empty());
+        }
+
         public FaultApplied {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "FaultApplied", "RuleMatched");
             Objects.requireNonNull(ruleId, "ruleId");
@@ -407,9 +447,21 @@ public sealed interface ScenarioEvent {
             ConnectionId connection,
             HoldState state,
             HoldCause cause,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            OptionalLong arming)
             implements ScenarioEvent {
+        public RequestHoldResolved(
+                EventId eventId, long sequence, Instant timestamp, HoldId holdId, RuleId ruleId, RequestId requestId,
+                ConnectionId connection, HoldState state, HoldCause cause, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, holdId, ruleId, requestId, connection, state, cause, causedBy,
+                    OptionalLong.empty());
+        }
+
         public RequestHoldResolved {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "RequestHoldResolved", "FaultApplied");
             Objects.requireNonNull(holdId, "holdId");
@@ -432,9 +484,20 @@ public sealed interface ScenarioEvent {
             HoldId holdId,
             RuleId ruleId,
             RequestId requestId,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            OptionalLong arming)
             implements ScenarioEvent {
+        public ResponseWithheld(
+                EventId eventId, long sequence, Instant timestamp, HoldId holdId, RuleId ruleId, RequestId requestId,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, holdId, ruleId, requestId, causedBy, OptionalLong.empty());
+        }
+
         public ResponseWithheld {
+            Objects.requireNonNull(arming, "arming");
+            if (arming.isPresent() && arming.getAsLong() < 1) {
+                throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
+            }
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "ResponseWithheld", "FaultApplied");
             Objects.requireNonNull(holdId, "holdId");

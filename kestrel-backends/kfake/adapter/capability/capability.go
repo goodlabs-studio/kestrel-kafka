@@ -72,6 +72,8 @@ const (
 	RequestConnection        = "observation.field.request-observed.connection"
 	ResponseConnection       = "observation.field.response-written.connection"
 	ConnectionClosedIdentity = "observation.field.connection-closed.connection"
+	// RuleArming: every rule-bound event carries the generation of the arming of its rule id (ADR-0015 section 3a).
+	RuleArming = "observation.field.rule.arming"
 )
 
 // Phase names, as the Java side spells them (kebab-case RequestPhase).
@@ -130,7 +132,7 @@ func Advertised() []string {
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
-		RequestConnection, ResponseConnection, ConnectionClosedIdentity,
+		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		ObserveID(OffsetCommitAPI),
 		// Matching an OffsetCommit by the group it carries; topic and partition stay under ADR-0005's extractor

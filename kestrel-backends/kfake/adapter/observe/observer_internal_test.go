@@ -45,7 +45,7 @@ func TestShutdownIsNotADefect(t *testing.T) {
 func TestARuleMatchedWithoutItsRequestObservedFailsTheRecorder(t *testing.T) {
 	o := bare()
 
-	o.onMatch(requestmatch.Match{RuleID: "r", Request: requestmatch.Request{ID: "req-unknown"}, ScopeKey: "cluster"})
+	o.onMatch(requestmatch.Match{RuleID: "r", Request: requestmatch.Request{ID: "req-unknown"}, ScopeKey: "cluster"}, 0)
 
 	if o.rec.Latest() != 0 {
 		t.Fatal("a RuleMatched was recorded without its cause")

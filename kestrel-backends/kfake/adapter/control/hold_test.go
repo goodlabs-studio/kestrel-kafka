@@ -1040,4 +1040,20 @@ func TestAReleaseAfterAReArmResolvesOnlyTheHoldsOfTheNewArming(t *testing.T) {
 	if discards != 1 {
 		t.Fatalf("the earlier hold is resolved exactly once at the close, got %d: %v", discards, summary(events))
 	}
+	// Every rule-bound event states the generation of its arming: 1 for the first, 2 for the second.
+	var armings []uint64
+	for _, ev := range events {
+		if a := ev.GetRuleArmed(); a != nil && a.RuleId == "hold" {
+			armings = append(armings, a.GetArming())
+		}
+		if a := ev.GetFaultApplied(); a != nil && a.RequestId == oldHold.RequestId && a.GetArming() != 1 {
+			t.Fatalf("the earlier hold's FaultApplied states the first arming: %v", ev)
+		}
+		if r := ev.GetRequestHoldResolved(); r != nil && r.RequestId == oldHold.RequestId && r.GetArming() != 1 {
+			t.Fatalf("the earlier hold's resolution states the first arming, even though it is recorded after the second began: %v", ev)
+		}
+	}
+	if len(armings) != 2 || armings[0] != 1 || armings[1] != 2 {
+		t.Fatalf("the two armings of the rule are generations 1 and 2: %v", armings)
+	}
 }

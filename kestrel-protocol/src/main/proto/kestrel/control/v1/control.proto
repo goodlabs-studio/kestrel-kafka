@@ -581,6 +581,9 @@ message GroupMember {
 message ScenarioEvent {
   message RuleArmed {
     string rule_id = 1;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 2;
   }
   message RequestObserved {
     string request_id = 1;
@@ -619,12 +622,18 @@ message ScenarioEvent {
     string rule_id = 1;
     string request_id = 2;
     string scope_key = 3;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 4;
   }
   message FaultApplied {
     string rule_id = 1;
     string request_id = 2;
     RequestPhase phase = 3;
     string action_kind = 4;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 5;
   }
   message ResponseWritten {
     string request_id = 1;
@@ -662,6 +671,9 @@ message ScenarioEvent {
     string connection_id = 4;
     HoldState state = 5;
     HoldCause cause = 6;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 7;
   }
   // The genuine response is retained and will not be written yet (capability observation.event.response-withheld).
   // Caused by the FaultApplied.
@@ -669,6 +681,9 @@ message ScenarioEvent {
     string hold_id = 1;
     string rule_id = 2;
     string request_id = 3;
+    // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
+    // rule-bound event of the arming. Not set means not reported.
+    optional uint64 arming = 4;
   }
   // A withheld response was released and is about to be written, or dropped (capability
   // observation.event.response-released). Caused by its ResponseWithheld. A ResponseWritten follows only for

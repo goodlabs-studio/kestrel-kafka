@@ -310,9 +310,17 @@ public final class ObservingBackend implements ClusterBackend {
 
     /** Everything the double observes, says about state, and can do to an OffsetCommit. */
     public static final Set<CapabilityId> ALL_CAPABILITIES =
-            unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS);
+            unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS),
+                    Set.of(ObservationCapabilities.RULE_ARMING));
 
     private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
+    private volatile boolean armingNotRenewed;
+
+    /** This double, with the deliberate flaw that every event of a rule carries generation 1, however often it was armed again. */
+    public ObservingBackend withArmingNotRenewed() {
+        this.armingNotRenewed = true;
+        return this;
+    }
 
     /** This double, with this deliberate departure from the OffsetCommit fault contract. */
     public ObservingBackend withCommitFlaw(CommitFlaw commitFlaw) {
@@ -564,7 +572,7 @@ public final class ObservingBackend implements ClusterBackend {
                         return ArmedRule.acknowledged(rule.id());
                     }
                     long sequence = record(seq -> new ScenarioEvent.RuleArmed(
-                            eventId(seq), seq, Instant.now(), rule.id(), Optional.empty()));
+                            eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
                     if (flaw == Flaw.NO_CURSOR) {
                         return ArmedRule.acknowledged(rule.id());
                     }
@@ -700,7 +708,7 @@ public final class ObservingBackend implements ClusterBackend {
                 for (FaultRule rule : matching) {
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(requestEvent))));
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(requestEvent), stamp(rule.id()))));
                     boolean acts = rule.action() instanceof RuleAction.ReturnError;
                     boolean wins = commitFlaw == CommitFlaw.LATER_RULE_WINS || applied == null;
                     if (acts && wins && has(ObservationCapabilities.FAULT_APPLIED)) {
@@ -714,7 +722,7 @@ public final class ObservingBackend implements ClusterBackend {
                     EventId cause = appliedCause;
                     last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                             eventId(seq), seq, Instant.now(), decided.id(), request, decided.phase(), "return-error",
-                            Optional.of(cause))));
+                            Optional.of(cause), stamp(decided.id()))));
                 }
             }
             Optional<Integer> error = applied != null && applied.action() instanceof RuleAction.ReturnError e
@@ -1052,6 +1060,17 @@ public final class ObservingBackend implements ClusterBackend {
         /** The latest arming of each rule id: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new HashMap<>();
 
+        /** The generation of the arming a rule-bound event of {@code rule} belongs to, when the double advertises it. */
+        private java.util.OptionalLong stamp(RuleId rule) {
+            return stampArming(armings.getOrDefault(rule, 0));
+        }
+
+        private java.util.OptionalLong stampArming(int arming) {
+            return has(ObservationCapabilities.RULE_ARMING) && arming > 0
+                    ? java.util.OptionalLong.of(armingNotRenewed ? 1 : arming)
+                    : java.util.OptionalLong.empty();
+        }
+
         /** One hold: a request held before apply, or a response withheld after its request was applied. */
         private final class Held {
             final FaultRule rule;
@@ -1181,7 +1200,7 @@ public final class ObservingBackend implements ClusterBackend {
                         continue;
                     }
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(observed))));
+                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(observed), stamp(rule.id()))));
                     boolean holds = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
                     if (holds && acting == null) {
@@ -1211,7 +1230,7 @@ public final class ObservingBackend implements ClusterBackend {
                 if (!response) {
                     held.cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                             eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_APPLY, "hold-request",
-                            Optional.of(matched))));
+                            Optional.of(matched), stamp(rule.id()))));
                     if (holdFlaw == HoldFlaw.APPLIES_WHILE_HELD) {
                         applyEffect(api);
                     }
@@ -1224,9 +1243,9 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                     EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                             eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_SEND,
-                            "withhold-response", Optional.of(matched))));
+                            "withhold-response", Optional.of(matched), stamp(rule.id()))));
                     held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
-                            eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied))));
+                            eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
                 }
                 holds.add(held);
                 pending.held = held;
@@ -1241,7 +1260,7 @@ public final class ObservingBackend implements ClusterBackend {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
                             eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
                             new ConnectionId("conn-" + held.connection), held.outcome.state(), held.outcome.cause(),
-                            Optional.of(held.cause)));
+                            Optional.of(held.cause), stampArming(held.arming)));
                 }
                 if (state == HoldState.RELEASED && held.outcome.state() == HoldState.DISCARDED
                         && holdFlaw == HoldFlaw.RELEASE_AFTER_DISCARD_PROCESSES && !held.response) {
@@ -1276,7 +1295,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 record(seq -> new ScenarioEvent.RequestHoldResolved(
                         eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
-                        new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause)));
+                        new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause), stampArming(held.arming)));
                 if (state == HoldState.RELEASED) {
                     if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION && holdFlaw != HoldFlaw.APPLIES_WHILE_HELD) {
                         applyEffect(held.api);
@@ -1389,12 +1408,12 @@ public final class ObservingBackend implements ClusterBackend {
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
                             eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
-                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent))));
+                            Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent), stamp(rule.id()))));
                     if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
                         applied = rule;
                         last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
-                                rule.action().getClass().getSimpleName(), Optional.of(matched))));
+                                rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id()))));
                     }
                 }
             }

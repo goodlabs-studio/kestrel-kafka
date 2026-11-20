@@ -33,7 +33,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 	// The hold is begun before it is announced, so that a release that follows its FaultApplied finds it; the
 	// resolution is recorded only after the announcement (Establish), whatever races it.
 	h := s.holds.Begin(p.rule, p.gen, p.request, target.Connection, hold.KindRequest)
-	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched, p.gen)
 	h.Establish(applied)
 	go func() {
 		select {
@@ -61,8 +61,8 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 // and returns whether the response is to be written.
 func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn string) bool {
 	h := s.holds.Begin(p.rule, p.gen, p.request, conn, hold.KindResponse)
-	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched)
-	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
+	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
 	h.Establish(withheld)
 	select {
 	case <-h.Done():
@@ -79,7 +79,7 @@ func (s *Session) holdResolved(h *hold.Hold, res hold.Resolution) {
 	state, cause := res.State.String(), string(res.Cause)
 	switch h.Kind() {
 	case hold.KindRequest:
-		s.obs.RecordRequestHoldResolved(h.ID(), h.Rule(), h.Request(), h.Connection(), state, cause, h.Cause())
+		s.obs.RecordRequestHoldResolved(h.ID(), h.Rule(), h.Request(), h.Connection(), state, cause, h.Cause(), h.Gen())
 	case hold.KindResponse:
 		s.obs.RecordResponseReleased(h.ID(), h.Request(), state, cause, h.Cause())
 	}

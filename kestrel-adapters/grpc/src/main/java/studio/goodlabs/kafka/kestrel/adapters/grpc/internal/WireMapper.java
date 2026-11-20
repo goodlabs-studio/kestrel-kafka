@@ -603,7 +603,10 @@ public final class WireMapper {
                 .setTimestamp(toWire(event.timestamp()));
         event.causedBy().ifPresent(cause -> builder.setCausedBy(cause.value()));
         if (event instanceof ScenarioEvent.RuleArmed e) {
-            builder.setRuleArmed(ControlProto.ScenarioEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value()));
+            ControlProto.ScenarioEvent.RuleArmed.Builder armed =
+                    ControlProto.ScenarioEvent.RuleArmed.newBuilder().setRuleId(e.ruleId().value());
+            e.arming().ifPresent(armed::setArming);
+            builder.setRuleArmed(armed);
         } else if (event instanceof ScenarioEvent.RequestObserved e) {
             ControlProto.ScenarioEvent.RequestObserved.Builder observed =
                     ControlProto.ScenarioEvent.RequestObserved.newBuilder()
@@ -626,16 +629,20 @@ public final class WireMapper {
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
-            builder.setRuleMatched(ControlProto.ScenarioEvent.RuleMatched.newBuilder()
+            ControlProto.ScenarioEvent.RuleMatched.Builder matched = ControlProto.ScenarioEvent.RuleMatched.newBuilder()
                     .setRuleId(e.ruleId().value())
                     .setRequestId(e.requestId().value())
-                    .setScopeKey(e.scopeKey()));
+                    .setScopeKey(e.scopeKey());
+            e.arming().ifPresent(matched::setArming);
+            builder.setRuleMatched(matched);
         } else if (event instanceof ScenarioEvent.FaultApplied e) {
-            builder.setFaultApplied(ControlProto.ScenarioEvent.FaultApplied.newBuilder()
+            ControlProto.ScenarioEvent.FaultApplied.Builder applied = ControlProto.ScenarioEvent.FaultApplied.newBuilder()
                     .setRuleId(e.ruleId().value())
                     .setRequestId(e.requestId().value())
                     .setPhase(toWire(e.phase()))
-                    .setActionKind(e.actionKind()));
+                    .setActionKind(e.actionKind());
+            e.arming().ifPresent(applied::setArming);
+            builder.setFaultApplied(applied);
         } else if (event instanceof ScenarioEvent.ResponseWritten e) {
             ControlProto.ScenarioEvent.ResponseWritten.Builder written =
                     ControlProto.ScenarioEvent.ResponseWritten.newBuilder().setRequestId(e.requestId().value());
@@ -651,18 +658,23 @@ public final class WireMapper {
             e.connection().ifPresent(connection -> closed.setConnectionId(connection.value()));
             builder.setConnectionClosed(closed);
         } else if (event instanceof ScenarioEvent.RequestHoldResolved e) {
-            builder.setRequestHoldResolved(ControlProto.ScenarioEvent.RequestHoldResolved.newBuilder()
-                    .setHoldId(e.holdId().value())
-                    .setRuleId(e.ruleId().value())
-                    .setRequestId(e.requestId().value())
-                    .setConnectionId(e.connection().value())
-                    .setState(toWire(e.state()))
-                    .setCause(toWire(e.cause())));
+            ControlProto.ScenarioEvent.RequestHoldResolved.Builder resolved =
+                    ControlProto.ScenarioEvent.RequestHoldResolved.newBuilder()
+                            .setHoldId(e.holdId().value())
+                            .setRuleId(e.ruleId().value())
+                            .setRequestId(e.requestId().value())
+                            .setConnectionId(e.connection().value())
+                            .setState(toWire(e.state()))
+                            .setCause(toWire(e.cause()));
+            e.arming().ifPresent(resolved::setArming);
+            builder.setRequestHoldResolved(resolved);
         } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
-            builder.setResponseWithheld(ControlProto.ScenarioEvent.ResponseWithheld.newBuilder()
+            ControlProto.ScenarioEvent.ResponseWithheld.Builder withheld = ControlProto.ScenarioEvent.ResponseWithheld.newBuilder()
                     .setHoldId(e.holdId().value())
                     .setRuleId(e.ruleId().value())
-                    .setRequestId(e.requestId().value()));
+                    .setRequestId(e.requestId().value());
+            e.arming().ifPresent(withheld::setArming);
+            builder.setResponseWithheld(withheld);
         } else if (event instanceof ScenarioEvent.ResponseReleased e) {
             builder.setResponseReleased(ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
                     .setHoldId(e.holdId().value())
@@ -855,7 +867,8 @@ public final class WireMapper {
             switch (event.getBodyCase()) {
                 case RULE_ARMED:
                     return new ScenarioEvent.RuleArmed(
-                            id, sequence, timestamp, new RuleId(event.getRuleArmed().getRuleId()), causedBy);
+                            id, sequence, timestamp, new RuleId(event.getRuleArmed().getRuleId()), causedBy,
+                            arming(event.getRuleArmed().hasArming(), event.getRuleArmed().getArming()));
                 case REQUEST_OBSERVED: {
                     ControlProto.ScenarioEvent.RequestObserved e = event.getRequestObserved();
                     List<PartitionReference> partitions = new ArrayList<>();
@@ -892,7 +905,8 @@ public final class WireMapper {
                             new RuleId(e.getRuleId()),
                             new RequestId(e.getRequestId()),
                             e.getScopeKey(),
-                            causedBy);
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
                 }
                 case FAULT_APPLIED: {
                     ControlProto.ScenarioEvent.FaultApplied e = event.getFaultApplied();
@@ -904,7 +918,8 @@ public final class WireMapper {
                             new RequestId(e.getRequestId()),
                             fromWire(e.getPhase()),
                             e.getActionKind(),
-                            causedBy);
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
                 }
                 case RESPONSE_WRITTEN: {
                     ControlProto.ScenarioEvent.ResponseWritten e = event.getResponseWritten();
@@ -944,7 +959,8 @@ public final class WireMapper {
                             new ConnectionId(e.getConnectionId()),
                             fromWire(e.getState()),
                             fromWire(e.getCause()),
-                            causedBy);
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
                 }
                 case RESPONSE_WITHHELD: {
                     ControlProto.ScenarioEvent.ResponseWithheld e = event.getResponseWithheld();
@@ -955,7 +971,8 @@ public final class WireMapper {
                             new HoldId(e.getHoldId()),
                             new RuleId(e.getRuleId()),
                             new RequestId(e.getRequestId()),
-                            causedBy);
+                            causedBy,
+                            arming(e.hasArming(), e.getArming()));
                 }
                 case RESPONSE_RELEASED: {
                     ControlProto.ScenarioEvent.ResponseReleased e = event.getResponseReleased();
@@ -1289,5 +1306,10 @@ public final class WireMapper {
             default:
                 throw new IllegalArgumentException("the state value has no body or one this version does not know");
         }
+    }
+
+    /** An arming generation as the wire states it: not set is not reported, never a default (0 is refused by the event). */
+    private static java.util.OptionalLong arming(boolean present, long value) {
+        return present ? java.util.OptionalLong.of(value) : java.util.OptionalLong.empty();
     }
 }

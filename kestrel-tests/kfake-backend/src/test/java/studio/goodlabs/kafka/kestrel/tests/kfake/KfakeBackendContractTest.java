@@ -33,6 +33,7 @@ import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
@@ -62,6 +63,7 @@ class KfakeBackendContractTest
                 RuleArmedEventContract,
                 RequestObservedEventContract,
                 RuleMatchedEventContract,
+                RuleArmingContract,
                 FaultAppliedEventContract,
                 ResponseWrittenEventContract,
                 ConnectionClosedEventContract,

@@ -673,7 +673,7 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	}
 	switch e.Kind {
 	case recorder.KindRuleArmed:
-		out.Body = &wire.ScenarioEvent_RuleArmed_{RuleArmed: &wire.ScenarioEvent_RuleArmed{RuleId: e.RuleID}}
+		out.Body = &wire.ScenarioEvent_RuleArmed_{RuleArmed: &wire.ScenarioEvent_RuleArmed{RuleId: e.RuleID, Arming: armingOf(e.Arming)}}
 	case recorder.KindRequestObserved:
 		ro := &wire.ScenarioEvent_RequestObserved{
 			RequestId: e.RequestID, ApiKey: int32(e.API), ApiVersion: int32(e.Version), Broker: e.Broker,
@@ -696,10 +696,10 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:
 		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{
-			RuleId: e.RuleID, RequestId: e.RequestID, ScopeKey: e.ScopeKey}}
+			RuleId: e.RuleID, RequestId: e.RequestID, ScopeKey: e.ScopeKey, Arming: armingOf(e.Arming)}}
 	case recorder.KindFaultApplied:
 		out.Body = &wire.ScenarioEvent_FaultApplied_{FaultApplied: &wire.ScenarioEvent_FaultApplied{
-			RuleId: e.RuleID, RequestId: e.RequestID, Phase: phaseEnum(e.Phase), ActionKind: e.ActionKind}}
+			RuleId: e.RuleID, RequestId: e.RequestID, Phase: phaseEnum(e.Phase), ActionKind: e.ActionKind, Arming: armingOf(e.Arming)}}
 	case recorder.KindResponseWritten:
 		rw := &wire.ScenarioEvent_ResponseWritten{RequestId: e.RequestID}
 		if e.ErrorCode != nil {
@@ -718,10 +718,10 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindRequestHoldResolved:
 		out.Body = &wire.ScenarioEvent_RequestHoldResolved_{RequestHoldResolved: &wire.ScenarioEvent_RequestHoldResolved{
 			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID, ConnectionId: e.ConnectionID,
-			State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+			State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause)), Arming: armingOf(e.Arming)}}
 	case recorder.KindResponseWithheld:
 		out.Body = &wire.ScenarioEvent_ResponseWithheld_{ResponseWithheld: &wire.ScenarioEvent_ResponseWithheld{
-			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID}}
+			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID, Arming: armingOf(e.Arming)}}
 	case recorder.KindResponseReleased:
 		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
 			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
@@ -892,4 +892,12 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
+}
+
+// armingOf is the arming generation as the wire states it: 0 is not reported, so the field is left unset.
+func armingOf(arming uint64) *uint64 {
+	if arming == 0 {
+		return nil
+	}
+	return &arming
 }
