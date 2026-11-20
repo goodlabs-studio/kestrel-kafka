@@ -374,6 +374,32 @@ func TestAHoldBegunOnAnAlreadyLostConnectionIsDiscardedWhateverRacesIt(t *testin
 	}
 }
 
+// Given a held request whose connection is lost, when the watcher of the loss has not run yet (a starved
+// goroutine) and a release arrives, then the release finds the loss first and the hold is discarded: whichever
+// happened first decides, and the loss signal is the fact, not the moment its watcher is scheduled.
+func TestAReleaseAfterALossIsADiscardEvenIfNobodyHasNoticedTheLossYet(t *testing.T) {
+	r := newRegistry(t, nil)
+	lost := make(chan struct{})
+	h := r.BeginLost("rule", arm(r, "rule"), "req-1", "conn-1", hold.KindRequest, lost)
+	h.Establish(1)
+
+	early := r.BeginLost("rule2", arm(r, "rule2"), "req-2", "conn-1", hold.KindRequest, lost)
+	early.Establish(1)
+	out, err := r.Release("rule2")
+	if err != nil || out[0].Resolution.State != hold.Released {
+		t.Fatalf("a release before the loss wins: %+v %v", out, err)
+	}
+
+	close(lost) // the loss; nobody watches it
+	out, err = r.Release("rule")
+	if err != nil || len(out) != 1 || out[0].Resolution != (hold.Resolution{State: hold.Discarded, Cause: hold.CauseConnectionLost}) {
+		t.Fatalf("a release after the loss reports the discard: %+v %v", out, err)
+	}
+	if res, _ := h.Current(); res.State != hold.Discarded {
+		t.Fatalf("the hold on a lost connection was %v", res)
+	}
+}
+
 // However a release is scheduled against the beginning and the announcement of a hold on a connection that was
 // already lost, it never wins: the loss preceded the hold.
 func TestAReleaseNeverWinsAgainstALossThatPrecededTheHold(t *testing.T) {
