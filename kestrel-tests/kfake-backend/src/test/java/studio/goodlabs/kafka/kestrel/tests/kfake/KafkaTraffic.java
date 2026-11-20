@@ -23,6 +23,7 @@ import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
@@ -36,6 +37,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 final class KafkaTraffic
         implements ObservationTraffic,
                 StateTraffic,
+                OffsetCommitTraffic,
                 ClusterMutationContract.LeaderView,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -90,6 +92,33 @@ final class KafkaTraffic
                 throw new AssertionError("the consumer read " + read + " records, wanted " + records);
             }
             consumer.commitSync();
+        }
+    }
+
+    /**
+     * One {@code commitSync} of an unmodified consumer of {@code group} that is assigned the partition and is not a
+     * member of the group. The client retries a retriable error (the coordinator is unavailable or has moved) by
+     * itself; an error it does not retry is raised as the exception that carries its code.
+     */
+    @Override
+    public CommitResult commit(ClusterSession session, String group, long offset) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.commitSync(
+                    Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(offset)),
+                    java.time.Duration.ofSeconds(15));
+            return CommitResult.ok();
+        } catch (org.apache.kafka.common.errors.TimeoutException e) {
+            throw new AssertionError("the commit neither succeeded nor failed within its timeout", e);
+        } catch (org.apache.kafka.common.KafkaException e) {
+            return CommitResult.error(Errors.forException(e).code());
         }
     }
 

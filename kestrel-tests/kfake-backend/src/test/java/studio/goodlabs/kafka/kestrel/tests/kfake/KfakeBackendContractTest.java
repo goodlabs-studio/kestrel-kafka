@@ -21,6 +21,8 @@ import studio.goodlabs.kafka.kestrel.contract.HonestyContract;
 import studio.goodlabs.kafka.kestrel.contract.MutationCapabilityContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
@@ -68,6 +70,7 @@ class KfakeBackendContractTest
                 FrameBytesContract,
                 ConnectionIdentityContract,
                 AfterApplyFaultContract,
+                OffsetCommitFaultContract,
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
@@ -108,6 +111,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<StateTraffic> stateTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
         return Optional.of(traffic());
     }
 
