@@ -52,6 +52,24 @@ type host struct {
 	// backendKilled says a test ended the sidecar under the host, so the host cannot release what it no longer reaches and may
 	// exit with a failure status; it must still exit.
 	backendKilled bool
+	// killed says a test killed the host process hard; there is then no clean exit to require, only that the process is gone.
+	killed bool
+}
+
+// kill ends the host process without any chance to release anything: no signal handler, no owner input ending, no
+// shutdown hook. It returns once the process is gone.
+func (h *host) kill() {
+	h.t.Helper()
+	h.killed = true
+	if err := h.cmd.Process.Kill(); err != nil {
+		h.t.Fatalf("killing the host: %v", err)
+	}
+	select {
+	case err := <-h.done:
+		h.done <- err
+	case <-time.After(30 * time.Second):
+		h.t.Fatalf("the killed host did not end within 30s")
+	}
 }
 
 func requireEnv(t *testing.T, name string) string {
@@ -80,9 +98,16 @@ func verifierOf(secret string) *remotev1.CredentialVerifier {
 // must exit cleanly within a bound, leaving nothing behind.
 func startHost(t *testing.T, args ...string) *host {
 	t.Helper()
+	return startHostAs(t, secret(), args...)
+}
+
+// startHostAs starts a host whose principal's credential is the given secret: a host started after another one died can be
+// the same principal's, which is what a restarted deployment is.
+func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
+	t.Helper()
 	java := requireEnv(t, "KESTREL_JAVA")
 	classpath := requireEnv(t, "KESTREL_HOST_CLASSPATH")
-	h := &host{t: t, principalSecret: secret(), done: make(chan error, 1)}
+	h := &host{t: t, principalSecret: principalSecret, done: make(chan error, 1)}
 	jvmArgs := []string{}
 	if tmp := os.Getenv("KESTREL_HOST_TMPDIR"); tmp != "" {
 		jvmArgs = append(jvmArgs, "-Djava.io.tmpdir="+tmp)
@@ -165,7 +190,9 @@ func (h *host) stop() {
 	select {
 	case err := <-h.done:
 		h.done <- err
-		if err != nil && h.backendKilled {
+		if h.killed {
+			// Nothing to require of a host that was killed but that it is gone.
+		} else if err != nil && h.backendKilled {
 			h.t.Logf("the host exited with %v after its backend was ended under it, as expected", err)
 		} else if err != nil {
 			h.t.Errorf("the host did not exit cleanly after its owner's input ended: %v", err)

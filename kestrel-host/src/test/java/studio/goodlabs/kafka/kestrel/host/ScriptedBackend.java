@@ -74,6 +74,17 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             ObservationCapabilities.RESPONSE_RELEASED);
 
     final List<Session> sessions = new ArrayList<>();
+    /**
+     * A deliberate flaw for the bites-test of the isolation row (C73): when set before a session opens, every session shares one
+     * ledger of rules, one event log, one list of holds and one lock, as a backend that kept its state in one place would.
+     */
+    volatile boolean sharesStateAcrossSessions;
+    private final Map<String, Object> shared = new java.util.HashMap<>();
+
+    @SuppressWarnings("unchecked")
+    private synchronized <T> T sharedOrFresh(String name, java.util.function.Supplier<T> fresh) {
+        return sharesStateAcrossSessions ? (T) shared.computeIfAbsent(name, k -> fresh.get()) : fresh.get();
+    }
     final AtomicInteger closes = new AtomicInteger();
     /** Whether the backend advertises fault arming and the Produce rules of {@link #FAULTS}; set before a session opens. */
     volatile boolean faultsAdvertised;
@@ -168,15 +179,17 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     final class Session implements ClusterSession {
         private final ClusterSessionId id;
-        private final Object lock = new Object();
-        private final List<ScenarioEvent> log = new ArrayList<>();
+        private final Object lock = sharedOrFresh("lock", Object::new);
+        private final List<ScenarioEvent> log = sharedOrFresh("log", ArrayList::new);
         private boolean closed;
         private int requests;
         /** The rules the backend holds, by id. Guarded by {@code lock}. */
-        private final Map<RuleId, FaultRule> armed = new LinkedHashMap<>();
+        private final Map<RuleId, FaultRule> armed = sharedOrFresh("armed", LinkedHashMap::new);
         private final BackendCapabilities capabilities;
+        /** When set, this session answers its own state reads with it, whatever the backend's script says. */
+        volatile Function<StateRequest, StateSnapshot> ownStateScript;
         /** The latest arming of each rule id, and the holds made so far: a hold belongs to the arming that made it. */
-        private final Map<RuleId, Integer> armings = new LinkedHashMap<>();
+        private final Map<RuleId, Integer> armings = sharedOrFresh("armings", LinkedHashMap::new);
 
         /** The generation of the arming a rule-bound event of {@code rule} belongs to: this backend stamps every one. */
         private OptionalLong stamp(RuleId rule) {
@@ -186,7 +199,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         private OptionalLong stampArming(int arming) {
             return arming > 0 ? OptionalLong.of(arming) : OptionalLong.empty();
         }
-        private final List<Held> holds = new ArrayList<>();
+        private final List<Held> holds = sharedOrFresh("holds", ArrayList::new);
         private int holdsMade;
 
         /** One hold of the scripted backend: a request held before apply, or a response withheld. */
@@ -498,7 +511,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         @Override
         public StateInspectionPort state() {
             return request -> {
-                Function<StateRequest, StateSnapshot> script = stateScript;
+                Function<StateRequest, StateSnapshot> script = ownStateScript != null ? ownStateScript : stateScript;
                 if (script == null) {
                     throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.STATE_INSPECTION), "no state");
                 }

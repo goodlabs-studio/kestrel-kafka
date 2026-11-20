@@ -121,6 +121,12 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean failClose;
     /** Subscribing to the event stream fails with a runtime exception, before anything is delivered. */
     volatile boolean failSubscribe;
+    /**
+     * How long a backend takes to establish an observation subscription (the sidecar's registers it on its own thread): until then
+     * {@code onSubscribe} has not been called, and a subscription that reaches a session that has closed meanwhile is answered
+     * {@code NotFound}, as the real sidecar answers it.
+     */
+    volatile int subscribeLatencyMillis;
     /** Counted down when an arm reaches the backend, so a test knows it is in flight. */
     volatile java.util.concurrent.CountDownLatch armEntered;
     /** When set, an arm blocks (uninterruptibly) in the backend, before the rule is armed, until the gate opens. */
@@ -614,6 +620,29 @@ final class ScriptedCluster implements ClusterBackend {
                 throw new IllegalStateException("subscribing failed");
             }
             Subscription subscription = new Subscription(subscriber, from.sequence());
+            int latency = subscribeLatencyMillis;
+            if (latency > 0) {
+                Thread late = new Thread(() -> {
+                    try {
+                        Thread.sleep(latency);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    synchronized (lock) {
+                        if (closed) {
+                            subscriber.onError(new BackendError.NotFound("no session " + id()));
+                            return;
+                        }
+                        liveSubscriptions.incrementAndGet();
+                    }
+                    subscriber.onSubscribe(subscription);
+                    subscription.run();
+                }, "scripted-late-subscription");
+                late.setDaemon(true);
+                late.start();
+                return;
+            }
             liveSubscriptions.incrementAndGet();
             subscriber.onSubscribe(subscription);
             Thread thread = new Thread(subscription::run, "scripted-delivery");

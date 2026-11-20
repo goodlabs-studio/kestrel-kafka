@@ -64,11 +64,46 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         this.signal = signal;
     }
 
-    /** Subscribes from the start of the session. Call before anything is armed. */
+    /** How long a backend may take to establish a subscription before the trace is declared failed. */
+    private static final long ESTABLISH_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+    /**
+     * Subscribes from the start of the session and returns once the backend has established the subscription (or the trace
+     * has failed). Call before anything is armed. A backend may register a subscription on its own thread after
+     * {@code subscribe} returns, so a caller that closed the session right away could close it before the subscription
+     * existed, and a subscription registered after the close is answered {@code NotFound}: the trace would be lost for no
+     * reason. Waiting here keeps "subscribe, then close, then drain" meaning what it says.
+     */
     static ObservedTrace subscribe(ClusterSession session, Signal signal) {
         ObservedTrace trace = new ObservedTrace(signal);
         session.observations().events(ReplayPosition.startOfSession()).subscribe(trace);
+        trace.awaitEstablished();
         return trace;
+    }
+
+    private void awaitEstablished() {
+        long limit = System.nanoTime() + ESTABLISH_NANOS;
+        signal.lock.lock();
+        try {
+            while (subscription == null && failure == null) {
+                long remaining = limit - System.nanoTime();
+                if (remaining <= 0) {
+                    failure = new IllegalStateException("the observation subscription was not established within 30 seconds");
+                    signal.changed.signalAll();
+                    return;
+                }
+                try {
+                    signal.changed.awaitNanos(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    failure = new IllegalStateException("interrupted while the observation subscription was being established");
+                    signal.changed.signalAll();
+                    return;
+                }
+            }
+        } finally {
+            signal.lock.unlock();
+        }
     }
 
     @Override
@@ -76,6 +111,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         signal.lock.lock();
         try {
             subscription = s;
+            signal.changed.signalAll();
         } finally {
             signal.lock.unlock();
         }

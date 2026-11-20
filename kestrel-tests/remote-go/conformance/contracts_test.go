@@ -40,7 +40,12 @@ type fixture struct {
 
 func newFixture(t *testing.T, args ...string) *fixture {
 	t.Helper()
-	f := &fixture{h: startHost(t, args...), sess: secret()}
+	return fixtureOn(startHost(t, args...), secret())
+}
+
+// fixtureOn is a consumer of a started host that holds the given session secret.
+func fixtureOn(h *host, sessionSecret string) *fixture {
+	f := &fixture{h: h, sess: sessionSecret}
 	f.clients.sessions = remotev1.NewSessionsClient(f.h.conn)
 	f.clients.ops = remotev1.NewOperationsClient(f.h.conn)
 	f.clients.events = remotev1.NewEventsClient(f.h.conn)
