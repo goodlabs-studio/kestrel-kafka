@@ -1,6 +1,8 @@
 package studio.goodlabs.kafka.kestrel.adapters.grpc.internal;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -20,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
@@ -121,6 +124,31 @@ public final class GrpcSession implements ClusterSession {
                                 .setSessionId(id.value())
                                 .setRuleId(rule.value())
                                 .build()));
+            }
+
+            @Override
+            public List<HoldOutcome> release(RuleId rule) {
+                // A session that advertises no hold has nothing to release, and a backend that predates the call
+                // could not answer it: refuse here instead of sending it.
+                if (capabilities.supported().stream().noneMatch(c -> c.value().contains(".hold.") || c.value().contains(".withhold."))) {
+                    throw new BackendError.CapabilityMissing(
+                            Set.of(), "this session advertises no hold, so rule " + rule + " holds nothing to release");
+                }
+                ControlProto.ReleaseHoldResponse response = rpc.mutating("releasing the hold of rule " + rule, stub ->
+                        stub.releaseHold(ControlProto.ReleaseHoldRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setRuleId(rule.value())
+                                .build()));
+                List<HoldOutcome> outcomes = new ArrayList<>();
+                for (ControlProto.HoldResolution resolution : response.getHoldsList()) {
+                    outcomes.add(WireMapper.fromWire(resolution));
+                }
+                if (outcomes.isEmpty()) {
+                    // The backend answered a release and named nothing: not a resolution.
+                    throw new BackendError.TransportFailure(
+                            "the backend released the hold of rule " + rule + " and reported no outcome", null);
+                }
+                return List.copyOf(outcomes);
             }
         };
     }

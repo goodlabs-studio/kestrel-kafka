@@ -260,6 +260,18 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
     }
 
     @Override
+    public void releaseHold(ControlProto.ReleaseHoldRequest request, StreamObserver<ControlProto.ReleaseHoldResponse> out) {
+        respond(out, () -> {
+            ControlProto.ReleaseHoldResponse.Builder response = ControlProto.ReleaseHoldResponse.newBuilder();
+            for (var outcome : open(request.getSessionId()).faults()
+                    .release(new studio.goodlabs.kafka.kestrel.domain.fault.RuleId(request.getRuleId()))) {
+                response.addHolds(WireMapper.toWire(outcome));
+            }
+            return response.build();
+        });
+    }
+
+    @Override
     public void executeMutation(
             ControlProto.ExecuteMutationRequest request, StreamObserver<ControlProto.ExecuteMutationResponse> out) {
         respond(out, () -> {

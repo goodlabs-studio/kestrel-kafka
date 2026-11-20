@@ -32,6 +32,10 @@ import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
@@ -509,6 +513,10 @@ public final class WireMapper {
             builder.setObserve(ControlProto.RuleAction.Observe.getDefaultInstance());
         } else if (action instanceof RuleAction.ApplyMutation m) {
             builder.setApplyMutation(ControlProto.RuleAction.ApplyMutation.newBuilder().setMutation(toWire(m.mutation())));
+        } else if (action instanceof RuleAction.HoldRequest) {
+            builder.setHoldRequest(ControlProto.RuleAction.HoldRequest.getDefaultInstance());
+        } else if (action instanceof RuleAction.WithholdResponse) {
+            builder.setWithholdResponse(ControlProto.RuleAction.WithholdResponse.getDefaultInstance());
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -543,6 +551,10 @@ public final class WireMapper {
                 return new RuleAction.Observe();
             case APPLY_MUTATION:
                 return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
+            case HOLD_REQUEST:
+                return new RuleAction.HoldRequest();
+            case WITHHOLD_RESPONSE:
+                return new RuleAction.WithholdResponse();
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -638,6 +650,25 @@ public final class WireMapper {
             e.requestId().ifPresent(request -> closed.setRequestId(request.value()));
             e.connection().ifPresent(connection -> closed.setConnectionId(connection.value()));
             builder.setConnectionClosed(closed);
+        } else if (event instanceof ScenarioEvent.RequestHoldResolved e) {
+            builder.setRequestHoldResolved(ControlProto.ScenarioEvent.RequestHoldResolved.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value())
+                    .setConnectionId(e.connection().value())
+                    .setState(toWire(e.state()))
+                    .setCause(toWire(e.cause())));
+        } else if (event instanceof ScenarioEvent.ResponseWithheld e) {
+            builder.setResponseWithheld(ControlProto.ScenarioEvent.ResponseWithheld.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRuleId(e.ruleId().value())
+                    .setRequestId(e.requestId().value()));
+        } else if (event instanceof ScenarioEvent.ResponseReleased e) {
+            builder.setResponseReleased(ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
+                    .setHoldId(e.holdId().value())
+                    .setRequestId(e.requestId().value())
+                    .setState(toWire(e.state()))
+                    .setCause(toWire(e.cause())));
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -899,10 +930,116 @@ public final class WireMapper {
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }
+                case REQUEST_HOLD_RESOLVED: {
+                    ControlProto.ScenarioEvent.RequestHoldResolved e = event.getRequestHoldResolved();
+                    // A hold exists only for a request bound to a connection, so a resolution without one is not a
+                    // resolution: absent is never read as a default.
+                    return new ScenarioEvent.RequestHoldResolved(
+                            id,
+                            sequence,
+                            timestamp,
+                            new HoldId(e.getHoldId()),
+                            new RuleId(e.getRuleId()),
+                            new RequestId(e.getRequestId()),
+                            new ConnectionId(e.getConnectionId()),
+                            fromWire(e.getState()),
+                            fromWire(e.getCause()),
+                            causedBy);
+                }
+                case RESPONSE_WITHHELD: {
+                    ControlProto.ScenarioEvent.ResponseWithheld e = event.getResponseWithheld();
+                    return new ScenarioEvent.ResponseWithheld(
+                            id,
+                            sequence,
+                            timestamp,
+                            new HoldId(e.getHoldId()),
+                            new RuleId(e.getRuleId()),
+                            new RequestId(e.getRequestId()),
+                            causedBy);
+                }
+                case RESPONSE_RELEASED: {
+                    ControlProto.ScenarioEvent.ResponseReleased e = event.getResponseReleased();
+                    return new ScenarioEvent.ResponseReleased(
+                            id,
+                            sequence,
+                            timestamp,
+                            new HoldId(e.getHoldId()),
+                            new RequestId(e.getRequestId()),
+                            fromWire(e.getState()),
+                            fromWire(e.getCause()),
+                            causedBy);
+                }
                 default:
                     throw new IllegalArgumentException("the event has no body or one this version does not know");
             }
         });
+    }
+
+    // --- holds (#125, #58) ---
+
+    private static ControlProto.HoldState toWire(HoldState state) {
+        switch (state) {
+            case RELEASED:
+                return ControlProto.HoldState.HOLD_STATE_RELEASED;
+            case DISCARDED:
+                return ControlProto.HoldState.HOLD_STATE_DISCARDED;
+            default:
+                throw new IllegalStateException("unmapped hold state " + state);
+        }
+    }
+
+    private static HoldState fromWire(ControlProto.HoldState state) {
+        switch (state) {
+            case HOLD_STATE_RELEASED:
+                return HoldState.RELEASED;
+            case HOLD_STATE_DISCARDED:
+                return HoldState.DISCARDED;
+            default:
+                throw new IllegalArgumentException("the hold state is not a known value: " + state);
+        }
+    }
+
+    private static ControlProto.HoldCause toWire(HoldCause cause) {
+        switch (cause) {
+            case RELEASE_REQUESTED:
+                return ControlProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED;
+            case CONNECTION_LOST:
+                return ControlProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
+            case SESSION_CLOSED:
+                return ControlProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            default:
+                throw new IllegalStateException("unmapped hold cause " + cause);
+        }
+    }
+
+    private static HoldCause fromWire(ControlProto.HoldCause cause) {
+        switch (cause) {
+            case HOLD_CAUSE_RELEASE_REQUESTED:
+                return HoldCause.RELEASE_REQUESTED;
+            case HOLD_CAUSE_CONNECTION_LOST:
+                return HoldCause.CONNECTION_LOST;
+            case HOLD_CAUSE_SESSION_CLOSED:
+                return HoldCause.SESSION_CLOSED;
+            default:
+                throw new IllegalArgumentException("the hold cause is not a known value: " + cause);
+        }
+    }
+
+    public static ControlProto.HoldResolution toWire(HoldOutcome outcome) {
+        return ControlProto.HoldResolution.newBuilder()
+                .setHoldId(outcome.hold().value())
+                .setRequestId(outcome.request().value())
+                .setState(toWire(outcome.state()))
+                .setCause(toWire(outcome.cause()))
+                .build();
+    }
+
+    public static HoldOutcome fromWire(ControlProto.HoldResolution resolution) {
+        return checked("hold resolution", () -> new HoldOutcome(
+                new HoldId(resolution.getHoldId()),
+                new RequestId(resolution.getRequestId()),
+                fromWire(resolution.getState()),
+                fromWire(resolution.getCause())));
     }
 
     // --- state witnesses (protocol version 2, #62) ---
