@@ -483,6 +483,9 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if list, ok := r.(*kmsg.ListOffsetsRequest); ok {
+		return answerListOffsets(list, code)
+	}
 	if fetch, ok := r.(*kmsg.OffsetFetchRequest); ok {
 		return answerOffsetFetch(fetch, code)
 	}
@@ -504,6 +507,28 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 			rp.Partition = p.Partition
 			rp.ErrorCode = code
 			rp.BaseOffset = -1
+			rt.Partitions = append(rt.Partitions, rp)
+		}
+		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerListOffsets answers every partition of a ListOffsets with code and no offset (-1), as a broker that cannot
+// answer for a partition does.
+func answerListOffsets(req *kmsg.ListOffsetsRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.ListOffsetsResponse)
+	resp.SetVersion(req.GetVersion())
+	for _, t := range req.Topics {
+		rt := kmsg.NewListOffsetsResponseTopic()
+		rt.Topic = t.Topic
+		for _, p := range t.Partitions {
+			rp := kmsg.NewListOffsetsResponseTopicPartition()
+			rp.Partition = p.Partition
+			rp.ErrorCode = code
+			rp.Timestamp = -1
+			rp.Offset = -1
+			rp.LeaderEpoch = -1
 			rt.Partitions = append(rt.Partitions, rp)
 		}
 		resp.Topics = append(resp.Topics, rt)

@@ -1,0 +1,39 @@
+package cluster
+
+import (
+	"testing"
+
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// A ListOffsets error answers every partition the request named with the code and no offset, as a broker that cannot
+// answer for a partition does, in every version's shape.
+func TestAListOffsetsErrorAnswersEveryPartitionWithTheCodeAndNoOffset(t *testing.T) {
+	for _, version := range []int16{1, 4, 7} {
+		req := kmsg.NewPtrListOffsetsRequest()
+		req.Version = version
+		req.Topics = []kmsg.ListOffsetsRequestTopic{
+			{Topic: "a", Partitions: []kmsg.ListOffsetsRequestTopicPartition{{Partition: 0}, {Partition: 2}}},
+			{Topic: "b", Partitions: []kmsg.ListOffsetsRequestTopicPartition{{Partition: 1}}},
+		}
+		resp, ok := answerWithError(req, 6).(*kmsg.ListOffsetsResponse)
+		if !ok || resp.GetVersion() != version || len(resp.Topics) != 2 {
+			t.Fatalf("version %d: %+v", version, resp)
+		}
+		n := 0
+		for i, topic := range resp.Topics {
+			if topic.Topic != req.Topics[i].Topic || len(topic.Partitions) != len(req.Topics[i].Partitions) {
+				t.Fatalf("version %d: topic %d: %+v", version, i, topic)
+			}
+			for _, p := range topic.Partitions {
+				n++
+				if p.ErrorCode != 6 || p.Offset != -1 {
+					t.Fatalf("version %d: %+v", version, p)
+				}
+			}
+		}
+		if n != 3 {
+			t.Fatalf("version %d: %d partitions answered, want 3", version, n)
+		}
+	}
+}

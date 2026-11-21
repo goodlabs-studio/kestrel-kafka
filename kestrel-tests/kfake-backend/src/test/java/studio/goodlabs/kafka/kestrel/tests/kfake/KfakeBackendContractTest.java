@@ -12,6 +12,7 @@ import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
+import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
@@ -67,6 +68,7 @@ class KfakeBackendContractTest
                 GroupStateContract,
                 CoordinatorDiscoveryFaultContract,
                 OffsetFetchFaultContract,
+                ListOffsetsFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
@@ -152,6 +154,11 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<ListOffsetsFaultContract.ListOffsetsTraffic> listOffsetsTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<OffsetFetchFaultContract.OffsetFetchTraffic> offsetFetchTraffic() {
         return Optional.of(traffic());
     }
@@ -233,6 +240,15 @@ class KfakeBackendContractTest
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .contains("fault.before-apply.error.api-10.code-15", "fault.before-apply.error.api-10.code-30", "fault.match.api-10.group");
+    }
+
+    /** D5a-09: a ListOffsets error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheListOffsetsErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-2.code-3", "fault.before-apply.error.api-2.code-6",
+                        "fault.before-apply.error.api-2.code-29");
     }
 
     /** D4-12: an OffsetFetch error is a target of kfake, a positive claim. */
