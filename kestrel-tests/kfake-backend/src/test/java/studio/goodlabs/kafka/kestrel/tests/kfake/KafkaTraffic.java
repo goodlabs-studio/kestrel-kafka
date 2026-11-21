@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
@@ -50,6 +51,7 @@ final class KafkaTraffic
                 GroupStateContract.GroupMembershipTraffic,
                 CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
                 OffsetFetchFaultContract.OffsetFetchTraffic,
+                TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
                 BrokerLifecycleContract.MembershipView,
@@ -394,6 +396,34 @@ final class KafkaTraffic
                 Thread.currentThread().interrupt();
             }
             throw new IllegalStateException("the lookup of the coordinator of " + group + " did not finish", e);
+        }
+    }
+
+    @Override
+    public TopicIncarnationContract.ReadFrom readFrom(ClusterSession session, long offset) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        // No automatic reset: a position that is out of range must reach the application, not be moved silently.
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, offset);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < deadline) {
+                try {
+                    var records = consumer.poll(java.time.Duration.ofMillis(500));
+                    for (var record : records) {
+                        return TopicIncarnationContract.ReadFrom.returned(record.offset());
+                    }
+                } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException e) {
+                    return TopicIncarnationContract.ReadFrom.rangeError();
+                }
+            }
+            throw new IllegalStateException("the read from offset " + offset + " neither returned a record nor was out of range");
         }
     }
 

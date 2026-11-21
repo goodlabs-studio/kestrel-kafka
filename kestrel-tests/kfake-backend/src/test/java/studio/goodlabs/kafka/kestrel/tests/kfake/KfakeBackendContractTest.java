@@ -41,6 +41,7 @@ import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
+import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 
 /**
@@ -66,6 +67,7 @@ class KfakeBackendContractTest
                 GroupStateContract,
                 CoordinatorDiscoveryFaultContract,
                 OffsetFetchFaultContract,
+                TopicIncarnationContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
                 TopicsContract,
@@ -136,6 +138,16 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic> coordinatorDiscoveryTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<StateTraffic> incarnationTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<TopicIncarnationContract.PositionedReads> positionedReads() {
         return Optional.of(traffic());
     }
 

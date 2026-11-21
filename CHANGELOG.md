@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D (#57, #65): `TopicIncarnationContract`, no new capability: a topic deleted and created again under one name starts empty at zero and inherits no committed offset (D1-08); a client reading below an advanced log start is told it is out of range, one at the log start gets the first record left (D5b-06), both with unmodified Java clients against the real sidecar.
+
 - Milestone D, slice S2b (#64): OffsetFetch (API 9) faults on kfake: typed errors `15`, `16` and `30` before apply and the `group` predicate, proven by `OffsetFetchFaultContract` with an unmodified Java consumer. Records a kfake difference for the real-Kafka comparison: an OffsetFetch for a group kfake has no record of is answered `GROUP_ID_NOT_FOUND`.
 
 - Milestone D, slice S8 (#69): three trace oracles over the complete trace, `RecoveryOracle` (after a rule was applied, a later clean response of an API arrived within a declared bound, measured on the backend's timestamps), `NeverObservedOracle` (no request of an API, or no response carrying an error code, in the whole run) and `ObservedOrderOracle` (requests observed in a declared order, not causality). They fail closed: a response whose errors were not reported, or were cut, is neither clean nor free of an error, and the oracle cannot decide (`Invalid`). A backend that cannot record response errors makes them `Unsupported` before provisioning.
