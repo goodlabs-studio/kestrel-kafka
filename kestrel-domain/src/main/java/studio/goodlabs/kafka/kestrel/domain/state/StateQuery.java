@@ -82,4 +82,23 @@ public sealed interface StateQuery {
             return "log";
         }
     }
+
+    /**
+     * The state of one consumer group as the backend holds it (D4-02, D4-16): its state, its generation (a classic
+     * group) or epoch (a Consumer-protocol group), its members and what each is assigned. A group that does not
+     * exist is a different answer from an empty one (a group with no members), so the answer says which.
+     */
+    record GroupState(String group) implements StateQuery {
+        public GroupState {
+            Objects.requireNonNull(group, "group");
+            if (group.isBlank()) {
+                throw new IllegalArgumentException("group must not be blank");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "group-state";
+        }
+    }
 }

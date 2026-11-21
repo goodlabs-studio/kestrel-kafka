@@ -108,4 +108,45 @@ public sealed interface StateValue {
             return query instanceof StateQuery.LogRead;
         }
     }
+
+    /**
+     * One member of a group: the id the broker gave it, its static instance id if it has one, and the partitions
+     * it is assigned, by topic. The assignment is what the broker holds, which is not necessarily what the member
+     * has yet acted on.
+     */
+    record GroupMemberState(String memberId, java.util.Optional<String> instanceId, Map<String, java.util.Set<Integer>> assignment) {
+        public GroupMemberState {
+            Objects.requireNonNull(memberId, "memberId");
+            Objects.requireNonNull(instanceId, "instanceId");
+            Map<String, java.util.Set<Integer>> copy = new java.util.TreeMap<>();
+            assignment.forEach((topic, partitions) -> copy.put(topic, java.util.Set.copyOf(partitions)));
+            assignment = java.util.Collections.unmodifiableMap(copy);
+        }
+    }
+
+    /**
+     * A group as the backend holds it. {@code exists} is false for a group the backend has never heard of, and
+     * then there is no state, no epoch and no member; it is not an empty group. {@code epoch} is the generation of
+     * a classic group or the group epoch of a Consumer-protocol group, and means nothing without the protocol the
+     * group uses, which a backend that reports it distinguishes by its capability, not here.
+     */
+    record GroupStateValue(String group, boolean exists, String state, long epoch, List<GroupMemberState> members)
+            implements StateValue {
+        public GroupStateValue {
+            Objects.requireNonNull(group, "group");
+            Objects.requireNonNull(state, "state");
+            members = List.copyOf(members);
+            if (!exists && (!state.isEmpty() || epoch != 0 || !members.isEmpty())) {
+                throw new IllegalArgumentException("a group that does not exist has no state, epoch or members");
+            }
+            if (exists && state.isEmpty()) {
+                throw new IllegalArgumentException("a group that exists has a state");
+            }
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.GroupState asked && asked.group().equals(group);
+        }
+    }
 }

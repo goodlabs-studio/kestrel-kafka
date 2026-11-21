@@ -77,6 +77,40 @@ func (c *Cluster) CommittedOffsets(group string, partitions []Partition) (map[Pa
 	return out, nil
 }
 
+// GroupMember is one member of a group as kfake holds it.
+type GroupMember struct {
+	MemberID   string
+	InstanceID *string
+	Assignment map[string][]int32
+}
+
+// Group is a consumer group as kfake holds it. Exists is false for a group kfake has never heard of; then nothing
+// else is set. Epoch is the generation of a classic group or the group epoch of a KIP-848 group.
+type Group struct {
+	Exists  bool
+	State   string
+	Epoch   int64
+	Members []GroupMember
+}
+
+// GroupState reads the state of a group. A group kfake does not know is Exists == false, never an empty group.
+func (c *Cluster) GroupState(group string) (Group, error) {
+	var out Group
+	if err := c.read(func() {
+		gi := c.c.GroupInfo(group)
+		if gi == nil {
+			return
+		}
+		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch)}
+		for _, m := range gi.Members {
+			out.Members = append(out.Members, GroupMember{MemberID: m.MemberID, InstanceID: m.InstanceID, Assignment: m.Assignment})
+		}
+	}); err != nil {
+		return Group{}, err
+	}
+	return out, nil
+}
+
 type groupCommits struct{ commits map[Partition]int64 }
 
 func (c *Cluster) groupCommits(group string) *groupCommits {
