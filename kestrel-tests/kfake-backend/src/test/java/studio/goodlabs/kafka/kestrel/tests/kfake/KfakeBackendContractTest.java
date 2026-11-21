@@ -11,6 +11,7 @@ import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupJoinFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
@@ -71,6 +72,7 @@ class KfakeBackendContractTest
                 OffsetFetchFaultContract,
                 ListOffsetsFaultContract,
                 HeartbeatFaultContract,
+                GroupJoinFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
@@ -152,6 +154,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<TopicIncarnationContract.PositionedReads> positionedReads() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<HeartbeatFaultContract.HeartbeatTraffic> groupJoinTraffic() {
         return Optional.of(traffic());
     }
 
@@ -247,6 +254,16 @@ class KfakeBackendContractTest
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .contains("fault.before-apply.error.api-10.code-15", "fault.before-apply.error.api-10.code-30", "fault.match.api-10.group");
+    }
+
+    /** D4-07: JoinGroup and SyncGroup errors are targets of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheJoinGroupAndSyncGroupErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-11.code-15", "fault.before-apply.error.api-11.code-27",
+                        "fault.before-apply.error.api-14.code-22", "fault.before-apply.error.api-14.code-27",
+                        "fault.match.api-11.group", "fault.match.api-14.group");
     }
 
     /** D4-07: a Heartbeat error is a target of kfake, a positive claim. */
