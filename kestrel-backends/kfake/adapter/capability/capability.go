@@ -108,6 +108,9 @@ const (
 
 	// OffsetFetchAPI is the API a client reads a group's committed offsets with (D4-12).
 	OffsetFetchAPI int16 = 9
+
+	// ListOffsetsAPI is the API a client asks for the offsets of a partition with (D5a-09).
+	ListOffsetsAPI int16 = 2
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -158,6 +161,15 @@ var OffsetFetchErrorCodes = []int16{
 	30, // GROUP_AUTHORIZATION_FAILED
 }
 
+// ListOffsetsErrorCodes are the Kafka error codes a ListOffsets can be answered with before it is applied (D5a-09),
+// each driven through an unmodified Kafka consumer by the list-offsets contract: 3 and 6 are retriable (the client
+// refreshes its metadata and asks again), 29 surfaces as a topic authorization failure.
+var ListOffsetsErrorCodes = []int16{
+	3,  // UNKNOWN_TOPIC_OR_PARTITION
+	6,  // NOT_LEADER_OR_FOLLOWER
+	29, // TOPIC_AUTHORIZATION_FAILED
+}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -192,6 +204,9 @@ func Advertised() []string {
 	ids = append(ids, MatchID(OffsetFetchAPI, MatchGroup))
 	for _, code := range OffsetFetchErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetFetchAPI, code))
+	}
+	for _, code := range ListOffsetsErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, ListOffsetsAPI, code))
 	}
 	for _, code := range OffsetCommitErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetCommitAPI, code))

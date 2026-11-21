@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
+import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
@@ -51,6 +52,7 @@ final class KafkaTraffic
                 GroupStateContract.GroupMembershipTraffic,
                 CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
                 OffsetFetchFaultContract.OffsetFetchTraffic,
+                ListOffsetsFaultContract.ListOffsetsTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -67,6 +69,8 @@ final class KafkaTraffic
     private final java.util.Set<KafkaConsumer<byte[], byte[]>> members = ConcurrentHashMap.newKeySet();
     /** One assigned consumer per session and group that only fetches committed offsets: its connections are made once. */
     private final Map<String, KafkaConsumer<byte[], byte[]>> fetchers = new ConcurrentHashMap<>();
+    /** One consumer per session that only asks for end offsets. */
+    private final Map<String, KafkaConsumer<byte[], byte[]>> listers = new ConcurrentHashMap<>();
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
@@ -396,6 +400,40 @@ final class KafkaTraffic
                 Thread.currentThread().interrupt();
             }
             throw new IllegalStateException("the lookup of the coordinator of " + group + " did not finish", e);
+        }
+    }
+
+    @Override
+    public void prepare(ClusterSession session) {
+        lister(session);
+        list(session);
+    }
+
+    private KafkaConsumer<byte[], byte[]> lister(ClusterSession session) {
+        return listers.computeIfAbsent(session.id().value(), key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            return new KafkaConsumer<>(config);
+        });
+    }
+
+    @Override
+    public ListOffsetsFaultContract.Listed list(ClusterSession session) {
+        KafkaConsumer<byte[], byte[]> consumer = lister(session);
+        try {
+            consumer.endOffsets(List.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0)),
+                    java.time.Duration.ofSeconds(30));
+            return ListOffsetsFaultContract.Listed.succeeded();
+        } catch (org.apache.kafka.common.errors.TimeoutException e) {
+            throw new IllegalStateException("the end offsets request did not finish", e);
+        } catch (RuntimeException e) {
+            Errors errors = Errors.forException(e);
+            if (errors == Errors.UNKNOWN_SERVER_ERROR) {
+                throw new IllegalStateException("the end offsets request failed in the client", e);
+            }
+            return ListOffsetsFaultContract.Listed.error(errors.code());
         }
     }
 
@@ -802,5 +840,7 @@ final class KafkaTraffic
         members.clear();
         fetchers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
         fetchers.clear();
+        listers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
+        listers.clear();
     }
 }

@@ -80,7 +80,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D5a-06 throttle patching | X | none | Unsupported |
 | D5a-07 stale metadata | W (timing) | after S4 | NotStarted |
 | D5a-08 FindCoordinator rewriting | X | none | Unsupported |
-| D5a-09 / 10 ListOffsets, Fetch errors | N | S2 | NotStarted |
+| D5a-09 / 10 ListOffsets, Fetch errors | N | S2c | ListOffsets verified for before-apply codes 3, 6, 29 (`ListOffsetsFaultContract`); Fetch errors NotStarted | Partial |
 | D5a-11 schema-aware patching | X now | none (#59) | Unsupported |
 | D5a-12 provenance | W | exists | Exists |
 
