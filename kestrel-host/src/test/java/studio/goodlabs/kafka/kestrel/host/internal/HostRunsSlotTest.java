@@ -32,8 +32,16 @@ class HostRunsSlotTest {
         return RemoteScenarios.toPlan(definition, Set.of("absent"), false);
     }
 
+    /** How long a run that ends by itself may take; far above what it needs, so only a run that never ends reaches it. */
+    private static final long BOUND_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
     private static void spinUntilTerminal(HostRuns runs, String id) {
-        while (runs.get(id).getState() != RemoteProto.RunState.RUN_STATE_TERMINAL) {
+        long deadline = System.nanoTime() + BOUND_NANOS;
+        RemoteProto.RunState state;
+        while ((state = runs.get(id).getState()) != RemoteProto.RunState.RUN_STATE_TERMINAL) {
+            if (System.nanoTime() - deadline > 0) {
+                throw new AssertionError("run " + id + " did not become terminal within 30 seconds; its state is " + state);
+            }
             Thread.onSpinWait();
         }
     }
