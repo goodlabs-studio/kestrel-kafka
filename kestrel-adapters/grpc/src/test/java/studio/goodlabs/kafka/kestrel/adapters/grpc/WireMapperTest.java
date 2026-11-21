@@ -427,7 +427,9 @@ class WireMapperTest {
                 new ClusterMutation.ExpandPartitions("b", 6),
                 ClusterMutation.AddBroker.next(),
                 ClusterMutation.AddBroker.withId(0),
-                new ClusterMutation.RemoveBroker(new BrokerId(2)));
+                new ClusterMutation.RemoveBroker(new BrokerId(2)),
+                new ClusterMutation.AdvanceLogStart(new TopicPartition("t", 3), 7),
+                new ClusterMutation.RehashCoordinators());
 
         for (ClusterMutation mutation : mutations) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(mutation))).isEqualTo(mutation);
@@ -443,6 +445,29 @@ class WireMapperTest {
 
         ControlProto.ClusterSpec withoutIt = WireMapper.toWire(spec).toBuilder().clearTopicAutoCreation().build();
         assertThat(WireMapper.fromWire(withoutIt).autoCreation()).isEqualTo(TopicAutoCreation.DISABLED);
+    }
+
+    @Test
+    void aLogStartAdvanceWithoutAPartitionIsAProtocolViolationNotADefault() {
+        ControlProto.ClusterMutation wire = ControlProto.ClusterMutation.newBuilder()
+                .setAdvanceLogStart(ControlProto.ClusterMutation.AdvanceLogStart.newBuilder().setOffset(3))
+                .build();
+
+        assertThatThrownBy(() -> WireMapper.fromWire(wire))
+                .isInstanceOf(BackendError.TransportFailure.class)
+                .hasMessageContaining("protocol violation");
+    }
+
+    @Test
+    void aNegativeLogStartOffsetIsAProtocolViolationNotAnOffsetOfZero() {
+        ControlProto.ClusterMutation wire = ControlProto.ClusterMutation.newBuilder()
+                .setAdvanceLogStart(ControlProto.ClusterMutation.AdvanceLogStart.newBuilder()
+                        .setPartition(ControlProto.TopicPartition.newBuilder().setTopic("t").setPartition(0))
+                        .setOffset(-1))
+                .build();
+
+        assertThatThrownBy(() -> WireMapper.fromWire(wire))
+                .isInstanceOf(BackendError.TransportFailure.class);
     }
 
     @Test

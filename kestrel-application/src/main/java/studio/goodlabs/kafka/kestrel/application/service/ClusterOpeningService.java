@@ -568,6 +568,9 @@ public final class ClusterOpeningService implements OpenCluster {
             if (mutation instanceof ClusterMutation.MoveLeader move) {
                 return "topic " + move.partition().topic();
             }
+            if (mutation instanceof ClusterMutation.AdvanceLogStart advance) {
+                return "topic " + advance.partition().topic();
+            }
             if (mutation instanceof ClusterMutation.AddBroker || mutation instanceof ClusterMutation.RemoveBroker) {
                 return "the brokers";
             }

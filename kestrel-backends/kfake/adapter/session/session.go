@@ -320,6 +320,23 @@ func (s *Session) MoveLeader(topic string, partition, node int32) error {
 	return s.cl.MoveLeader(topic, partition, node)
 }
 
+// AdvanceLogStart executes the log-start advance mutation.
+func (s *Session) AdvanceLogStart(topic string, partition int32, offset int64) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.AdvanceLogStart}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.AdvanceLogStart(topic, partition, offset)
+}
+
+// RehashCoordinators executes the global coordinator redistribution.
+func (s *Session) RehashCoordinators() error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RehashCoordinators}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	s.cl.RehashCoordinators()
+	return nil
+}
+
 // CreateTopic creates a topic while the session runs.
 func (s *Session) CreateTopic(topic string, partitions int32, configs map[string]string) error {
 	need := []string{capability.ClusterMutation, capability.CreateTopic}

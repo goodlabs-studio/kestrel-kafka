@@ -118,7 +118,7 @@ func refusal(err error) error {
 	case kerr.UnknownTopicOrPartition, kerr.UnknownTopicID:
 		return fmt.Errorf("%w: %v", ErrNotFound, err)
 	case kerr.InvalidTopicException, kerr.InvalidPartitions, kerr.InvalidReplicationFactor,
-		kerr.InvalidConfig, kerr.InvalidRequest:
+		kerr.InvalidConfig, kerr.InvalidRequest, kerr.OffsetOutOfRange:
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	return err
@@ -386,6 +386,23 @@ func (c *Cluster) MoveLeader(topic string, partition, node int32) error {
 		return fmt.Errorf("%w: %v", ErrNotFound, err)
 	}
 	return nil
+}
+
+// AdvanceLogStart moves the log start of the partition to offset, as a DeleteRecords request would, outside the
+// request path (so it is neither observed nor counted by a rule). An offset below the log start or above the high
+// watermark is invalid, and a partition kfake does not have is not found; neither changes anything.
+func (c *Cluster) AdvanceLogStart(topic string, partition int32, offset int64) error {
+	if offset < 0 {
+		// kfake reads -1 as "to the high watermark"; that is a different request than the one asked.
+		return fmt.Errorf("%w: a log start offset is not negative: %d", ErrInvalid, offset)
+	}
+	return refusal(c.c.DeleteRecords(topic, partition, offset))
+}
+
+// RehashCoordinators recomputes the coordinator of every group and transactional id at once. It is global: kfake
+// has no per-key move, so there is no narrower operation here to substitute it for.
+func (c *Cluster) RehashCoordinators() {
+	c.c.RehashCoordinators()
 }
 
 // Decision is what a rule decided to do with the request being handled.

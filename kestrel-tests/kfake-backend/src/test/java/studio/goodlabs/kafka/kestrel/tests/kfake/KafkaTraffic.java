@@ -22,6 +22,7 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
@@ -42,6 +43,7 @@ final class KafkaTraffic
                 OffsetCommitTraffic,
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
+                CoordinatorRehashContract.CoordinatorView,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
                 BrokerLifecycleContract.MembershipView,
@@ -360,6 +362,18 @@ final class KafkaTraffic
             return description.partitions().get(partition.partition()).leader().id();
         } catch (Exception e) {
             throw new IllegalStateException("could not read the leader of " + partition, e);
+        }
+    }
+
+    @Override
+    public int coordinatorOf(ClusterSession session, String group) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            return admin.describeConsumerGroups(List.of(group)).describedGroups().get(group)
+                    .get(15, TimeUnit.SECONDS).coordinator().id();
+        } catch (Exception e) {
+            throw new IllegalStateException("could not read the coordinator of group " + group, e);
         }
     }
 

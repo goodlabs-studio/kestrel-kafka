@@ -334,7 +334,15 @@ message ClusterMutation {
   message RemoveBroker {
     uint32 broker_id = 1;
   }
+  message AdvanceLogStart {
+    TopicPartition partition = 1;
+    int64 offset = 2;
+  }
+  // Global: every group and transactional id (D1-07). Not a targeted move.
+  message RehashCoordinators {}
   oneof mutation {
+    AdvanceLogStart advance_log_start = 7;
+    RehashCoordinators rehash_coordinators = 8;
     AddBroker add_broker = 5;
     RemoveBroker remove_broker = 6;
     MoveLeader move_leader = 1;

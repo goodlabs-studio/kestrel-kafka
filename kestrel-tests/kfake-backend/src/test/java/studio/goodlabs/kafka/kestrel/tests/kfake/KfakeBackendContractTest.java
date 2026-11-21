@@ -9,6 +9,8 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.contract.AfterApplyFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
+import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
@@ -57,6 +59,8 @@ class KfakeBackendContractTest
                 MutationCapabilityContract,
                 BrokerLifecycleContract,
                 ClusterMutationContract,
+                LogStartContract,
+                CoordinatorRehashContract,
                 EndpointsContract,
                 TopicsContract,
                 ObservationContract,
@@ -120,6 +124,16 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<StateTraffic> logStartTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> coordinatorView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
         return Optional.of(traffic());
     }
@@ -177,6 +191,14 @@ class KfakeBackendContractTest
                             new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ExpandPartitions("x", 2)))
                     .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing.class);
         }
+    }
+
+    /** D5b-08 and D1-07 are target capabilities of kfake: a positive claim, so refusing them is a failure here. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheLogStartAdvanceAndTheGlobalCoordinatorRehash() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("cluster.mutation.advance-log-start", "cluster.mutation.rehash-coordinators");
     }
 
     @org.junit.jupiter.api.Test

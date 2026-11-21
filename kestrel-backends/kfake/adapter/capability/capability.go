@@ -26,9 +26,15 @@ const (
 
 	// Broker lifecycle (#85). Only what kfake models: a broker joins or leaves for good. A broker that is
 	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
-	AddBroker       = "cluster.mutation.add-broker"
-	RemoveBroker    = "cluster.mutation.remove-broker"
-	TopicAutoCreate = "cluster.topic.auto-create"
+	AddBroker = "cluster.mutation.add-broker"
+
+	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
+	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
+	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
+	AdvanceLogStart    = "cluster.mutation.advance-log-start"
+	RehashCoordinators = "cluster.mutation.rehash-coordinators"
+	RemoveBroker       = "cluster.mutation.remove-broker"
+	TopicAutoCreate    = "cluster.topic.auto-create"
 
 	Observation = "observation.events"
 
@@ -129,6 +135,7 @@ func Advertised() []string {
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
+		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

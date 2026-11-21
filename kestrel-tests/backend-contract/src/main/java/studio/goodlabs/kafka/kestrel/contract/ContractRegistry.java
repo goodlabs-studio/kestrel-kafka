@@ -21,6 +21,8 @@ public final class ContractRegistry {
         contracts.put(CoreCapabilities.FAULT_ARMING, FaultArmingContract.class);
         contracts.put(CoreCapabilities.CLUSTER_MUTATION, MutationCapabilityContract.class);
         contracts.put(ClusterMutationContract.MOVE_LEADER, ClusterMutationContract.class);
+        contracts.put(LogStartContract.ADVANCE_LOG_START, LogStartContract.class);
+        contracts.put(CoordinatorRehashContract.REHASH_COORDINATORS, CoordinatorRehashContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(BrokerLifecycleContract.ADD_BROKER, BrokerLifecycleContract.class);
         contracts.put(BrokerLifecycleContract.REMOVE_BROKER, BrokerLifecycleContract.class);

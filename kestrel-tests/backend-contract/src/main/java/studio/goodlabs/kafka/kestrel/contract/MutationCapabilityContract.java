@@ -32,7 +32,9 @@ public interface MutationCapabilityContract extends BackendContractFixture {
                 new ClusterMutation.DeleteTopic("refused"),
                 ClusterMutation.AddBroker.next(),
                 new ClusterMutation.RemoveBroker(new BrokerId(0)),
-                new ClusterMutation.ExpandPartitions("refused", 2));
+                new ClusterMutation.ExpandPartitions("refused", 2),
+                new ClusterMutation.AdvanceLogStart(new TopicPartition("contract-topic", 0), 0),
+                new ClusterMutation.RehashCoordinators());
     }
 
     private static CapabilityId kindCapability(ClusterMutation mutation) {

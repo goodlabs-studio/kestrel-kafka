@@ -451,6 +451,20 @@ public final class WireMapper {
                             .setBrokerId(remove.brokerId().value()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.AdvanceLogStart advance) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setAdvanceLogStart(ControlProto.ClusterMutation.AdvanceLogStart.newBuilder()
+                            .setPartition(ControlProto.TopicPartition.newBuilder()
+                                    .setTopic(advance.partition().topic())
+                                    .setPartition(advance.partition().partition()))
+                            .setOffset(advance.offset()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.RehashCoordinators) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setRehashCoordinators(ControlProto.ClusterMutation.RehashCoordinators.getDefaultInstance())
+                    .build();
+        }
         throw new IllegalStateException("no wire mapping for cluster mutation " + mutation.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -475,6 +489,17 @@ public final class WireMapper {
                             : ClusterMutation.AddBroker.next();
                 case REMOVE_BROKER:
                     return new ClusterMutation.RemoveBroker(new BrokerId(mutation.getRemoveBroker().getBrokerId()));
+                case ADVANCE_LOG_START:
+                    if (!mutation.getAdvanceLogStart().hasPartition()) {
+                        throw new IllegalArgumentException("a log start advance names no partition");
+                    }
+                    return new ClusterMutation.AdvanceLogStart(
+                            new TopicPartition(
+                                    mutation.getAdvanceLogStart().getPartition().getTopic(),
+                                    mutation.getAdvanceLogStart().getPartition().getPartition()),
+                            mutation.getAdvanceLogStart().getOffset());
+                case REHASH_COORDINATORS:
+                    return new ClusterMutation.RehashCoordinators();
                 case DELETE_TOPIC:
                     return new ClusterMutation.DeleteTopic(mutation.getDeleteTopic().getTopic());
                 case EXPAND_PARTITIONS:
