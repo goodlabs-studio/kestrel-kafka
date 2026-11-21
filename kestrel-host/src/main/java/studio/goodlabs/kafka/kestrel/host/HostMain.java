@@ -23,6 +23,8 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * surface only (no state witness API), which is what a consumer of an older host sees; {@code --no-faults} starts a host
  * without the fault API, which is the surface before B5; {@code --no-holds} starts a host with the fault API but without the
  * hold actions, the release of a hold and the wait for its resolution, which is the fault surface before C2b.
+ * {@code --no-scenarios} starts a host without the scenario-run service (D9, Proposed), which is the surface before it;
+ * {@code --max-runs N}, {@code --max-concurrent-runs N} and {@code --max-definition-bytes N} lower its advertised limits.
  */
 public final class HostMain {
 
@@ -33,7 +35,13 @@ public final class HostMain {
         boolean witnesses = true;
         boolean faults = true;
         boolean holds = true;
+        boolean scenarios = true;
+        RunLimits runLimits = RunLimits.defaults();
         for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("--no-scenarios")) {
+                scenarios = false;
+                continue;
+            }
             if (args[i].equals("--no-faults")) {
                 faults = false;
                 continue;
@@ -63,6 +71,15 @@ public final class HostMain {
                 case "--max-finish-events":
                     limits = limits.withMaxFinishEvents(value);
                     break;
+                case "--max-runs":
+                    runLimits = runLimits.withMaxRunsPerPrincipal(value);
+                    break;
+                case "--max-concurrent-runs":
+                    runLimits = runLimits.withMaxConcurrentRuns(value);
+                    break;
+                case "--max-definition-bytes":
+                    runLimits = runLimits.withMaxDefinitionBytes(value);
+                    break;
                 default:
                     usage("unknown option " + args[i]);
             }
@@ -76,7 +93,8 @@ public final class HostMain {
         }
         BackendRegistry registry = BackendRegistry.discover();
         int status = 0;
-        try (KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifier.trim()).withLimits(limits).withWitnesses(witnesses).withFaults(faults).withHolds(holds))) {
+        try (KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifier.trim()).withLimits(limits).withWitnesses(witnesses).withFaults(faults).withHolds(holds)
+                .withScenarios(scenarios).withRunLimits(runLimits))) {
             System.out.println("kestrel-host-ready address=" + host.address() + " instance=" + host.hostInstanceId()
                     + " protocol=kestrel.remote.v1");
             System.out.flush();
@@ -98,7 +116,7 @@ public final class HostMain {
     }
 
     private static void usage(String problem) {
-        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds]");
+        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds] [--no-scenarios] [--max-runs N] [--max-concurrent-runs N] [--max-definition-bytes N]");
         System.exit(2);
     }
 }

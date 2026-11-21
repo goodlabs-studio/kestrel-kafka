@@ -40,7 +40,8 @@ public final class KestrelHost implements AutoCloseable {
     public static KestrelHost start(HostOptions options) throws IOException {
         Objects.requireNonNull(options, "options");
         HostCore core = new HostCore(
-                options.registry(), Verifier.parse(options.principalVerifier()), options.limits(), options.witnesses(), options.faults(), options.holds());
+                options.registry(), Verifier.parse(options.principalVerifier()), options.limits(), options.witnesses(), options.faults(), options.holds(),
+                options.scenarios(), options.runLimits());
         NettyServerBuilder builder = NettyServerBuilder.forAddress(
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), options.port()), InsecureServerCredentials.create());
         RemoteServices.services(core)

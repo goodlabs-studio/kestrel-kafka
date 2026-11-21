@@ -45,6 +45,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.host.HostLimits;
+import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -79,6 +80,8 @@ public final class HostCore {
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
     /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
     static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE);
+    /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
+    static final String FEATURE_SCENARIO = "scenario.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -88,18 +91,33 @@ public final class HostCore {
     private final boolean witnesses;
     private final boolean faults;
     private final boolean holds;
+    private final RunLimits runLimits;
+    /** The scenario runs this host serves (D9, Proposed), or null for a host without them. */
+    private final HostRuns runs;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
 
     public HostCore(
-            BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds) {
+            BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds,
+            boolean scenarios, RunLimits runLimits) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.principal = Objects.requireNonNull(principal, "principal");
         this.limits = Objects.requireNonNull(limits, "limits");
         this.witnesses = witnesses;
         this.faults = faults;
         this.holds = faults && holds;
+        this.runLimits = Objects.requireNonNull(runLimits, "runLimits");
+        this.runs = scenarios ? new HostRuns(registry, runLimits, this.holds) : null;
+    }
+
+    /** Whether this host serves scenario runs (D9, Proposed). A host that does not is exactly the surface before them. */
+    public boolean scenarios() {
+        return runs != null;
+    }
+
+    public RunLimits runLimits() {
+        return runLimits;
     }
 
     /** Whether this host serves the state witness API. A host that does not is exactly the B1 surface. */
@@ -118,6 +136,9 @@ public final class HostCore {
         }
         if (holds) {
             all.addAll(HOLD_FEATURES);
+        }
+        if (runs != null) {
+            all.add(FEATURE_SCENARIO);
         }
         return List.copyOf(all);
     }
@@ -246,8 +267,24 @@ public final class HostCore {
     }
 
     private static ClusterRequest clusterRequest(RemoteProto.CreateSessionRequest request) {
-        RemoteProto.ClusterSpec spec = request.getSpecification();
-        if (!request.hasSpecification() || !spec.hasKafkaRelease()) {
+        if (!request.hasSpecification()) {
+            throw new IllegalArgumentException("the cluster specification names no Kafka release");
+        }
+        ClusterRequest cluster = ClusterRequest.of(specification(request.getSpecification()));
+        Set<CapabilityId> declared = new TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
+        for (String id : request.getDeclaredCapabilityIdsList()) {
+            declared.add(new CapabilityId(id));
+        }
+        return cluster.requiring(declared.toArray(new CapabilityId[0]));
+    }
+
+    /**
+     * The domain specification of a wire cluster specification, shared by a session's creation and a scenario definition.
+     *
+     * @throws IllegalArgumentException if it does not state a cluster (no Kafka release, no brokers, a bad topic)
+     */
+    static ClusterSpecification specification(RemoteProto.ClusterSpec spec) {
+        if (!spec.hasKafkaRelease()) {
             throw new IllegalArgumentException("the cluster specification names no Kafka release");
         }
         List<TopicSpec> topics = new ArrayList<>();
@@ -268,12 +305,7 @@ public final class HostCore {
         if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
             auto = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
         }
-        ClusterRequest cluster = ClusterRequest.of(new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, auto));
-        Set<CapabilityId> declared = new TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
-        for (String id : request.getDeclaredCapabilityIdsList()) {
-            declared.add(new CapabilityId(id));
-        }
-        return cluster.requiring(declared.toArray(new CapabilityId[0]));
+        return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, auto);
     }
 
     /**
@@ -1005,7 +1037,53 @@ public final class HostCore {
     // ---- shutdown -----------------------------------------------------------------------------------------------------
 
     /** Releases every session this host still holds open, best effort; the registry is the final owner. */
+    // ---- scenario runs (D9, Proposed) ----------------------------------------------------------------------------------------
+
+    /**
+     * Decodes and checks a definition exactly as a creation would and starts nothing: a read. The size limit is checked
+     * first (a larger definition is refused whole, never truncated).
+     */
+    private RemoteScenarios.Plan plan(RemoteProto.ScenarioDefinition definition) {
+        if (definition.getSerializedSize() > runLimits.maxDefinitionBytes()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED,
+                    "the definition is " + definition.getSerializedSize() + " bytes, over the host limit of " + runLimits.maxDefinitionBytes()
+                            + "; it is never truncated");
+        }
+        return RemoteScenarios.toPlan(definition, registry.names(), holds);
+    }
+
+    public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
+        RemoteScenarios.Plan plan = plan(request.getDefinition());
+        RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
+        plan.scenario().requiredCapabilities().stream().map(requirement -> requirement.id().value()).sorted()
+                .forEach(response::addRequiredCapabilityIds);
+        return response.build();
+    }
+
+    public RemoteProto.Operation createRun(RemoteProto.CreateRunRequest request) {
+        if (request.getIdempotencyKey().isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        return runs.create(request.getIdempotencyKey(), plan(request.getDefinition()));
+    }
+
+    public RemoteProto.Run getRun(String runId) {
+        return runs.get(runId);
+    }
+
+    public RemoteProto.Run signalWorkload(String runId) {
+        return runs.signal(runId);
+    }
+
+    public RemoteProto.Run cancelRun(String runId) {
+        return runs.cancel(runId);
+    }
+
     public void releaseAll() {
+        if (runs != null) {
+            // Runs first: each releases its own cluster as it ends, and none outlives the host as a pass.
+            runs.shutdown();
+        }
         List<HostSession> open;
         synchronized (lock) {
             open = new ArrayList<>(sessions.values());

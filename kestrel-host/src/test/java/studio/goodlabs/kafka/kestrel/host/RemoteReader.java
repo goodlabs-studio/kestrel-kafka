@@ -316,4 +316,63 @@ final class RemoteReader {
         }
         return true;
     }
+
+    // ---- scenario runs (D9, Proposed) ----------------------------------------------------------------------------------
+
+    /** What a consumer concludes about a received run. */
+    enum RunReading {
+        CREATED,
+        RUNNING,
+        /** Terminal with an outcome this reader knows; whether it is a pass is {@link #isRunPass}. */
+        TERMINAL,
+        /** An unset or unknown state, a terminal run with no outcome or an outcome kind this reader does not know. */
+        UNRECOGNISED
+    }
+
+    /** Tier 2: a state or an outcome kind this reader does not know is unrecognised, never terminal and never a pass. */
+    RunReading run(RemoteProto.Run run) {
+        switch (run.getState()) {
+            case RUN_STATE_CREATED:
+                return RunReading.CREATED;
+            case RUN_STATE_RUNNING:
+                return RunReading.RUNNING;
+            case RUN_STATE_TERMINAL:
+                if (!run.hasOutcome()) {
+                    return RunReading.UNRECOGNISED;
+                }
+                switch (run.getOutcome().getKind()) {
+                    case RUN_OUTCOME_KIND_PASSED:
+                    case RUN_OUTCOME_KIND_FAILED:
+                    case RUN_OUTCOME_KIND_UNSUPPORTED:
+                    case RUN_OUTCOME_KIND_INAPPLICABLE:
+                    case RUN_OUTCOME_KIND_INVALID:
+                    case RUN_OUTCOME_KIND_CANCELLED:
+                    case RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR:
+                        return RunReading.TERMINAL;
+                    default:
+                        return RunReading.UNRECOGNISED;
+                }
+            default:
+                return RunReading.UNRECOGNISED;
+        }
+    }
+
+    /**
+     * A run passed only when it is terminal with a known PASSED outcome that carries at least one assertion, every one of which
+     * passed. Anything else, an unrecognised run included, is not a pass.
+     */
+    boolean isRunPass(RemoteProto.Run run) {
+        if (run(run) != RunReading.TERMINAL || run.getOutcome().getKind() != RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED) {
+            return false;
+        }
+        if (run.getOutcome().getAssertionsCount() == 0) {
+            return false;
+        }
+        for (RemoteProto.AssertionOutcome assertion : run.getOutcome().getAssertionsList()) {
+            if (!assertion.getPassed()) {
+                return false;
+            }
+        }
+        return true;
+    }
 }

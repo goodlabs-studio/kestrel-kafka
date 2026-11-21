@@ -19,40 +19,54 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * @param holds whether the host serves the hold surface of the fault API (C2b, Proposed): the hold actions, the release of
  *     a hold and the wait for its resolution. False is a host with faults but no holds, which neither advertises nor serves
  *     them; it has no effect on a host without faults, which has no holds either
+ * @param scenarios whether the host serves the scenario-run surface (D9, Proposed): false is a host without it, which
+ *     neither advertises nor serves {@code scenario.v1} and is exactly the surface before it
+ * @param runLimits the bounds of the scenario-run surface; advertised only when it is served
  */
 public record HostOptions(
         BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses, boolean faults,
-        boolean holds) {
+        boolean holds, boolean scenarios, RunLimits runLimits) {
 
     public HostOptions {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(principalVerifier, "principalVerifier");
         Objects.requireNonNull(limits, "limits");
+        Objects.requireNonNull(runLimits, "runLimits");
         if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("port out of range: " + port);
         }
     }
 
     public static HostOptions of(BackendRegistry registry, String principalVerifier) {
-        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true, true);
+        return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true, true, true, RunLimits.defaults());
     }
 
     public HostOptions withLimits(HostLimits limits) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds, scenarios, runLimits);
     }
 
     /** A host with or without the state witness API; without it the host is the surface before B4b. */
     public HostOptions withWitnesses(boolean witnesses) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds, scenarios, runLimits);
     }
 
     /** A host with or without the fault API; without it the host is exactly the surface before B5. */
     public HostOptions withFaults(boolean faults) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds, scenarios, runLimits);
     }
 
     /** A host with or without the hold surface; without it the host is the fault surface before C2b. */
     public HostOptions withHolds(boolean holds) {
-        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds);
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds, scenarios, runLimits);
+    }
+
+    /** A host with or without the scenario-run surface; without it the host is exactly the surface before D9. */
+    public HostOptions withScenarios(boolean scenarios) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds, scenarios, runLimits);
+    }
+
+    /** The bounds of the scenario-run surface. */
+    public HostOptions withRunLimits(RunLimits runLimits) {
+        return new HostOptions(registry, principalVerifier, port, limits, witnesses, faults, holds, scenarios, runLimits);
     }
 }

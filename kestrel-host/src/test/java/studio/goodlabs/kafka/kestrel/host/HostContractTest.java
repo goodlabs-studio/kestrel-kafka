@@ -58,6 +58,8 @@ class HostContractTest {
     private RemoteClient principal;
     private RemoteClient session;
     private final ExecutorService threads = Executors.newCachedThreadPool();
+    private boolean scenariosServed = true;
+    private RunLimits runLimits = RunLimits.defaults();
 
     @BeforeEach
     void start() throws IOException {
@@ -80,7 +82,8 @@ class HostContractTest {
         stop();
         registry = BackendRegistry.of(List.of(backend));
         host = KestrelHost.start(HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits)
-                .withWitnesses(witnesses).withFaults(faults).withHolds(holds));
+                .withWitnesses(witnesses).withFaults(faults).withHolds(holds)
+                .withScenarios(scenariosServed).withRunLimits(runLimits));
         channel = Grpc.newChannelBuilder(host.address(), InsecureChannelCredentials.create()).build();
         principal = new RemoteClient(channel, PRINCIPAL);
         session = new RemoteClient(channel, SESSION);
@@ -2733,6 +2736,479 @@ class HostContractTest {
         List<String> violations = isolationViolations();
 
         assertThat(violations).as("the scenario must notice that two sessions share state").isNotEmpty();
+    }
+
+    // ---- C74 .. C83: scenario runs (D9, Proposed) -----------------------------------------------------------------------------
+
+    private static final RemoteReader RUNS = new RemoteReader();
+
+    private static RemoteProto.ScenarioAssertion produceAtLeast(int n) {
+        return RemoteProto.ScenarioAssertion.newBuilder()
+                .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0).setAtLeast(n)).build();
+    }
+
+    /** A definition for the scripted backend: one broker, one topic, an external workload and "at least one Produce". */
+    private static RemoteProto.ScenarioDefinition.Builder definition(String name) {
+        return RemoteProto.ScenarioDefinition.newBuilder()
+                .setSchemaVersion(1)
+                .setName(name)
+                .setBackend("scripted")
+                .setCluster(RemoteProto.ClusterSpec.newBuilder()
+                        .setBrokers(1)
+                        .addTopics(RemoteProto.TopicSpec.newBuilder().setName("t").setPartitions(1))
+                        .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
+                .setDeadlineMillis(120_000)
+                .setExternalWorkload(true)
+                .addAssertions(produceAtLeast(1));
+    }
+
+    private RemoteProto.Operation createRun(String key, RemoteProto.ScenarioDefinition definition) {
+        return principal.scenarios.createRun(
+                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).build());
+    }
+
+    private String runIdOf(RemoteProto.Operation operation) {
+        assertThat(operation.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(operation.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.CREATE_RUN);
+        assertThat(operation.getCreateRun().getRunId()).isNotBlank();
+        return operation.getCreateRun().getRunId();
+    }
+
+    private RemoteProto.Run getRun(String runId) {
+        return principal.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId(runId).build());
+    }
+
+    /**
+     * Reads the run until it satisfies {@code until}. A run advances on its own thread and the surface has no run stream (D9-09
+     * is not built), so the only way to learn that it advanced is to read it again; the bound is a failure, not a pause.
+     */
+    private RemoteProto.Run awaitRun(String runId, java.util.function.Predicate<RemoteProto.Run> until) {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        RemoteProto.Run run = getRun(runId);
+        while (!until.test(run)) {
+            if (System.nanoTime() > limit) {
+                throw new AssertionError("the run did not reach the awaited state within 60s: " + run);
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+            run = getRun(runId);
+        }
+        return run;
+    }
+
+    private RemoteProto.Run awaitPublished(String runId) {
+        return awaitRun(runId, r -> RUNS.run(r) == RemoteReader.RunReading.RUNNING && r.getBootstrapServersCount() > 0);
+    }
+
+    private RemoteProto.Run awaitTerminal(String runId) {
+        return awaitRun(runId, r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
+    }
+
+    private RemoteProto.Run signal(String runId) {
+        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).build());
+    }
+
+    private RemoteProto.Run cancel(String runId) {
+        return principal.scenarios.cancelRun(RemoteProto.CancelRunRequest.newBuilder().setRunId(runId).build());
+    }
+
+    private void startWithRunLimits(RunLimits limits) throws IOException {
+        runLimits = limits;
+        startWith(HostLimits.defaults());
+    }
+
+    private RemoteProto.ValidateScenarioRequest validating(RemoteProto.ScenarioDefinition definition) {
+        return RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).build();
+    }
+
+    @Test
+    void c74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownVersionIsRefusedBeforeAnyRunRecordOrCluster() throws IOException {
+        startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
+        RemoteProto.ScenarioDefinition ok = definition("c74").build();
+        Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("no name", definition(" ").build());
+        invalid.put("no schema version", definition("n").setSchemaVersion(0).build());
+        invalid.put("unknown backend", definition("n").setBackend("nope").build());
+        invalid.put("no cluster release", definition("n").setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)).build());
+        invalid.put("no assertions", definition("n").clearAssertions().build());
+        invalid.put("an unset step", definition("n").addSteps(RemoteProto.ScenarioStep.getDefaultInstance()).build());
+        invalid.put("an unset assertion", definition("n").addAssertions(RemoteProto.ScenarioAssertion.getDefaultInstance()).build());
+        invalid.put("an assertion that cannot fail",
+                definition("n").clearAssertions().addAssertions(produceAtLeast(0)).build());
+        invalid.put("at_least not set", definition("n").clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+                .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0))).build());
+        invalid.put("exactly not set", definition("n").clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+                .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1"))).build());
+        invalid.put("no deadline", definition("n").setDeadlineMillis(0).build());
+        invalid.put("a wait with no workload", definition("n").setExternalWorkload(false).addSteps(RemoteProto.ScenarioStep.newBuilder()
+                .setWaitFor(RemoteProto.WaitForStep.newBuilder().setSelector(produceOfT0()))).build());
+        invalid.put("an arm step with an unset rule", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder()
+                .setArm(RemoteProto.ArmStep.getDefaultInstance())).build());
+
+        for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
+                    .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(refusedWith(() -> createRun("bad", entry.getValue())))
+                    .as("creating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        RemoteProto.ScenarioDefinition future = definition("n").setSchemaVersion(2).build();
+        StatusRuntimeException unknownVersion = refusal(() -> principal.scenarios.validateScenario(validating(future)));
+        assertThat(RemoteClient.kindOf(unknownVersion)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(unknownVersion).getMissingCapabilityIdsList()).containsExactly("scenario.schema.v2");
+        assertThat(refusedWith(() -> createRun("bad", future))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+
+        // A valid definition answers what it needs, derived from its steps and assertions.
+        RemoteProto.ScenarioDefinition withSteps = definition("c74-steps")
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setWaitFor(RemoteProto.WaitForStep.newBuilder().setSelector(produceOfT0())))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setReleaseHold(RemoteProto.ReleaseHoldStep.newBuilder().setRuleId("r1")))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+                        .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(1)))
+                .build();
+        assertThat(principal.scenarios.validateScenario(validating(ok)).getRequiredCapabilityIdsList())
+                .contains("observation.events", "observation.event.request-observed");
+        assertThat(principal.scenarios.validateScenario(validating(withSteps)).getRequiredCapabilityIdsList())
+                .contains("fault.arming", "fault.before-apply.error.api-0.code-10", "fault.observe.api-0", "observation.event.fault-applied");
+
+        // Nothing started and nothing was recorded: the one run the cap allows is still available.
+        assertThat(backend.sessions).as("no cluster was provisioned").isEmpty();
+        String runId = runIdOf(createRun("c74-ok", ok));
+        assertThat(runId).isNotBlank();
+    }
+
+    @Test
+    void c75_aRunWithAnExternalWorkloadPublishesItsBootstrapServersIsSignalledAndEndsPassedWithItsAssertionsEvaluatedOnTheCompleteTrace() {
+        String runId = runIdOf(createRun("run-1", definition("c75").build()));
+
+        RemoteProto.Run running = awaitPublished(runId);
+
+        assertThat(running.getBootstrapServersList()).containsExactly("127.0.0.1:9092");
+        assertThat(running.getWorkloadSignalled()).isFalse();
+        assertThat(running.hasOutcome()).as("a running run has no outcome").isFalse();
+        // The workload's Produce reaches the cluster the run opened, then the workload says it is done.
+        backend.last().request();
+        assertThat(signal(runId).getWorkloadSignalled()).isTrue();
+        RemoteProto.Run done = awaitTerminal(runId);
+
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(done.getOutcome().getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName)
+                .containsExactly("request-observed:api-0>=1");
+        assertThat(done.getBootstrapServersList()).as("the cluster is closed").isEmpty();
+        assertThat(backend.closes.get()).isEqualTo(1);
+        assertThat(getRun(runId)).as("a terminal run is immutable").isEqualTo(done);
+    }
+
+    @Test
+    void c76_creatingARunIsIdempotentByKeyAndSemanticDefinitionAndADifferentDefinitionUnderTheKeyIsRefused() throws IOException {
+        startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(2));
+        RemoteProto.ScenarioDefinition d = definition("c76").build();
+
+        RemoteProto.Operation first = createRun("k1", d);
+        RemoteProto.Operation retried = createRun("k1", d);
+
+        assertThat(retried).as("the recorded operation, never a second execution").isEqualTo(first);
+        assertThat(runIdOf(retried)).isEqualTo(runIdOf(first));
+        // An equal definition built another way (map entries in another order, an explicit default) is the same definition.
+        // (The scripted backend accepts the option "ok" and refuses an unknown one, so "ok" is present in both.)
+        RemoteProto.ScenarioDefinition reordered = d.toBuilder().putBackendOptions("ok", "1").putBackendOptions("z", "2").build();
+        RemoteProto.ScenarioDefinition sameMeaning = d.toBuilder().putBackendOptions("z", "2").putBackendOptions("ok", "1").build();
+        assertThat(refusedWith(() -> createRun("k1", reordered))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> createRun("k1", d.toBuilder().setName("another").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(runIdOf(createRun("k1", d))).isEqualTo(runIdOf(first));
+        // The semantic comparison ignores the order of map entries.
+        RemoteProto.Operation other = createRun("k2", reordered);
+        assertThat(createRun("k2", sameMeaning)).isEqualTo(other);
+        // Exactly one run per key: two keys spent two of the two slots, the retries spent none.
+        assertThat(refusedWith(() -> createRun("k3", d))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        awaitPublished(runIdOf(first));
+        awaitPublished(runIdOf(other));
+        assertThat(backend.sessions).as("one cluster per run, none for a retry").hasSize(2);
+    }
+
+    @Test
+    void c77_cancellingAnActiveRunEndsItCancelledAndCancellingATerminalRunReturnsTheRecordedOutcomeUnchanged() {
+        String active = runIdOf(createRun("k1", definition("c77").build()));
+        awaitPublished(active);
+
+        RemoteProto.Run cancelled = cancel(active);
+
+        assertThat(cancelled.getState()).isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        assertThat(cancelled.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(RUNS.isRunPass(cancelled)).isFalse();
+        assertThat(cancelled.getBootstrapServersList()).isEmpty();
+        assertThat(backend.closes.get()).as("the cluster the run opened was released").isEqualTo(1);
+        assertThat(cancel(active)).as("cancelling a cancelled run").isEqualTo(cancelled);
+        assertThat(getRun(active)).isEqualTo(cancelled);
+
+        // A run that passed is not turned into a cancellation.
+        String finished = runIdOf(createRun("k2", definition("c77b").build()));
+        awaitPublished(finished);
+        backend.last().request();
+        signal(finished);
+        RemoteProto.Run passed = awaitTerminal(finished);
+        assertThat(RUNS.isRunPass(passed)).isTrue();
+        assertThat(cancel(finished)).as("cancelling a passed run returns the recorded outcome").isEqualTo(passed);
+        assertThat(getRun(finished)).isEqualTo(passed);
+    }
+
+    @Test
+    void c78_aDefinitionNeedingACapabilityTheBackendLacksIsARunThatEndsUnsupportedNamingTheIdsAndNoClusterIsLeftRunning() {
+        RemoteProto.ScenarioDefinition needsFaults = definition("c78")
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .build();
+
+        String runId = runIdOf(createRun("k1", needsFaults));
+        RemoteProto.Run done = awaitTerminal(runId);
+
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(done.getOutcome().getMissingCapabilityIdsList()).contains("fault.arming", "fault.before-apply.error.api-0.code-10");
+        assertThat(RUNS.isRunPass(done)).isFalse();
+        assertThat(done.getBootstrapServersList()).isEmpty();
+        assertThat(backend.open()).as("no cluster is left running").isZero();
+        assertThat(backend.sessions).as("the preflight refused it before any cluster was provisioned").isEmpty();
+    }
+
+    @Test
+    void c79_aConclusivelyFailingAssertionEndsTheRunFailedAndNeverPassed() {
+        RemoteProto.ScenarioDefinition fiveProduces = definition("c79").clearAssertions().addAssertions(produceAtLeast(5)).build();
+        String runId = runIdOf(createRun("k1", fiveProduces));
+        awaitPublished(runId);
+        backend.last().request();
+
+        signal(runId);
+        RemoteProto.Run done = awaitTerminal(runId);
+
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(done.getOutcome().getAssertionsList()).hasSize(1);
+        assertThat(done.getOutcome().getAssertions(0).getName()).isEqualTo("request-observed:api-0>=5");
+        assertThat(done.getOutcome().getAssertions(0).getPassed()).isFalse();
+        assertThat(RUNS.isRunPass(done)).isFalse();
+        assertThat(getRun(runId)).as("the outcome never changes").isEqualTo(done);
+    }
+
+    @Test
+    void c80_theRunCapsRefuseAtTheLifetimeCapTheConcurrentCapAndTheDefinitionSizeAndNeverEvictOrTruncate() throws IOException {
+        // The lifetime cap: a new key is refused with no record, an existing key is still answered.
+        startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
+        RemoteProto.Operation first = createRun("k1", definition("c80").build());
+        assertThat(refusedWith(() -> createRun("k2", definition("c80b").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(createRun("k1", definition("c80").build())).isEqualTo(first);
+
+        // The concurrent cap: refused while one is active, accepted once it ended; a refusal left no record behind.
+        startWithRunLimits(RunLimits.defaults().withMaxConcurrentRuns(1));
+        String active = runIdOf(createRun("k1", definition("c80").build()));
+        awaitPublished(active);
+        RemoteProto.ScenarioDefinition second = definition("c80b").build();
+        StatusRuntimeException busy = refusal(() -> createRun("k2", second));
+        assertThat(RemoteClient.kindOf(busy)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(RemoteClient.detailOf(busy).getRetryable()).isTrue();
+        cancel(active);
+        String later = runIdOf(createRun("k2", second));
+        assertThat(later).isNotEqualTo(active);
+        assertThat(runIdOf(createRun("k1", definition("c80").build()))).as("the first key is still answered").isEqualTo(active);
+
+        // The size cap: a larger definition is refused whole, never truncated.
+        startWithRunLimits(RunLimits.defaults().withMaxDefinitionBytes(1024));
+        runIdOf(createRun("small", definition("small").build()));
+        RemoteProto.ScenarioDefinition large = definition("x".repeat(4000)).build();
+        assertThat(large.getSerializedSize()).isGreaterThan(1024);
+        assertThat(refusedWith(() -> createRun("large", large))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(large))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+    }
+
+    @Test
+    void c81_theSameScenarioRunDirectlyAndThroughTheRemoteSurfaceEndsWithTheSameOutcomeKindAndAssertionNames() {
+        for (int required : new int[] {1, 5}) {
+            // Directly, through ExecuteScenario with a workload that makes one Produce.
+            BackendRegistry direct = BackendRegistry.of(List.of(backend));
+            try {
+                studio.goodlabs.kafka.kestrel.domain.scenario.Scenario scenario = new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario(
+                        "c81",
+                        new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification(
+                                1,
+                                List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t", 1, Map.of())),
+                                new studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget(
+                                        new studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease(3, 7), Map.of())),
+                        Set.of(),
+                        List.of(),
+                        List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(
+                                java.util.Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0)), required)),
+                        java.time.Duration.ofSeconds(60));
+                studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome directOutcome =
+                        studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap.executeScenarioOn(direct, "scripted", Map.of(), endpoints -> {
+                            backend.last().request();
+                            return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations() {};
+                        }).execute(scenario);
+
+                // Remotely, the same definition.
+                String runId = runIdOf(createRun("k" + required, definition("c81").clearAssertions().addAssertions(produceAtLeast(required)).build()));
+                awaitPublished(runId);
+                backend.last().request();
+                signal(runId);
+                RemoteProto.Run remote = awaitTerminal(runId);
+
+                java.util.List<studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult> directAssertions;
+                RemoteProto.RunOutcomeKind directKind;
+                if (directOutcome instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Passed passed) {
+                    directKind = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED;
+                    directAssertions = passed.assertions();
+                } else if (directOutcome instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Failed failed) {
+                    directKind = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED;
+                    directAssertions = failed.assertions();
+                } else {
+                    throw new AssertionError("the direct run ended " + directOutcome);
+                }
+                assertThat(remote.getOutcome().getKind()).as("outcome kind for at_least " + required).isEqualTo(directKind);
+                assertThat(remote.getOutcome().getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName)
+                        .isEqualTo(directAssertions.stream().map(studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult::assertion).toList());
+                assertThat(remote.getOutcome().getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getPassed)
+                        .isEqualTo(directAssertions.stream().map(studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult::passed).toList());
+            } finally {
+                direct.close();
+            }
+        }
+    }
+
+    @Test
+    void c82_anUnsetOrUnknownRunStateOrOutcomeKindAndAPassWithNoAssertionsOrAFailedOneAreNeverReadAsTerminalOrAsAPass() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.AssertionOutcome ok = RemoteProto.AssertionOutcome.newBuilder().setName("a").setPassed(true).build();
+        RemoteProto.AssertionOutcome bad = RemoteProto.AssertionOutcome.newBuilder().setName("b").setPassed(false).build();
+        java.util.function.BiFunction<RemoteProto.RunOutcomeKind, RemoteProto.AssertionOutcome[], RemoteProto.Run> terminal = (kind, assertions) -> {
+            RemoteProto.RunOutcome.Builder outcome = RemoteProto.RunOutcome.newBuilder().setKind(kind);
+            for (RemoteProto.AssertionOutcome assertion : assertions) {
+                outcome.addAssertions(assertion);
+            }
+            return RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL).setOutcome(outcome).build();
+        };
+
+        assertThat(reader.run(RemoteProto.Run.getDefaultInstance())).as("unset state").isEqualTo(RemoteReader.RunReading.UNRECOGNISED);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setStateValue(77).build())).as("unknown state").isEqualTo(RemoteReader.RunReading.UNRECOGNISED);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL).build()))
+                .as("terminal with no outcome").isEqualTo(RemoteReader.RunReading.UNRECOGNISED);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                .setOutcome(RemoteProto.RunOutcome.getDefaultInstance()).build())).as("unset outcome kind").isEqualTo(RemoteReader.RunReading.UNRECOGNISED);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                .setOutcome(RemoteProto.RunOutcome.newBuilder().setKindValue(77)).build())).as("unknown outcome kind").isEqualTo(RemoteReader.RunReading.UNRECOGNISED);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED).build())).isEqualTo(RemoteReader.RunReading.CREATED);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_RUNNING).build())).isEqualTo(RemoteReader.RunReading.RUNNING);
+
+        assertThat(reader.isRunPass(RemoteProto.Run.getDefaultInstance())).isFalse();
+        assertThat(reader.isRunPass(RemoteProto.Run.newBuilder().setStateValue(77).setOutcome(RemoteProto.RunOutcome.newBuilder()
+                .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED).addAssertions(ok)).build())).as("a pass in an unknown state").isFalse();
+        assertThat(reader.isRunPass(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_RUNNING).setOutcome(RemoteProto.RunOutcome.newBuilder()
+                .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED).addAssertions(ok)).build())).as("a pass that is not terminal").isFalse();
+        assertThat(reader.isRunPass(terminal.apply(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED, new RemoteProto.AssertionOutcome[0])))
+                .as("a pass that evaluated nothing").isFalse();
+        assertThat(reader.isRunPass(terminal.apply(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED, new RemoteProto.AssertionOutcome[] {ok, bad})))
+                .as("a pass with a failed assertion").isFalse();
+        assertThat(reader.isRunPass(terminal.apply(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED, new RemoteProto.AssertionOutcome[] {ok})))
+                .as("every other kind").isFalse();
+        for (RemoteProto.RunOutcomeKind kind : RemoteProto.RunOutcomeKind.values()) {
+            if (kind != RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED && kind != RemoteProto.RunOutcomeKind.UNRECOGNIZED) {
+                assertThat(reader.isRunPass(terminal.apply(kind, new RemoteProto.AssertionOutcome[] {ok}))).as(kind.toString()).isFalse();
+            }
+        }
+        assertThat(reader.isRunPass(terminal.apply(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED, new RemoteProto.AssertionOutcome[] {ok}))).isTrue();
+    }
+
+    @Test
+    void c83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutScenariosIsExactlyThePreviousSurface() throws IOException {
+        RemoteProto.GetCapabilitiesResponse capabilities = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
+        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1");
+        assertThat(capabilities.getLimits().getMaxRunsPerPrincipal()).isEqualTo(RunLimits.defaults().maxRunsPerPrincipal());
+        assertThat(capabilities.getLimits().getMaxConcurrentRuns()).isEqualTo(RunLimits.defaults().maxConcurrentRuns());
+        assertThat(capabilities.getLimits().getMaxDefinitionBytes()).isEqualTo(RunLimits.defaults().maxDefinitionBytes());
+
+        RemoteProto.ScenarioDefinition d = definition("c83").build();
+        List<java.util.function.Function<RemoteClient, Runnable>> calls = List.of(
+                c -> () -> c.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d)
+                        .addRequiredFeatures("scenario.v9").setHostInstanceId("").build()),
+                c -> () -> c.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d)
+                        .addRequiredFeatures("scenario.v9").build()),
+                c -> () -> c.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
+                c -> () -> c.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
+                c -> () -> c.scenarios.cancelRun(RemoteProto.CancelRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()));
+        for (java.util.function.Function<RemoteClient, Runnable> call : calls) {
+            StatusRuntimeException refused = refusal(call.apply(principal));
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("scenario.v9");
+        }
+        // Another host instance, another credential, no credential, an unknown run.
+        assertThat(refusedWith(() -> principal.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x")
+                .setHostInstanceId("another-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k")
+                .setDefinition(d).setHostInstanceId("another-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+        RemoteClient stranger = new RemoteClient(channel, OTHER);
+        RemoteClient anonymous = new RemoteClient(channel, null);
+        for (RemoteClient other : List.of(session, stranger, anonymous)) {
+            assertThat(refusedWith(() -> other.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d).build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+            assertThat(refusedWith(() -> other.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x").build())))
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        }
+        for (Runnable unknown : List.<Runnable>of(
+                () -> getRun("run-x"), () -> signal("run-x"), () -> cancel("run-x"))) {
+            assertThat(refusedWith(unknown)).as("an unknown run").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        }
+        assertThat(backend.sessions).as("nothing above provisioned a cluster").isEmpty();
+
+        // A host without scenarios is exactly the earlier surface.
+        scenariosServed = false;
+        startWith(HostLimits.defaults());
+        RemoteProto.GetCapabilitiesResponse without = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
+        assertThat(without.getSupportedFeaturesList()).noneMatch(feature -> feature.startsWith("scenario."));
+        assertThat(without.getLimits().getMaxRunsPerPrincipal()).isZero();
+        assertThat(without.getLimits().getMaxConcurrentRuns()).isZero();
+        assertThat(without.getLimits().getMaxDefinitionBytes()).isZero();
+        assertThat(without.getSupportedFeaturesList()).as("the faults are a separate switch").contains("fault.v1");
+        StatusRuntimeException atHost = refusal(() -> principal.host.getCapabilities(
+                RemoteProto.GetCapabilitiesRequest.newBuilder().addRequiredFeatures("scenario.v1").build()));
+        StatusRuntimeException atCreate = refusal(() -> principal.sessions.createSession(
+                RemoteClient.create("k1", SESSION).addRequiredFeatures("scenario.v1").build()));
+        assertThat(RemoteClient.kindOf(atHost)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(atHost).getMissingCapabilityIdsList()).containsExactly("scenario.v1");
+        assertThat(RemoteClient.kindOf(atCreate)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(backend.sessions).as("a refused create provisioned nothing").isEmpty();
+        // The service is not served: a standard UNIMPLEMENTED, which carries no typed detail and is read as unsupported.
+        StatusRuntimeException unserved = refusal(() -> createRun("k2", d));
+        assertThat(unserved.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.UNIMPLEMENTED);
+        assertThat(RemoteClient.detailOf(unserved)).isNull();
+        // Every earlier call is served unchanged.
+        String id = open("k3").getSessionId();
+        assertThat(stateOf(session.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("f").build()))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    /** Not a catalogue row: the steps of a definition reach the engine, and the fault assertion judges the complete trace. */
+    @Test
+    void aRunThatArmsAFaultJudgesTheFaultAppliedAssertionOnTheCompleteTraceAndNeverPassesAWrongCount() {
+        backend.faultsAdvertised = true;
+        for (int exactly : new int[] {1, 2}) {
+            RemoteProto.ScenarioDefinition d = definition("fault-" + exactly)
+                    .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                    .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+                            .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(exactly)))
+                    .build();
+            String runId = runIdOf(createRun("k" + exactly, d));
+            awaitPublished(runId);
+            // The rule the run armed is the one the backend holds, and the workload's Produce meets it.
+            assertThat(backend.last().armedRules()).extracting(studio.goodlabs.kafka.kestrel.domain.fault.RuleId::value).containsExactly("r1");
+            backend.last().matchedAndApplied("r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-error");
+            signal(runId);
+            RemoteProto.Run done = awaitTerminal(runId);
+
+            assertThat(done.getOutcome().getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName)
+                    .containsExactly("request-observed:api-0>=1", "fault-applied:r1=" + exactly);
+            if (exactly == 1) {
+                assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+            } else {
+                assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+                assertThat(RUNS.isRunPass(done)).isFalse();
+            }
+            assertThat(backend.last().armedRules()).as("the run restored what it armed").isEmpty();
+        }
     }
 
     // ---- the catalogue ------------------------------------------------------------------------------------------------
