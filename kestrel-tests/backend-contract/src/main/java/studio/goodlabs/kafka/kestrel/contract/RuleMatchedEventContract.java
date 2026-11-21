@@ -50,6 +50,11 @@ public interface RuleMatchedEventContract extends ObservationFixture {
             long cursor = session.faults().arm(first).replayCursor().orElseThrow();
             session.faults().arm(second);
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(cursor));
+            // The subscription must be established and current before any traffic: the request below records more
+            // events than a small retention holds, so a replay that is still being delivered while it is produced can
+            // have its first events evicted (observed as an intermittent failure under load). Waiting for the two
+            // RuleArmed events does not enlarge the retention, which the eviction contracts rely on.
+            catchUp(probe, traffic.lastRecordedSequence(session));
 
             traffic.sendRequest(session);
 
