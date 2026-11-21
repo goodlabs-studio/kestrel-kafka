@@ -25,6 +25,7 @@ import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
@@ -45,6 +46,7 @@ final class KafkaTraffic
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
                 CoordinatorRehashContract.CoordinatorView,
+                GroupStateContract.GroupMembershipTraffic,
                 CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -57,6 +59,8 @@ final class KafkaTraffic
     private final Map<String, KafkaConsumer<byte[], byte[]>> committers = new ConcurrentHashMap<>();
     /** One Admin per session: its connections are made once, so a lookup is just the FindCoordinator it causes. */
     private final Map<String, Admin> discoverers = new ConcurrentHashMap<>();
+    /** Consumers that joined a group for a contract and have not left it. */
+    private final java.util.Set<KafkaConsumer<byte[], byte[]>> members = ConcurrentHashMap.newKeySet();
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
@@ -390,6 +394,32 @@ final class KafkaTraffic
     }
 
     @Override
+    public GroupStateContract.Member join(ClusterSession session, String group, Optional<String> instanceId) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        instanceId.ifPresent(id -> config.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, id));
+        KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config);
+        members.add(consumer);
+        consumer.subscribe(List.of("contract-topic"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (consumer.assignment().isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the consumer of " + group + " was not assigned its partition within 60 seconds");
+            }
+            consumer.poll(java.time.Duration.ofMillis(200));
+        }
+        return () -> {
+            members.remove(consumer);
+            consumer.close(java.time.Duration.ofSeconds(10));
+        };
+    }
+
+    @Override
     public int coordinatorOf(ClusterSession session, String group) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
@@ -691,5 +721,7 @@ final class KafkaTraffic
         committers.clear();
         discoverers.values().forEach(a -> a.close(java.time.Duration.ofSeconds(2)));
         discoverers.clear();
+        members.forEach(m -> m.close(java.time.Duration.ofSeconds(2)));
+        members.clear();
     }
 }

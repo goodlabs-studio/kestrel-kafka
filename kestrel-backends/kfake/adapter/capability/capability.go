@@ -45,6 +45,9 @@ const (
 	StateCommittedOffsets = "state.read.committed-offsets"
 	StatePartitionOffsets = "state.read.partition-offsets"
 	StateLog              = "state.read.log"
+
+	// StateGroupState is the state of a consumer group: its state, generation or epoch, members and their assignment.
+	StateGroupState       = "state.read.group-state"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
 
@@ -147,7 +150,7 @@ var FindCoordinatorErrorCodes = []int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateGroupState, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,

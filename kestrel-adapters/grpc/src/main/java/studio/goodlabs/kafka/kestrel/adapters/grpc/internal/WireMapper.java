@@ -1153,6 +1153,9 @@ public final class WireMapper {
                                     : ControlProto.ReadIsolation.READ_ISOLATION_UNCOMMITTED))
                     .build();
         }
+        if (query instanceof StateQuery.GroupState group) {
+            return wire.setGroupState(ControlProto.GroupStateQuery.newBuilder().setGroup(group.group())).build();
+        }
         throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -1160,6 +1163,8 @@ public final class WireMapper {
     public static StateQuery fromWire(ControlProto.StateQuery query) {
         return checked("state query", () -> {
             switch (query.getQueryCase()) {
+                case GROUP_STATE:
+                    return new StateQuery.GroupState(query.getGroupState().getGroup());
                 case COMMITTED_OFFSETS:
                     return new StateQuery.CommittedOffsets(
                             query.getCommittedOffsets().getGroup(),
@@ -1241,6 +1246,26 @@ public final class WireMapper {
             });
             return wire.setPartitionOffsets(body).build();
         }
+        if (value instanceof StateValue.GroupStateValue group) {
+            ControlProto.GroupStateValue.Builder body = ControlProto.GroupStateValue.newBuilder()
+                    .setGroup(group.group())
+                    .setExists(group.exists())
+                    .setState(group.state())
+                    .setEpoch(group.epoch());
+            for (StateValue.GroupMemberState member : group.members()) {
+                ControlProto.GroupMemberEntry.Builder entry =
+                        ControlProto.GroupMemberEntry.newBuilder().setMemberId(member.memberId());
+                member.instanceId().ifPresent(entry::setInstanceId);
+                member.assignment().forEach((topic, partitions) -> {
+                    ControlProto.GroupAssignedTopic.Builder assigned =
+                            ControlProto.GroupAssignedTopic.newBuilder().setTopic(topic);
+                    partitions.stream().sorted().forEach(assigned::addPartitions);
+                    entry.addAssignment(assigned);
+                });
+                body.addMembers(entry);
+            }
+            return wire.setGroupState(body).build();
+        }
         if (value instanceof StateValue.LogValue log) {
             ControlProto.LogValue.Builder body = ControlProto.LogValue.newBuilder()
                     .setLogStart(log.logStart())
@@ -1316,6 +1341,30 @@ public final class WireMapper {
                     }
                 }
                 return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case GROUP_STATE: {
+                ControlProto.GroupStateValue group = value.getGroupState();
+                List<StateValue.GroupMemberState> members = new java.util.ArrayList<>();
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (ControlProto.GroupMemberEntry entry : group.getMembersList()) {
+                    if (!seen.add(entry.getMemberId())) {
+                        throw new IllegalArgumentException("a member is reported twice in one answer");
+                    }
+                    Map<String, java.util.Set<Integer>> assignment = new java.util.LinkedHashMap<>();
+                    for (ControlProto.GroupAssignedTopic topic : entry.getAssignmentList()) {
+                        java.util.Set<Integer> partitions = new java.util.HashSet<>(topic.getPartitionsList());
+                        if (partitions.size() != topic.getPartitionsCount()
+                                || assignment.put(topic.getTopic(), partitions) != null) {
+                            throw new IllegalArgumentException("a partition or topic is assigned twice to one member");
+                        }
+                    }
+                    members.add(new StateValue.GroupMemberState(
+                            entry.getMemberId(),
+                            entry.hasInstanceId() ? java.util.Optional.of(entry.getInstanceId()) : java.util.Optional.empty(),
+                            assignment));
+                }
+                return new StateValue.GroupStateValue(
+                        group.getGroup(), group.getExists(), group.getState(), group.getEpoch(), members);
             }
             case LOG: {
                 ControlProto.LogValue log = value.getLog();

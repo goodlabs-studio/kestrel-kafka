@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S3 (#64): the group state witness (`StateQuery.GroupState`, `StateValue.GroupStateValue`, capability `state.read.group-state`, additive in control protocol version 2): a group's state, generation or epoch, members, static instance ids and assignments, with a frontier, distinguishing a group that does not exist from one with no members. kfake advertises it, proven by `GroupStateContract` with unmodified Java consumers. The remote projection is not built.
+
 - Milestone D, slice S2a (#64): FindCoordinator (API 10) faults on kfake: typed errors `15` and `30` before apply and the `group` predicate, proven by `CoordinatorDiscoveryFaultContract` with an unmodified Java `Admin`. Error `16` is not offered (the client does not retry it on a lookup, and Kafka never sends it). See ADR-0011.
 
 - Milestone D, slice S1 (#57, #65; `docs/design/milestone-d-reconciliation.md`): two `ClusterMutation` kinds, `AdvanceLogStart` (capability `cluster.mutation.advance-log-start`, kfake `DeleteRecords`; the log start moves, the high watermark does not; out-of-range and negative offsets are `InvalidArgument`) and `RehashCoordinators` (`cluster.mutation.rehash-coordinators`; the global redistribution, never a targeted move). Additive in control protocol version 2; new sealed variants of `ClusterMutation` are a source-compatibility note for exhaustive consumers (pre-1.0). Contracts: `LogStartContract`, `CoordinatorRehashContract`. Not claimed: targeted group or transaction coordinator relocation, which kfake cannot do.

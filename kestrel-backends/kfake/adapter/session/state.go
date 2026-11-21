@@ -43,6 +43,16 @@ func (s *Session) CommittedOffsets(group string, partitions []cluster.Partition)
 	return offsets, at, err
 }
 
+// GroupState reads the state of a consumer group.
+func (s *Session) GroupState(group string) (cluster.Group, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return cluster.Group{}, at, err
+	}
+	g, err := s.cl.GroupState(group)
+	return g, at, err
+}
+
 // PartitionOffsets reads the log start, high watermark and last stable offset of partitions.
 func (s *Session) PartitionOffsets(partitions []cluster.Partition) (map[cluster.Partition]cluster.PartitionOffsets, StateRead, error) {
 	at, err := s.begin()

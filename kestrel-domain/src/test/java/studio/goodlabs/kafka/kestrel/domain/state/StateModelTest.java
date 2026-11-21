@@ -134,4 +134,26 @@ class StateModelTest {
         assertThat(record.value()).isNull();
         assertThat(new StateValue.LogRecord(0, new byte[0], null)).isNotEqualTo(new StateValue.LogRecord(0, null, null));
     }
+
+    @Test
+    void aGroupThatDoesNotExistHasNoStateEpochOrMembersAndAnExistingOneHasAState() {
+        assertThatThrownBy(() -> new StateValue.GroupStateValue("g", false, "Empty", 0, java.util.List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new StateValue.GroupStateValue("g", false, "", 2, java.util.List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new StateValue.GroupStateValue("g", true, "", 1, java.util.List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new StateValue.GroupStateValue("g", true, "Empty", 1, java.util.List.of()))
+                .as("an empty group is not an absent one")
+                .isNotEqualTo(new StateValue.GroupStateValue("g", false, "", 0, java.util.List.of()));
+    }
+
+    @Test
+    void aGroupValueAnswersOnlyTheQueryForItsOwnGroup() {
+        StateValue value = new StateValue.GroupStateValue("g", true, "Stable", 1, java.util.List.of());
+
+        assertThat(value.answers(new StateQuery.GroupState("g"))).isTrue();
+        assertThat(value.answers(new StateQuery.GroupState("other"))).isFalse();
+        assertThat(value.answers(StateQuery.CommittedOffsets.allOf("g"))).isFalse();
+    }
 }
