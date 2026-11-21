@@ -15,7 +15,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D1-05 targeted group coordinator move | X | none | Unsupported |
 | D1-06 targeted txn coordinator move | X | none | Unsupported |
 | D1-07 global coordinator redistribution | N | S1 | Verified (`CoordinatorRehashContract`, real sidecar) |
-| D1-08 topic recreate, new incarnation | N | S1 (contract) | NotStarted |
+| D1-08 topic recreate, new incarnation | N | `TopicIncarnationContract` | Verified for offsets and committed offsets on one partition (new topic id was already verified by `TopicsContract`); live-client recreate under traffic (D1.B07) is not exercised | Partial |
 | D1-09 partition expansion | X | none (#90) | Unsupported |
 | D1-10 atomic mutation or rejection | N | exists (typed refusals) | Exists |
 | D1-11 topology snapshot | N | S3 | NotStarted |
@@ -92,7 +92,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D5b-02 offsets (log start, HW, LSO) | N | exists (B4); S3 adds epoch | Partial |
 | D5b-03 / 10 LSO, isolation | N | S6 | NotStarted |
 | D5b-05 ListOffsets | N | S1 (contract) | NotStarted |
-| D5b-06 offset out of range | N | S1 (follows D5b-08): the refusal of an out-of-range advance is verified; a client read out of range is not yet | Partial |
+| D5b-06 offset out of range | N | S1 + `TopicIncarnationContract` | Verified: a real client reading below the advanced log start is told it is out of range (bites: it fails when the advance is a no-op) | Verified |
 | D5b-07 truncation | X | none | Unsupported |
 | D5b-08 log-start advance | N | S1 | Verified (`LogStartContract`, real sidecar) |
 | D5b-09 fetch sessions | N | S2 | NotStarted |
