@@ -106,6 +106,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(FaultExecutionContract::isFaultExecutionId)
                 // The faults of OffsetCommit are proven by their own contract, which drives that API.
                 .filter(id -> !OffsetCommitFaultContract.isOffsetCommitId(id))
+                // Likewise FindCoordinator: proven by driving a client that looks up a coordinator.
+                .filter(id -> !CoordinatorDiscoveryFaultContract.isFindCoordinatorId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))

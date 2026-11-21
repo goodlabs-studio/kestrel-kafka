@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S2a (#64): FindCoordinator (API 10) faults on kfake: typed errors `15` and `30` before apply and the `group` predicate, proven by `CoordinatorDiscoveryFaultContract` with an unmodified Java `Admin`. Error `16` is not offered (the client does not retry it on a lookup, and Kafka never sends it). See ADR-0011.
+
 - Milestone D, slice S1 (#57, #65; `docs/design/milestone-d-reconciliation.md`): two `ClusterMutation` kinds, `AdvanceLogStart` (capability `cluster.mutation.advance-log-start`, kfake `DeleteRecords`; the log start moves, the high watermark does not; out-of-range and negative offsets are `InvalidArgument`) and `RehashCoordinators` (`cluster.mutation.rehash-coordinators`; the global redistribution, never a targeted move). Additive in control protocol version 2; new sealed variants of `ClusterMutation` are a source-compatibility note for exhaustive consumers (pre-1.0). Contracts: `LogStartContract`, `CoordinatorRehashContract`. Not claimed: targeted group or transaction coordinator relocation, which kfake cannot do.
 
 - Package classification (#114, ADR-0008): `kestrel-dist/package-classification.txt` is the one list of designated public and implementation packages. `PublicApiBoundary` reads it (the copy in `ArchitectureRulesTest` is gone), and `:kestrel-dist:verifyDistribution` fails when a published jar holds a class in a package the list does not classify, with a negative test (`verifyPackageClassificationBites`) on fixture jars with a deliberately unclassified package. Offline and deterministic.

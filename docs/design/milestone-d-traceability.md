@@ -58,7 +58,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 
 | ID | Feas. | Slice | Status |
 |---|---|---|---|
-| D4-01 FindCoordinator faults | N | S2 | NotStarted |
+| D4-01 FindCoordinator faults | N | S2a | Verified for before-apply codes 15 and 30 and the group predicate (`CoordinatorDiscoveryFaultContract`); stale discovery after a rehash is covered by client recovery in S3 | Partial |
 | D4-02 / 03 / 04 classic state, generation, member | N | S3 | NotStarted |
 | D4-05 / 06 session timeout, rebalance | N | S3 | NotStarted |
 | D4-07 faults in join and sync | N | S2 | NotStarted |
