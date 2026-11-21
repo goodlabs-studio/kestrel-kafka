@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -95,17 +96,82 @@ func eventually(bound time.Duration, condition func() bool) bool {
 // hostHoldsAWait says whether a thread of the host process is parked in a fault wait (SessionFaultLifecycle$Handle.await, the
 // frame every bounded wait of the host blocks in). It is a read of the host from outside, through the JDK's jcmd next to the
 // java launcher that started it; a host it cannot be read from fails the test, so the barrier is never silently skipped.
-func hostHoldsAWait(t *testing.T, pid int) bool {
+func hostHoldsAWait(t *testing.T, pid int, last *string) bool {
 	t.Helper()
 	jcmd := filepath.Join(filepath.Dir(requireEnv(t, "KESTREL_JAVA")), "jcmd")
 	if runtime.GOOS == "windows" {
 		jcmd += ".exe"
 	}
-	out, err := exec.Command(jcmd, strconv.Itoa(pid), "Thread.print").CombinedOutput()
-	if err != nil {
+	out, timedOut, err := runProbe(probeTimeout, jcmd, strconv.Itoa(pid), "Thread.print")
+	switch {
+	case timedOut:
+		*last = fmt.Sprintf("the last probe (%s) did not answer within %v and was killed", jcmd, probeTimeout)
+		return false // not yet held: the polling loop tries again to its own bound
+	case err != nil:
 		t.Fatalf("reading the host's threads with %s: %v\n%s", jcmd, err, out)
 	}
-	return strings.Contains(string(out), "SessionFaultLifecycle$Handle.await(")
+	if strings.Contains(out, "SessionFaultLifecycle$Handle.await(") {
+		return true
+	}
+	*last = "the last probe answered and showed no thread parked in a wait"
+	return false
+}
+
+// probeTimeout bounds one probe, well under the polling bound around it: a jcmd that hangs must not eat that bound.
+const probeTimeout = 5 * time.Second
+
+// runProbe runs one command to its own deadline. On the deadline the process is killed (and, on Windows as elsewhere, the
+// pipes it may have left to a child are abandoned after a short delay), and timedOut says so; it never blocks past the bound.
+func runProbe(timeout time.Duration, name string, args ...string) (out string, timedOut bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	raw, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return string(raw), true, nil
+	}
+	return string(raw), false, err
+}
+
+// The seam: a re-run of this test binary stands in for a hanging (or fast) jcmd, with nothing to install and no timing luck.
+func TestHelperProcess(t *testing.T) {
+	switch os.Getenv("KESTREL_PROBE_HELPER") {
+	case "hang":
+		time.Sleep(time.Minute)
+	case "answer":
+		fmt.Print("SessionFaultLifecycle$Handle.await(")
+	}
+}
+
+func TestRunProbeReturnsWithinItsBoundAndKillsAProbeThatHangs(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KESTREL_PROBE_HELPER", "hang")
+	done := make(chan bool, 1)
+	started := time.Now()
+	go func() {
+		_, timedOut, _ := runProbe(500*time.Millisecond, self, "-test.run=^TestHelperProcess$")
+		done <- timedOut
+	}()
+	select {
+	case timedOut := <-done:
+		if !timedOut {
+			t.Errorf("a probe that hangs was not reported as timed out")
+		}
+		if elapsed := time.Since(started); elapsed > 5*time.Second {
+			t.Errorf("the probe took %v against a 500ms bound", elapsed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the probe did not return within 10s against a 500ms bound: a hanging jcmd would eat the polling bound")
+	}
+	t.Setenv("KESTREL_PROBE_HELPER", "answer")
+	out, timedOut, err := runProbe(10*time.Second, self, "-test.run=^TestHelperProcess$")
+	if timedOut || err != nil || !strings.Contains(out, "Handle.await(") {
+		t.Errorf("a probe that answers must be read: %q %v %v", out, timedOut, err)
+	}
 }
 
 func refusesConnections(address string) bool {
@@ -164,8 +230,9 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 	// The admission barrier of the wait, observed inside the host: a thread dump of the host process (jcmd, the JDK that runs
 	// it) shows a thread parked in the fault handle's await, which is what a pending server-side wait is. Without it the
 	// goroutine could be scheduled after the kill and fail unavailable having never been a wait the host held.
-	if !eventually(30*time.Second, func() bool { return hostHoldsAWait(t, f.h.cmd.Process.Pid) }) {
-		t.Fatalf("the host never held the bounded wait, so the kill would prove nothing about a wait in flight")
+	var lastProbe string
+	if !eventually(30*time.Second, func() bool { return hostHoldsAWait(t, f.h.cmd.Process.Pid, &lastProbe) }) {
+		t.Fatalf("the host never held the bounded wait, so the kill would prove nothing about a wait in flight (%s)", lastProbe)
 	}
 	// The host has answered the client once: the calls below are on a live path, not a dead one.
 	if op, err := faults.ArmFault(ctx, &remotev1.ArmFaultRequest{SessionId: id, IdempotencyKey: "m0", Rule: returnsError("m0")}); err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
