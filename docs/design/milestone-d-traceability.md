@@ -47,7 +47,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D3-05 `UNKNOWN_PRODUCER_ID` | W (before-apply error) | S2 | NotStarted |
 | D3-06 epoch fencing | N (client driven) | S6 | NotStarted |
 | D3-07 applied, ack lost | W | exists (ADR-0013) | Exists |
-| D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, 31, `InitProducerIdFaultContract`); epoch transitions are not witnessed | Partial |
+| D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, `InitProducerIdFaultContract`; 31 withdrawn as unstable); epoch transitions are not witnessed | Partial |
 | D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2 | NotStarted |
 | D3-12 EndTxn hold, fail, lost response | W | S6 | NotStarted |
 | D3-13 txn visibility | N | S6 | NotStarted |
