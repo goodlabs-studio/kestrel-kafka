@@ -28,7 +28,7 @@ jobs:
           go-version-file: kestrel-backends/kfake/go.mod
       # Compiles with -Werror, runs unit tests, the backend contract suite (including against the real
       # sidecar), the architecture rules, and the Go vet and race tests of the sidecar.
-      - run: ./gradlew build
+      - run: bash .github/scripts/gradle-retry.sh build
 
   go:
     runs-on: ubuntu-latest
@@ -46,7 +46,7 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew :kestrel-backends:kfake:generateGoWire
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-backends:kfake:generateGoWire
       - run: go build ./...
         working-directory: kestrel-backends/kfake
       - run: go vet ./...
@@ -70,13 +70,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
-      - run: ./gradlew :kestrel-dist:verifyDistribution :kestrel-dist:releaseGates
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseGates
       # The Central handoff and the PUBLISHED check of the release workflows, against a local mock of the
       # Central endpoints, the check of the preparation record and the draft release against made-up ones, and the tag lookups
       # against a fake gh.
       - run: bash .github/scripts/test-central-handoff.sh
       - run: bash .github/scripts/test-verify-draft.sh
       - run: bash .github/scripts/test-tags.sh
+      - run: bash .github/scripts/test-gradle-retry.sh
 
   # G4 (docs/design/kestrel-roadmap.md section 6) as a visible check: the Go consumer-contract suite against the host
   # started from the pinned artifacts only. Read-only like every job here; no secret and no write permission.
@@ -93,7 +94,7 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       # The pin is built and verified by the pin script first (consumePin is a dependency of the task), then the suite runs.
-      - run: ./gradlew :kestrel-dist:acceptPinnedRemote
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:acceptPinnedRemote
 
   # M8 (docs/design/kestrel-roadmap.md section 3): the Docker-network reachability witness (#55) as a visible check.
   # It is NOT part of `build`: it needs a Docker daemon and fails, never skips, without one, so a local `./gradlew build`
@@ -110,4 +111,4 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
-      - run: ./gradlew :kestrel-tests:kfake-backend:dockerWitness
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:dockerWitness
