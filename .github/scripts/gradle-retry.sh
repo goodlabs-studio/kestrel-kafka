@@ -1,20 +1,45 @@
 #!/usr/bin/env bash
-# Runs the Gradle wrapper with the given arguments. If the build fails and its output shows a dependency that could
-# not be found or resolved, runs it once more with --refresh-dependencies; any other failure is final.
+# Runs the Gradle wrapper with the given arguments. If the build fails ONLY because a dependency could not be resolved,
+# runs it once more with --refresh-dependencies; any other failure is final.
 #
 # Why: a Maven Central 404 for an artifact that exists (seen for protoc-gen-grpc-java, a native executable) is not
 # retried by Gradle, which also remembers a module it could not find, so a job fails on infrastructure and passes when
-# it is run again. A failure of the build itself (a compile error, a failing test) never reaches the retry, and a
-# retry that fails again fails the job. GRADLEW names the wrapper (the test of this script replaces it).
+# it is run again.
+#
+# Fail closed: the classification reads only the problem statement Gradle itself writes, the "* What went wrong:" block
+# (up to "* Try:"), never the rest of the output, where a failing test can print any text. A retry needs ALL of:
+#   - the block exists (an output without one is not classified, so it is not retried);
+#   - the block names a resolution failure ("Could not resolve all files|dependencies for configuration", or "Could
+#     not find|resolve|GET|HEAD" of an artifact);
+#   - the block names no failing test, test failure, compilation failure or other task failure ("There were failing
+#     tests", "Compilation failed", "Test ... FAILED", "Multiple build failures", an "Execution failed for task" of a
+#     test or compile task, a "Build cancelled").
+# A retry that fails again fails the job. GRADLEW names the wrapper (the test of this script replaces it).
 set -u
 gradlew="${GRADLEW:-./gradlew}"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
+# The text between the first "* What went wrong:" and the next "* Try:" (or the end), empty when there is none.
+problem() {
+  awk '/^\* What went wrong:/ { on = 1; next } /^\* Try:/ { if (on) exit } on { print }' "$1"
+}
+
+genuine_resolution_failure() {
+  local block
+  block="$(problem "$1")"
+  [ -n "$block" ] || return 1
+  printf '%s\n' "$block" | grep -qE "Could not (find|resolve|GET|HEAD)|Could not resolve all (files|dependencies)" || return 1
+  if printf '%s\n' "$block" | grep -qiE "failing tests|There were failing|Test .* FAILED|Compilation failed|compile[A-Za-z]*'|:test'|:[A-Za-z]*[Tt]est'|Multiple build failures|Build cancelled|Verification failed|A failure occurred in a test"; then
+    return 1
+  fi
+  return 0
+}
+
 "$gradlew" "$@" 2>&1 | tee "$log"
 status="${PIPESTATUS[0]}"
-if [ "$status" -ne 0 ] && grep -qE "Could not (find|resolve|GET|HEAD)|Could not resolve all (files|dependencies)" "$log"; then
-  echo "::warning::a dependency could not be resolved; retrying once with --refresh-dependencies"
+if [ "$status" -ne 0 ] && genuine_resolution_failure "$log"; then
+  echo "::warning::a dependency could not be resolved (and nothing else failed); retrying once with --refresh-dependencies"
   "$gradlew" --refresh-dependencies "$@"
   exit $?
 fi
