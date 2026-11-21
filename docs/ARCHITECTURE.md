@@ -1,7 +1,7 @@
 # KESTREL architecture
 
 **Project:** [kestrel-kafka](../README.md)
-**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub), the control protocol (version 1) with its Java gRPC adapter ([ADR-0010](adr/0010-control-protocol.md)), the production kfake backend ([ADR-0011](adr/0011-kfake-backend.md)), the scenario runner ([ADR-0012](adr/0012-scenario-runner.md)) and the transport view ([ADR-0013](adr/0013-kfake-transport-view.md)). The JUnit 5 adapter exists ([ADR-0008](adr/0008-consumer-api-distribution-release.md), #99) and is accepted from the staged artifacts; the Java host `kestrel-host` serves a first slice of the remote consumer API ([ADR-0017](adr/0017-remote-control-api.md); its witness, fault and hold surfaces are Proposed); there is no scenario catalog, scenario file format or CLI, and nothing is published. Each ADR has a decision status and an implementation status: see the [ADR index](adr/README.md).
+**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub), the control protocol (versions 1 and 2) with its Java gRPC adapter ([ADR-0010](adr/0010-control-protocol.md)), the production kfake backend ([ADR-0011](adr/0011-kfake-backend.md)), the scenario runner ([ADR-0012](adr/0012-scenario-runner.md)) and the transport view ([ADR-0013](adr/0013-kfake-transport-view.md)). The JUnit 5 adapter exists ([ADR-0008](adr/0008-consumer-api-distribution-release.md), #99) and is accepted from the staged artifacts; the Java host `kestrel-host` serves a first slice of the remote consumer API ([ADR-0017](adr/0017-remote-control-api.md); its witness, fault and hold surfaces are Proposed); there is no scenario catalog, scenario file format or CLI, and nothing is published. Each ADR has a decision status and an implementation status: see the [ADR index](adr/README.md).
 
 The normative map of boundaries, dependency rules and invariants is [`policy/ARCHITECTURE.md`](policy/ARCHITECTURE.md); the other project policies are in [`policy/`](policy/) (principles, API design, development method).
 
@@ -73,7 +73,7 @@ The diagram shows module dependencies. Who drives the system under test, and whi
 | `kestrel-adapters/*` | Entry points (driving) and transports (driven) | Scenario logic |
 | `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
 | `kestrel-bootstrap` | Discovery and wiring | Business logic |
-| `kestrel-protocol` | The control-plane schema (`.proto`, version 1), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
+| `kestrel-protocol` | The control-plane schema (`.proto`, versions 1 and 2, additive), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
 | `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and release gates. Nothing is published yet; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
 | `kestrel-spikes/*` | Exploratory spikes, opt-in and excluded from the default build (a Java client against kfake) | Anything the production modules depend on |
 | `kestrel-tests/*` | Architecture rules, backend contract suite, later conformance and end-to-end | |
