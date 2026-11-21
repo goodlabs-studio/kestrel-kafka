@@ -936,24 +936,32 @@ func TestReleaseRacedAgainstConnectionLossLeavesEveryHoldWithOneResolutionThatAg
 
 // A request kfake read before its connection was reset and handled after it is held as lost, discarded and never
 // applied; the session is not failed for want of a binding (ADR-0013's in-flight request, now with a hold).
+//
+// What the test may and may not assume (the flake of #125's first CI run, found by repeating it under load): kfake
+// can read an orphan arbitrarily late, after later rounds, so which armed rule an orphan meets is not the round's
+// own: a rule is matched once, and an orphan that meets none is not held and is applied like any request (a hold
+// is the only thing that discards, and there is none to discard). The invariants are therefore the ones about
+// holds, read from the completed trace, and never "the log is empty": no hold on a lost connection is ever
+// released, not even by a release that arrives while the hold begins, and what the log holds is at most the
+// requests that were not held.
 func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
 	tl := h.follow("s1")
 	addrs := started.BootstrapAddresses
-	for round := 0; round < 20; round++ {
+	const rounds = 20
+	for round := 0; round < rounds; round++ {
 		rule := fmt.Sprintf("orphan-%d", round)
 		h.arm("s1", produceRule(rule, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdRequestAction()))
 		rc := dialRaw(t, addrs[0])
-		rc.send(rawProduceFrame(1, "orphan"))
+		rc.send(rawProduceFrame(int32(round+1), fmt.Sprintf("orphan-%d", round))) // unique bytes: kfake can read orphans late, and byte-identical requests alive at once are refused by the transport
 		if round%2 == 0 {
 			rc.closeGracefully()
 		} else {
 			rc.reset()
 		}
-		// A barrier through kfake's loop: a request handled after it was read after the orphan, whichever way the
-		// race with the connection went. Then the rule either held the request, which must have been discarded
-		// without being applied, or never saw it (a reset before kfake read it).
+		// A barrier through kfake's loop: most of the time a request handled after it was read after the orphan.
+		// It is only a nudge towards the interleaving; nothing below relies on it.
 		meta := dialRaw(t, addrs[0])
 		req := kmsg.NewPtrMetadataRequest()
 		req.SetVersion(8)
@@ -962,26 +970,68 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 			t.Fatal(err)
 		}
 		meta.closeGracefully()
-		var held bool
-		for _, ev := range tl.snapshot() {
-			if ev.GetFaultApplied() != nil && ev.GetFaultApplied().RuleId == rule {
-				held = true
-			}
-		}
-		if held {
-			tl.await("the orphan's resolution", func(ev *wire.ScenarioEvent) bool {
-				return isHoldResolved(ev) && ev.GetRequestHoldResolved().RuleId == rule
-			})
-		}
-		if got := highWatermark(t, addrs); got != 0 {
-			t.Fatalf("round %d: a request whose connection was gone was applied: %d (held: %v)", round, got, held)
-		}
 		if tl.snapshotErr() != nil {
 			t.Fatalf("round %d: the observation failed: %v", round, tl.snapshotErr())
 		}
-		if _, err := h.release("s1", rule); err != nil && status.Code(err) != codes.NotFound {
-			t.Fatal(err)
+	}
+
+	// Every hold made so far is on a connection that has been closed for a while: wait until the trace says the
+	// loss of each was recorded (the loss signal closes before ConnectionClosed is recorded), then release its
+	// rule. A release that follows a recorded loss is a discard, whatever the hold's watcher is doing.
+	connOf := map[string]string{} // request id -> connection id
+	var holds []*wire.ScenarioEvent_FaultApplied
+	for _, ev := range tl.snapshot() {
+		if r := ev.GetRequestObserved(); r != nil {
+			connOf[r.RequestId] = r.GetConnectionId()
 		}
+		if a := ev.GetFaultApplied(); a != nil {
+			holds = append(holds, a)
+		}
+	}
+	for _, a := range holds {
+		conn := connOf[a.RequestId]
+		tl.await("the loss of "+conn, func(ev *wire.ScenarioEvent) bool {
+			return ev.GetConnectionClosed() != nil && ev.GetConnectionClosed().GetConnectionId() == conn
+		})
+		resp, err := h.release("s1", a.RuleId)
+		if err != nil {
+			t.Fatalf("releasing %s after the loss of its connection: %v", a.RuleId, err)
+		}
+		for _, held := range resp.Holds {
+			if held.State != wire.HoldState_HOLD_STATE_DISCARDED || held.Cause != wire.HoldCause_HOLD_CAUSE_CONNECTION_LOST {
+				t.Fatalf("a release after the loss of the connection of %s reported %v, want a discard for the lost connection", a.RuleId, held)
+			}
+		}
+	}
+
+	// What the log holds, read before the trace is completed (so every applied request is in it).
+	applied := highWatermark(t, addrs)
+	events := h.closeAndCollect("s1", func() {})
+
+	produces := map[string]bool{} // request id -> held
+	for _, ev := range events {
+		if r := ev.GetRequestObserved(); r != nil && r.ApiKey == 0 {
+			produces[r.RequestId] = false
+		}
+	}
+	for _, ev := range events {
+		if a := ev.GetFaultApplied(); a != nil {
+			if _, ok := produces[a.RequestId]; ok {
+				produces[a.RequestId] = true
+			}
+		}
+		if r := ev.GetRequestHoldResolved(); r != nil && r.State != wire.HoldState_HOLD_STATE_DISCARDED {
+			t.Fatalf("a hold of a request whose connection was gone was %v (%v), summary %v", r.State, r.Cause, summary(events))
+		}
+	}
+	var unheld int64
+	for _, held := range produces {
+		if !held {
+			unheld++
+		}
+	}
+	if applied > unheld {
+		t.Fatalf("the log holds %d records but only %d of the orphans were not held: a held request was applied (summary %v)", applied, unheld, summary(events))
 	}
 }
 
