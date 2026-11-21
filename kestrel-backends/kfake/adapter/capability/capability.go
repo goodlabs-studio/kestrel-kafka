@@ -114,6 +114,10 @@ const (
 
 	// HeartbeatAPI is the API a classic group member keeps its membership alive with (D4-07).
 	HeartbeatAPI int16 = 12
+
+	// JoinGroupAPI and SyncGroupAPI are the two requests a classic member makes to enter a group (D4-07).
+	JoinGroupAPI int16 = 11
+	SyncGroupAPI int16 = 14
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -179,6 +183,15 @@ var ListOffsetsErrorCodes = []int16{
 // UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
 var HeartbeatErrorCodes = []int16{22, 25, 27}
 
+// JoinGroupErrorCodes and SyncGroupErrorCodes are the Kafka error codes a JoinGroup or SyncGroup can be answered with
+// before it is applied (D4-07), each driven through an unmodified Kafka consumer by the group-join contract, whose
+// member must still end up assigned. 15 COORDINATOR_NOT_AVAILABLE, 16 NOT_COORDINATOR, 22 ILLEGAL_GENERATION,
+// 25 UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
+var (
+	JoinGroupErrorCodes = []int16{15, 16, 25, 27}
+	SyncGroupErrorCodes = []int16{22, 25, 27}
+)
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -217,6 +230,13 @@ func Advertised() []string {
 	ids = append(ids, MatchID(HeartbeatAPI, MatchGroup))
 	for _, code := range HeartbeatErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, HeartbeatAPI, code))
+	}
+	ids = append(ids, MatchID(JoinGroupAPI, MatchGroup), MatchID(SyncGroupAPI, MatchGroup))
+	for _, code := range JoinGroupErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, JoinGroupAPI, code))
+	}
+	for _, code := range SyncGroupErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, SyncGroupAPI, code))
 	}
 	for _, code := range ListOffsetsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ListOffsetsAPI, code))
