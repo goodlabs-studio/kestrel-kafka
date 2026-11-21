@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 // Kind is what is held.
@@ -88,7 +89,6 @@ type Hold struct {
 	connection string
 	kind       Kind
 	reg        *Registry
-	lateClose  bool // begun after the session closed: discarded as soon as it is established
 	// lost is the loss signal of the connection the hold is on (nil if none is known): once it is closed the
 	// connection is definitively gone, whoever has or has not yet noticed.
 	lost <-chan struct{}
@@ -142,9 +142,10 @@ func (h *Hold) Establish(cause uint64) {
 	}
 	h.cause = cause
 	close(h.established)
-	late := h.lateClose
 	h.mu.Unlock()
-	if late {
+	// A hold begun after the session closed is discarded as soon as it is established. This is only the sweep for
+	// a hold nobody released: a release decides the same fact itself, at the compare-and-set (Resolve).
+	if h.reg != nil && h.reg.closed.Load() {
 		h.Resolve(Discarded, CauseSessionClosed)
 	}
 }
@@ -172,7 +173,12 @@ func (h *Hold) Resolve(state State, cause Cause) (Resolution, bool) {
 		<-h.done
 		return res, false
 	}
-	if state == Released && h.lost != nil {
+	if state == Released && h.reg != nil && h.reg.closed.Load() {
+		// The session closed before this release decided: nothing is released past the end of the session. The
+		// close is read here, at the compare-and-set, never deferred to the establishment of the hold; a release
+		// that decided before the close was set has already won.
+		state, cause = Discarded, CauseSessionClosed
+	} else if state == Released && h.lost != nil {
 		// A loss that happened before this release is the first event, however late its own watcher runs: a
 		// request on a connection already lost is never released into processing. A loss that has not happened
 		// yet loses the race to this release, as the contract says of the first racer.
@@ -206,7 +212,7 @@ type Registry struct {
 	byRule map[string][]*Hold
 	gens   map[string]uint64 // the latest arming of each rule that took effect
 	all    []*Hold
-	closed bool
+	closed atomic.Bool // set by DiscardAll; read at every resolution, under the hold's lock
 }
 
 // NewRegistry returns a registry. onResolved, if set, is called exactly once per hold, by the racer that won, with
@@ -257,7 +263,6 @@ func (r *Registry) BeginLost(rule string, gen uint64, request, connection string
 		id: fmt.Sprintf("hold-%d", r.next), rule: rule, gen: gen, request: request, connection: connection, kind: kind,
 		reg: r, established: make(chan struct{}), done: make(chan struct{}),
 	}
-	h.lateClose = r.closed
 	h.lost = lost
 	r.byRule[rule] = append(r.byRule[rule], h)
 	r.all = append(r.all, h)
@@ -300,7 +305,7 @@ func (r *Registry) Release(rule string) ([]Resolved, error) {
 // returns once each has been recorded.
 func (r *Registry) DiscardAll(cause Cause) {
 	r.mu.Lock()
-	r.closed = true
+	r.closed.Store(true)
 	holds := append([]*Hold(nil), r.all...)
 	r.mu.Unlock()
 	for _, h := range holds {
