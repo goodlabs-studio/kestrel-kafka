@@ -268,8 +268,8 @@ class KfakeBackendContractTest
     void theBackendAdvertisesTheInitProducerIdErrors() {
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
-                .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51",
-                        "fault.before-apply.error.api-22.code-31");
+                .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51")
+                .doesNotContain("fault.before-apply.error.api-22.code-31");
     }
 
     /** D4-07: JoinGroup and SyncGroup errors are targets of kfake, a positive claim. */
