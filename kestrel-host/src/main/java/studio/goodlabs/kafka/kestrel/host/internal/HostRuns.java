@@ -195,12 +195,6 @@ final class HostRuns {
     /** What an external workload reports: nothing but that the caller said it finished. It is a claim, not evidence. */
     private record ExternalWorkloadDone() implements WorkloadObservations {}
 
-    private void ended() {
-        synchronized (lock) {
-            active--;
-        }
-    }
-
     /** Cancels every run that is not terminal and waits, bounded, for them to end. Called once as the host stops. */
     void shutdown() {
         List<Run> all;
@@ -276,12 +270,15 @@ final class HostRuns {
 
         /** Ends the run once, with its outcome; a second call changes nothing. */
         void finish(RemoteProto.RunOutcome result) {
-            boolean transitioned;
-            synchronized (this) {
-                transitioned = finishLocked(result);
-            }
-            if (transitioned) {
-                ended();
+            // The slot is released in the same critical section that makes the run terminal, so a reader that sees the run
+            // as terminal can never find its slot still taken. The host's lock is taken first and the run's monitor second,
+            // the order shutdown() already uses, so the two can never wait for each other.
+            synchronized (lock) {
+                synchronized (this) {
+                    if (finishLocked(result)) {
+                        active--;
+                    }
+                }
             }
         }
 
@@ -299,21 +296,23 @@ final class HostRuns {
 
         /** Cancels the run if it is not over: before it starts it ends at once, while it runs its thread is interrupted. */
         void requestCancel() {
-            boolean transitioned = false;
-            synchronized (this) {
-                if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
-                    // Interrupted under the monitor, so it can never reach a thread that went back to the pool.
-                    thread.interrupt();
-                } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {
-                    // Decided under the same monitor that starts a run, so a run is either cancelled or started, never both.
-                    transitioned = finishLocked(RemoteProto.RunOutcome.newBuilder()
-                            .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED)
-                            .setDetail("cancelled before the run started")
-                            .build());
+            // Host lock first, then the run's monitor (see finish): a run cancelled before it started releases its slot as it
+            // becomes terminal.
+            synchronized (lock) {
+                synchronized (this) {
+                    if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
+                        // Interrupted under the monitor, so it can never reach a thread that went back to the pool.
+                        thread.interrupt();
+                    } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {
+                        // Decided under the same monitor that starts a run, so a run is either cancelled or started, never both.
+                        if (finishLocked(RemoteProto.RunOutcome.newBuilder()
+                                .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED)
+                                .setDetail("cancelled before the run started")
+                                .build())) {
+                            active--;
+                        }
+                    }
                 }
-            }
-            if (transitioned) {
-                ended();
             }
         }
 
