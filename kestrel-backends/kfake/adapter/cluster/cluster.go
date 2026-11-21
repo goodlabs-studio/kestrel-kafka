@@ -483,6 +483,9 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if find, ok := r.(*kmsg.FindCoordinatorRequest); ok {
+		return answerFindCoordinator(find, code)
+	}
 	req, ok := r.(*kmsg.ProduceRequest)
 	if !ok {
 		return nil
@@ -501,6 +504,29 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 			rt.Partitions = append(rt.Partitions, rp)
 		}
 		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerFindCoordinator answers a coordinator lookup with code and no coordinator, in the shape of the request's
+// version: one error for the request before version 4, one per key from it. No broker is named (-1, no host), as
+// a broker that cannot say who coordinates a key answers.
+func answerFindCoordinator(req *kmsg.FindCoordinatorRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.FindCoordinatorResponse)
+	resp.SetVersion(req.GetVersion())
+	if req.GetVersion() < 4 {
+		resp.ErrorCode = code
+		resp.NodeID = -1
+		resp.Port = -1
+		return resp
+	}
+	for _, key := range req.CoordinatorKeys {
+		c := kmsg.NewFindCoordinatorResponseCoordinator()
+		c.Key = key
+		c.NodeID = -1
+		c.Port = -1
+		c.ErrorCode = code
+		resp.Coordinators = append(resp.Coordinators, c)
 	}
 	return resp
 }

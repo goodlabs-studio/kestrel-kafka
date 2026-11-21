@@ -99,6 +99,9 @@ var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI}
 const (
 	ProduceAPI      int16 = 0
 	OffsetCommitAPI int16 = 8
+
+	// FindCoordinatorAPI is the API a client asks which broker coordinates a group (D4-01).
+	FindCoordinatorAPI int16 = 10
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -129,6 +132,17 @@ var OffsetCommitErrorCodes = []int16{
 	30, // GROUP_AUTHORIZATION_FAILED
 }
 
+// FindCoordinatorErrorCodes are the Kafka error codes a FindCoordinator can be answered with before it is applied
+// (D4-01), each driven through an unmodified Kafka Admin client by the coordinator-discovery contract: 15 and 16 are
+// retriable, so the client asks again and learns the coordinator; 30 surfaces as a group authorization failure.
+// NOT_COORDINATOR (16) is deliberately absent: Kafka never answers a lookup with it, and the Admin client does not
+// retry it but fails the lookup, so no contract proves it means what an OffsetCommit's 16 means. A finite, proven
+// set, not an open family.
+var FindCoordinatorErrorCodes = []int16{
+	15, // COORDINATOR_NOT_AVAILABLE
+	30, // GROUP_AUTHORIZATION_FAILED
+}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -154,6 +168,11 @@ func Advertised() []string {
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
+	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
+	for _, code := range FindCoordinatorErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, FindCoordinatorAPI, code))
 	}
 	for _, code := range OffsetCommitErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetCommitAPI, code))

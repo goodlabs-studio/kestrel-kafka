@@ -142,6 +142,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	// was counted and its matches were reported.
 	cl.Execute(capability.ProduceAPI, s.decide)
 	cl.Execute(capability.OffsetCommitAPI, s.decide)
+	cl.Execute(capability.FindCoordinatorAPI, s.decide)
 	return s, nil
 }
 

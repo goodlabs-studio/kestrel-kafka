@@ -22,6 +22,7 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
@@ -44,6 +45,7 @@ final class KafkaTraffic
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
                 CoordinatorRehashContract.CoordinatorView,
+                CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
                 BrokerLifecycleContract.MembershipView,
@@ -53,6 +55,8 @@ final class KafkaTraffic
     private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
     /** One committing consumer per session and group: its connections and metadata are made once, like the producer's. */
     private final Map<String, KafkaConsumer<byte[], byte[]>> committers = new ConcurrentHashMap<>();
+    /** One Admin per session: its connections are made once, so a lookup is just the FindCoordinator it causes. */
+    private final Map<String, Admin> discoverers = new ConcurrentHashMap<>();
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
@@ -366,6 +370,26 @@ final class KafkaTraffic
     }
 
     @Override
+    public CoordinatorDiscoveryFaultContract.Discovery discover(ClusterSession session, String group) {
+        Admin admin = discoverers.computeIfAbsent(session.id().value(), key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            return Admin.create(config);
+        });
+        try {
+            return CoordinatorDiscoveryFaultContract.Discovery.found(admin.describeConsumerGroups(List.of(group))
+                    .describedGroups().get(group).get(30, TimeUnit.SECONDS).coordinator().id());
+        } catch (ExecutionException e) {
+            return CoordinatorDiscoveryFaultContract.Discovery.error(Errors.forException(e.getCause()).code());
+        } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("the lookup of the coordinator of " + group + " did not finish", e);
+        }
+    }
+
+    @Override
     public int coordinatorOf(ClusterSession session, String group) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
@@ -665,5 +689,7 @@ final class KafkaTraffic
         producers.clear();
         committers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
         committers.clear();
+        discoverers.values().forEach(a -> a.close(java.time.Duration.ofSeconds(2)));
+        discoverers.clear();
     }
 }

@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.contract.AfterApplyFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
@@ -60,6 +61,7 @@ class KfakeBackendContractTest
                 BrokerLifecycleContract,
                 ClusterMutationContract,
                 LogStartContract,
+                CoordinatorDiscoveryFaultContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
                 TopicsContract,
@@ -129,6 +131,11 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic> coordinatorDiscoveryTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<CoordinatorRehashContract.CoordinatorView> coordinatorView() {
         return Optional.of(traffic());
     }
@@ -194,6 +201,14 @@ class KfakeBackendContractTest
     }
 
     /** D5b-08 and D1-07 are target capabilities of kfake: a positive claim, so refusing them is a failure here. */
+    /** D4-01: a FindCoordinator error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheFindCoordinatorErrorsAndTheGroupPredicate() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-10.code-15", "fault.before-apply.error.api-10.code-30", "fault.match.api-10.group");
+    }
+
     @org.junit.jupiter.api.Test
     void theBackendAdvertisesTheLogStartAdvanceAndTheGlobalCoordinatorRehash() {
         var advertised = createBackend().capabilities();
