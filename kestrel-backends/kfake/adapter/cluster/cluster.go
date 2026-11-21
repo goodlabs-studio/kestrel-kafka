@@ -483,6 +483,14 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if init, ok := r.(*kmsg.InitProducerIDRequest); ok {
+		resp := init.ResponseKind().(*kmsg.InitProducerIDResponse)
+		resp.SetVersion(init.GetVersion())
+		resp.ErrorCode = code
+		resp.ProducerID = -1
+		resp.ProducerEpoch = -1
+		return resp
+	}
 	if join, ok := r.(*kmsg.JoinGroupRequest); ok {
 		resp := join.ResponseKind().(*kmsg.JoinGroupResponse)
 		resp.SetVersion(join.GetVersion())

@@ -117,7 +117,10 @@ const (
 
 	// JoinGroupAPI and SyncGroupAPI are the two requests a classic member makes to enter a group (D4-07).
 	JoinGroupAPI int16 = 11
-	SyncGroupAPI int16 = 14
+
+	// InitProducerIdAPI is the API a producer asks for its id and epoch with (D3-08).
+	InitProducerIdAPI int16 = 22
+	SyncGroupAPI      int16 = 14
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -192,6 +195,11 @@ var (
 	SyncGroupErrorCodes = []int16{22, 25, 27}
 )
 
+// InitProducerIdErrorCodes are the Kafka error codes an InitProducerId can be answered with before it is applied
+// (D3-08), each driven through an unmodified idempotent Kafka producer by the init-producer-id contract: 15 and 51 are
+// retried by the client, 31 (CLUSTER_AUTHORIZATION_FAILED) is fatal and surfaces as what it is.
+var InitProducerIdErrorCodes = []int16{15, 51, 31}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -237,6 +245,9 @@ func Advertised() []string {
 	}
 	for _, code := range SyncGroupErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, SyncGroupAPI, code))
+	}
+	for _, code := range InitProducerIdErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, InitProducerIdAPI, code))
 	}
 	for _, code := range ListOffsetsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ListOffsetsAPI, code))

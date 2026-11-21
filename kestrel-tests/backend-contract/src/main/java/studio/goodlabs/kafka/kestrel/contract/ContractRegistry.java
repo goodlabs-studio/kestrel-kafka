@@ -73,6 +73,9 @@ public final class ContractRegistry {
         if (HoldContract.isHoldId(capability)) {
             return Optional.of(HoldContract.class);
         }
+        if (InitProducerIdFaultContract.isInitProducerIdId(capability)) {
+            return Optional.of(InitProducerIdFaultContract.class);
+        }
         if (GroupJoinFaultContract.isGroupJoinId(capability)) {
             return Optional.of(GroupJoinFaultContract.class);
         }
