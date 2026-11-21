@@ -120,7 +120,10 @@ const (
 
 	// InitProducerIdAPI is the API a producer asks for its id and epoch with (D3-08).
 	InitProducerIdAPI int16 = 22
-	SyncGroupAPI      int16 = 14
+
+	// FetchAPI is the API a consumer reads records with (D5a-10).
+	FetchAPI     int16 = 1
+	SyncGroupAPI int16 = 14
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -197,8 +200,15 @@ var (
 
 // InitProducerIdErrorCodes are the Kafka error codes an InitProducerId can be answered with before it is applied
 // (D3-08), each driven through an unmodified idempotent Kafka producer by the init-producer-id contract: 15 and 51 are
-// retried by the client, 31 (CLUSTER_AUTHORIZATION_FAILED) is fatal and surfaces as what it is.
-var InitProducerIdErrorCodes = []int16{15, 51, 31}
+// retried by the client. 31 (CLUSTER_AUTHORIZATION_FAILED) is deliberately absent: its client-visible effect was seen to
+// be unstable under load (once of about fifteen runs the client reported no error), so no contract can prove it.
+var InitProducerIdErrorCodes = []int16{15, 51}
+
+// FetchErrorCodes are the Kafka error codes a Fetch can be answered with before it is applied (D5a-10), each driven
+// through an unmodified Kafka consumer by the fetch contract: 6 (NOT_LEADER_OR_FOLLOWER) is retried after a metadata
+// refresh; 1 (OFFSET_OUT_OF_RANGE) and 29 (TOPIC_AUTHORIZATION_FAILED) surface as what they are, so 1 is the supported
+// way to make a client see an out-of-range position without moving the log.
+var FetchErrorCodes = []int16{1, 6, 29}
 
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
@@ -245,6 +255,9 @@ func Advertised() []string {
 	}
 	for _, code := range SyncGroupErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, SyncGroupAPI, code))
+	}
+	for _, code := range FetchErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, FetchAPI, code))
 	}
 	for _, code := range InitProducerIdErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, InitProducerIdAPI, code))

@@ -55,3 +55,21 @@ func TestAnInitProducerIdErrorCarriesTheCodeAndNoProducerId(t *testing.T) {
 		t.Fatalf("%+v", resp)
 	}
 }
+
+// A Fetch error answers every partition the request named with the code and no offsets, echoing the request's topic
+// by name (before version 13) or by id (from it), so the client can attribute the error.
+func TestAFetchErrorAnswersEveryPartitionWithTheCodeEchoingTheTopic(t *testing.T) {
+	req := kmsg.NewPtrFetchRequest()
+	req.Version = 13
+	id := [16]byte{9, 9}
+	req.Topics = []kmsg.FetchRequestTopic{{TopicID: id, Partitions: []kmsg.FetchRequestTopicPartition{{Partition: 0}, {Partition: 3}}}}
+	resp, ok := answerWithError(req, 1).(*kmsg.FetchResponse)
+	if !ok || resp.GetVersion() != 13 || len(resp.Topics) != 1 || resp.Topics[0].TopicID != id || len(resp.Topics[0].Partitions) != 2 {
+		t.Fatalf("%+v", resp)
+	}
+	for _, p := range resp.Topics[0].Partitions {
+		if p.ErrorCode != 1 || p.HighWatermark != -1 {
+			t.Fatalf("%+v", p)
+		}
+	}
+}

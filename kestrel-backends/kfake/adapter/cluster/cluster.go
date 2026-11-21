@@ -483,6 +483,27 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if fetch, ok := r.(*kmsg.FetchRequest); ok {
+		resp := fetch.ResponseKind().(*kmsg.FetchResponse)
+		resp.SetVersion(fetch.GetVersion())
+		// No session is established by an answer that carries no data: the client starts a new one.
+		for _, t := range fetch.Topics {
+			rt := kmsg.NewFetchResponseTopic()
+			rt.Topic = t.Topic
+			rt.TopicID = t.TopicID
+			for _, p := range t.Partitions {
+				rp := kmsg.NewFetchResponseTopicPartition()
+				rp.Partition = p.Partition
+				rp.ErrorCode = code
+				rp.HighWatermark = -1
+				rp.LastStableOffset = -1
+				rp.LogStartOffset = -1
+				rt.Partitions = append(rt.Partitions, rp)
+			}
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	}
 	if init, ok := r.(*kmsg.InitProducerIDRequest); ok {
 		resp := init.ResponseKind().(*kmsg.InitProducerIDResponse)
 		resp.SetVersion(init.GetVersion())

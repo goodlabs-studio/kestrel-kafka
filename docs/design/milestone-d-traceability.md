@@ -47,7 +47,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D3-05 `UNKNOWN_PRODUCER_ID` | W (before-apply error) | S2 | NotStarted |
 | D3-06 epoch fencing | N (client driven) | S6 | NotStarted |
 | D3-07 applied, ack lost | W | exists (ADR-0013) | Exists |
-| D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, 31, `InitProducerIdFaultContract`); epoch transitions are not witnessed | Partial |
+| D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, `InitProducerIdFaultContract`; 31 withdrawn as unstable under load); epoch transitions are not witnessed | Partial |
 | D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2 | NotStarted |
 | D3-12 EndTxn hold, fail, lost response | W | S6 | NotStarted |
 | D3-13 txn visibility | N | S6 | NotStarted |
@@ -80,7 +80,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D5a-06 throttle patching | X | none | Unsupported |
 | D5a-07 stale metadata | W (timing) | after S4 | NotStarted |
 | D5a-08 FindCoordinator rewriting | X | none | Unsupported |
-| D5a-09 / 10 ListOffsets, Fetch errors | N | S2c | ListOffsets verified for before-apply codes 3, 6, 29 (`ListOffsetsFaultContract`); Fetch errors NotStarted | Partial |
+| D5a-09 / 10 ListOffsets, Fetch errors | N | S2c | ListOffsets (3, 6, 29, `ListOffsetsFaultContract`) and Fetch (1, 6, 29, `FetchFaultContract`) verified for before-apply errors; after-apply, watermark and session faults not done | Partial |
 | D5a-11 schema-aware patching | X now | none (#59) | Unsupported |
 | D5a-12 provenance | W | exists | Exists |
 
@@ -98,7 +98,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D5b-09 fetch sessions | N | S2 | NotStarted |
 | D5b-11 min-bytes, max-wait | N | client driven | NotStarted |
 | D5b-12 leader epoch | N | S3 | NotStarted |
-| D5b-13 storage error injection | W | S2 | NotStarted |
+| D5b-13 storage error injection | W | S2g | Partial: Fetch errors verified; append and storage-edge errors beyond the proven Produce set are not | Partial |
 | D5b-14 snapshot guarantee | W | exists (at-least-frontier) | Exists |
 
 ## D6 protocol and security

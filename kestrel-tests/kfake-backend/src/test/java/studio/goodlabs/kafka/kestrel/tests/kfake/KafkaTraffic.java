@@ -25,6 +25,7 @@ import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
+import studio.goodlabs.kafka.kestrel.contract.FetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
@@ -57,6 +58,7 @@ final class KafkaTraffic
                 ListOffsetsFaultContract.ListOffsetsTraffic,
                 HeartbeatFaultContract.HeartbeatTraffic,
                 InitProducerIdFaultContract.InitProducerIdTraffic,
+                FetchFaultContract.FetchTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -495,6 +497,50 @@ final class KafkaTraffic
             }
             consumer.close(java.time.Duration.ofSeconds(5));
         }
+    }
+
+    @Override
+    public void seed(ClusterSession session, int records) {
+        List<String> keys = new java.util.ArrayList<>();
+        for (int i = 0; i < records; i++) {
+            keys.add("seed-" + i);
+        }
+        produceKeyed(session, keys);
+    }
+
+    @Override
+    public FetchFaultContract.Read readAll(ClusterSession session, int records) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        // No automatic reset: an out-of-range position must reach the application, not be moved silently.
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        int read = 0;
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, 0);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (read < records && System.nanoTime() < deadline) {
+                try {
+                    read += consumer.poll(java.time.Duration.ofMillis(300)).count();
+                } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException e) {
+                    // A client-side exception with no Errors mapping: the position is out of range (code 1).
+                    return FetchFaultContract.Read.error(read, Errors.OFFSET_OUT_OF_RANGE.code());
+                } catch (org.apache.kafka.common.KafkaException e) {
+                    for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                        Errors errors = Errors.forException(cause);
+                        if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                            return FetchFaultContract.Read.error(read, errors.code());
+                        }
+                    }
+                    throw new IllegalStateException("the consumer failed in the client", e);
+                }
+            }
+        }
+        return FetchFaultContract.Read.complete(read);
     }
 
     @Override

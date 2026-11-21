@@ -11,6 +11,7 @@ import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
+import studio.goodlabs.kafka.kestrel.contract.FetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupJoinFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
@@ -75,6 +76,7 @@ class KfakeBackendContractTest
                 HeartbeatFaultContract,
                 GroupJoinFaultContract,
                 InitProducerIdFaultContract,
+                FetchFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
@@ -156,6 +158,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<TopicIncarnationContract.PositionedReads> positionedReads() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<FetchFaultContract.FetchTraffic> fetchTraffic() {
         return Optional.of(traffic());
     }
 
@@ -263,13 +270,22 @@ class KfakeBackendContractTest
                 .contains("fault.before-apply.error.api-10.code-15", "fault.before-apply.error.api-10.code-30", "fault.match.api-10.group");
     }
 
+    /** D5a-10: Fetch errors are a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheFetchErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-1.code-1", "fault.before-apply.error.api-1.code-6",
+                        "fault.before-apply.error.api-1.code-29");
+    }
+
     /** D3-08: InitProducerId errors are a target of kfake, a positive claim. */
     @org.junit.jupiter.api.Test
     void theBackendAdvertisesTheInitProducerIdErrors() {
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
-                .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51",
-                        "fault.before-apply.error.api-22.code-31");
+                .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51")
+                .doesNotContain("fault.before-apply.error.api-22.code-31");
     }
 
     /** D4-07: JoinGroup and SyncGroup errors are targets of kfake, a positive claim. */
