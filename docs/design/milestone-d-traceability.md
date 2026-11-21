@@ -123,9 +123,9 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D7-07 attribution, unknown preserved | exists (ADR-0013) | Exists |
 | D7-08 cursors, gap signals | exists on the host (`Cursors`), Java partial | Partial |
 | D7-09 fault-applied oracle | exists | Exists |
-| D7-10 counts, errors, order | S8 | NotStarted |
-| D7-11 recovery oracle | S8 | NotStarted |
-| D7-12 negative over a complete interval | S8 | NotStarted |
+| D7-10 counts, errors, order | S8 | Partial: observed order and "no error code in the run" verified (`TraceOraclesTest`, `TraceOracleRunnerTest`); request and response counts are covered by the S5 portable assertions | Partial |
+| D7-11 recovery oracle | S8 | Verified in the domain and through the runner against the scripted double; not yet driven by a real client against kfake | Partial |
+| D7-12 negative over a complete interval | S8 | Verified (`NeverObservedOracle`: complete trace, truncation and unreported errors never prove absence) | Verified |
 | D7-13 state invariant oracle | S8 | NotStarted |
 | D7-14 no-duplicate oracle | exists (needs log witness: Unsupported on kfake) | Partial |
 | D7-15 group recovery oracle | S8 after S3 | NotStarted |
