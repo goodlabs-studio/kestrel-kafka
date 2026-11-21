@@ -94,3 +94,20 @@ jobs:
           go-version-file: kestrel-backends/kfake/go.mod
       # The pin is built and verified by the pin script first (consumePin is a dependency of the task), then the suite runs.
       - run: ./gradlew :kestrel-dist:acceptPinnedRemote
+
+  # M8 (docs/design/kestrel-roadmap.md section 3): the Docker-network reachability witness (#55) as a visible check.
+  # It is NOT part of `build`: it needs a Docker daemon and fails, never skips, without one, so a local `./gradlew build`
+  # stays independent of Docker. The ubuntu runner has a daemon. Read-only like every job here; no secret, no write permission.
+  docker-witness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+      - run: ./gradlew :kestrel-tests:kfake-backend:dockerWitness

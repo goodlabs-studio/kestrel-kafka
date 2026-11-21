@@ -89,6 +89,9 @@ type Hold struct {
 	kind       Kind
 	reg        *Registry
 	lateClose  bool // begun after the session closed: discarded as soon as it is established
+	// lost is the loss signal of the connection the hold is on (nil if none is known): once it is closed the
+	// connection is definitively gone, whoever has or has not yet noticed.
+	lost <-chan struct{}
 
 	established chan struct{} // closed by Establish
 	done        chan struct{} // closed once the resolution was recorded
@@ -159,7 +162,8 @@ func (h *Hold) Current() (Resolution, bool) {
 
 // Resolve moves the hold from held to state, if it still is held, and reports whether this call won. A loser
 // learns the established resolution and does not return before it was recorded. state is Released or
-// Discarded.
+// Discarded. A release of a hold whose connection was already lost (its loss signal is closed) resolves it as
+// discarded for the lost connection instead, and reports the discard: the loss came first.
 func (h *Hold) Resolve(state State, cause Cause) (Resolution, bool) {
 	h.mu.Lock()
 	if h.state != Held {
@@ -167,6 +171,16 @@ func (h *Hold) Resolve(state State, cause Cause) (Resolution, bool) {
 		h.mu.Unlock()
 		<-h.done
 		return res, false
+	}
+	if state == Released && h.lost != nil {
+		// A loss that happened before this release is the first event, however late its own watcher runs: a
+		// request on a connection already lost is never released into processing. A loss that has not happened
+		// yet loses the race to this release, as the contract says of the first racer.
+		select {
+		case <-h.lost:
+			state, cause = Discarded, CauseConnectionLost
+		default:
+		}
 	}
 	h.state = state
 	h.res = Resolution{State: state, Cause: cause}
@@ -227,6 +241,16 @@ func (r *Registry) Armed(rule string, gen uint64) {
 // end of the session. The caller records the events that begin it and then calls Establish, even if recording
 // failed.
 func (r *Registry) Begin(rule string, gen uint64, request, connection string, kind Kind) *Hold {
+	return r.BeginLost(rule, gen, request, connection, kind, nil)
+}
+
+// BeginLost is Begin for a hold on a connection with a loss signal (nil if there is none). Whether the connection
+// was lost before the hold began or after, a loss that preceded a release decides the hold: the release finds the
+// signal closed and the hold is discarded (connection lost), never released, so a request whose connection was
+// gone is never processed however late the watcher of the signal runs (ADR-0015 section 3a, "held as lost").
+// The signal is consulted at the compare-and-set itself, so there is no window between the loss and the watcher
+// noticing it in which a release can win.
+func (r *Registry) BeginLost(rule string, gen uint64, request, connection string, kind Kind, lost <-chan struct{}) *Hold {
 	r.mu.Lock()
 	r.next++
 	h := &Hold{
@@ -234,6 +258,7 @@ func (r *Registry) Begin(rule string, gen uint64, request, connection string, ki
 		reg: r, established: make(chan struct{}), done: make(chan struct{}),
 	}
 	h.lateClose = r.closed
+	h.lost = lost
 	r.byRule[rule] = append(r.byRule[rule], h)
 	r.all = append(r.all, h)
 	r.mu.Unlock()

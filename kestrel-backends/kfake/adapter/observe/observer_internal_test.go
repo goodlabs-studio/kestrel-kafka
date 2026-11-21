@@ -55,6 +55,25 @@ func TestARuleMatchedWithoutItsRequestObservedFailsTheRecorder(t *testing.T) {
 	}
 }
 
+// A request that was not recorded because the session was already ending (the recorder closed) is not a defect
+// when its rule then matches or its response is then written: the trace of a closed session is complete as it
+// is, and a request handled while the session closed must not turn it into a failed one (found by repeating
+// TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied, whose late orphan met the close).
+func TestARequestHandledWhileTheSessionClosesIsNotADefectWhenItsRuleMatchesOrItsResponseIsWritten(t *testing.T) {
+	o := bare()
+	o.rec.Close()
+
+	o.onRequest(requestmatch.Request{ID: "req-late"})
+	if seq := o.onMatch(requestmatch.Match{RuleID: "r", Request: requestmatch.Request{ID: "req-late"}, ScopeKey: "cluster"}, 1); seq != 0 {
+		t.Fatalf("nothing is recorded after the close, got sequence %d", seq)
+	}
+	o.RecordResponseWritten("req-late", "conn-1", nil, nil, 10, 0)
+
+	if _, err := o.rec.Subscribe(recorder.StartOfSession()); err != nil {
+		t.Fatalf("a request handled while the session closed failed its trace: %v", err)
+	}
+}
+
 // A request addressing far more partitions than the payload bound allows is summarized, with
 // the omission counted and marked, and the recorded event is a bounded prefix.
 func TestAHugeRequestIsSummarizedWithTheOmissionRecorded(t *testing.T) {

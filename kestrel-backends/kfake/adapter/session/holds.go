@@ -32,7 +32,9 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 	}
 	// The hold is begun before it is announced, so that a release that follows its FaultApplied finds it; the
 	// resolution is recorded only after the announcement (Establish), whatever races it.
-	h := s.holds.Begin(p.rule, p.gen, p.request, target.Connection, hold.KindRequest)
+	// A connection already lost is a fact the hold is born with (BeginLost), never a race a release could win: a
+	// request that kfake read before the loss and handled after it is discarded and never processed.
+	h := s.holds.BeginLost(p.rule, p.gen, p.request, target.Connection, hold.KindRequest, target.Lost)
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched, p.gen)
 	h.Establish(applied)
 	go func() {
@@ -60,7 +62,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 // withholdResponse runs in the writer of the connection of the request, when its response is about to be written,
 // and returns whether the response is to be written.
 func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn string) bool {
-	h := s.holds.Begin(p.rule, p.gen, p.request, conn, hold.KindResponse)
+	h := s.holds.BeginLost(p.rule, p.gen, p.request, conn, hold.KindResponse, lost)
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
 	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
 	h.Establish(withheld)
