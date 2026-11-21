@@ -120,11 +120,15 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 
 		ResponseAttributionUnknown: req.ResponseAttributionUnknown,
 	})
-	if !ok {
-		return
+	// A request that could not be recorded (the session is closing or its recorder has failed) is remembered with
+	// no sequence: what follows from it (its rule matching, its response being written) has nothing to be caused
+	// by and records nothing, which is not a defect: the trace is complete or already failed as it is.
+	var seq uint64
+	if ok {
+		seq = ev.Seq
 	}
 	o.mu.Lock()
-	o.observed[req.ID] = ev.Seq
+	o.observed[req.ID] = seq
 	o.order = append(o.order, req.ID)
 	if len(o.order) > recentRequests {
 		delete(o.observed, o.order[0])
@@ -137,6 +141,9 @@ func (o *Observer) onMatch(m requestmatch.Match, arming uint64) uint64 {
 	o.mu.Lock()
 	cause, known := o.observed[m.Request.ID]
 	o.mu.Unlock()
+	if known && cause == 0 {
+		return 0 // its RequestObserved could not be recorded (the session is ending): nothing to be caused by
+	}
 	if !known {
 		// ADR-0006: a RuleMatched always references the RequestObserved that caused it.
 		// Recording one without would break the contract silently, so the recorder fails.
@@ -187,6 +194,9 @@ func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode
 		if !known {
 			o.rec.Fail(fmt.Errorf("a response to request %s was written, which has no recorded RequestObserved", requestID))
 			return
+		}
+		if observed == 0 {
+			return // its RequestObserved could not be recorded (the session is ending)
 		}
 		cause = observed
 	}
