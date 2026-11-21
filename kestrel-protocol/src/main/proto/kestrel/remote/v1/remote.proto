@@ -7,7 +7,8 @@
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
 // await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
 // service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
-// release of a hold and the hold events. Topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// release of a hold and the hold events, and (D9, Proposed) the Scenarios service that runs a portable scenario definition
+// as a run. Topology and the run observation stream are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
 // before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
 // (B4b)" and "Decisions for review (B5)").
 //
@@ -78,6 +79,13 @@ message Limits {
   // The most serialized bytes a state witness may occupy; a read that would exceed it is refused RESOURCE_EXHAUSTED and
   // never shortened (B4b, Proposed).
   uint32 max_witness_bytes = 9;
+  // D9, Proposed (feature scenario.v1). A lifetime cap per host lifetime, like the session cap: runs are never evicted,
+  // so a new key at the cap is RESOURCE_EXHAUSTED. 0 means the host does not serve scenario runs.
+  uint32 max_runs_per_principal = 10;
+  // Runs that are not yet TERMINAL at one time; a new run over it is RESOURCE_EXHAUSTED (retryable once one ends).
+  uint32 max_concurrent_runs = 11;
+  // The most serialized bytes a scenario definition may occupy; a larger one is refused RESOURCE_EXHAUSTED, never truncated.
+  uint32 max_definition_bytes = 12;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------
@@ -100,6 +108,8 @@ message Operation {
     DisarmAllFaultsResult disarm_all_faults = 15;
     // C2b, Proposed: the result of a hold release (the Faults service).
     ReleaseHoldResult release_hold = 16;
+    // D9, Proposed: the result of creating a scenario run (the Scenarios service).
+    CreateRunResult create_run = 17;
   }
   // Set when state is FAILED, or UNRESOLVED (the cause).
   ErrorDetail error = 3;
@@ -1034,6 +1044,179 @@ message ListFaultsRequest {
 // The ledger of this service only: a rule armed by any other route is invisible here.
 message ListFaultsResponse {
   repeated string armed_rule_ids = 1;
+}
+
+// ---- Scenario runs (D9, Proposed) ---------------------------------------------------------------------------------
+
+// The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
+// (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
+// credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
+service Scenarios {
+  // A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+  // An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
+  rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
+  // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
+  rpc CreateRun(CreateRunRequest) returns (Operation);
+  // A read: the run as it stands.
+  rpc GetRun(GetRunRequest) returns (Run);
+  // The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
+  // of backend state; idempotent by state. Refused if the run has no external workload.
+  rpc SignalWorkload(SignalWorkloadRequest) returns (Run);
+  // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
+  // recorded outcome (cancelling never rewrites a result).
+  rpc CancelRun(CancelRunRequest) returns (Run);
+}
+
+// The portable definition (schema_version 1). A version the host does not know is refused UNSUPPORTED before any effect.
+message ScenarioDefinition {
+  uint32 schema_version = 1;
+  string name = 2;
+  // The backend to run on, by name, and its options (as CreateSessionRequest).
+  string backend = 3;
+  map<string, string> backend_options = 4;
+  ClusterSpec cluster = 5;
+  repeated ScenarioStep steps = 6;
+  repeated ScenarioAssertion assertions = 7;
+  // Positive; bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL FAILED, never cancelled.
+  uint32 deadline_millis = 8;
+  // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
+  // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
+  bool external_workload = 9;
+}
+
+// A closed set. An unset step is refused.
+message ScenarioStep {
+  oneof kind {
+    // Block until the selected request occurrence is observed (realised by an observe rule, as the Java Step.WaitFor).
+    WaitForStep wait_for = 1;
+    // Arm a fault rule.
+    ArmStep arm = 2;
+    // Release what a hold rule holds.
+    ReleaseHoldStep release_hold = 3;
+  }
+}
+
+message WaitForStep {
+  FaultSelector selector = 1;
+}
+
+message ArmStep {
+  FaultRuleSpec rule = 1;
+}
+
+message ReleaseHoldStep {
+  string rule_id = 1;
+}
+
+// A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
+message ScenarioAssertion {
+  oneof kind {
+    FaultAppliedAssertion fault_applied = 1;
+    RequestObservedAssertion request_observed = 2;
+  }
+}
+
+// The rule's fault was recorded as executed exactly `exactly` times. `exactly` is optional: 0 is a real claim (never applied)
+// and not set is refused.
+message FaultAppliedAssertion {
+  string rule_id = 1;
+  optional uint32 exactly = 2;
+}
+
+// At least `at_least` requests were observed, of the API if `api_key` is set and of any API if it is not set (0 is Produce,
+// so the field is optional). `at_least` is required and at least 1: an assertion that cannot fail is refused.
+message RequestObservedAssertion {
+  optional int32 api_key = 1;
+  optional uint32 at_least = 2;
+}
+
+message ValidateScenarioRequest {
+  ScenarioDefinition definition = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+message ValidateScenarioResponse {
+  // What a backend must provide for the definition to run: derived from its steps and assertions, never trusted from the caller.
+  repeated string required_capability_ids = 1;
+}
+
+message CreateRunRequest {
+  string idempotency_key = 1;
+  ScenarioDefinition definition = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+message CreateRunResult {
+  // Server assigned and immutable. Opaque: it names the run, it confers no authority.
+  string run_id = 1;
+}
+
+message GetRunRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+message SignalWorkloadRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+message CancelRunRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+enum RunState {
+  RUN_STATE_UNSPECIFIED = 0;  // never valid
+  RUN_STATE_CREATED = 1;      // accepted, not yet executing
+  RUN_STATE_RUNNING = 2;      // executing; with an external workload and an open cluster, bootstrap_servers is set
+  RUN_STATE_TERMINAL = 3;     // ended: `outcome` is set and immutable
+}
+
+message Run {
+  string run_id = 1;
+  // TIER 2: an unspecified or unknown state is UNRECOGNISED: never read as terminal and never as a pass.
+  RunState state = 2;
+  // While RUNNING with an external workload and the cluster open: what the workload connects to. Empty otherwise.
+  repeated string bootstrap_servers = 3;
+  // Set exactly when state is TERMINAL. Immutable.
+  RunOutcome outcome = 4;
+  // The external workload has been signalled (a claim made by the caller, never evidence).
+  bool workload_signalled = 5;
+}
+
+// Every kind of the domain's ScenarioOutcome. Only PASSED is a pass.
+enum RunOutcomeKind {
+  RUN_OUTCOME_KIND_UNSPECIFIED = 0;  // never valid, never a pass
+  RUN_OUTCOME_KIND_PASSED = 1;
+  RUN_OUTCOME_KIND_FAILED = 2;
+  RUN_OUTCOME_KIND_UNSUPPORTED = 3;
+  RUN_OUTCOME_KIND_INAPPLICABLE = 4;
+  RUN_OUTCOME_KIND_INVALID = 5;
+  RUN_OUTCOME_KIND_CANCELLED = 6;
+  RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR = 7;
+}
+
+// TIER 2: a kind this reader does not know (or an unset one) is an unrecognised, non-pass outcome.
+message RunOutcome {
+  RunOutcomeKind kind = 1;
+  // Human text, never a contract.
+  string detail = 2;
+  // UNSUPPORTED: what the backend lacks.
+  repeated string missing_capability_ids = 3;
+  // The assertions that were evaluated (PASSED and FAILED).
+  repeated AssertionOutcome assertions = 4;
+}
+
+message AssertionOutcome {
+  string name = 1;
+  bool passed = 2;
+  string detail = 3;
 }
 
 // ---- Errors ---------------------------------------------------------------------------------------------------

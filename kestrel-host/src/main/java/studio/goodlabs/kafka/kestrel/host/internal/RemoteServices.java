@@ -23,6 +23,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.FaultsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import studio.goodlabs.kafka.kestrel.host.wire.ScenariosGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.SessionsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.StateGrpc;
 
@@ -58,6 +59,9 @@ public final class RemoteServices {
         }
         if (core.witnesses()) {
             services.add(new StateService(core));
+        }
+        if (core.scenarios()) {
+            services.add(new ScenariosService(core));
         }
         return services;
     }
@@ -158,6 +162,12 @@ public final class RemoteServices {
                                 .setMaxWitnessBytes(core.limits().maxWitnessBytes()))
                         .addAllBackends(core.backends())
                         .addAllSupportedFeatures(core.features());
+                if (core.scenarios()) {
+                    response.getLimitsBuilder()
+                            .setMaxRunsPerPrincipal(core.runLimits().maxRunsPerPrincipal())
+                            .setMaxConcurrentRuns(core.runLimits().maxConcurrentRuns())
+                            .setMaxDefinitionBytes(core.runLimits().maxDefinitionBytes());
+                }
                 return response.build();
             });
         }
@@ -243,6 +253,67 @@ public final class RemoteServices {
                 core.checkInstance(request.getHostInstanceId());
                 core.checkFeatures(request.getRequiredFeaturesList());
                 return core.readState(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+    }
+
+    /**
+     * D9, Proposed: scenario runs. The principal's credential authorises every call (a run is the principal's, there is no
+     * session behind it), after the same credential, instance and feature checks as the other services. A refusal of
+     * ValidateScenario and CreateRun happens before anything exists.
+     */
+    private static final class ScenariosService extends ScenariosGrpc.ScenariosImplBase {
+        private final HostCore core;
+
+        ScenariosService(HostCore core) {
+            this.core = core;
+        }
+
+        private void admit(String instance, List<String> features) {
+            requireCredential();
+            core.authenticatePrincipal(secret());
+            core.checkInstance(instance);
+            core.checkFeatures(features);
+        }
+
+        @Override
+        public void validateScenario(RemoteProto.ValidateScenarioRequest request, StreamObserver<RemoteProto.ValidateScenarioResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.validateScenario(request);
+            });
+        }
+
+        @Override
+        public void createRun(RemoteProto.CreateRunRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.createRun(request);
+            });
+        }
+
+        @Override
+        public void getRun(RemoteProto.GetRunRequest request, StreamObserver<RemoteProto.Run> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.getRun(request.getRunId());
+            });
+        }
+
+        @Override
+        public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.signalWorkload(request.getRunId());
+            });
+        }
+
+        @Override
+        public void cancelRun(RemoteProto.CancelRunRequest request, StreamObserver<RemoteProto.Run> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                // The wait for the run to end is released by the client's cancellation like any other bounded wait.
+                return cancellable(() -> core.cancelRun(request.getRunId()));
             });
         }
     }
