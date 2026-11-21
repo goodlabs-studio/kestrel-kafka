@@ -135,22 +135,32 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 
 ## D8 and D9 scenarios and remote runs
 
+S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenario runs)"): a status below is a status of that Proposed surface, not an acceptance.
+
 | ID | Slice | Status |
 |---|---|---|
-| D8-01..04 definition, validation, parameters, ordered steps | S5 (ordered steps exist) | Partial |
+| D8-01..04 definition, validation, ordered steps | S5 | Partial: a closed, schema-versioned definition with ordered steps `WaitFor`, `Arm`, `ReleaseHold`, validated without effect; typed parameters (D8-03) not built |
 | D8-05..14 parallel, conditional, repeat, barrier, fragment, binding | S9 | NotStarted |
-| D8-15 variants | exists (ADR-0007) | Exists |
-| D8-16 / 17 per-step results, composition | S5 / S9 | NotStarted |
+| D8-15 variants | exists (ADR-0007), not on the wire | Partial |
+| D8-16 / 17 per-step results, composition | S9 | NotStarted |
 | D8-18 cleanup on all terminal paths | exists (runner restore) | Exists |
 | D8-19 definition provenance | S5 | NotStarted |
-| D9-01..08 definition, validate, run lifecycle, result | S5 | NotStarted |
-| D9-09 / 10 run event stream and replay | S5 (reuses `Cursors`) | NotStarted |
-| D9-11 idempotent submission | S5 | NotStarted |
+| D9-01 versioned portable typed schema | S5 | Verified (Proposed; C74, C83) |
+| D9-02 side-effect-free validation | S5 | Verified (Proposed; C74; diagnostics are hints only) |
+| D9-03 preflight against the backend | S5 | Verified (Proposed; C78, a run that ends UNSUPPORTED) |
+| D9-04 stable run creation, ownership | S5 | Partial (Proposed; C75, C76; the owner is the principal, not a session) |
+| D9-05 asynchronous start and lifecycle | S5 | Verified (Proposed; C75, C77) |
+| D9-06 query status and step progress | S5 | Partial (state and bootstrap servers; no step progress) |
+| D9-07 cancel with consistent cleanup | S5 | Verified (Proposed; C77) |
+| D9-08 terminal outcome, assertions, evidence references | S5 | Partial (outcome and assertions; no evidence references) |
+| D9-09 / 10 run event stream and replay | none | NotStarted (a run is read by polling `GetRun`) |
+| D9-11 idempotent submission | S5 | Verified (Proposed; C76) |
 | D9-12 / 13 isolation, ownership | exists (C73) for sessions | Partial |
-| D9-14 / 15 typed errors, version rejection | exists | Exists |
-| D9-16 host failure semantics | exists (C71, C72) for sessions | Partial |
-| D9-17 / 18 retention, limits for runs | S5 | NotStarted |
-| D9-19 external barrier | S9 | NotStarted |
+| D9-14 / 15 typed errors, version rejection | S5 | Verified for runs (Proposed; C74, C80, C83) |
+| D9-16 host failure semantics | exists (C71, C72) for sessions; a killed-host Go test for runs | Partial (no recorded terminal outcome survives a host) |
+| D9-17 / 18 retention, limits for runs | S5 | Partial (never evicted, caps C80; no expiry, no stream limits) |
+| D9-19 external barrier | S5 first cut | Partial (a single external signal, C75; no barriers) |
+| D9-21 durable run recovery | none | Deferred (E) |
 
 ## D10
 
