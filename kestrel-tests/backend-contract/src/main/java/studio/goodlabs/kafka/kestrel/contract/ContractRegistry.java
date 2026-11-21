@@ -21,6 +21,9 @@ public final class ContractRegistry {
         contracts.put(CoreCapabilities.FAULT_ARMING, FaultArmingContract.class);
         contracts.put(CoreCapabilities.CLUSTER_MUTATION, MutationCapabilityContract.class);
         contracts.put(ClusterMutationContract.MOVE_LEADER, ClusterMutationContract.class);
+        contracts.put(GroupStateContract.GROUP_STATE, GroupStateContract.class);
+        contracts.put(LogStartContract.ADVANCE_LOG_START, LogStartContract.class);
+        contracts.put(CoordinatorRehashContract.REHASH_COORDINATORS, CoordinatorRehashContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(BrokerLifecycleContract.ADD_BROKER, BrokerLifecycleContract.class);
         contracts.put(BrokerLifecycleContract.REMOVE_BROKER, BrokerLifecycleContract.class);
@@ -69,6 +72,27 @@ public final class ContractRegistry {
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
         if (HoldContract.isHoldId(capability)) {
             return Optional.of(HoldContract.class);
+        }
+        if (FetchFaultContract.isFetchId(capability)) {
+            return Optional.of(FetchFaultContract.class);
+        }
+        if (InitProducerIdFaultContract.isInitProducerIdId(capability)) {
+            return Optional.of(InitProducerIdFaultContract.class);
+        }
+        if (GroupJoinFaultContract.isGroupJoinId(capability)) {
+            return Optional.of(GroupJoinFaultContract.class);
+        }
+        if (HeartbeatFaultContract.isHeartbeatId(capability)) {
+            return Optional.of(HeartbeatFaultContract.class);
+        }
+        if (ListOffsetsFaultContract.isListOffsetsId(capability)) {
+            return Optional.of(ListOffsetsFaultContract.class);
+        }
+        if (OffsetFetchFaultContract.isOffsetFetchId(capability)) {
+            return Optional.of(OffsetFetchFaultContract.class);
+        }
+        if (CoordinatorDiscoveryFaultContract.isFindCoordinatorId(capability)) {
+            return Optional.of(CoordinatorDiscoveryFaultContract.class);
         }
         if (OffsetCommitFaultContract.isOffsetCommitId(capability)) {
             return Optional.of(OffsetCommitFaultContract.class);

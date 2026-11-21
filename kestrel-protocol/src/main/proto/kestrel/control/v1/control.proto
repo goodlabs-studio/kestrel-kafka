@@ -334,7 +334,15 @@ message ClusterMutation {
   message RemoveBroker {
     uint32 broker_id = 1;
   }
+  message AdvanceLogStart {
+    TopicPartition partition = 1;
+    int64 offset = 2;
+  }
+  // Global: every group and transactional id (D1-07). Not a targeted move.
+  message RehashCoordinators {}
   oneof mutation {
+    AdvanceLogStart advance_log_start = 7;
+    RehashCoordinators rehash_coordinators = 8;
     AddBroker add_broker = 5;
     RemoveBroker remove_broker = 6;
     MoveLeader move_leader = 1;
@@ -757,6 +765,7 @@ message StateQuery {
     CommittedOffsetsQuery committed_offsets = 1;
     PartitionOffsetsQuery partition_offsets = 2;
     LogReadQuery log_read = 3;
+    GroupStateQuery group_state = 4;
   }
 }
 
@@ -764,6 +773,10 @@ message StateQuery {
 message CommittedOffsetsQuery {
   string group = 1;
   repeated PartitionRef partitions = 2;
+}
+
+message GroupStateQuery {
+  string group = 1;
 }
 
 message PartitionOffsetsQuery {
@@ -817,7 +830,29 @@ message StateValue {
     CommittedOffsetsValue committed_offsets = 1;
     PartitionOffsetsValue partition_offsets = 2;
     LogValue log = 3;
+    GroupStateValue group_state = 4;
   }
+}
+
+message GroupStateValue {
+  string group = 1;
+  // False: the backend has never heard of the group. Then state, epoch and members are unset; this is not an empty group.
+  bool exists = 2;
+  string state = 3;
+  // The generation of a classic group or the epoch of a Consumer-protocol group.
+  int64 epoch = 4;
+  repeated GroupMemberEntry members = 5;
+}
+
+message GroupMemberEntry {
+  string member_id = 1;
+  optional string instance_id = 2;
+  repeated GroupAssignedTopic assignment = 3;
+}
+
+message GroupAssignedTopic {
+  string topic = 1;
+  repeated int32 partitions = 2;
 }
 
 message CommittedOffsetsValue {

@@ -62,13 +62,44 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 	switch req := r.(type) {
 	case *kmsg.OffsetCommitRequest:
 		return req.Group, true
+	case *kmsg.JoinGroupRequest:
+		return req.Group, true
+	case *kmsg.SyncGroupRequest:
+		return req.Group, true
+	case *kmsg.HeartbeatRequest:
+		return req.Group, true
+	case *kmsg.OffsetFetchRequest:
+		// One group before version 8, a list from it; a request for several groups names no single one a rule could
+		// select by, so it is never matched by group.
+		if req.Version >= 8 {
+			if len(req.Groups) != 1 {
+				return "", false
+			}
+			return req.Groups[0].Group, true
+		}
+		return req.Group, true
+	case *kmsg.FindCoordinatorRequest:
+		// A group lookup names its group in the key (one key before version 4, a list from it). A request for a
+		// transactional id, or for several keys at once, names no single group a rule could select by, so it is
+		// never matched by group: it is not guessed at.
+		if req.CoordinatorType != 0 {
+			return "", false
+		}
+		if req.Version >= 4 {
+			if len(req.CoordinatorKeys) != 1 {
+				return "", false
+			}
+			return req.CoordinatorKeys[0], true
+		}
+		return req.CoordinatorKey, true
 	}
 	return "", false
 }
 
 // hasGroup reports whether requests of this API can be selected by group.
 func hasGroup(api int16) bool {
-	return kmsg.Key(api) == kmsg.OffsetCommit
+	return kmsg.Key(api) == kmsg.OffsetCommit || kmsg.Key(api) == kmsg.FindCoordinator || kmsg.Key(api) == kmsg.OffsetFetch || kmsg.Key(api) == kmsg.Heartbeat ||
+		kmsg.Key(api) == kmsg.JoinGroup || kmsg.Key(api) == kmsg.SyncGroup
 }
 
 // zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an

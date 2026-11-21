@@ -57,6 +57,12 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		if err == nil {
 			value = committedValue(offsets)
 		}
+	case capability.StateGroupState:
+		var g cluster.Group
+		g, at, err = sess.GroupState(group)
+		if err == nil {
+			value = groupValue(group, g)
+		}
 	case capability.StatePartitionOffsets:
 		var offsets map[cluster.Partition]cluster.PartitionOffsets
 		offsets, at, err = sess.PartitionOffsets(partitions)
@@ -99,6 +105,11 @@ func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition
 		}
 		partitions, err = refs(c.GetPartitions())
 		return capability.StateCommittedOffsets, partitions, c.GetGroup(), err
+	case q.GetGroupState() != nil:
+		if q.GetGroupState().GetGroup() == "" {
+			return "", nil, "", errors.New("a group state query names its group")
+		}
+		return capability.StateGroupState, nil, q.GetGroupState().GetGroup(), nil
 	case q.GetPartitionOffsets() != nil:
 		p := q.GetPartitionOffsets()
 		if len(p.GetPartitions()) == 0 {
@@ -140,6 +151,25 @@ func committedValue(offsets map[cluster.Partition]int64) *wire.StateValue {
 		body.Offsets = append(body.Offsets, &wire.CommittedOffset{Partition: partitionRef(p), Offset: offsets[p]})
 	}
 	return &wire.StateValue{Value: &wire.StateValue_CommittedOffsets{CommittedOffsets: body}}
+}
+
+func groupValue(name string, g cluster.Group) *wire.StateValue {
+	body := &wire.GroupStateValue{Group: name, Exists: g.Exists, State: g.State, Epoch: g.Epoch}
+	for _, m := range g.Members {
+		entry := &wire.GroupMemberEntry{MemberId: m.MemberID, InstanceId: m.InstanceID}
+		topics := make([]string, 0, len(m.Assignment))
+		for topic := range m.Assignment {
+			topics = append(topics, topic)
+		}
+		sort.Strings(topics)
+		for _, topic := range topics {
+			partitions := append([]int32(nil), m.Assignment[topic]...)
+			sort.Slice(partitions, func(i, j int) bool { return partitions[i] < partitions[j] })
+			entry.Assignment = append(entry.Assignment, &wire.GroupAssignedTopic{Topic: topic, Partitions: partitions})
+		}
+		body.Members = append(body.Members, entry)
+	}
+	return &wire.StateValue{Value: &wire.StateValue_GroupState{GroupState: body}}
 }
 
 func offsetsValue(offsets map[cluster.Partition]cluster.PartitionOffsets) *wire.StateValue {

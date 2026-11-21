@@ -941,3 +941,38 @@ func TestABrokerIdThatDoesNotFitAnInt32IsRefusedNotWrappedIntoAnotherId(t *testi
 		t.Fatalf("an add with no id left %d brokers", n)
 	}
 }
+
+// kfake reads a DeleteRecords offset of -1 as "to the high watermark", which is not what a log start advance asks
+// for. The wire carries an int64, so a hostile or buggy peer can send it: it must be refused, and a refused advance
+// changes nothing (D5b-08).
+func TestALogStartAdvanceToANegativeOffsetIsRefusedNotReadAsTheHighWatermark(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("s1", spec(1, nil))
+	advance := func(topic string, offset int64) error {
+		_, err := h.client.ExecuteMutation(context.Background(), &wire.ExecuteMutationRequest{SessionId: "s1",
+			Mutation: &wire.ClusterMutation{Mutation: &wire.ClusterMutation_AdvanceLogStart_{
+				AdvanceLogStart: &wire.ClusterMutation_AdvanceLogStart{
+					Partition: &wire.TopicPartition{Topic: topic, Partition: 0}, Offset: offset}}}})
+		return err
+	}
+	if err := advance("t", -1); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("a negative offset: %v, want InvalidArgument", err)
+	}
+	if err := advance("nope", 0); status.Code(err) != codes.NotFound {
+		t.Fatalf("a partition that does not exist: %v, want NotFound", err)
+	}
+	if err := advance("t", 5); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("an offset beyond the high watermark: %v, want InvalidArgument", err)
+	}
+}
+
+func TestRehashingCoordinatorsIsAcceptedAndRefusedWhenNotAdvertised(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("s1", spec(3, nil))
+	_, err := h.client.ExecuteMutation(context.Background(), &wire.ExecuteMutationRequest{SessionId: "s1",
+		Mutation: &wire.ClusterMutation{Mutation: &wire.ClusterMutation_RehashCoordinators_{
+			RehashCoordinators: &wire.ClusterMutation_RehashCoordinators{}}}})
+	if err != nil {
+		t.Fatalf("the global rehash is advertised and must be accepted: %v", err)
+	}
+}

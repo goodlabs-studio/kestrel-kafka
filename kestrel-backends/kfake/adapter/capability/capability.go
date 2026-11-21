@@ -26,9 +26,15 @@ const (
 
 	// Broker lifecycle (#85). Only what kfake models: a broker joins or leaves for good. A broker that is
 	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
-	AddBroker       = "cluster.mutation.add-broker"
-	RemoveBroker    = "cluster.mutation.remove-broker"
-	TopicAutoCreate = "cluster.topic.auto-create"
+	AddBroker = "cluster.mutation.add-broker"
+
+	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
+	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
+	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
+	AdvanceLogStart    = "cluster.mutation.advance-log-start"
+	RehashCoordinators = "cluster.mutation.rehash-coordinators"
+	RemoveBroker       = "cluster.mutation.remove-broker"
+	TopicAutoCreate    = "cluster.topic.auto-create"
 
 	Observation = "observation.events"
 
@@ -39,6 +45,9 @@ const (
 	StateCommittedOffsets = "state.read.committed-offsets"
 	StatePartitionOffsets = "state.read.partition-offsets"
 	StateLog              = "state.read.log"
+
+	// StateGroupState is the state of a consumer group: its state, generation or epoch, members and their assignment.
+	StateGroupState       = "state.read.group-state"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
 
@@ -93,6 +102,28 @@ var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI}
 const (
 	ProduceAPI      int16 = 0
 	OffsetCommitAPI int16 = 8
+
+	// FindCoordinatorAPI is the API a client asks which broker coordinates a group (D4-01).
+	FindCoordinatorAPI int16 = 10
+
+	// OffsetFetchAPI is the API a client reads a group's committed offsets with (D4-12).
+	OffsetFetchAPI int16 = 9
+
+	// ListOffsetsAPI is the API a client asks for the offsets of a partition with (D5a-09).
+	ListOffsetsAPI int16 = 2
+
+	// HeartbeatAPI is the API a classic group member keeps its membership alive with (D4-07).
+	HeartbeatAPI int16 = 12
+
+	// JoinGroupAPI and SyncGroupAPI are the two requests a classic member makes to enter a group (D4-07).
+	JoinGroupAPI int16 = 11
+
+	// InitProducerIdAPI is the API a producer asks for its id and epoch with (D3-08).
+	InitProducerIdAPI int16 = 22
+
+	// FetchAPI is the API a consumer reads records with (D5a-10).
+	FetchAPI     int16 = 1
+	SyncGroupAPI int16 = 14
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -123,12 +154,69 @@ var OffsetCommitErrorCodes = []int16{
 	30, // GROUP_AUTHORIZATION_FAILED
 }
 
+// FindCoordinatorErrorCodes are the Kafka error codes a FindCoordinator can be answered with before it is applied
+// (D4-01), each driven through an unmodified Kafka Admin client by the coordinator-discovery contract: 15 and 16 are
+// retriable, so the client asks again and learns the coordinator; 30 surfaces as a group authorization failure.
+// NOT_COORDINATOR (16) is deliberately absent: Kafka never answers a lookup with it, and the Admin client does not
+// retry it but fails the lookup, so no contract proves it means what an OffsetCommit's 16 means. A finite, proven
+// set, not an open family.
+var FindCoordinatorErrorCodes = []int16{
+	15, // COORDINATOR_NOT_AVAILABLE
+	30, // GROUP_AUTHORIZATION_FAILED
+}
+
+// OffsetFetchErrorCodes are the Kafka error codes an OffsetFetch can be answered with before it is applied (D4-12),
+// each driven through an unmodified Kafka consumer by the offset-fetch contract: 15 and 16 are retriable, so the
+// client finds its coordinator again and the retry succeeds; 30 surfaces as a group authorization failure.
+var OffsetFetchErrorCodes = []int16{
+	15, // COORDINATOR_NOT_AVAILABLE
+	16, // NOT_COORDINATOR
+	30, // GROUP_AUTHORIZATION_FAILED
+}
+
+// ListOffsetsErrorCodes are the Kafka error codes a ListOffsets can be answered with before it is applied (D5a-09),
+// each driven through an unmodified Kafka consumer by the list-offsets contract: 3 and 6 are retriable (the client
+// refreshes its metadata and asks again), 29 surfaces as a topic authorization failure.
+var ListOffsetsErrorCodes = []int16{
+	3,  // UNKNOWN_TOPIC_OR_PARTITION
+	6,  // NOT_LEADER_OR_FOLLOWER
+	29, // TOPIC_AUTHORIZATION_FAILED
+}
+
+// HeartbeatErrorCodes are the Kafka error codes a Heartbeat can be answered with before it is applied (D4-07), each
+// driven through an unmodified Kafka consumer by the heartbeat contract: every one tells a classic member to rejoin,
+// and the contract reads the rejoin in the member and in the group's generation. 22 is ILLEGAL_GENERATION, 25
+// UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
+var HeartbeatErrorCodes = []int16{22, 25, 27}
+
+// JoinGroupErrorCodes and SyncGroupErrorCodes are the Kafka error codes a JoinGroup or SyncGroup can be answered with
+// before it is applied (D4-07), each driven through an unmodified Kafka consumer by the group-join contract, whose
+// member must still end up assigned. 15 COORDINATOR_NOT_AVAILABLE, 16 NOT_COORDINATOR, 22 ILLEGAL_GENERATION,
+// 25 UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
+var (
+	JoinGroupErrorCodes = []int16{15, 16, 25, 27}
+	SyncGroupErrorCodes = []int16{22, 25, 27}
+)
+
+// InitProducerIdErrorCodes are the Kafka error codes an InitProducerId can be answered with before it is applied
+// (D3-08), each driven through an unmodified idempotent Kafka producer by the init-producer-id contract: 15 and 51 are
+// retried by the client. 31 (CLUSTER_AUTHORIZATION_FAILED) is deliberately absent: its client-visible effect was seen to
+// be unstable under load (once of about fifteen runs the client reported no error), so no contract can prove it.
+var InitProducerIdErrorCodes = []int16{15, 51}
+
+// FetchErrorCodes are the Kafka error codes a Fetch can be answered with before it is applied (D5a-10), each driven
+// through an unmodified Kafka consumer by the fetch contract: 6 (NOT_LEADER_OR_FOLLOWER) is retried after a metadata
+// refresh; 1 (OFFSET_OUT_OF_RANGE) and 29 (TOPIC_AUTHORIZATION_FAILED) surface as what they are, so 1 is the supported
+// way to make a client see an out-of-range position without moving the log.
+var FetchErrorCodes = []int16{1, 6, 29}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateGroupState, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
+		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
@@ -147,6 +235,35 @@ func Advertised() []string {
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
+	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
+	for _, code := range FindCoordinatorErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, FindCoordinatorAPI, code))
+	}
+	ids = append(ids, MatchID(OffsetFetchAPI, MatchGroup))
+	for _, code := range OffsetFetchErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetFetchAPI, code))
+	}
+	ids = append(ids, MatchID(HeartbeatAPI, MatchGroup))
+	for _, code := range HeartbeatErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, HeartbeatAPI, code))
+	}
+	ids = append(ids, MatchID(JoinGroupAPI, MatchGroup), MatchID(SyncGroupAPI, MatchGroup))
+	for _, code := range JoinGroupErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, JoinGroupAPI, code))
+	}
+	for _, code := range SyncGroupErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, SyncGroupAPI, code))
+	}
+	for _, code := range FetchErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, FetchAPI, code))
+	}
+	for _, code := range InitProducerIdErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, InitProducerIdAPI, code))
+	}
+	for _, code := range ListOffsetsErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, ListOffsetsAPI, code))
 	}
 	for _, code := range OffsetCommitErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetCommitAPI, code))

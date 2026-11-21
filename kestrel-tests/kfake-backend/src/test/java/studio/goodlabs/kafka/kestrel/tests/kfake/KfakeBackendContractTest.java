@@ -9,6 +9,16 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.contract.AfterApplyFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
+import studio.goodlabs.kafka.kestrel.contract.FetchFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupJoinFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
+import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
@@ -36,6 +46,7 @@ import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
+import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 
 /**
@@ -57,6 +68,17 @@ class KfakeBackendContractTest
                 MutationCapabilityContract,
                 BrokerLifecycleContract,
                 ClusterMutationContract,
+                LogStartContract,
+                GroupStateContract,
+                CoordinatorDiscoveryFaultContract,
+                OffsetFetchFaultContract,
+                ListOffsetsFaultContract,
+                HeartbeatFaultContract,
+                GroupJoinFaultContract,
+                InitProducerIdFaultContract,
+                FetchFaultContract,
+                TopicIncarnationContract,
+                CoordinatorRehashContract,
                 EndpointsContract,
                 TopicsContract,
                 ObservationContract,
@@ -120,6 +142,66 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<StateTraffic> logStartTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic> coordinatorDiscoveryTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<StateTraffic> incarnationTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<TopicIncarnationContract.PositionedReads> positionedReads() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<FetchFaultContract.FetchTraffic> fetchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<InitProducerIdFaultContract.InitProducerIdTraffic> initProducerIdTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<HeartbeatFaultContract.HeartbeatTraffic> groupJoinTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<HeartbeatFaultContract.HeartbeatTraffic> heartbeatTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ListOffsetsFaultContract.ListOffsetsTraffic> listOffsetsTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<OffsetFetchFaultContract.OffsetFetchTraffic> offsetFetchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<GroupStateContract.GroupMembershipTraffic> groupMembershipTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> coordinatorView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
         return Optional.of(traffic());
     }
@@ -177,6 +259,85 @@ class KfakeBackendContractTest
                             new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ExpandPartitions("x", 2)))
                     .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing.class);
         }
+    }
+
+    /** D5b-08 and D1-07 are target capabilities of kfake: a positive claim, so refusing them is a failure here. */
+    /** D4-01: a FindCoordinator error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheFindCoordinatorErrorsAndTheGroupPredicate() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-10.code-15", "fault.before-apply.error.api-10.code-30", "fault.match.api-10.group");
+    }
+
+    /** D5a-10: Fetch errors are a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheFetchErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-1.code-1", "fault.before-apply.error.api-1.code-6",
+                        "fault.before-apply.error.api-1.code-29");
+    }
+
+    /** D3-08: InitProducerId errors are a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheInitProducerIdErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51")
+                .doesNotContain("fault.before-apply.error.api-22.code-31");
+    }
+
+    /** D4-07: JoinGroup and SyncGroup errors are targets of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheJoinGroupAndSyncGroupErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-11.code-15", "fault.before-apply.error.api-11.code-27",
+                        "fault.before-apply.error.api-14.code-22", "fault.before-apply.error.api-14.code-27",
+                        "fault.match.api-11.group", "fault.match.api-14.group");
+    }
+
+    /** D4-07: a Heartbeat error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheHeartbeatErrorsAndTheGroupPredicate() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-12.code-22", "fault.before-apply.error.api-12.code-25",
+                        "fault.before-apply.error.api-12.code-27", "fault.match.api-12.group");
+    }
+
+    /** D5a-09: a ListOffsets error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheListOffsetsErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-2.code-3", "fault.before-apply.error.api-2.code-6",
+                        "fault.before-apply.error.api-2.code-29");
+    }
+
+    /** D4-12: an OffsetFetch error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheOffsetFetchErrorsAndTheGroupPredicate() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-9.code-15", "fault.before-apply.error.api-9.code-16",
+                        "fault.before-apply.error.api-9.code-30", "fault.match.api-9.group");
+    }
+
+    /** D4-02 and D4-16: the group state witness is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheGroupStateWitness() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("state.read.group-state");
+    }
+
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheLogStartAdvanceAndTheGlobalCoordinatorRehash() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("cluster.mutation.advance-log-start", "cluster.mutation.rehash-coordinators");
     }
 
     @org.junit.jupiter.api.Test

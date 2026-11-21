@@ -134,4 +134,39 @@ public sealed interface ClusterMutation {
             return "move-leader";
         }
     }
+
+    /**
+     * Advances the log start offset of a partition to {@code offset}, as a DeleteRecords request would: the
+     * records before it are gone for every reader, the high watermark and the committed offsets are not
+     * touched, and a client that reads from an earlier position is told it is out of range. An offset below
+     * the current log start or above the high watermark, and a partition that does not exist, are errors,
+     * never no-ops (DEC-D01, D5b-08).
+     */
+    record AdvanceLogStart(TopicPartition partition, long offset) implements ClusterMutation {
+        public AdvanceLogStart {
+            Objects.requireNonNull(partition, "partition");
+            if (offset < 0) {
+                throw new IllegalArgumentException("a log start offset is not negative: " + offset);
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "advance-log-start";
+        }
+    }
+
+    /**
+     * Recomputes which broker coordinates every group and transactional id, <b>for all of them at once</b>
+     * (DEC-D02, D1-07). It is the global redistribution and nothing narrower: a backend that can move the
+     * coordinator of one named group or transactional id offers that as a different capability, and this
+     * one is never substituted for it. The group state itself is not moved or lost; what changes is which
+     * broker a client is told to ask, so a client must rediscover its coordinator.
+     */
+    record RehashCoordinators() implements ClusterMutation {
+        @Override
+        public String kind() {
+            return "rehash-coordinators";
+        }
+    }
 }

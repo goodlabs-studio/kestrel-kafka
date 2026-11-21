@@ -13,7 +13,11 @@ public final class KnownKafkaIds {
     public static final KafkaApiKey PRODUCE = KafkaApiKey.of(0);
     public static final KafkaApiKey FETCH = KafkaApiKey.of(1);
     public static final KafkaApiKey METADATA = KafkaApiKey.of(3);
+    public static final KafkaApiKey LIST_OFFSETS = KafkaApiKey.of(2);
     public static final KafkaApiKey OFFSET_COMMIT = KafkaApiKey.of(8);
+    public static final KafkaApiKey OFFSET_FETCH = KafkaApiKey.of(9);
+    public static final KafkaApiKey FIND_COORDINATOR = KafkaApiKey.of(10);
+    public static final KafkaApiKey INIT_PRODUCER_ID = KafkaApiKey.of(22);
 
     public static final KafkaErrorCode UNKNOWN_SERVER_ERROR = KafkaErrorCode.of(-1);
     public static final KafkaErrorCode NONE = KafkaErrorCode.of(0);
@@ -30,7 +34,11 @@ public final class KnownKafkaIds {
             PRODUCE, "Produce",
             FETCH, "Fetch",
             METADATA, "Metadata",
-            OFFSET_COMMIT, "OffsetCommit");
+            OFFSET_COMMIT, "OffsetCommit",
+            LIST_OFFSETS, "ListOffsets",
+            OFFSET_FETCH, "OffsetFetch",
+            FIND_COORDINATOR, "FindCoordinator",
+            INIT_PRODUCER_ID, "InitProducerId");
 
     private static final Map<KafkaErrorCode, String> ERROR_NAMES = Map.of(
             UNKNOWN_SERVER_ERROR, "UNKNOWN_SERVER_ERROR",

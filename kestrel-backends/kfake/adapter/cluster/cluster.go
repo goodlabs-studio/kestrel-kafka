@@ -118,7 +118,7 @@ func refusal(err error) error {
 	case kerr.UnknownTopicOrPartition, kerr.UnknownTopicID:
 		return fmt.Errorf("%w: %v", ErrNotFound, err)
 	case kerr.InvalidTopicException, kerr.InvalidPartitions, kerr.InvalidReplicationFactor,
-		kerr.InvalidConfig, kerr.InvalidRequest:
+		kerr.InvalidConfig, kerr.InvalidRequest, kerr.OffsetOutOfRange:
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	return err
@@ -388,6 +388,23 @@ func (c *Cluster) MoveLeader(topic string, partition, node int32) error {
 	return nil
 }
 
+// AdvanceLogStart moves the log start of the partition to offset, as a DeleteRecords request would, outside the
+// request path (so it is neither observed nor counted by a rule). An offset below the log start or above the high
+// watermark is invalid, and a partition kfake does not have is not found; neither changes anything.
+func (c *Cluster) AdvanceLogStart(topic string, partition int32, offset int64) error {
+	if offset < 0 {
+		// kfake reads -1 as "to the high watermark"; that is a different request than the one asked.
+		return fmt.Errorf("%w: a log start offset is not negative: %d", ErrInvalid, offset)
+	}
+	return refusal(c.c.DeleteRecords(topic, partition, offset))
+}
+
+// RehashCoordinators recomputes the coordinator of every group and transactional id at once. It is global: kfake
+// has no per-key move, so there is no narrower operation here to substitute it for.
+func (c *Cluster) RehashCoordinators() {
+	c.c.RehashCoordinators()
+}
+
 // Decision is what a rule decided to do with the request being handled.
 type Decision struct {
 	Kind      DecisionKind
@@ -466,6 +483,64 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if fetch, ok := r.(*kmsg.FetchRequest); ok {
+		resp := fetch.ResponseKind().(*kmsg.FetchResponse)
+		resp.SetVersion(fetch.GetVersion())
+		// No session is established by an answer that carries no data: the client starts a new one.
+		for _, t := range fetch.Topics {
+			rt := kmsg.NewFetchResponseTopic()
+			rt.Topic = t.Topic
+			rt.TopicID = t.TopicID
+			for _, p := range t.Partitions {
+				rp := kmsg.NewFetchResponseTopicPartition()
+				rp.Partition = p.Partition
+				rp.ErrorCode = code
+				rp.HighWatermark = -1
+				rp.LastStableOffset = -1
+				rp.LogStartOffset = -1
+				rt.Partitions = append(rt.Partitions, rp)
+			}
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	}
+	if init, ok := r.(*kmsg.InitProducerIDRequest); ok {
+		resp := init.ResponseKind().(*kmsg.InitProducerIDResponse)
+		resp.SetVersion(init.GetVersion())
+		resp.ErrorCode = code
+		resp.ProducerID = -1
+		resp.ProducerEpoch = -1
+		return resp
+	}
+	if join, ok := r.(*kmsg.JoinGroupRequest); ok {
+		resp := join.ResponseKind().(*kmsg.JoinGroupResponse)
+		resp.SetVersion(join.GetVersion())
+		resp.ErrorCode = code
+		resp.Generation = -1
+		resp.MemberID = join.MemberID
+		return resp
+	}
+	if sync, ok := r.(*kmsg.SyncGroupRequest); ok {
+		resp := sync.ResponseKind().(*kmsg.SyncGroupResponse)
+		resp.SetVersion(sync.GetVersion())
+		resp.ErrorCode = code
+		return resp
+	}
+	if beat, ok := r.(*kmsg.HeartbeatRequest); ok {
+		resp := beat.ResponseKind().(*kmsg.HeartbeatResponse)
+		resp.SetVersion(beat.GetVersion())
+		resp.ErrorCode = code
+		return resp
+	}
+	if list, ok := r.(*kmsg.ListOffsetsRequest); ok {
+		return answerListOffsets(list, code)
+	}
+	if fetch, ok := r.(*kmsg.OffsetFetchRequest); ok {
+		return answerOffsetFetch(fetch, code)
+	}
+	if find, ok := r.(*kmsg.FindCoordinatorRequest); ok {
+		return answerFindCoordinator(find, code)
+	}
 	req, ok := r.(*kmsg.ProduceRequest)
 	if !ok {
 		return nil
@@ -484,6 +559,73 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 			rt.Partitions = append(rt.Partitions, rp)
 		}
 		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerListOffsets answers every partition of a ListOffsets with code and no offset (-1), as a broker that cannot
+// answer for a partition does.
+func answerListOffsets(req *kmsg.ListOffsetsRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.ListOffsetsResponse)
+	resp.SetVersion(req.GetVersion())
+	for _, t := range req.Topics {
+		rt := kmsg.NewListOffsetsResponseTopic()
+		rt.Topic = t.Topic
+		for _, p := range t.Partitions {
+			rp := kmsg.NewListOffsetsResponseTopicPartition()
+			rp.Partition = p.Partition
+			rp.ErrorCode = code
+			rp.Timestamp = -1
+			rp.Offset = -1
+			rp.LeaderEpoch = -1
+			rt.Partitions = append(rt.Partitions, rp)
+		}
+		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerOffsetFetch answers an OffsetFetch with code and no offsets, in the shape of the request's version: one error
+// for the request from version 2 to 7 (before version 2 the response has none, so the request cannot be answered with
+// an error and is refused), one per group from version 8.
+func answerOffsetFetch(req *kmsg.OffsetFetchRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.OffsetFetchResponse)
+	resp.SetVersion(req.GetVersion())
+	switch {
+	case req.GetVersion() >= 8:
+		for _, g := range req.Groups {
+			rg := kmsg.NewOffsetFetchResponseGroup()
+			rg.Group = g.Group
+			rg.ErrorCode = code
+			resp.Groups = append(resp.Groups, rg)
+		}
+	case req.GetVersion() >= 2:
+		resp.ErrorCode = code
+	default:
+		return nil
+	}
+	return resp
+}
+
+// answerFindCoordinator answers a coordinator lookup with code and no coordinator, in the shape of the request's
+// version: one error for the request before version 4, one per key from it. No broker is named (-1, no host), as
+// a broker that cannot say who coordinates a key answers.
+func answerFindCoordinator(req *kmsg.FindCoordinatorRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.FindCoordinatorResponse)
+	resp.SetVersion(req.GetVersion())
+	if req.GetVersion() < 4 {
+		resp.ErrorCode = code
+		resp.NodeID = -1
+		resp.Port = -1
+		return resp
+	}
+	for _, key := range req.CoordinatorKeys {
+		c := kmsg.NewFindCoordinatorResponseCoordinator()
+		c.Key = key
+		c.NodeID = -1
+		c.Port = -1
+		c.ErrorCode = code
+		resp.Coordinators = append(resp.Coordinators, c)
 	}
 	return resp
 }

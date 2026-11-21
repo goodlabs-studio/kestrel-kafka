@@ -371,6 +371,14 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			return nil, invalid(ctx, "a leader move names no partition")
 		}
 		err2 = sess.MoveLeader(p.GetTopic(), int32(p.GetPartition()), int32(mut.GetMoveLeader().GetNewLeader()))
+	case mut.GetAdvanceLogStart() != nil:
+		p := mut.GetAdvanceLogStart().GetPartition()
+		if p == nil {
+			return nil, invalid(ctx, "a log start advance names no partition")
+		}
+		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
+	case mut.GetRehashCoordinators() != nil:
+		err2 = sess.RehashCoordinators()
 	case mut.GetCreateTopic() != nil:
 		t := mut.GetCreateTopic()
 		if t.GetName() == "" || t.GetPartitions() < 1 {

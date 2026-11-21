@@ -22,7 +22,16 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
+import studio.goodlabs.kafka.kestrel.contract.FetchFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
+import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
@@ -42,6 +51,15 @@ final class KafkaTraffic
                 OffsetCommitTraffic,
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
+                CoordinatorRehashContract.CoordinatorView,
+                GroupStateContract.GroupMembershipTraffic,
+                CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
+                OffsetFetchFaultContract.OffsetFetchTraffic,
+                ListOffsetsFaultContract.ListOffsetsTraffic,
+                HeartbeatFaultContract.HeartbeatTraffic,
+                InitProducerIdFaultContract.InitProducerIdTraffic,
+                FetchFaultContract.FetchTraffic,
+                TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
                 BrokerLifecycleContract.MembershipView,
@@ -51,6 +69,14 @@ final class KafkaTraffic
     private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
     /** One committing consumer per session and group: its connections and metadata are made once, like the producer's. */
     private final Map<String, KafkaConsumer<byte[], byte[]>> committers = new ConcurrentHashMap<>();
+    /** One Admin per session: its connections are made once, so a lookup is just the FindCoordinator it causes. */
+    private final Map<String, Admin> discoverers = new ConcurrentHashMap<>();
+    /** Consumers that joined a group for a contract and have not left it. */
+    private final java.util.Set<KafkaConsumer<byte[], byte[]>> members = ConcurrentHashMap.newKeySet();
+    /** One assigned consumer per session and group that only fetches committed offsets: its connections are made once. */
+    private final Map<String, KafkaConsumer<byte[], byte[]>> fetchers = new ConcurrentHashMap<>();
+    /** One consumer per session that only asks for end offsets. */
+    private final Map<String, KafkaConsumer<byte[], byte[]>> listers = new ConcurrentHashMap<>();
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
@@ -364,6 +390,340 @@ final class KafkaTraffic
     }
 
     @Override
+    public CoordinatorDiscoveryFaultContract.Discovery discover(ClusterSession session, String group) {
+        Admin admin = discoverers.computeIfAbsent(session.id().value(), key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            return Admin.create(config);
+        });
+        try {
+            return CoordinatorDiscoveryFaultContract.Discovery.found(admin.describeConsumerGroups(List.of(group))
+                    .describedGroups().get(group).get(30, TimeUnit.SECONDS).coordinator().id());
+        } catch (ExecutionException e) {
+            return CoordinatorDiscoveryFaultContract.Discovery.error(Errors.forException(e.getCause()).code());
+        } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("the lookup of the coordinator of " + group + " did not finish", e);
+        }
+    }
+
+    /** A group member that polls in the background and counts the times it was assigned its partitions. */
+    private final class PollingMember implements HeartbeatFaultContract.RebalancingMember {
+        private final KafkaConsumer<byte[], byte[]> consumer;
+        private final Thread poller;
+        private final Object monitor = new Object();
+        private int assigned;
+        private volatile boolean stop;
+
+        PollingMember(ClusterSession session, String group) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+            config.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, "300");
+            config.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, "30000");
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            consumer = new KafkaConsumer<>(config);
+            consumer.subscribe(List.of("contract-topic"), new org.apache.kafka.clients.consumer.ConsumerRebalanceListener() {
+                @Override
+                public void onPartitionsRevoked(java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) {}
+
+                @Override
+                public void onPartitionsAssigned(java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) {
+                    if (!partitions.isEmpty()) {
+                        synchronized (monitor) {
+                            assigned++;
+                            monitor.notifyAll();
+                        }
+                    }
+                }
+            });
+            poller = new Thread(() -> {
+                while (!stop) {
+                    try {
+                        consumer.poll(java.time.Duration.ofMillis(100));
+                    } catch (RuntimeException e) {
+                        if (!stop) {
+                            throw e;
+                        }
+                    }
+                }
+            }, "kestrel-test-polling-member-" + group);
+            poller.setDaemon(true);
+            poller.start();
+            if (!awaitAssignments(1, java.time.Duration.ofSeconds(60))) {
+                close();
+                throw new AssertionError("the member of " + group + " was not assigned its partition within 60 seconds");
+            }
+        }
+
+        @Override
+        public boolean awaitAssignments(int times, java.time.Duration bound) {
+            long deadline = System.nanoTime() + bound.toNanos();
+            synchronized (monitor) {
+                while (assigned < times) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) {
+                        return false;
+                    }
+                    try {
+                        TimeUnit.NANOSECONDS.timedWait(monitor, left);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+
+        @Override
+        public int assignments() {
+            synchronized (monitor) {
+                return assigned;
+            }
+        }
+
+        @Override
+        public void close() {
+            stop = true;
+            try {
+                poller.join(10_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            consumer.close(java.time.Duration.ofSeconds(5));
+        }
+    }
+
+    @Override
+    public void seed(ClusterSession session, int records) {
+        List<String> keys = new java.util.ArrayList<>();
+        for (int i = 0; i < records; i++) {
+            keys.add("seed-" + i);
+        }
+        produceKeyed(session, keys);
+    }
+
+    @Override
+    public FetchFaultContract.Read readAll(ClusterSession session, int records) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        // No automatic reset: an out-of-range position must reach the application, not be moved silently.
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        int read = 0;
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, 0);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (read < records && System.nanoTime() < deadline) {
+                try {
+                    read += consumer.poll(java.time.Duration.ofMillis(300)).count();
+                } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException e) {
+                    // A client-side exception with no Errors mapping: the position is out of range (code 1).
+                    return FetchFaultContract.Read.error(read, Errors.OFFSET_OUT_OF_RANGE.code());
+                } catch (org.apache.kafka.common.KafkaException e) {
+                    for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                        Errors errors = Errors.forException(cause);
+                        if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                            return FetchFaultContract.Read.error(read, errors.code());
+                        }
+                    }
+                    throw new IllegalStateException("the consumer failed in the client", e);
+                }
+            }
+        }
+        return FetchFaultContract.Read.complete(read);
+    }
+
+    @Override
+    public InitProducerIdFaultContract.Initialized initialize(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+        config.put(ProducerConfig.ACKS_CONFIG, "all");
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "30000");
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "30000");
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "10000");
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            producer.send(new ProducerRecord<>("contract-topic", 0, new byte[] {1}, new byte[] {1})).get(40, TimeUnit.SECONDS);
+            return InitProducerIdFaultContract.Initialized.succeeded();
+        } catch (ExecutionException | org.apache.kafka.common.KafkaException e) {
+            // After a fatal failure the client wraps the Kafka error it was told in a generic exception: look through
+            // the causes for the first one that is a Kafka error, and never classify a failure of the traffic itself.
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                Errors errors = Errors.forException(cause);
+                if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                    return InitProducerIdFaultContract.Initialized.error(errors.code());
+                }
+            }
+            throw new IllegalStateException("the producer failed in the client", e);
+        } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("the producer did not finish", e);
+        }
+    }
+
+    @Override
+    public HeartbeatFaultContract.RebalancingMember join(ClusterSession session, String group) {
+        return new PollingMember(session, group);
+    }
+
+    @Override
+    public void prepare(ClusterSession session) {
+        lister(session);
+        list(session);
+    }
+
+    private KafkaConsumer<byte[], byte[]> lister(ClusterSession session) {
+        return listers.computeIfAbsent(session.id().value(), key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            return new KafkaConsumer<>(config);
+        });
+    }
+
+    @Override
+    public ListOffsetsFaultContract.Listed list(ClusterSession session) {
+        KafkaConsumer<byte[], byte[]> consumer = lister(session);
+        try {
+            consumer.endOffsets(List.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0)),
+                    java.time.Duration.ofSeconds(30));
+            return ListOffsetsFaultContract.Listed.succeeded();
+        } catch (org.apache.kafka.common.errors.TimeoutException e) {
+            throw new IllegalStateException("the end offsets request did not finish", e);
+        } catch (RuntimeException e) {
+            Errors errors = Errors.forException(e);
+            if (errors == Errors.UNKNOWN_SERVER_ERROR) {
+                throw new IllegalStateException("the end offsets request failed in the client", e);
+            }
+            return ListOffsetsFaultContract.Listed.error(errors.code());
+        }
+    }
+
+    @Override
+    public TopicIncarnationContract.ReadFrom readFrom(ClusterSession session, long offset) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        // No automatic reset: a position that is out of range must reach the application, not be moved silently.
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, offset);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < deadline) {
+                try {
+                    var records = consumer.poll(java.time.Duration.ofMillis(500));
+                    for (var record : records) {
+                        return TopicIncarnationContract.ReadFrom.returned(record.offset());
+                    }
+                } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException e) {
+                    return TopicIncarnationContract.ReadFrom.rangeError();
+                }
+            }
+            throw new IllegalStateException("the read from offset " + offset + " neither returned a record nor was out of range");
+        }
+    }
+
+    @Override
+    public void prepare(ClusterSession session, String group) {
+        fetcher(session, group);
+    }
+
+    private KafkaConsumer<byte[], byte[]> fetcher(ClusterSession session, String group) {
+        return fetchers.computeIfAbsent(session.id().value() + "/" + group, key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            KafkaConsumer<byte[], byte[]> created = new KafkaConsumer<>(config);
+            org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+            created.assign(List.of(partition));
+            // kfake answers an OffsetFetch for a group it has no record of with GROUP_ID_NOT_FOUND, which an Apache
+            // Kafka client treats as an unexpected error (a difference to check against real Kafka, #26), so the
+            // group is made to exist first. This commit is an OffsetCommit, not counted by a rule on OffsetFetch.
+            created.commitSync(Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(0)));
+            return created;
+        });
+    }
+
+    @Override
+    public OffsetFetchFaultContract.Fetched fetch(ClusterSession session, String group) {
+        KafkaConsumer<byte[], byte[]> consumer = fetcher(session, group);
+        try {
+            consumer.committed(java.util.Set.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0)),
+                    java.time.Duration.ofSeconds(30));
+            return OffsetFetchFaultContract.Fetched.succeeded();
+        } catch (org.apache.kafka.common.errors.TimeoutException e) {
+            throw new IllegalStateException("the offset fetch of " + group + " did not finish", e);
+        } catch (RuntimeException e) {
+            Errors errors = Errors.forException(e);
+            if (errors == Errors.UNKNOWN_SERVER_ERROR) {
+                // Not a Kafka error the client was told: a failure of the traffic itself, never classified as one.
+                throw new IllegalStateException("the offset fetch of " + group + " failed in the client", e);
+            }
+            return OffsetFetchFaultContract.Fetched.error(errors.code());
+        }
+    }
+
+    @Override
+    public GroupStateContract.Member join(ClusterSession session, String group, Optional<String> instanceId) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        instanceId.ifPresent(id -> config.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, id));
+        KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config);
+        members.add(consumer);
+        consumer.subscribe(List.of("contract-topic"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (consumer.assignment().isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the consumer of " + group + " was not assigned its partition within 60 seconds");
+            }
+            consumer.poll(java.time.Duration.ofMillis(200));
+        }
+        return () -> {
+            members.remove(consumer);
+            consumer.close(java.time.Duration.ofSeconds(10));
+        };
+    }
+
+    @Override
+    public int coordinatorOf(ClusterSession session, String group) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        try (Admin admin = Admin.create(config)) {
+            return admin.describeConsumerGroups(List.of(group)).describedGroups().get(group)
+                    .get(15, TimeUnit.SECONDS).coordinator().id();
+        } catch (Exception e) {
+            throw new IllegalStateException("could not read the coordinator of group " + group, e);
+        }
+    }
+
+    @Override
     public List<EndpointsContract.BrokerAddress> brokers(ClusterSession session) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
@@ -651,5 +1011,13 @@ final class KafkaTraffic
         producers.clear();
         committers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
         committers.clear();
+        discoverers.values().forEach(a -> a.close(java.time.Duration.ofSeconds(2)));
+        discoverers.clear();
+        members.forEach(m -> m.close(java.time.Duration.ofSeconds(2)));
+        members.clear();
+        fetchers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
+        fetchers.clear();
+        listers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
+        listers.clear();
     }
 }

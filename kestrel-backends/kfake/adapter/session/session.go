@@ -142,6 +142,14 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	// was counted and its matches were reported.
 	cl.Execute(capability.ProduceAPI, s.decide)
 	cl.Execute(capability.OffsetCommitAPI, s.decide)
+	cl.Execute(capability.FindCoordinatorAPI, s.decide)
+	cl.Execute(capability.OffsetFetchAPI, s.decide)
+	cl.Execute(capability.ListOffsetsAPI, s.decide)
+	cl.Execute(capability.HeartbeatAPI, s.decide)
+	cl.Execute(capability.JoinGroupAPI, s.decide)
+	cl.Execute(capability.InitProducerIdAPI, s.decide)
+	cl.Execute(capability.FetchAPI, s.decide)
+	cl.Execute(capability.SyncGroupAPI, s.decide)
 	return s, nil
 }
 
@@ -318,6 +326,23 @@ func (s *Session) MoveLeader(topic string, partition, node int32) error {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.MoveLeader(topic, partition, node)
+}
+
+// AdvanceLogStart executes the log-start advance mutation.
+func (s *Session) AdvanceLogStart(topic string, partition int32, offset int64) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.AdvanceLogStart}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.AdvanceLogStart(topic, partition, offset)
+}
+
+// RehashCoordinators executes the global coordinator redistribution.
+func (s *Session) RehashCoordinators() error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RehashCoordinators}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	s.cl.RehashCoordinators()
+	return nil
 }
 
 // CreateTopic creates a topic while the session runs.

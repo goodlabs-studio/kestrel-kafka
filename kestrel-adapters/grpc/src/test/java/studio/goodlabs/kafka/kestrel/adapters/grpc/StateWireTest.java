@@ -60,7 +60,8 @@ class StateWireTest {
                 new StateQuery.CommittedOffsets("g", Set.of(TP, new TopicPartition("other", 3))),
                 new StateQuery.PartitionOffsets(Set.of(TP)),
                 new StateQuery.LogRead(TP, 17, ReadIsolation.READ_COMMITTED),
-                new StateQuery.LogRead(TP, 1, ReadIsolation.READ_UNCOMMITTED));
+                new StateQuery.LogRead(TP, 1, ReadIsolation.READ_UNCOMMITTED),
+                new StateQuery.GroupState("g"));
         for (StateQuery query : queries) {
             for (ConsistencyGuarantee guarantee : ConsistencyGuarantee.values()) {
                 ControlProto.ReadStateRequest wire = ControlProto.ReadStateRequest.newBuilder()
@@ -92,6 +93,50 @@ class StateWireTest {
                 "test mechanism");
 
         assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
+    }
+
+    @Test
+    void aGroupStateSurvivesTheTripAndANonexistentGroupIsNotAnEmptyOne() {
+        StateQuery query = new StateQuery.GroupState("g");
+        StateValue existing = new StateValue.GroupStateValue("g", true, "Stable", 3, List.of(
+                new StateValue.GroupMemberState("m-1", java.util.Optional.of("instance-a"),
+                        java.util.Map.of("t", Set.of(0, 2), "u", Set.of(1))),
+                new StateValue.GroupMemberState("m-2", java.util.Optional.empty(), java.util.Map.of())));
+        StateValue empty = new StateValue.GroupStateValue("g", true, "Empty", 4, List.of());
+        StateValue absent = new StateValue.GroupStateValue("g", false, "", 0, List.of());
+        for (StateValue value : List.of(existing, empty, absent)) {
+            StateSnapshot snapshot = new StateSnapshot(
+                    query, new StateAnswer.Present(value), OptionalLong.of(7), ConsistencyGuarantee.AT_LEAST_FRONTIER, "t");
+
+            assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
+        }
+        assertThat(WireMapper.fromWire(WireMapper.toWire(new StateSnapshot(
+                        query, new StateAnswer.Present(absent), OptionalLong.of(7), ConsistencyGuarantee.AT_LEAST_FRONTIER, "t")))
+                .answer()).isNotEqualTo(new StateAnswer.Present(empty));
+    }
+
+    @Test
+    void aMemberReportedTwiceOrAPartitionAssignedTwiceIsAProtocolViolationNotADefault() {
+        ControlProto.GroupStateValue.Builder twice = ControlProto.GroupStateValue.newBuilder()
+                .setGroup("g").setExists(true).setState("Stable").setEpoch(1)
+                .addMembers(ControlProto.GroupMemberEntry.newBuilder().setMemberId("m"))
+                .addMembers(ControlProto.GroupMemberEntry.newBuilder().setMemberId("m"));
+        ControlProto.GroupStateValue.Builder doubled = ControlProto.GroupStateValue.newBuilder()
+                .setGroup("g").setExists(true).setState("Stable").setEpoch(1)
+                .addMembers(ControlProto.GroupMemberEntry.newBuilder().setMemberId("m")
+                        .addAssignment(ControlProto.GroupAssignedTopic.newBuilder().setTopic("t")
+                                .addPartitions(0).addPartitions(0)));
+        for (ControlProto.GroupStateValue.Builder bad : List.of(twice, doubled)) {
+            ControlProto.StateSnapshot wire = ControlProto.StateSnapshot.newBuilder()
+                    .setQuery(WireMapper.toWire(new StateQuery.GroupState("g")))
+                    .setPresent(ControlProto.StateValue.newBuilder().setGroupState(bad))
+                    .setGuarantee(ControlProto.ConsistencyGuarantee.CONSISTENCY_GUARANTEE_UNORDERED)
+                    .setProvenance("t")
+                    .build();
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> WireMapper.fromWire(wire))
+                    .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.TransportFailure.class);
+        }
     }
 
     @Test
