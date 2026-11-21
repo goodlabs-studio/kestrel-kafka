@@ -514,6 +514,10 @@ func TestAHeldRequestDoesNotBlockUnrelatedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitHighWatermark(t, addrs, 2, "the held record lands after the unrelated one")
+	// The resolution is recorded before the release returns, but it reaches this collector over the observation stream,
+	// which is asynchronous: wait for it before counting, or a loaded machine counts zero (seen on CI and reproduced
+	// under CPU load). What is counted afterwards is still exactly one.
+	tl.await("the release", isHoldResolved)
 	if n := count(tl.snapshot(), isHoldResolved); n != 1 {
 		t.Fatalf("one resolution, got %d", n)
 	}
