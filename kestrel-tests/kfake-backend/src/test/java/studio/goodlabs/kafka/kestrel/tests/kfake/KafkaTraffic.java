@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
+import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
@@ -53,6 +54,7 @@ final class KafkaTraffic
                 CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
                 OffsetFetchFaultContract.OffsetFetchTraffic,
                 ListOffsetsFaultContract.ListOffsetsTraffic,
+                HeartbeatFaultContract.HeartbeatTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -401,6 +403,101 @@ final class KafkaTraffic
             }
             throw new IllegalStateException("the lookup of the coordinator of " + group + " did not finish", e);
         }
+    }
+
+    /** A group member that polls in the background and counts the times it was assigned its partitions. */
+    private final class PollingMember implements HeartbeatFaultContract.RebalancingMember {
+        private final KafkaConsumer<byte[], byte[]> consumer;
+        private final Thread poller;
+        private final Object monitor = new Object();
+        private int assigned;
+        private volatile boolean stop;
+
+        PollingMember(ClusterSession session, String group) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+            config.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, "300");
+            config.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, "30000");
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            consumer = new KafkaConsumer<>(config);
+            consumer.subscribe(List.of("contract-topic"), new org.apache.kafka.clients.consumer.ConsumerRebalanceListener() {
+                @Override
+                public void onPartitionsRevoked(java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) {}
+
+                @Override
+                public void onPartitionsAssigned(java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) {
+                    if (!partitions.isEmpty()) {
+                        synchronized (monitor) {
+                            assigned++;
+                            monitor.notifyAll();
+                        }
+                    }
+                }
+            });
+            poller = new Thread(() -> {
+                while (!stop) {
+                    try {
+                        consumer.poll(java.time.Duration.ofMillis(100));
+                    } catch (RuntimeException e) {
+                        if (!stop) {
+                            throw e;
+                        }
+                    }
+                }
+            }, "kestrel-test-polling-member-" + group);
+            poller.setDaemon(true);
+            poller.start();
+            if (!awaitAssignments(1, java.time.Duration.ofSeconds(60))) {
+                close();
+                throw new AssertionError("the member of " + group + " was not assigned its partition within 60 seconds");
+            }
+        }
+
+        @Override
+        public boolean awaitAssignments(int times, java.time.Duration bound) {
+            long deadline = System.nanoTime() + bound.toNanos();
+            synchronized (monitor) {
+                while (assigned < times) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) {
+                        return false;
+                    }
+                    try {
+                        TimeUnit.NANOSECONDS.timedWait(monitor, left);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+
+        @Override
+        public int assignments() {
+            synchronized (monitor) {
+                return assigned;
+            }
+        }
+
+        @Override
+        public void close() {
+            stop = true;
+            try {
+                poller.join(10_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            consumer.close(java.time.Duration.ofSeconds(5));
+        }
+    }
+
+    @Override
+    public HeartbeatFaultContract.RebalancingMember join(ClusterSession session, String group) {
+        return new PollingMember(session, group);
     }
 
     @Override

@@ -61,7 +61,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D4-01 FindCoordinator faults | N | S2a | Verified for before-apply codes 15 and 30 and the group predicate (`CoordinatorDiscoveryFaultContract`); stale discovery after a rehash is covered by client recovery in S3 | Partial |
 | D4-02 / 03 / 04 classic state, generation, member | N | S3 | Verified for the witness (`GroupStateContract`, classic protocol, unmodified Java consumer); stale-generation enforcement is not witnessed | Partial |
 | D4-05 / 06 session timeout, rebalance | N | S3 | NotStarted |
-| D4-07 faults in join and sync | N | S2 | NotStarted |
+| D4-07 faults in join and sync | N | S2d | Heartbeat verified (codes 22, 25, 27: rejoin and generation advance, `HeartbeatFaultContract`); JoinGroup and SyncGroup NotStarted | Partial |
 | D4-08 static membership | N | S3 | Verified for the witness of an instance id; instance fencing is not exercised | Partial |
 | D4-09 / 10 eager and cooperative | N (client side) | S3 | NotStarted |
 | D4-11 OffsetCommit faults | W | exists (C1, C2) | Exists |

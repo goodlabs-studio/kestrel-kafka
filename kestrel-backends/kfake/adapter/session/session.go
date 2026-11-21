@@ -145,6 +145,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.FindCoordinatorAPI, s.decide)
 	cl.Execute(capability.OffsetFetchAPI, s.decide)
 	cl.Execute(capability.ListOffsetsAPI, s.decide)
+	cl.Execute(capability.HeartbeatAPI, s.decide)
 	return s, nil
 }
 

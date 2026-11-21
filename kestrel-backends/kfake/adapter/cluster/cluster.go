@@ -483,6 +483,12 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if beat, ok := r.(*kmsg.HeartbeatRequest); ok {
+		resp := beat.ResponseKind().(*kmsg.HeartbeatResponse)
+		resp.SetVersion(beat.GetVersion())
+		resp.ErrorCode = code
+		return resp
+	}
 	if list, ok := r.(*kmsg.ListOffsetsRequest); ok {
 		return answerListOffsets(list, code)
 	}

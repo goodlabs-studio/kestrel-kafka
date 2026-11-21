@@ -73,6 +73,9 @@ public final class ContractRegistry {
         if (HoldContract.isHoldId(capability)) {
             return Optional.of(HoldContract.class);
         }
+        if (HeartbeatFaultContract.isHeartbeatId(capability)) {
+            return Optional.of(HeartbeatFaultContract.class);
+        }
         if (ListOffsetsFaultContract.isListOffsetsId(capability)) {
             return Optional.of(ListOffsetsFaultContract.class);
         }
