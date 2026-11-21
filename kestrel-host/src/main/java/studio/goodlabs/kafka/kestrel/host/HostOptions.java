@@ -37,6 +37,17 @@ public record HostOptions(
         }
     }
 
+    /**
+     * The options as they were before the scenario-run surface (D9, Proposed): seven components, and a host without
+     * scenario runs, which is the surface a caller of this constructor was built against. A caller that wants the
+     * runs asks for them ({@link #withScenarios}) or starts from {@link #of}.
+     */
+    public HostOptions(
+            BackendRegistry registry, String principalVerifier, int port, HostLimits limits, boolean witnesses, boolean faults,
+            boolean holds) {
+        this(registry, principalVerifier, port, limits, witnesses, faults, holds, false, RunLimits.defaults());
+    }
+
     public static HostOptions of(BackendRegistry registry, String principalVerifier) {
         return new HostOptions(registry, principalVerifier, 0, HostLimits.defaults(), true, true, true, true, RunLimits.defaults());
     }
