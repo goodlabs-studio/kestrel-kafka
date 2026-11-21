@@ -1,0 +1,28 @@
+# The classification of Java packages (ADR-0008, #114): the ONE home of the designated public-package list.
+#
+# Two consumers read this file and nothing else carries a copy of it:
+#   - kestrel-tests/architecture: PublicApiBoundary (what a public type may expose) and a test that every
+#     package of the production modules that become published artifacts is classified;
+#   - :kestrel-dist:verifyDistribution: every package that holds a class in a published jar is classified.
+#
+# One entry per line: `<kind> <pattern>`, with a kind of `public` or `internal`. A pattern is an ArchUnit
+# package pattern: a name is exactly that package, `x..` is x and everything below it, and `..x..` is any
+# package with a segment x. A package that matches an `internal` entry is internal, even when it also
+# matches a `public` one. A package that matches nothing is UNCLASSIFIED, and an unclassified package in a
+# published jar fails the distribution: a new package is a decision (is it API?), taken here, in a PR.
+
+# Public API (ADR-0008): the domain, the ports, the composition entry, the compatibility registry's own
+# package, the two adapters' own packages and the remote host's own package (the host is not published).
+public studio.goodlabs.kafka.kestrel.domain..
+public studio.goodlabs.kafka.kestrel.application.port..
+public studio.goodlabs.kafka.kestrel.bootstrap
+public studio.goodlabs.kafka.kestrel.adapters.compatibility
+public studio.goodlabs.kafka.kestrel.adapters.grpc
+public studio.goodlabs.kafka.kestrel.adapters.junit5
+public studio.goodlabs.kafka.kestrel.host
+
+# Implementation, whatever module it is in: anything named internal, generated wire types, and the service
+# implementations and runner internals of the application. These never appear in a public signature.
+internal ..internal..
+internal ..wire..
+internal ..application.service..

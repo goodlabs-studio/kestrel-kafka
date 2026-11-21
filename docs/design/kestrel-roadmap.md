@@ -117,7 +117,7 @@ B0, B1 to B4 can run in parallel once their prerequisites hold.
 
 | WU | Scope | Issues | Prerequisites |
 |---|---|---|---|
-| **E1** Distribution hygiene | The package-classification check with a single home for the designated public-package list (shared by the architecture tests and `verifyDistribution`); close #31 and #113 with their follow-ups listed (SBOM, attestation, API compatibility check, release rehearsal) | #114, #113, #31 | none |
+| **E1** Distribution hygiene | The package-classification check with a single home for the designated public-package list (shared by the architecture tests and `verifyDistribution`); close #31 and #113 with their follow-ups listed (SBOM, attestation, API compatibility check, release rehearsal). **Status:** #114 delivered in its PR; closure notes for #113 and #31 are prepared there and the issues stay open until the maintainer closes them | #114, #113, #31 | none |
 | **E2** Release acceptance | Real-Kafka matrix for the MRCP, the platform decision, out-of-process consumer path, stage 2 of #54 (second client, parallel runs, no leaks), `kestrel-host` verification entries; B6 if in the MRCP | #26, #32, #54, #53 | MRCP delivered; gate **G6** |
 
 ## 5. Decisions and contracts requiring human approval
@@ -252,7 +252,7 @@ Items 3 to 5 are the remote projection of the fault lifecycle. A defect found he
 | #7 | D10a (partial) | No second client passes the ADR-0013 contracts. Cannot close as written | Upstream proposal to #121's outcome |
 | #13 | B3 | Javadoc item done; the step-engine test is open and needs a defined behaviour | Hold expression to #58 and #125; #58 must not stay blocked by #13 |
 | #26 | E2 | Nothing built (ADR-0009 harness planned) | Scope decision (section 5) |
-| #31 | E1 | Done on `main` (verified by the checks of `verifyDistribution`) | Follow-ups: SBOM, attestation, API compatibility check, signing-key rotation |
+| #31 | E1 | Done on `main` (verified by the checks of `verifyDistribution`, now including the package classification of #114); closure note prepared in the E1 PR | Follow-ups: SBOM, attestation, API compatibility check, release rehearsal, signing-key rotation |
 | #32 | E2 | Mostly done by `kestrel-consumer-acceptance`; open: platform matrix, out-of-process path | Out-of-process path to #54; platform matrix as an explicit unsupported-platform criterion |
 | #33 | D8 | `VariantSelection` records only the selected variant's verdicts | Result shape from A2; ADR-0007 update in the same PR |
 | #53 | E2 (inventory only) | Epic stays open until ORKA stage 3 | Only inventory and matrix items tick at E2 |
@@ -274,8 +274,8 @@ Items 3 to 5 are the remote projection of the fault lifecycle. A defect found he
 | #90 | D10b | Blocked by #121 | May close as a recorded won't-do |
 | #91 | D10b | Blocked by #121 | May close as a recorded won't-do |
 | #93 | D8 | No composition ADR | A real-scenario criterion needs a catalogue that does not exist |
-| #113 | E1 | Five of six criteria done (`central-published.sh`, `release-finalize.yml`, tests) | Rehearsal to the first-release checklist |
-| #114 | E1 | Not started | One home for the public-package list |
+| #113 | E1 | Five of six criteria done (`central-published.sh`, `release-finalize.yml`, tests); closure note prepared in the E1 PR | Rehearsal to the first-release checklist |
+| #114 | E1 | Done in its PR: `kestrel-dist/package-classification.txt` is the one list; `verifyDistribution` fails on an unclassified package | None |
 | #118 | A4 | Findings merged (PR #123); acceptance boxes unticked | Refresh text; ORKA-repository branch unverifiable here; loopback evidence to confirm |
 | #119 | A1 | ADR-0015 merged as Proposed (PR #124); Accepted after the A1 review (2026-11-19) | Done; follow-up issues per G1 |
 | #120 | B2 | Not provided | Request-lifecycle id part to #121 and #7 |
