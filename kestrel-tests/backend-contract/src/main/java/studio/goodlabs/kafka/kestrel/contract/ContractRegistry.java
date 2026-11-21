@@ -73,6 +73,9 @@ public final class ContractRegistry {
         if (HoldContract.isHoldId(capability)) {
             return Optional.of(HoldContract.class);
         }
+        if (OffsetFetchFaultContract.isOffsetFetchId(capability)) {
+            return Optional.of(OffsetFetchFaultContract.class);
+        }
         if (CoordinatorDiscoveryFaultContract.isFindCoordinatorId(capability)) {
             return Optional.of(CoordinatorDiscoveryFaultContract.class);
         }

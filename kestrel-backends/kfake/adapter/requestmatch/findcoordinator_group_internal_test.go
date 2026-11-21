@@ -42,3 +42,27 @@ func TestAFindCoordinatorNamesAGroupOnlyWhenItAsksForExactlyOne(t *testing.T) {
 		t.Fatal("FindCoordinator can be selected by group and Metadata cannot")
 	}
 }
+
+func TestAnOffsetFetchNamesAGroupOnlyWhenItAsksForExactlyOne(t *testing.T) {
+	v7 := kmsg.NewPtrOffsetFetchRequest()
+	v7.Version = 7
+	v7.Group = "g"
+	v9 := kmsg.NewPtrOffsetFetchRequest()
+	v9.Version = 9
+	v9.Groups = []kmsg.OffsetFetchRequestGroup{{Group: "g"}}
+	many := kmsg.NewPtrOffsetFetchRequest()
+	many.Version = 9
+	many.Groups = []kmsg.OffsetFetchRequestGroup{{Group: "a"}, {Group: "b"}}
+	for name, c := range map[string]struct {
+		req   *kmsg.OffsetFetchRequest
+		group string
+		ok    bool
+	}{"v7": {v7, "g", true}, "v9 one": {v9, "g", true}, "v9 two": {many, "", false}} {
+		if group, ok := groupIDOf(c.req); group != c.group || ok != c.ok {
+			t.Errorf("%s: got (%q, %v), want (%q, %v)", name, group, ok, c.group, c.ok)
+		}
+	}
+	if !hasGroup(int16(kmsg.OffsetFetch)) {
+		t.Fatal("OffsetFetch can be selected by group")
+	}
+}

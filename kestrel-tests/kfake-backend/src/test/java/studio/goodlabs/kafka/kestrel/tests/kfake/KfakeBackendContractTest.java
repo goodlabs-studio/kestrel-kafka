@@ -13,6 +13,7 @@ import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
@@ -64,6 +65,7 @@ class KfakeBackendContractTest
                 LogStartContract,
                 GroupStateContract,
                 CoordinatorDiscoveryFaultContract,
+                OffsetFetchFaultContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
                 TopicsContract,
@@ -134,6 +136,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic> coordinatorDiscoveryTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<OffsetFetchFaultContract.OffsetFetchTraffic> offsetFetchTraffic() {
         return Optional.of(traffic());
     }
 
@@ -214,6 +221,15 @@ class KfakeBackendContractTest
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .contains("fault.before-apply.error.api-10.code-15", "fault.before-apply.error.api-10.code-30", "fault.match.api-10.group");
+    }
+
+    /** D4-12: an OffsetFetch error is a target of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheOffsetFetchErrorsAndTheGroupPredicate() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-9.code-15", "fault.before-apply.error.api-9.code-16",
+                        "fault.before-apply.error.api-9.code-30", "fault.match.api-9.group");
     }
 
     /** D4-02 and D4-16: the group state witness is a target of kfake, a positive claim. */

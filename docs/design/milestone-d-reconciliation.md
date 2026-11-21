@@ -60,7 +60,7 @@ Each slice is red first, across Java, wire, sidecar and contract, and lands in a
 | Slice | Capabilities | Status |
 |---|---|---|
 | S1 log-start advance and global coordinator rehash as `ClusterMutation` kinds | D5b-08 (and D5b-06 by consequence), D1-07 | Verified locally (PR pending) |
-| S2 generic typed errors for the APIs kfake can answer | D5a-01/02/09/10, D3-08, D4-01/07/12 | S2a FindCoordinator verified locally; the other APIs NotStarted |
+| S2 generic typed errors for the APIs kfake can answer | D5a-01/02/09/10, D3-08, D4-01/07/12 | S2a FindCoordinator and S2b OffsetFetch verified locally; JoinGroup, SyncGroup, Heartbeat, ListOffsets, Fetch, InitProducerId and the transaction APIs NotStarted |
 | S3 group state witness and richer partition offsets | D4-02..08, D4-13, D4-16, D5b-02/12 | NotStarted |
 | S4 transport faults: refuse-connect, reset, latency, timer release | D2-01/03/09/10 | NotStarted |
 | S5 remote scenario runs (validate, create, get, cancel, retention, limits) | D8-01..04, D9-01..08, D9-11, D9-14..18 | NotStarted |

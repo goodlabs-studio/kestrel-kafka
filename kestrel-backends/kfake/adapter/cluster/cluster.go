@@ -483,6 +483,9 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
+	if fetch, ok := r.(*kmsg.OffsetFetchRequest); ok {
+		return answerOffsetFetch(fetch, code)
+	}
 	if find, ok := r.(*kmsg.FindCoordinatorRequest); ok {
 		return answerFindCoordinator(find, code)
 	}
@@ -504,6 +507,28 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 			rt.Partitions = append(rt.Partitions, rp)
 		}
 		resp.Topics = append(resp.Topics, rt)
+	}
+	return resp
+}
+
+// answerOffsetFetch answers an OffsetFetch with code and no offsets, in the shape of the request's version: one error
+// for the request from version 2 to 7 (before version 2 the response has none, so the request cannot be answered with
+// an error and is refused), one per group from version 8.
+func answerOffsetFetch(req *kmsg.OffsetFetchRequest, code int16) kmsg.Response {
+	resp := req.ResponseKind().(*kmsg.OffsetFetchResponse)
+	resp.SetVersion(req.GetVersion())
+	switch {
+	case req.GetVersion() >= 8:
+		for _, g := range req.Groups {
+			rg := kmsg.NewOffsetFetchResponseGroup()
+			rg.Group = g.Group
+			rg.ErrorCode = code
+			resp.Groups = append(resp.Groups, rg)
+		}
+	case req.GetVersion() >= 2:
+		resp.ErrorCode = code
+	default:
+		return nil
 	}
 	return resp
 }
