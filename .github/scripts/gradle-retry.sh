@@ -9,8 +9,8 @@
 # Fail closed: the classification reads only the problem statement Gradle itself writes, the "* What went wrong:" block
 # (up to "* Try:"), never the rest of the output, where a failing test can print any text. A retry needs ALL of:
 #   - the block exists (an output without one is not classified, so it is not retried);
-#   - the block names a resolution failure ("Could not resolve all files|dependencies for configuration", or "Could
-#     not find|resolve|GET|HEAD" of an artifact);
+#   - the block contains Gradle's dependency-resolution diagnostic, "Could not resolve all files|dependencies|artifacts
+#     for configuration ..." (a bare "Could not find ..." is not enough: other checks can say it);
 #   - the block names no failing test, test failure, compilation failure or other task failure ("There were failing
 #     tests", "Compilation failed", "Test ... FAILED", "Multiple build failures", an "Execution failed for task" of a
 #     test or compile task, a "Build cancelled").
@@ -29,7 +29,9 @@ genuine_resolution_failure() {
   local block
   block="$(problem "$1")"
   [ -n "$block" ] || return 1
-  printf '%s\n' "$block" | grep -qE "Could not (find|resolve|GET|HEAD)|Could not resolve all (files|dependencies)" || return 1
+  # Only Gradle's own dependency-resolution diagnostic counts. A bare "Could not find ..." proves nothing: a license or
+  # lint check can say it too, and such a failure must stay red.
+  printf '%s\n' "$block" | grep -qE "Could not resolve all (files|dependencies|artifacts) for configuration" || return 1
   if printf '%s\n' "$block" | grep -qiE "failing tests|There were failing|Test .* FAILED|Compilation failed|compile[A-Za-z]*'|:test'|:[A-Za-z]*[Tt]est'|Multiple build failures|Build cancelled|Verification failed|A failure occurred in a test"; then
     return 1
   fi

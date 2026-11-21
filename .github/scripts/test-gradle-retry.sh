@@ -59,6 +59,31 @@ case "$MODE" in
   noblock)
     if [ "$n" -eq 1 ]; then echo "Could not find something"; echo "Could not resolve all files for configuration ':x'"; exit 1; fi
     exit 0 ;;
+  # a non-dependency verification failure whose message happens to say "Could not find" (reviewer's case)
+  license)
+    if [ "$n" -eq 1 ]; then
+      echo "> Task :license:check FAILED"
+      echo "FAILURE: Build failed with an exception."
+      echo "* What went wrong:"
+      echo "Execution failed for task ':license:check'."
+      echo "> Could not find expected license header in source file."
+      echo "* Try:"
+      echo "Run with --stacktrace"
+      echo "BUILD FAILED"
+      exit 1
+    fi
+    exit 0 ;;
+  # "Could not resolve" / "Could not GET" with no configuration diagnostic: still not classified
+  bare)
+    if [ "$n" -eq 1 ]; then
+      echo "* What went wrong:"
+      echo "Execution failed for task ':x:lint'."
+      echo "> Could not resolve the style rules file."
+      echo "> Could not GET 'https://example.invalid/rules'."
+      echo "* Try:"
+      exit 1
+    fi
+    exit 0 ;;
   # a resolution failure AND a test failure reported together
   both)
     if [ "$n" -eq 1 ]; then
@@ -92,6 +117,10 @@ check "output with no problem statement is not classified, so not retried" "$(ru
 check "  one call" "$(calls)" "1"
 check "a resolution failure reported together with a test failure is not retried" "$(run both)" "1"
 check "  one call" "$(calls)" "1"
+check "a license-header failure that says 'Could not find' stays red" "$(run license)" "1"
+check "  and is not retried even though a rerun would pass" "$(calls)" "1"
+check "a bare 'Could not resolve'/'Could not GET' without the configuration diagnostic stays red" "$(run bare)" "1"
+check "  and is not retried" "$(calls)" "1"
 check "a persisting resolution failure fails" "$(run persists)" "1"
 check "  after exactly one retry" "$(calls)" "2"
 exit "$fail"
