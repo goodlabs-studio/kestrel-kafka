@@ -19,9 +19,12 @@ class PublicApiBoundaryTest {
     private static final String LEAKY = FIXTURES + ".leaky";
     private static final String CLEAN = FIXTURES + ".clean";
 
+    /** The fixtures have their own packages; these are the shapes of the repository's internal entries. */
+    private static final String[] FIXTURE_INTERNAL = {"..internal..", "..wire..", "..application.service.."};
+
     private static List<String> violationsIn(String root, String designated) {
         JavaClasses classes = new ClassFileImporter().importPackages(root);
-        EvaluationResult result = PublicApiBoundary.rule(designated).evaluate(classes);
+        EvaluationResult result = PublicApiBoundary.rule(FIXTURE_INTERNAL, designated).evaluate(classes);
         return result.getFailureReport().getDetails();
     }
 

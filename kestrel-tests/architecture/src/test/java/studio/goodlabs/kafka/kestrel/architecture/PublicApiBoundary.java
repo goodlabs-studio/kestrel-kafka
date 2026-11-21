@@ -37,16 +37,31 @@ final class PublicApiBoundary {
     /**
      * Packages whose types are implementation, whatever module they are in (ADR-0008): anything named
      * {@code internal}, generated wire types, and the service implementations and runner internals of the
-     * application.
+     * application. The list is the {@code internal} entries of {@code kestrel-dist/package-classification.txt}
+     * (#114), handed in by the caller; nothing here keeps a copy.
      */
-    private static final String[] INTERNAL = {"..internal..", "..wire..", "..application.service.."};
+    private final String[] internal;
 
-    private PublicApiBoundary() {}
+    private PublicApiBoundary(String[] internal) {
+        this.internal = internal.clone();
+    }
 
-    static ArchRule rule(String... publicApiPackages) {
+    /** The rule for the given designated public packages, with the given packages as implementation. */
+    static ArchRule rule(String[] internalPackages, String... publicApiPackages) {
+        return new PublicApiBoundary(internalPackages).build(publicApiPackages);
+    }
+
+    /** The rule as the repository designates it: the public and internal entries of the classification file. */
+    static ArchRule rule(PackageClassification classification) {
+        return rule(
+                classification.patterns(PackageClassification.Kind.INTERNAL),
+                classification.patterns(PackageClassification.Kind.PUBLIC));
+    }
+
+    private ArchRule build(String[] publicApiPackages) {
         return classes()
                 .that(residesIn(publicApiPackages))
-                .and(DescribedPredicate.not(JavaClass.Predicates.resideInAnyPackage(INTERNAL)
+                .and(DescribedPredicate.not(JavaClass.Predicates.resideInAnyPackage(internal)
                         .as("are implementation")))
                 .and(accessibleToCallers())
                 .should(exposeNoInternalType())
@@ -72,8 +87,8 @@ final class PublicApiBoundary {
         return reachable && type.getEnclosingClass().map(PublicApiBoundary::accessible).orElse(true);
     }
 
-    private static boolean isInternal(JavaClass type) {
-        return JavaClass.Predicates.resideInAnyPackage(INTERNAL).test(type);
+    private boolean isInternal(JavaClass type) {
+        return JavaClass.Predicates.resideInAnyPackage(internal).test(type);
     }
 
     /** What a caller can use of a member: public, or protected on a class that can be extended. */
@@ -86,7 +101,7 @@ final class PublicApiBoundary {
                         && !through.getModifiers().contains(JavaModifier.FINAL));
     }
 
-    private static ArchCondition<JavaClass> exposeNoInternalType() {
+    private ArchCondition<JavaClass> exposeNoInternalType() {
         return new ArchCondition<>("expose no type from an internal or wire package") {
             @Override
             public void check(JavaClass type, ConditionEvents events) {
@@ -97,7 +112,7 @@ final class PublicApiBoundary {
         };
     }
 
-    private static List<String> exposures(JavaClass type) {
+    private List<String> exposures(JavaClass type) {
         List<String> found = new ArrayList<>();
         type.getSuperclass().ifPresent(superclass -> collect(found, type.getName() + " extends", superclass));
         for (JavaType implemented : type.getInterfaces()) {
@@ -139,7 +154,7 @@ final class PublicApiBoundary {
         return owner + "." + member.getName();
     }
 
-    private static void collectBounds(List<String> found, String owner, List<? extends JavaTypeVariable<?>> parameters) {
+    private void collectBounds(List<String> found, String owner, List<? extends JavaTypeVariable<?>> parameters) {
         for (JavaTypeVariable<?> parameter : parameters) {
             for (JavaType bound : parameter.getUpperBounds()) {
                 collect(found, owner + " declares " + parameter.getName() + " bounded by", bound);
@@ -147,7 +162,7 @@ final class PublicApiBoundary {
         }
     }
 
-    private static void collect(List<String> found, String what, JavaType type) {
+    private void collect(List<String> found, String what, JavaType type) {
         Set<JavaClass> involved = new LinkedHashSet<>(type.getAllInvolvedRawTypes());
         for (JavaClass candidate : involved) {
             JavaClass base = candidate.getBaseComponentType();
