@@ -41,6 +41,15 @@ final class RemoteFaults {
         }
     }
 
+    /** A selector as a domain selector, refused INVALID_ARGUMENT or UNSUPPORTED as {@link #toDomain} would: for a scenario's wait step. */
+    static RequestSelector selectorToDomain(RemoteProto.FaultSelector wire) {
+        try {
+            return selector(wire);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid(String.valueOf(bad.getMessage()));
+        }
+    }
+
     private static io.grpc.StatusRuntimeException invalid(String hint) {
         return RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, hint);
     }

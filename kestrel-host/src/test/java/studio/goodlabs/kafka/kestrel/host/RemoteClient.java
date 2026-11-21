@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.FaultsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import studio.goodlabs.kafka.kestrel.host.wire.ScenariosGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.SessionsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.StateGrpc;
 
@@ -35,6 +36,7 @@ final class RemoteClient {
     final EventsGrpc.EventsStub eventsAsync;
     final StateGrpc.StateBlockingStub state;
     final FaultsGrpc.FaultsBlockingStub faults;
+    final ScenariosGrpc.ScenariosBlockingStub scenarios;
 
     RemoteClient(ManagedChannel channel, String secret) {
         Metadata headers = new Metadata();
@@ -49,6 +51,7 @@ final class RemoteClient {
         eventsAsync = EventsGrpc.newStub(channel).withInterceptors(attach);
         state = StateGrpc.newBlockingStub(channel).withInterceptors(attach);
         faults = FaultsGrpc.newBlockingStub(channel).withInterceptors(attach);
+        scenarios = ScenariosGrpc.newBlockingStub(channel).withInterceptors(attach);
     }
 
     static RemoteProto.CredentialVerifier verifierOf(String secret) {

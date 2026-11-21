@@ -28,7 +28,15 @@ final class Fingerprint {
         StringBuilder canonical = new StringBuilder(VERSION).append('\n');
         field(canonical, "backend", request.getBackend());
         field(canonical, "options", sorted(request.getBackendOptionsMap()));
-        RemoteProto.ClusterSpec spec = request.getSpecification();
+        clusterSpec(canonical, request.getSpecification());
+        field(canonical, "capabilities", framedAll(new TreeSet<>(request.getDeclaredCapabilityIdsList())));
+        field(canonical, "session-verifier", verifier(request.getSessionCredentialVerifier()));
+        field(canonical, "recovery-verifier", request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier()) : "none");
+        return sha256(canonical.toString());
+    }
+
+    /** The canonical form of a cluster specification, shared by a session's creation and a scenario definition. */
+    private static void clusterSpec(StringBuilder canonical, RemoteProto.ClusterSpec spec) {
         field(canonical, "brokers", Integer.toString(spec.getBrokers()));
         List<String> topics = new ArrayList<>();
         for (RemoteProto.TopicSpec topic : spec.getTopicsList()) {
@@ -45,10 +53,6 @@ final class Fingerprint {
                 + endpoints.getBasePort());
         RemoteProto.TopicAutoCreation auto = spec.getTopicAutoCreation();
         field(canonical, "auto", auto.getEnabled() ? "on#" + auto.getPartitions() : "off");
-        field(canonical, "capabilities", framedAll(new TreeSet<>(request.getDeclaredCapabilityIdsList())));
-        field(canonical, "session-verifier", verifier(request.getSessionCredentialVerifier()));
-        field(canonical, "recovery-verifier", request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier()) : "none");
-        return sha256(canonical.toString());
     }
 
     /**
@@ -59,36 +63,98 @@ final class Fingerprint {
         StringBuilder canonical = new StringBuilder("arm/v1\n");
         field(canonical, "session", sessionId);
         field(canonical, "rule", rule.getRuleId());
-        RemoteProto.FaultSelector selector = rule.getSelector();
+        selector(canonical, rule.getSelector());
+        field(canonical, "phase", Integer.toString(rule.getPhaseValue()));
+        field(canonical, "action", actionKind(rule.getAction()));
+        return sha256(canonical.toString());
+    }
+
+    private static void selector(StringBuilder canonical, RemoteProto.FaultSelector selector) {
         field(canonical, "api", selector.hasApiKey() ? Integer.toString(selector.getApiKey()) : "unset");
         field(canonical, "topic", selector.hasTopic() ? framed(selector.getTopic()) : "unset");
         field(canonical, "partition", selector.hasPartition() ? Integer.toString(selector.getPartition()) : "unset");
         field(canonical, "occurrence", Integer.toString(selector.getOccurrence()));
         field(canonical, "scope", Integer.toString(selector.getScopeValue()));
-        field(canonical, "phase", Integer.toString(rule.getPhaseValue()));
-        RemoteProto.FaultAction action = rule.getAction();
-        String kind;
+    }
+
+    private static String actionKind(RemoteProto.FaultAction action) {
         switch (action.getKindCase()) {
             case RETURN_ERROR:
-                kind = "return-error:" + (action.getReturnError().hasErrorCode() ? Integer.toString(action.getReturnError().getErrorCode()) : "unset");
-                break;
+                return "return-error:" + (action.getReturnError().hasErrorCode() ? Integer.toString(action.getReturnError().getErrorCode()) : "unset");
             case DISCONNECT_CONNECTION:
-                kind = "disconnect-connection";
-                break;
+                return "disconnect-connection";
             case OBSERVE:
-                kind = "observe";
-                break;
+                return "observe";
             case HOLD_REQUEST:
-                kind = "hold-request";
-                break;
+                return "hold-request";
             case WITHHOLD_RESPONSE:
-                kind = "withhold-response";
-                break;
+                return "withhold-response";
             default:
-                kind = "unset";
-                break;
+                return "unset";
         }
-        field(canonical, "action", kind);
+    }
+
+    /**
+     * The identity of a scenario definition (D9, Proposed): every field that decides what the run does, in a fixed order, with
+     * maps sorted, the order of steps and assertions kept (it is meaning), a topic list sorted like a session's, and nothing
+     * that is not part of the definition. Never the serialised bytes, which differ across languages and library versions
+     * and carry unknown fields. Versioned, so two versions never compare equal by accident.
+     */
+    static String ofRun(RemoteProto.ScenarioDefinition definition) {
+        StringBuilder canonical = new StringBuilder("run/v1\n");
+        field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
+        field(canonical, "name", definition.getName());
+        field(canonical, "backend", definition.getBackend());
+        field(canonical, "options", sorted(definition.getBackendOptionsMap()));
+        clusterSpec(canonical, definition.getCluster());
+        field(canonical, "deadline", Integer.toUnsignedString(definition.getDeadlineMillis()));
+        field(canonical, "external", definition.getExternalWorkload() ? "yes" : "no");
+        List<String> steps = new ArrayList<>();
+        for (RemoteProto.ScenarioStep step : definition.getStepsList()) {
+            StringBuilder one = new StringBuilder();
+            switch (step.getKindCase()) {
+                case WAIT_FOR:
+                    one.append("wait-for\n");
+                    selector(one, step.getWaitFor().getSelector());
+                    break;
+                case ARM:
+                    RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
+                    one.append("arm\n");
+                    field(one, "rule", rule.getRuleId());
+                    selector(one, rule.getSelector());
+                    field(one, "phase", Integer.toString(rule.getPhaseValue()));
+                    field(one, "action", actionKind(rule.getAction()));
+                    break;
+                case RELEASE_HOLD:
+                    one.append("release-hold\n");
+                    field(one, "rule", step.getReleaseHold().getRuleId());
+                    break;
+                default:
+                    one.append("unset\n");
+                    break;
+            }
+            steps.add(one.toString());
+        }
+        field(canonical, "steps", framedAll(steps));
+        List<String> assertions = new ArrayList<>();
+        for (RemoteProto.ScenarioAssertion assertion : definition.getAssertionsList()) {
+            switch (assertion.getKindCase()) {
+                case FAULT_APPLIED:
+                    RemoteProto.FaultAppliedAssertion applied = assertion.getFaultApplied();
+                    assertions.add("fault-applied:" + framed(applied.getRuleId())
+                            + (applied.hasExactly() ? Integer.toUnsignedString(applied.getExactly()) : "unset"));
+                    break;
+                case REQUEST_OBSERVED:
+                    RemoteProto.RequestObservedAssertion observed = assertion.getRequestObserved();
+                    assertions.add("request-observed:" + (observed.hasApiKey() ? Integer.toString(observed.getApiKey()) : "any") + ":"
+                            + (observed.hasAtLeast() ? Integer.toUnsignedString(observed.getAtLeast()) : "unset"));
+                    break;
+                default:
+                    assertions.add("unset");
+                    break;
+            }
+        }
+        field(canonical, "assertions", framedAll(assertions));
         return sha256(canonical.toString());
     }
 

@@ -7,7 +7,8 @@
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
 // await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
 // service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
-// release of a hold and the hold events. Topology and remote scenario execution are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
+// release of a hold and the hold events, and (D9, Proposed) the Scenarios service that runs a portable scenario definition
+// as a run. Topology and the run observation stream are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
 // before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
 // (B4b)" and "Decisions for review (B5)").
 //
@@ -1038,6 +1039,284 @@ var Faults_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReleaseHold",
 			Handler:    _Faults_ReleaseHold_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "kestrel/remote/v1/remote.proto",
+}
+
+const (
+	Scenarios_ValidateScenario_FullMethodName = "/kestrel.remote.v1.Scenarios/ValidateScenario"
+	Scenarios_CreateRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CreateRun"
+	Scenarios_GetRun_FullMethodName           = "/kestrel.remote.v1.Scenarios/GetRun"
+	Scenarios_SignalWorkload_FullMethodName   = "/kestrel.remote.v1.Scenarios/SignalWorkload"
+	Scenarios_CancelRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CancelRun"
+)
+
+// ScenariosClient is the client API for Scenarios service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
+// (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
+// credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
+type ScenariosClient interface {
+	// A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
+	ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error)
+	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
+	CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*Operation, error)
+	// A read: the run as it stands.
+	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*Run, error)
+	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
+	// of backend state; idempotent by state. Refused if the run has no external workload.
+	SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error)
+	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
+	// recorded outcome (cancelling never rewrites a result).
+	CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*Run, error)
+}
+
+type scenariosClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewScenariosClient(cc grpc.ClientConnInterface) ScenariosClient {
+	return &scenariosClient{cc}
+}
+
+func (c *scenariosClient) ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ValidateScenarioResponse)
+	err := c.cc.Invoke(ctx, Scenarios_ValidateScenario_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Scenarios_CreateRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*Run, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Run)
+	err := c.cc.Invoke(ctx, Scenarios_GetRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Run)
+	err := c.cc.Invoke(ctx, Scenarios_SignalWorkload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*Run, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Run)
+	err := c.cc.Invoke(ctx, Scenarios_CancelRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ScenariosServer is the server API for Scenarios service.
+// All implementations must embed UnimplementedScenariosServer
+// for forward compatibility.
+//
+// The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
+// (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
+// credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
+type ScenariosServer interface {
+	// A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
+	ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error)
+	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
+	CreateRun(context.Context, *CreateRunRequest) (*Operation, error)
+	// A read: the run as it stands.
+	GetRun(context.Context, *GetRunRequest) (*Run, error)
+	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
+	// of backend state; idempotent by state. Refused if the run has no external workload.
+	SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error)
+	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
+	// recorded outcome (cancelling never rewrites a result).
+	CancelRun(context.Context, *CancelRunRequest) (*Run, error)
+	mustEmbedUnimplementedScenariosServer()
+}
+
+// UnimplementedScenariosServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedScenariosServer struct{}
+
+func (UnimplementedScenariosServer) ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ValidateScenario not implemented")
+}
+func (UnimplementedScenariosServer) CreateRun(context.Context, *CreateRunRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateRun not implemented")
+}
+func (UnimplementedScenariosServer) GetRun(context.Context, *GetRunRequest) (*Run, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetRun not implemented")
+}
+func (UnimplementedScenariosServer) SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SignalWorkload not implemented")
+}
+func (UnimplementedScenariosServer) CancelRun(context.Context, *CancelRunRequest) (*Run, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CancelRun not implemented")
+}
+func (UnimplementedScenariosServer) mustEmbedUnimplementedScenariosServer() {}
+func (UnimplementedScenariosServer) testEmbeddedByValue()                   {}
+
+// UnsafeScenariosServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to ScenariosServer will
+// result in compilation errors.
+type UnsafeScenariosServer interface {
+	mustEmbedUnimplementedScenariosServer()
+}
+
+func RegisterScenariosServer(s grpc.ServiceRegistrar, srv ScenariosServer) {
+	// If the following call pancis, it indicates UnimplementedScenariosServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Scenarios_ServiceDesc, srv)
+}
+
+func _Scenarios_ValidateScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ValidateScenarioRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ValidateScenario(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ValidateScenario_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ValidateScenario(ctx, req.(*ValidateScenarioRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_CreateRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).CreateRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_CreateRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).CreateRun(ctx, req.(*CreateRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_GetRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).GetRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_GetRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).GetRun(ctx, req.(*GetRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_SignalWorkload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignalWorkloadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).SignalWorkload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_SignalWorkload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).SignalWorkload(ctx, req.(*SignalWorkloadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_CancelRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).CancelRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_CancelRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).CancelRun(ctx, req.(*CancelRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Scenarios_ServiceDesc is the grpc.ServiceDesc for Scenarios service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Scenarios_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kestrel.remote.v1.Scenarios",
+	HandlerType: (*ScenariosServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ValidateScenario",
+			Handler:    _Scenarios_ValidateScenario_Handler,
+		},
+		{
+			MethodName: "CreateRun",
+			Handler:    _Scenarios_CreateRun_Handler,
+		},
+		{
+			MethodName: "GetRun",
+			Handler:    _Scenarios_GetRun_Handler,
+		},
+		{
+			MethodName: "SignalWorkload",
+			Handler:    _Scenarios_SignalWorkload_Handler,
+		},
+		{
+			MethodName: "CancelRun",
+			Handler:    _Scenarios_CancelRun_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
