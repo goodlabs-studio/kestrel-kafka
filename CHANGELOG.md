@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S2b (#64): OffsetFetch (API 9) faults on kfake: typed errors `15`, `16` and `30` before apply and the `group` predicate, proven by `OffsetFetchFaultContract` with an unmodified Java consumer. Records a kfake difference for the real-Kafka comparison: an OffsetFetch for a group kfake has no record of is answered `GROUP_ID_NOT_FOUND`.
+
 - Milestone D, slice S8 (#69): three trace oracles over the complete trace, `RecoveryOracle` (after a rule was applied, a later clean response of an API arrived within a declared bound, measured on the backend's timestamps), `NeverObservedOracle` (no request of an API, or no response carrying an error code, in the whole run) and `ObservedOrderOracle` (requests observed in a declared order, not causality). They fail closed: a response whose errors were not reported, or were cut, is neither clean nor free of an error, and the oracle cannot decide (`Invalid`). A backend that cannot record response errors makes them `Unsupported` before provisioning.
 
 - Milestone D, slice S3 (#64): the group state witness (`StateQuery.GroupState`, `StateValue.GroupStateValue`, capability `state.read.group-state`, additive in control protocol version 2): a group's state, generation or epoch, members, static instance ids and assignments, with a frontier, distinguishing a group that does not exist from one with no members. kfake advertises it, proven by `GroupStateContract` with unmodified Java consumers. The remote projection is not built.

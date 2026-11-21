@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
+import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
@@ -48,6 +49,7 @@ final class KafkaTraffic
                 CoordinatorRehashContract.CoordinatorView,
                 GroupStateContract.GroupMembershipTraffic,
                 CoordinatorDiscoveryFaultContract.CoordinatorDiscoveryTraffic,
+                OffsetFetchFaultContract.OffsetFetchTraffic,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
                 BrokerLifecycleContract.MembershipView,
@@ -61,6 +63,8 @@ final class KafkaTraffic
     private final Map<String, Admin> discoverers = new ConcurrentHashMap<>();
     /** Consumers that joined a group for a contract and have not left it. */
     private final java.util.Set<KafkaConsumer<byte[], byte[]>> members = ConcurrentHashMap.newKeySet();
+    /** One assigned consumer per session and group that only fetches committed offsets: its connections are made once. */
+    private final Map<String, KafkaConsumer<byte[], byte[]>> fetchers = new ConcurrentHashMap<>();
 
     KafkaTraffic(SidecarProcess sidecar) {
         this.sidecar = sidecar;
@@ -394,6 +398,49 @@ final class KafkaTraffic
     }
 
     @Override
+    public void prepare(ClusterSession session, String group) {
+        fetcher(session, group);
+    }
+
+    private KafkaConsumer<byte[], byte[]> fetcher(ClusterSession session, String group) {
+        return fetchers.computeIfAbsent(session.id().value() + "/" + group, key -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            KafkaConsumer<byte[], byte[]> created = new KafkaConsumer<>(config);
+            org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+            created.assign(List.of(partition));
+            // kfake answers an OffsetFetch for a group it has no record of with GROUP_ID_NOT_FOUND, which an Apache
+            // Kafka client treats as an unexpected error (a difference to check against real Kafka, #26), so the
+            // group is made to exist first. This commit is an OffsetCommit, not counted by a rule on OffsetFetch.
+            created.commitSync(Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(0)));
+            return created;
+        });
+    }
+
+    @Override
+    public OffsetFetchFaultContract.Fetched fetch(ClusterSession session, String group) {
+        KafkaConsumer<byte[], byte[]> consumer = fetcher(session, group);
+        try {
+            consumer.committed(java.util.Set.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0)),
+                    java.time.Duration.ofSeconds(30));
+            return OffsetFetchFaultContract.Fetched.succeeded();
+        } catch (org.apache.kafka.common.errors.TimeoutException e) {
+            throw new IllegalStateException("the offset fetch of " + group + " did not finish", e);
+        } catch (RuntimeException e) {
+            Errors errors = Errors.forException(e);
+            if (errors == Errors.UNKNOWN_SERVER_ERROR) {
+                // Not a Kafka error the client was told: a failure of the traffic itself, never classified as one.
+                throw new IllegalStateException("the offset fetch of " + group + " failed in the client", e);
+            }
+            return OffsetFetchFaultContract.Fetched.error(errors.code());
+        }
+    }
+
+    @Override
     public GroupStateContract.Member join(ClusterSession session, String group, Optional<String> instanceId) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
@@ -723,5 +770,7 @@ final class KafkaTraffic
         discoverers.clear();
         members.forEach(m -> m.close(java.time.Duration.ofSeconds(2)));
         members.clear();
+        fetchers.values().forEach(c -> c.close(java.time.Duration.ofSeconds(2)));
+        fetchers.clear();
     }
 }

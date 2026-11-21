@@ -62,6 +62,16 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 	switch req := r.(type) {
 	case *kmsg.OffsetCommitRequest:
 		return req.Group, true
+	case *kmsg.OffsetFetchRequest:
+		// One group before version 8, a list from it; a request for several groups names no single one a rule could
+		// select by, so it is never matched by group.
+		if req.Version >= 8 {
+			if len(req.Groups) != 1 {
+				return "", false
+			}
+			return req.Groups[0].Group, true
+		}
+		return req.Group, true
 	case *kmsg.FindCoordinatorRequest:
 		// A group lookup names its group in the key (one key before version 4, a list from it). A request for a
 		// transactional id, or for several keys at once, names no single group a rule could select by, so it is
@@ -82,7 +92,7 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 
 // hasGroup reports whether requests of this API can be selected by group.
 func hasGroup(api int16) bool {
-	return kmsg.Key(api) == kmsg.OffsetCommit || kmsg.Key(api) == kmsg.FindCoordinator
+	return kmsg.Key(api) == kmsg.OffsetCommit || kmsg.Key(api) == kmsg.FindCoordinator || kmsg.Key(api) == kmsg.OffsetFetch
 }
 
 // zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an

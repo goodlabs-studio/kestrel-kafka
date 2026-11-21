@@ -105,6 +105,9 @@ const (
 
 	// FindCoordinatorAPI is the API a client asks which broker coordinates a group (D4-01).
 	FindCoordinatorAPI int16 = 10
+
+	// OffsetFetchAPI is the API a client reads a group's committed offsets with (D4-12).
+	OffsetFetchAPI int16 = 9
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -146,6 +149,15 @@ var FindCoordinatorErrorCodes = []int16{
 	30, // GROUP_AUTHORIZATION_FAILED
 }
 
+// OffsetFetchErrorCodes are the Kafka error codes an OffsetFetch can be answered with before it is applied (D4-12),
+// each driven through an unmodified Kafka consumer by the offset-fetch contract: 15 and 16 are retriable, so the
+// client finds its coordinator again and the retry succeeds; 30 surfaces as a group authorization failure.
+var OffsetFetchErrorCodes = []int16{
+	15, // COORDINATOR_NOT_AVAILABLE
+	16, // NOT_COORDINATOR
+	30, // GROUP_AUTHORIZATION_FAILED
+}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -176,6 +188,10 @@ func Advertised() []string {
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
 	for _, code := range FindCoordinatorErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, FindCoordinatorAPI, code))
+	}
+	ids = append(ids, MatchID(OffsetFetchAPI, MatchGroup))
+	for _, code := range OffsetFetchErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetFetchAPI, code))
 	}
 	for _, code := range OffsetCommitErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetCommitAPI, code))

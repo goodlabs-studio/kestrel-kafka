@@ -14,6 +14,7 @@ public final class KnownKafkaIds {
     public static final KafkaApiKey FETCH = KafkaApiKey.of(1);
     public static final KafkaApiKey METADATA = KafkaApiKey.of(3);
     public static final KafkaApiKey OFFSET_COMMIT = KafkaApiKey.of(8);
+    public static final KafkaApiKey OFFSET_FETCH = KafkaApiKey.of(9);
     public static final KafkaApiKey FIND_COORDINATOR = KafkaApiKey.of(10);
 
     public static final KafkaErrorCode UNKNOWN_SERVER_ERROR = KafkaErrorCode.of(-1);
@@ -32,6 +33,7 @@ public final class KnownKafkaIds {
             FETCH, "Fetch",
             METADATA, "Metadata",
             OFFSET_COMMIT, "OffsetCommit",
+            OFFSET_FETCH, "OffsetFetch",
             FIND_COORDINATOR, "FindCoordinator");
 
     private static final Map<KafkaErrorCode, String> ERROR_NAMES = Map.of(
