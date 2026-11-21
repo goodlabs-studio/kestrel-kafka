@@ -8,6 +8,8 @@
 #
 # Fail closed: the classification reads only the problem statement Gradle itself writes, the "* What went wrong:" block
 # (up to "* Try:"), never the rest of the output, where a failing test can print any text. A retry needs ALL of:
+#   - exactly one failure is reported: no "FAILURE: Build completed with N failures", and exactly one "* What went
+#     wrong:" block (several failures are never retried, whatever the first one says);
 #   - the block exists (an output without one is not classified, so it is not retried);
 #   - the block contains Gradle's dependency-resolution diagnostic, "Could not resolve all files|dependencies|artifacts
 #     for configuration ..." (a bare "Could not find ..." is not enough: other checks can say it);
@@ -27,6 +29,12 @@ problem() {
 
 genuine_resolution_failure() {
   local block
+  # Gradle can report several independent failures; the block read below is only the first, so a second one (a license
+  # check, a test) would be hidden by a retry that passes. More than one failure is never retried.
+  if grep -qE "^FAILURE: Build completed with [0-9]+ failures" "$1"; then
+    return 1
+  fi
+  [ "$(grep -cE '^\* What went wrong:' "$1")" -eq 1 ] || return 1
   block="$(problem "$1")"
   [ -n "$block" ] || return 1
   # Only Gradle's own dependency-resolution diagnostic counts. A bare "Could not find ..." proves nothing: a license or

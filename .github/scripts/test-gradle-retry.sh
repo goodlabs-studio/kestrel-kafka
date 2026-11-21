@@ -84,6 +84,48 @@ case "$MODE" in
       exit 1
     fi
     exit 0 ;;
+  # the reviewer's case: Gradle reports two independent failures, the first a resolution failure and the second not
+  two)
+    if [ "$n" -eq 1 ]; then
+      echo "FAILURE: Build completed with 2 failures."
+      echo ""
+      echo "1: Task failed with an exception."
+      echo "-----------"
+      echo "* What went wrong:"
+      echo "Execution failed for task ':grpc:generateProto'."
+      echo "> Could not resolve all files for configuration ':grpc:protobufToolsLocator_grpc'."
+      echo "   > Could not find protoc-gen-grpc-java-1.68.1-linux-x86_64.exe (io.grpc:protoc-gen-grpc-java:1.68.1)."
+      echo ""
+      echo "* Try:"
+      echo "> Run with --stacktrace option to get the stack trace."
+      echo "==============================================================================="
+      echo ""
+      echo "2: Task failed with an exception."
+      echo "-----------"
+      echo "* What went wrong:"
+      echo "Execution failed for task ':license:check'."
+      echo "> Missing license header."
+      echo ""
+      echo "* Try:"
+      echo "> Run with --stacktrace option to get the stack trace."
+      exit 1
+    fi
+    exit 0 ;;
+  # two failures that are BOTH resolution failures: still several failures, still not retried
+  twores)
+    if [ "$n" -eq 1 ]; then
+      echo "FAILURE: Build completed with 2 failures."
+      echo "* What went wrong:"
+      echo "Execution failed for task ':a:generateProto'."
+      echo "> Could not resolve all files for configuration ':a:tools'."
+      echo "* Try:"
+      echo "* What went wrong:"
+      echo "Execution failed for task ':b:generateProto'."
+      echo "> Could not resolve all files for configuration ':b:tools'."
+      echo "* Try:"
+      exit 1
+    fi
+    exit 0 ;;
   # a resolution failure AND a test failure reported together
   both)
     if [ "$n" -eq 1 ]; then
@@ -121,6 +163,10 @@ check "a license-header failure that says 'Could not find' stays red" "$(run lic
 check "  and is not retried even though a rerun would pass" "$(calls)" "1"
 check "a bare 'Could not resolve'/'Could not GET' without the configuration diagnostic stays red" "$(run bare)" "1"
 check "  and is not retried" "$(calls)" "1"
+check "two independent failures, the first a resolution failure, stay red" "$(run two)" "1"
+check "  and are not retried even though a rerun would pass" "$(calls)" "1"
+check "several failures that are all resolution failures are still not retried" "$(run twores)" "1"
+check "  one call" "$(calls)" "1"
 check "a persisting resolution failure fails" "$(run persists)" "1"
 check "  after exactly one retry" "$(calls)" "2"
 exit "$fail"
