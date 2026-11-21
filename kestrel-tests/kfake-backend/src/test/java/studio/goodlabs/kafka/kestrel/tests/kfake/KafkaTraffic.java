@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
@@ -55,6 +56,7 @@ final class KafkaTraffic
                 OffsetFetchFaultContract.OffsetFetchTraffic,
                 ListOffsetsFaultContract.ListOffsetsTraffic,
                 HeartbeatFaultContract.HeartbeatTraffic,
+                InitProducerIdFaultContract.InitProducerIdTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -492,6 +494,38 @@ final class KafkaTraffic
                 Thread.currentThread().interrupt();
             }
             consumer.close(java.time.Duration.ofSeconds(5));
+        }
+    }
+
+    @Override
+    public InitProducerIdFaultContract.Initialized initialize(ClusterSession session) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+        config.put(ProducerConfig.ACKS_CONFIG, "all");
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "30000");
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "30000");
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "10000");
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            producer.send(new ProducerRecord<>("contract-topic", 0, new byte[] {1}, new byte[] {1})).get(40, TimeUnit.SECONDS);
+            return InitProducerIdFaultContract.Initialized.succeeded();
+        } catch (ExecutionException | org.apache.kafka.common.KafkaException e) {
+            // After a fatal failure the client wraps the Kafka error it was told in a generic exception: look through
+            // the causes for the first one that is a Kafka error, and never classify a failure of the traffic itself.
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                Errors errors = Errors.forException(cause);
+                if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                    return InitProducerIdFaultContract.Initialized.error(errors.code());
+                }
+            }
+            throw new IllegalStateException("the producer failed in the client", e);
+        } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("the producer did not finish", e);
         }
     }
 

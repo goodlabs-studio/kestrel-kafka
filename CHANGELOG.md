@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S2f (#63): InitProducerId (API 22) faults on kfake: typed errors `15`, `51` and `31` before apply; `InitProducerIdFaultContract` drives an unmodified idempotent Java producer (retried, retried, fatal). A fault on the request only; producer-id state and fencing are not claimed.
+
 - Milestone D, slice S2e (#64): JoinGroup (API 11) and SyncGroup (API 14) faults on kfake, typed errors before apply and the `group` predicate; `GroupJoinFaultContract` shows the member still joins, with an unmodified Java consumer.
 
 - Milestone D, slice S2d (#64): Heartbeat (API 12) faults on kfake: typed errors `22`, `25` and `27` before apply and the `group` predicate; `HeartbeatFaultContract` proves the member rejoins and the group's generation advances, with an unmodified Java consumer.

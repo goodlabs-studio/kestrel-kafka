@@ -147,6 +147,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.ListOffsetsAPI, s.decide)
 	cl.Execute(capability.HeartbeatAPI, s.decide)
 	cl.Execute(capability.JoinGroupAPI, s.decide)
+	cl.Execute(capability.InitProducerIdAPI, s.decide)
 	cl.Execute(capability.SyncGroupAPI, s.decide)
 	return s, nil
 }
