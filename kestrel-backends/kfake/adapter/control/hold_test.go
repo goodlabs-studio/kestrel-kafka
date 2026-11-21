@@ -950,11 +950,18 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 	tl := h.follow("s1")
 	addrs := started.BootstrapAddresses
 	const rounds = 20
+	valueOfSize := map[uint32]string{} // request frame size (no length prefix) -> the payload of that round
 	for round := 0; round < rounds; round++ {
 		rule := fmt.Sprintf("orphan-%d", round)
 		h.arm("s1", produceRule(rule, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdRequestAction()))
 		rc := dialRaw(t, addrs[0])
-		rc.send(rawProduceFrame(int32(round+1), fmt.Sprintf("orphan-%d", round))) // unique bytes: kfake can read orphans late, and byte-identical requests alive at once are refused by the transport
+		// Unique bytes: kfake can read orphans late, and byte-identical requests alive at once are refused by the
+		// transport. The payload grows with the round, so the size of the frame (which RequestObserved reports)
+		// names the round, and so the payload, of every request in the trace.
+		value := orphanValue(round)
+		frame := rawProduceFrame(int32(round+1), value)
+		valueOfSize[uint32(len(frame)-4)] = value
+		rc.send(frame)
 		if round%2 == 0 {
 			rc.closeGracefully()
 		} else {
@@ -1006,32 +1013,125 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 
 	// What the log holds, read before the trace is completed (so every applied request is in it).
 	applied := highWatermark(t, addrs)
+	logValues := readLogValues(t, addrs, applied)
 	events := h.closeAndCollect("s1", func() {})
 
-	produces := map[string]bool{} // request id -> held
 	for _, ev := range events {
-		if r := ev.GetRequestObserved(); r != nil && r.ApiKey == 0 {
-			produces[r.RequestId] = false
-		}
-	}
-	for _, ev := range events {
-		if a := ev.GetFaultApplied(); a != nil {
-			if _, ok := produces[a.RequestId]; ok {
-				produces[a.RequestId] = true
-			}
-		}
 		if r := ev.GetRequestHoldResolved(); r != nil && r.State != wire.HoldState_HOLD_STATE_DISCARDED {
 			t.Fatalf("a hold of a request whose connection was gone was %v (%v), summary %v", r.State, r.Cause, summary(events))
 		}
 	}
-	var unheld int64
-	for _, held := range produces {
-		if !held {
-			unheld++
+	held, err := checkHeldRequestsNeverApplied(events, valueOfSize, logValues)
+	if err != nil {
+		t.Fatalf("%v (summary %v)", err, summary(events))
+	}
+	if held == 0 {
+		t.Fatalf("no request was held, so nothing was tested (summary %v)", summary(events))
+	}
+}
+
+// orphanValue is the payload of round's orphan: unique, and longer with every round.
+func orphanValue(round int) string {
+	return fmt.Sprintf("orphan-%d-%s", round, strings.Repeat("x", round*3))
+}
+
+// readLogValues reads the values of the first n records of partition 0 of t.
+func readLogValues(t *testing.T, addrs []string, n int64) []string {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RequestRetries(0),
+		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{"t": {0: kgo.NewOffset().AtStart()}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), holdSettle)
+	defer cancel()
+	var out []string
+	for int64(len(out)) < n {
+		fetches := cl.PollFetches(ctx)
+		if err := fetches.Err(); err != nil {
+			t.Fatalf("reading the log (%d of %d records): %v", len(out), n, err)
+		}
+		fetches.EachRecord(func(r *kgo.Record) { out = append(out, string(r.Value)) })
+	}
+	return out
+}
+
+// checkHeldRequestsNeverApplied reads the completed trace against the log: a Produce is held when it has a
+// FaultApplied, and its payload (named by the size of its frame) must not be in the log. Counting records is not
+// enough: a held request applied while an unheld one was not leaves the counts looking right. It returns how many
+// Produces were held, and an error naming the payload of a held request found in the log, or a payload in the log
+// that no request of the test carried.
+func checkHeldRequestsNeverApplied(events []*wire.ScenarioEvent, valueOfSize map[uint32]string, logValues []string) (int, error) {
+	valueOfRequest := map[string]string{}
+	for _, ev := range events {
+		if r := ev.GetRequestObserved(); r != nil && r.ApiKey == 0 && r.RequestBytes != nil {
+			if v, ok := valueOfSize[*r.RequestBytes]; ok {
+				valueOfRequest[r.RequestId] = v
+			}
 		}
 	}
-	if applied > unheld {
-		t.Fatalf("the log holds %d records but only %d of the orphans were not held: a held request was applied (summary %v)", applied, unheld, summary(events))
+	inLog := map[string]bool{}
+	for _, v := range logValues {
+		inLog[v] = true
+	}
+	known := map[string]bool{}
+	for _, v := range valueOfSize {
+		known[v] = true
+	}
+	for _, v := range logValues {
+		if !known[v] {
+			return 0, fmt.Errorf("the log holds %q, which no request of the test carried", v)
+		}
+	}
+	held := 0
+	for _, ev := range events {
+		a := ev.GetFaultApplied()
+		if a == nil {
+			continue
+		}
+		v, ok := valueOfRequest[a.RequestId]
+		if !ok {
+			continue // not a Produce of the test
+		}
+		held++
+		if inLog[v] {
+			return held, fmt.Errorf("the held request %s (payload %q) was applied: it is in the log", a.RequestId, v)
+		}
+	}
+	return held, nil
+}
+
+// The check bites: it fails when a held request is applied even though an unheld one is not (the counts would
+// look right), and passes when only unheld requests were applied.
+func TestTheHeldRequestCheckDetectsAHeldRequestThatWasApplied(t *testing.T) {
+	size := func(n uint32) *uint32 { return &n }
+	observed := func(id string, bytes uint32) *wire.ScenarioEvent {
+		return &wire.ScenarioEvent{Body: &wire.ScenarioEvent_RequestObserved_{RequestObserved: &wire.ScenarioEvent_RequestObserved{RequestId: id, ApiKey: 0, RequestBytes: size(bytes)}}}
+	}
+	appliedFault := func(id string) *wire.ScenarioEvent {
+		return &wire.ScenarioEvent{Body: &wire.ScenarioEvent_FaultApplied_{FaultApplied: &wire.ScenarioEvent_FaultApplied{RequestId: id}}}
+	}
+	// r1 (payload A) is held; r2 (payload B) was not.
+	events := []*wire.ScenarioEvent{observed("r1", 10), observed("r2", 20), appliedFault("r1")}
+	sizes := map[uint32]string{10: "A", 20: "B"}
+
+	if held, err := checkHeldRequestsNeverApplied(events, sizes, []string{"B"}); err != nil || held != 1 {
+		t.Fatalf("only the unheld request applied: held=%d err=%v", held, err)
+	}
+	if held, err := checkHeldRequestsNeverApplied(events, sizes, nil); err != nil || held != 1 {
+		t.Fatalf("nothing applied: held=%d err=%v", held, err)
+	}
+	// The mutation: the host applies the held request and not the unheld one. One record and one unheld request,
+	// so the old "applied <= unheld" holds, and this check still fails.
+	if _, err := checkHeldRequestsNeverApplied(events, sizes, []string{"A"}); err == nil {
+		t.Fatal("a held request that was applied went unnoticed")
+	}
+	if _, err := checkHeldRequestsNeverApplied(events, sizes, []string{"A", "B"}); err == nil {
+		t.Fatal("a held request that was applied went unnoticed")
+	}
+	if _, err := checkHeldRequestsNeverApplied(events, sizes, []string{"stray"}); err == nil {
+		t.Fatal("a payload nobody sent went unnoticed")
 	}
 }
 
