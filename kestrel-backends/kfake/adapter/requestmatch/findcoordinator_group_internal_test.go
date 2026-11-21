@@ -66,3 +66,14 @@ func TestAnOffsetFetchNamesAGroupOnlyWhenItAsksForExactlyOne(t *testing.T) {
 		t.Fatal("OffsetFetch can be selected by group")
 	}
 }
+
+func TestAHeartbeatNamesItsGroupAndCanBeSelectedByIt(t *testing.T) {
+	req := kmsg.NewPtrHeartbeatRequest()
+	req.Group = "g"
+	if group, ok := groupIDOf(req); group != "g" || !ok {
+		t.Fatalf("got (%q, %v)", group, ok)
+	}
+	if !hasGroup(int16(kmsg.Heartbeat)) {
+		t.Fatal("Heartbeat can be selected by group")
+	}
+}

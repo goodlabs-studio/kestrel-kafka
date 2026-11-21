@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S2d (#64): Heartbeat (API 12) faults on kfake: typed errors `22`, `25` and `27` before apply and the `group` predicate; `HeartbeatFaultContract` proves the member rejoins and the group's generation advances, with an unmodified Java consumer.
+
 - Milestone D, slice S2c (#59): ListOffsets (API 2) faults on kfake: typed errors `3`, `6` and `29` before apply, selected by API and occurrence, proven by `ListOffsetsFaultContract` with an unmodified Java consumer.
 
 - Milestone D (#57, #65): `TopicIncarnationContract`, no new capability: a topic deleted and created again under one name starts empty at zero and inherits no committed offset (D1-08); a client reading below an advanced log start is told it is out of range, one at the log start gets the first record left (D5b-06), both with unmodified Java clients against the real sidecar.

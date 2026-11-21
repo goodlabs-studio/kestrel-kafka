@@ -111,6 +111,9 @@ const (
 
 	// ListOffsetsAPI is the API a client asks for the offsets of a partition with (D5a-09).
 	ListOffsetsAPI int16 = 2
+
+	// HeartbeatAPI is the API a classic group member keeps its membership alive with (D4-07).
+	HeartbeatAPI int16 = 12
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -170,6 +173,12 @@ var ListOffsetsErrorCodes = []int16{
 	29, // TOPIC_AUTHORIZATION_FAILED
 }
 
+// HeartbeatErrorCodes are the Kafka error codes a Heartbeat can be answered with before it is applied (D4-07), each
+// driven through an unmodified Kafka consumer by the heartbeat contract: every one tells a classic member to rejoin,
+// and the contract reads the rejoin in the member and in the group's generation. 22 is ILLEGAL_GENERATION, 25
+// UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
+var HeartbeatErrorCodes = []int16{22, 25, 27}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -204,6 +213,10 @@ func Advertised() []string {
 	ids = append(ids, MatchID(OffsetFetchAPI, MatchGroup))
 	for _, code := range OffsetFetchErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, OffsetFetchAPI, code))
+	}
+	ids = append(ids, MatchID(HeartbeatAPI, MatchGroup))
+	for _, code := range HeartbeatErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, HeartbeatAPI, code))
 	}
 	for _, code := range ListOffsetsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ListOffsetsAPI, code))

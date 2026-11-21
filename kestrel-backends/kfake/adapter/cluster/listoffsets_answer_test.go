@@ -37,3 +37,12 @@ func TestAListOffsetsErrorAnswersEveryPartitionWithTheCodeAndNoOffset(t *testing
 		}
 	}
 }
+
+func TestAHeartbeatErrorIsAnsweredWithTheCodeInTheRequestsVersion(t *testing.T) {
+	req := kmsg.NewPtrHeartbeatRequest()
+	req.Version = 4
+	resp, ok := answerWithError(req, 27).(*kmsg.HeartbeatResponse)
+	if !ok || resp.ErrorCode != 27 || resp.GetVersion() != 4 {
+		t.Fatalf("%+v", resp)
+	}
+}
