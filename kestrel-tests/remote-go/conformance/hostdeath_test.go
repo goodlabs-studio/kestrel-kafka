@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -91,6 +92,22 @@ func eventually(bound time.Duration, condition func() bool) bool {
 	}
 }
 
+// hostHoldsAWait says whether a thread of the host process is parked in a fault wait (SessionFaultLifecycle$Handle.await, the
+// frame every bounded wait of the host blocks in). It is a read of the host from outside, through the JDK's jcmd next to the
+// java launcher that started it; a host it cannot be read from fails the test, so the barrier is never silently skipped.
+func hostHoldsAWait(t *testing.T, pid int) bool {
+	t.Helper()
+	jcmd := filepath.Join(filepath.Dir(requireEnv(t, "KESTREL_JAVA")), "jcmd")
+	if runtime.GOOS == "windows" {
+		jcmd += ".exe"
+	}
+	out, err := exec.Command(jcmd, strconv.Itoa(pid), "Thread.print").CombinedOutput()
+	if err != nil {
+		t.Fatalf("reading the host's threads with %s: %v\n%s", jcmd, err, out)
+	}
+	return strings.Contains(string(out), "SessionFaultLifecycle$Handle.await(")
+}
+
 func refusesConnections(address string) bool {
 	conn, err := net.DialTimeout("tcp", address, 2*time.Second)
 	if err != nil {
@@ -144,6 +161,12 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 		_, err := faults.WaitFault(ctx, &remotev1.WaitFaultRequest{SessionId: id, RuleId: "r1", Kind: waitFired, TimeoutMillis: 80000})
 		record("the bounded wait for the fault", err)
 	}()
+	// The admission barrier of the wait, observed inside the host: a thread dump of the host process (jcmd, the JDK that runs
+	// it) shows a thread parked in the fault handle's await, which is what a pending server-side wait is. Without it the
+	// goroutine could be scheduled after the kill and fail unavailable having never been a wait the host held.
+	if !eventually(30*time.Second, func() bool { return hostHoldsAWait(t, f.h.cmd.Process.Pid) }) {
+		t.Fatalf("the host never held the bounded wait, so the kill would prove nothing about a wait in flight")
+	}
 	// The host has answered the client once: the calls below are on a live path, not a dead one.
 	if op, err := faults.ArmFault(ctx, &remotev1.ArmFaultRequest{SessionId: id, IdempotencyKey: "m0", Rule: returnsError("m0")}); err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
 		t.Fatalf("the first arm through the relay was not answered: %v %v", op, err)
