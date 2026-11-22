@@ -504,6 +504,9 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 		}
 		return resp
 	}
+	if resp := answerTransactionAPI(r, code); resp != nil {
+		return resp
+	}
 	if init, ok := r.(*kmsg.InitProducerIDRequest); ok {
 		resp := init.ResponseKind().(*kmsg.InitProducerIDResponse)
 		resp.SetVersion(init.GetVersion())
@@ -713,4 +716,69 @@ func Promise(ctx context.Context, spec Spec) (map[int32][]APIRange, error) {
 	}
 	defer c.Close()
 	return c.Compatibility(ctx)
+}
+
+// answerTransactionAPI answers a transaction API request (AddPartitionsToTxn, AddOffsetsToTxn, EndTxn, TxnOffsetCommit)
+// with code for everything it addresses; nil means r is not one of them. Nothing is applied: kfake never sees the request.
+func answerTransactionAPI(r kmsg.Request, code int16) kmsg.Response {
+	switch req := r.(type) {
+	case *kmsg.EndTxnRequest:
+		resp := req.ResponseKind().(*kmsg.EndTxnResponse)
+		resp.SetVersion(req.GetVersion())
+		resp.ErrorCode = code
+		return resp
+	case *kmsg.AddOffsetsToTxnRequest:
+		resp := req.ResponseKind().(*kmsg.AddOffsetsToTxnResponse)
+		resp.SetVersion(req.GetVersion())
+		resp.ErrorCode = code
+		return resp
+	case *kmsg.AddPartitionsToTxnRequest:
+		resp := req.ResponseKind().(*kmsg.AddPartitionsToTxnResponse)
+		resp.SetVersion(req.GetVersion())
+		resp.ErrorCode = code // v4+, a request only a broker makes
+		for _, t := range req.Topics {
+			rt := kmsg.NewAddPartitionsToTxnResponseTopic()
+			rt.Topic = t.Topic
+			for _, p := range t.Partitions {
+				rp := kmsg.NewAddPartitionsToTxnResponseTopicPartition()
+				rp.Partition = p
+				rp.ErrorCode = code
+				rt.Partitions = append(rt.Partitions, rp)
+			}
+			resp.Topics = append(resp.Topics, rt)
+		}
+		for _, tx := range req.Transactions {
+			rtx := kmsg.NewAddPartitionsToTxnResponseTransaction()
+			rtx.TransactionalID = tx.TransactionalID
+			for _, t := range tx.Topics {
+				rt := kmsg.NewAddPartitionsToTxnResponseTransactionTopic()
+				rt.Topic = t.Topic
+				for _, p := range t.Partitions {
+					rp := kmsg.NewAddPartitionsToTxnResponseTransactionTopicPartition()
+					rp.Partition = p
+					rp.ErrorCode = code
+					rt.Partitions = append(rt.Partitions, rp)
+				}
+				rtx.Topics = append(rtx.Topics, rt)
+			}
+			resp.Transactions = append(resp.Transactions, rtx)
+		}
+		return resp
+	case *kmsg.TxnOffsetCommitRequest:
+		resp := req.ResponseKind().(*kmsg.TxnOffsetCommitResponse)
+		resp.SetVersion(req.GetVersion())
+		for _, t := range req.Topics {
+			rt := kmsg.NewTxnOffsetCommitResponseTopic()
+			rt.Topic = t.Topic
+			for _, p := range t.Partitions {
+				rp := kmsg.NewTxnOffsetCommitResponseTopicPartition()
+				rp.Partition = p.Partition
+				rp.ErrorCode = code
+				rt.Partitions = append(rt.Partitions, rp)
+			}
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	}
+	return nil
 }

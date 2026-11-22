@@ -113,6 +113,7 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !HeartbeatFaultContract.isHeartbeatId(id))
                 .filter(id -> !GroupJoinFaultContract.isGroupJoinId(id))
                 .filter(id -> !InitProducerIdFaultContract.isInitProducerIdId(id))
+                .filter(id -> !TransactionFaultContract.isTransactionId(id))
                 .filter(id -> !FetchFaultContract.isFetchId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))

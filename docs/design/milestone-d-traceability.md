@@ -44,12 +44,12 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 |---|---|---|---|
 | D3-01 PID and epoch observation | N | exists (`ProducerIdentity`) | Exists |
 | D3-02 / 03 / 04 sequence, dedup, out of order | N | S2 + S8 (oracle) | NotStarted |
-| D3-05 `UNKNOWN_PRODUCER_ID` | W (before-apply error) | S2 | NotStarted |
+| D3-05 `UNKNOWN_PRODUCER_ID` | W (before-apply error) | S2 | NotStarted (needs a Produce-level code 59 contract) |
 | D3-06 epoch fencing | N (client driven) | S6 | NotStarted |
 | D3-07 applied, ack lost | W | exists (ADR-0013) | Exists |
 | D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, `InitProducerIdFaultContract`; 31 withdrawn as unstable); epoch transitions are not witnessed | Partial |
-| D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2 | NotStarted |
-| D3-12 EndTxn hold, fail, lost response | W | S6 | NotStarted |
+| D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2h | Verified for the request faults on AddPartitionsToTxn (15, 51, 90), AddOffsetsToTxn (15, 51, 90) and TxnOffsetCommit (15, 90) (`TransactionFaultContract`, unmodified transactional Java producer); transaction state and fencing are not witnessed | Partial |
+| D3-12 EndTxn hold, fail, lost response | W | S2h, S6 | Partial: EndTxn typed errors before apply (15, 51, 90) verified; hold and lost response are not done |
 | D3-13 txn visibility | N | S6 | NotStarted |
 | D3-14 recovery after ambiguous commit | N | S6 | NotStarted |
 | D3-15 coordinator move in a txn | X targeted | none | Unsupported |
