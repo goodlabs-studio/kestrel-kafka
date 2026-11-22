@@ -320,17 +320,23 @@ func TestC118_aWaitOnARefuseRuleFindsTheRefusedConnectionTheTraceRecordedATimeou
 	}
 
 	// The next connection accepted after the arming is refused: it is reset at accept, before a byte is read.
+	// On a fast loopback the reset can reach the client before its connect() has reported success (seen on Linux in CI): the dial
+	// itself then fails with a reset. That is the refusal observed one step earlier, never a failure to connect, so a reset at
+	// dial counts as refused; any other dial error still fails the test.
+	buf := make([]byte, 16)
 	conn, err := net.DialTimeout("tcp", opened.GetBootstrapServers()[0], 5*time.Second)
 	if err != nil {
-		t.Fatalf("a refused connection is accepted by the kernel first: %v", err)
+		if !strings.Contains(err.Error(), "reset") {
+			t.Fatalf("a refused connection is accepted by the kernel first, or reset at once: %v", err)
+		}
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = conn.Write(apiVersionsFrame())
+		if n, err := conn.Read(buf); err == nil && n > 0 {
+			t.Fatalf("a refused connection is never answered: read %d bytes", n)
+		}
+		_ = conn.Close()
 	}
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	_, _ = conn.Write(apiVersionsFrame())
-	buf := make([]byte, 16)
-	if n, err := conn.Read(buf); err == nil && n > 0 {
-		t.Fatalf("a refused connection is never answered: read %d bytes", n)
-	}
-	_ = conn.Close()
 
 	found, err := f.waitConnRaw(id, "c1", 20000)
 	if err != nil || readConnectionWait(found) != "refused" {
