@@ -8,7 +8,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 
 Rows that stay open after the last slice, by why. Everything marked X in the feasibility column is `Unsupported` and is not listed (never faked).
 
-- **Not built, feasible, no blocker:** D1-12 and D5a-07 (stale metadata: no hold on Metadata), D3-05 (Produce code 59), D3-06 (two producers fencing each other), D5b-11 (min-bytes and max-wait), D6-02 and D6-03 (per-version applicability), D6-04 and D6-05 (flexible headers and families across clients).
+- **Not built, left on purpose:** D1-12 and D5a-07 (stale metadata: a hold on Metadata needs a contract kind of its own, see the row), D6-04 and D6-05 (flexible headers and families across clients). D3-05, D3-06, D5b-11 and D6-02 are Verified locally and D6-03 Partial since the last round of Milestone D.
 - **Partial on purpose, limits stated in the row:** D3-02/03/04 (no out-of-sequence injection), D3-08 and D3-09 to D3-11 (no epoch transitions witnessed), D4-02 to D4-04, D4-08, D4-12, D4-14/15 (no stale-generation or instance fencing, consumer protocol epochs only through the heartbeat), D5a-01/02, D5a-09/10 (after-apply and other codes refused), D5b-02, D5b-05, D5b-09, D5b-13, D6-06 and D10a-01..05 (two clients only, parallel evidence), D6-08 (no mutual TLS or cipher refusals), D7-05 (no topology oracle), D7-08, D7-14 (the log witness is refused by kfake), D8-01..04, D8-12, D9-04, D9-12/13, D9-16, D9-17/18 (retention is the host's life).
 - **Projected on the remote wire as Proposed designs (decided by the implementing agent, awaiting owner review):** connection-scoped rules (`ConnectionRule` family on the `Faults` service) and TLS, SASL and ACL options on session creation with write-only secrets. See ADR-0017, "Decisions for review (connection rules and session security)".
 - **Deferred:** D9-21 durable run recovery (Milestone E), remote topology as a rule action, shared mode, TLS on the host listener, publication of the host, the Python suite.
@@ -30,7 +30,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D1-09 partition expansion | X | none (#90) | Unsupported |
 | D1-10 atomic mutation or rejection | N | exists (typed refusals) | Exists |
 | D1-11 topology snapshot | N | S3a | Verified locally: `state.read.topology` (brokers, named topics with identity and partition leaders, named group coordinators) through `TopologyContract`, leaders and coordinators agreeing with an unmodified Kafka client; no replica sets or in-sync replicas (kfake keeps none) |
-| D1-12 stale metadata | W (timing only) | after S4 | NotStarted: holds are advertised for Produce, OffsetCommit and EndTxn only, so a Metadata response cannot be delayed; no contract written |
+| D1-12 stale metadata | W (timing only) | after S4 | NotStarted, and left so on purpose (assessed 2026-11-22): a hold on Metadata would need a contract of a new kind. `HoldContract` proves a hold by the **witness of its effect** (records, committed offsets, the last stable offset), and Metadata has none, so the existing contract cannot prove it; what a stale Metadata view means is a client behaviour (a stale leader answered NOT_LEADER, then a refresh), whose contract and whose backend-side hold on an effect-free API are a design to review, not a slice. Metadata holds stay refused naming the exact ids (`hold_test.go`) |
 | D1-13 concurrent mutation ordering | N | S3a (documented, tested) | Verified locally: mutations are serialised in an order kestrel does not promise and each is accounted for (one of several creations of a topic wins, the rest already-exists; distinct creations all happen; concurrent leader moves all succeed and the epoch counts them), `TopologyContract` |
 
 ## D2 transport
@@ -55,8 +55,8 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 |---|---|---|---|
 | D3-01 PID and epoch observation | N | exists (`ProducerIdentity`) | Exists |
 | D3-02 / 03 / 04 sequence, dedup, out of order | N | S2 + S8 (oracle) | Partial: an idempotent producer retrying after a lost acknowledgment is not duplicated (Java `LostAcknowledgmentRecoveryTest`, Go `TestAnIdempotentProducerRecoversFromALostAcknowledgmentWithoutADuplicate`); out-of-sequence injection is not built, and `NoUnjustifiedDuplicatesOracle` needs a log witness kfake refuses (Unsupported there) |
-| D3-05 `UNKNOWN_PRODUCER_ID` | W (before-apply error) | S2 | NotStarted (code 59 is not in the Produce error set the sidecar advertises, and no contract exists) |
-| D3-06 epoch fencing | N (client driven) | S6 | NotStarted: the fenced answer (90) on the transaction APIs is verified (D3-09 to D3-11), but two producers racing on one transactional id are not driven |
+| D3-05 `UNKNOWN_PRODUCER_ID` | W (before-apply error) | S2 | Verified locally: `fault.before-apply.error.api-0.code-59` joins the Produce error set; the generic `FaultExecutionContract` drives it with an unmodified Java producer (the client is told 59, the next Produce is acknowledged) and `unknown_producer_id_test.go` with franz-go (an idempotent client takes a new identity and retries, the log holds each record once). The two clients react differently, which the cell records rather than hides. After-apply and other codes stay refused |
+| D3-06 epoch fencing | N (client driven) | S6 | Verified locally, as observable behaviour and no fault rule (kfake models the identity state natively): `ProducerEpochFencingTest` drives two unmodified transactional Java producers on one transactional id, the second takes the id over, the first is fenced on commit (`ProducerFencedException`) and the trace shows one producer id with two epochs, the later strictly greater. Epoch transitions on the wire (D3-08) and a fence injected by a rule remain as in D3-08 and D3-09 |
 | D3-07 applied, ack lost | W | exists (ADR-0013) | Exists |
 | D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, `InitProducerIdFaultContract`; 31 withdrawn as unstable); epoch transitions are not witnessed | Partial |
 | D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2h | Verified for the request faults on AddPartitionsToTxn (15, 51, 90), AddOffsetsToTxn (15, 51, 90) and TxnOffsetCommit (15, 90) (`TransactionFaultContract`, unmodified transactional Java producer); transaction state and fencing are not witnessed | Partial |
@@ -89,7 +89,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D5a-03 delay | W | S4b | Verified as bounded latency: `WithholdResponse(releaseAfter)` and `HoldRequest(releaseAfter)` (D2-09), a bound not an order; also projected remotely (C113, Proposed) |
 | D5a-04 / 05 suppress, hold, release | W | exists (C2) | Exists |
 | D5a-06 throttle patching | X | none | Unsupported |
-| D5a-07 stale metadata | W (timing) | after S4 | NotStarted (same limit as D1-12) |
+| D5a-07 stale metadata | W (timing) | after S4 | NotStarted, same reason as D1-12 |
 | D5a-08 FindCoordinator rewriting | X | none | Unsupported |
 | D5a-09 / 10 ListOffsets, Fetch errors | N | S2c | ListOffsets (3, 6, 29, `ListOffsetsFaultContract`) and Fetch (1, 6, 29, `FetchFaultContract`) verified for before-apply errors; after-apply, watermark and session faults not done | Partial |
 | D5a-11 schema-aware patching | X now | none (#59) | Unsupported |
@@ -107,7 +107,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D5b-07 truncation | X | none | Unsupported |
 | D5b-08 log-start advance | N | S1 | Verified (`LogStartContract`, real sidecar) |
 | D5b-09 fetch sessions | N | S2 | Partial: the session id, epoch and forgotten partitions of a Fetch are observed as a typed field (`FetchSessionContract`); there is no state witness of a fetch session |
-| D5b-11 min-bytes, max-wait | N | client driven | NotStarted (a client behaviour; no contract written) |
+| D5b-11 min-bytes, max-wait | N | client driven | Verified locally: `FetchWaitTest` drives an unmodified Java consumer: a Fetch that cannot fill `fetch.min.bytes` (an empty partition, or one small record against a large minimum) is held for about `fetch.max.wait.ms` and answered with what there is, and one that can is answered at once (one-sided bounds with a wide margin, never a speed measurement). Not a fault rule and no capability |
 | D5b-12 leader epoch | N | S3a | Verified locally: `state.field.topology.leader-epoch` (kfake's partition epoch: how many times the partition changed leader), a leader move is a larger epoch |
 | D5b-13 storage error injection | W | S2g | Partial: Fetch errors verified; append and storage-edge errors beyond the proven Produce set are not | Partial |
 | D5b-14 snapshot guarantee | W | exists (at-least-frontier) | Exists |
@@ -117,7 +117,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | ID | Feas. | Slice | Status |
 |---|---|---|---|
 | D6-01 ApiVersions range | N | exists (ADR-0007) | Exists |
-| D6-02 / 03 per-version applicability | N | S2 | NotStarted (no contract drives a client at a pinned older or newer protocol version) |
+| D6-02 / 03 per-version applicability | N | S2 | Partial, verified locally (`version_applicability_test.go`): D6-02 a fault rule applies to a Produce at the version an older client speaks (franz-go pinned to the Kafka 2.0 versions, Produce v6) and at the newest, once each, and `RequestObserved` records the version the client spoke; D6-03 a request at a version the broker does not speak (ApiVersions v99, Produce v99) is never served as another version: kfake closes the connection with no answer where the protocol asks for UNSUPPORTED_VERSION on ApiVersions, the request is observed with its version and the close is recorded, nothing is written. The explicit UNSUPPORTED_VERSION answer is not available from this backend. Message-structure applicability (flexible headers, tagged fields: D6-04) is not driven |
 | D6-04 / 05 / 06 flexible headers, families, client matrix | N | S10a | D6-06 Partial: two clients (Java and franz-go) have client-driven tests per behaviour family, recorded in `cross-client-matrix.md` as parallel evidence, not one contract run twice; D6-04 and D6-05 (older and newer protocol versions, flexible headers across client families) are NotStarted |
 | D6-07 TLS endpoint (caller-supplied certificate) | N | S7a | Verified locally: `TlsContract` against the real sidecar with an unmodified Kafka client, frames observed and attributed under TLS (`docs/spikes/kfake-tls-frame-visibility.md`) |
 | D6-08 certificate, trust, hostname and handshake failures | N | S7a | Partial: untrusted authority, wrong host, expired certificate and plaintext on a TLS endpoint are real client failures and never a pass; mutual TLS, protocol-version and cipher refusals and a server-side handshake fault rule are not provided |

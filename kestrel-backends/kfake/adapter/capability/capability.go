@@ -173,6 +173,7 @@ var ErrorCodes = []int16{
 	6,  // NOT_LEADER_OR_FOLLOWER
 	7,  // REQUEST_TIMED_OUT
 	10, // MESSAGE_TOO_LARGE (non-retriable, so a client sees it)
+	59, // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
 }
 
 // OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
