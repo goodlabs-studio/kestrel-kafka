@@ -4,12 +4,12 @@ Maintained by every Milestone D slice. Columns: capability id (from [the baselin
 
 Feasibility: **N** native upstream call, **W** via the existing wrapper or engine, **X** infeasible on the pinned kfake. Status: `Exists`, `NotStarted`, `Red`, `Implementing`, `Verified`, `Blocked`, `Deferred`, `Unsupported`.
 
-## Summary of remaining gaps (non-X rows), 2026-11-21
+## Summary of remaining gaps (non-X rows), 2026-11-22 (see also [`milestone-d-status.md`](milestone-d-status.md))
 
 Rows that stay open after the last slice, by why. Everything marked X in the feasibility column is `Unsupported` and is not listed (never faked).
 
 - **Not built, left on purpose:** D1-12 and D5a-07 (stale metadata: a hold on Metadata needs a contract kind of its own, see the row), D6-04 and D6-05 (flexible headers and families across clients). D3-05, D3-06, D5b-11 and D6-02 are Verified locally and D6-03 Partial since the last round of Milestone D.
-- **Partial on purpose, limits stated in the row:** D3-02/03/04 (no out-of-sequence injection), D3-08 and D3-09 to D3-11 (no epoch transitions witnessed), D4-02 to D4-04, D4-08, D4-12, D4-14/15 (no stale-generation or instance fencing, consumer protocol epochs only through the heartbeat), D5a-01/02, D5a-09/10 (after-apply and other codes refused), D5b-02, D5b-05, D5b-09, D5b-13, D6-06 and D10a-01..05 (two clients only, parallel evidence), D6-08 (no mutual TLS or cipher refusals), D7-05 (no topology oracle), D7-08, D7-14 (the log witness is refused by kfake), D8-01..04, D8-12, D9-04, D9-12/13, D9-16, D9-17/18 (retention is the host's life).
+- **Partial on purpose, limits stated in the row:** D3-02/03/04 (no out-of-sequence injection), D3-08 and D3-09 to D3-11 (no epoch transitions witnessed), D4-02 to D4-04, D4-08, D4-12, D4-14/15 (no stale-generation or instance fencing, consumer protocol epochs only through the heartbeat), D5a-01/02, D5a-09/10 (after-apply and other codes refused), D5b-02, D5b-05, D5b-09, D5b-13, D6-06 and D10a-01..05 (two clients only, parallel evidence), D6-02 and D6-03 (a fault applies at an older Produce version; an unsupported version closes the connection, no explicit UNSUPPORTED_VERSION answer), D6-08 (no mutual TLS or cipher refusals), D7-05 (no topology oracle), D7-08, D7-14 (the log witness is refused by kfake), D8-01..04, D8-12, D9-04, D9-12/13, D9-16, D9-17/18 (retention is the host's life).
 - **Projected on the remote wire as Proposed designs (decided by the implementing agent, awaiting owner review):** connection-scoped rules (`ConnectionRule` family on the `Faults` service) and TLS, SASL and ACL options on session creation with write-only secrets. See ADR-0017, "Decisions for review (connection rules and session security)".
 - **Deferred:** D9-21 durable run recovery (Milestone E), remote topology as a rule action, shared mode, TLS on the host listener, publication of the host, the Python suite.
 - **Blocked:** D10a-06 and D10a-07 (real-Kafka comparison) on #26.
