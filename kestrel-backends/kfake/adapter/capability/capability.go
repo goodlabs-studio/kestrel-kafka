@@ -46,6 +46,13 @@ const (
 	StatePartitionOffsets = "state.read.partition-offsets"
 	StateLog              = "state.read.log"
 
+	// StateLastStableOffset says the last stable offset the partition-offsets witness reports reflects the open
+	// transactions of the partition (D5b-03), and TransactionIsolation that a read_committed and a read_uncommitted
+	// reader see the partition end the witness relates to them (D3-13, D5b-10). Both are proven by the transaction
+	// visibility contract with an unmodified transactional producer and consumers.
+	StateLastStableOffset = "state.field.partition-offsets.last-stable-offset"
+	TransactionIsolation  = "transaction.visibility.isolation"
+
 	// StateGroupState is the state of a consumer group: its state, generation or epoch, members and their assignment.
 	StateGroupState       = "state.read.group-state"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
@@ -232,7 +239,7 @@ var FetchErrorCodes = []int16{1, 6, 29}
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateGroupState, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,

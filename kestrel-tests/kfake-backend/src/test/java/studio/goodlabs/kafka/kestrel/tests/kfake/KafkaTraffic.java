@@ -60,6 +60,7 @@ final class KafkaTraffic
                 HeartbeatFaultContract.HeartbeatTraffic,
                 InitProducerIdFaultContract.InitProducerIdTraffic,
                 TransactionFaultContract.TransactionTraffic,
+                studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic,
                 FetchFaultContract.FetchTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
@@ -975,6 +976,93 @@ final class KafkaTraffic
             // Zero patience: pending sends fail and the connections are closed, which is the client going away.
             producer.close(java.time.Duration.ZERO);
         }
+    }
+
+    // --- transaction visibility (D5b-03, D3-13, D5b-10) ---
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction begin(ClusterSession session, int records) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "kestrel-visibility-" + System.nanoTime());
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 30_000);
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 60_000);
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 30_000);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config);
+        try {
+            producer.initTransactions();
+            producer.beginTransaction();
+            for (int i = 0; i < records; i++) {
+                producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(30, TimeUnit.SECONDS);
+            }
+        } catch (Exception e) {
+            producer.close(java.time.Duration.ZERO);
+            throw new AssertionError("the transaction could not be opened", e);
+        }
+        return new studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction() {
+            @Override
+            public void commit() {
+                producer.commitTransaction();
+            }
+
+            @Override
+            public void abort() {
+                producer.abortTransaction();
+            }
+
+            @Override
+            public void close() {
+                producer.close(java.time.Duration.ofSeconds(2));
+            }
+        };
+    }
+
+    @Override
+    public void produce(ClusterSession session, int records) {
+        produceKeyed(session, java.util.stream.IntStream.range(0, records).mapToObj(i -> "k" + i).toList());
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.IsolationView view(ClusterSession session, boolean readCommitted) {
+        return new studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.IsolationView() {
+            private KafkaConsumer<byte[], byte[]> consumer() {
+                Properties config = new Properties();
+                config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+                config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, readCommitted ? "read_committed" : "read_uncommitted");
+                config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+                config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+                config.put(ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 30_000);
+                config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+                config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+                KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config);
+                consumer.assign(List.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0)));
+                return consumer;
+            }
+
+            @Override
+            public long endOffset() {
+                org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+                try (KafkaConsumer<byte[], byte[]> consumer = consumer()) {
+                    return consumer.endOffsets(List.of(partition)).get(partition);
+                }
+            }
+
+            @Override
+            public int visibleRecords() {
+                try (KafkaConsumer<byte[], byte[]> consumer = consumer()) {
+                    int seen = 0;
+                    int empty = 0;
+                    while (empty < 2) {
+                        int n = consumer.poll(java.time.Duration.ofMillis(1000)).count();
+                        seen += n;
+                        empty = n == 0 ? empty + 1 : 0;
+                    }
+                    return seen;
+                }
+            }
+        };
     }
 
     /**

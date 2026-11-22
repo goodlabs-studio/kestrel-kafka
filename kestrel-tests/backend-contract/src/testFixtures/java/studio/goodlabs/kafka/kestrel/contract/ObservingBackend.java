@@ -390,9 +390,13 @@ public final class ObservingBackend implements ClusterBackend {
         return Set.copyOf(all);
     }
 
+    /** What the double says about transaction visibility. */
+    public static final Set<CapabilityId> ALL_TRANSACTION_VISIBILITY = Set.of(
+            TransactionVisibilityContract.LAST_STABLE_OFFSET, TransactionVisibilityContract.ISOLATION);
+
     /** Everything the double observes, says about state, and can do to an OffsetCommit. */
     public static final Set<CapabilityId> ALL_CAPABILITIES =
-            unionOf(unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS), ALL_CONNECTION_FAULTS),
+            unionOf(unionOf(unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS), ALL_CONNECTION_FAULTS), ALL_TRANSACTION_VISIBILITY),
                     Set.of(ObservationCapabilities.RULE_ARMING));
 
     private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
@@ -453,6 +457,61 @@ public final class ObservingBackend implements ClusterBackend {
         /** First offsets of the open transactions, oldest first: the smallest pins the last stable offset. */
         final List<Integer> open = new ArrayList<>();
         int lastCommittedStart;
+        /** Commit and abort markers in the log, and the data records of open and aborted transactions. */
+        int markers;
+        int openData;
+        int abortedData;
+    }
+
+    /** One deliberate departure from the transaction visibility contract (D5b-03, D3-13, D5b-10). */
+    public enum TxnFlaw {
+        NONE,
+        /** The last stable offset ignores open transactions. */
+        LSO_IGNORES_OPEN_TRANSACTION,
+        /** The last stable offset is reported past the high watermark. */
+        LSO_ABOVE_HIGH_WATERMARK,
+        /** Ending a transaction does not release the last stable offset. */
+        ENDED_TRANSACTION_STAYS_PINNED,
+        /** Ending a transaction appends no marker. */
+        NO_MARKER_APPENDED,
+        /** read_committed is told the high watermark as its end. */
+        READ_COMMITTED_ENDS_AT_HIGH_WATERMARK,
+        /** read_committed is delivered the records of open transactions. */
+        OPEN_VISIBLE_TO_READ_COMMITTED,
+        /** read_committed is delivered the records of aborted transactions. */
+        ABORTED_VISIBLE_TO_READ_COMMITTED,
+        /** read_uncommitted does not see open transactions. */
+        READ_UNCOMMITTED_HIDES_OPEN
+    }
+
+    private volatile TxnFlaw txnFlaw = TxnFlaw.NONE;
+
+    /** This double, with this deliberate departure from the transaction visibility contract. */
+    public ObservingBackend withTxnFlaw(TxnFlaw txnFlaw) {
+        this.txnFlaw = txnFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double has transactions and readers of both isolation levels. */
+    public TransactionVisibilityContract.TransactionVisibilityTraffic transactionVisibilityTraffic() {
+        return new TransactionVisibilityContract.TransactionVisibilityTraffic() {
+            @Override
+            public TransactionVisibilityContract.OpenTransaction begin(ClusterSession session, int records) {
+                return ((Session) session).beginTransaction(records);
+            }
+
+            @Override
+            public void produce(ClusterSession session, int records) {
+                for (int i = 0; i < records; i++) {
+                    ((Session) session).produceRecord("k" + i);
+                }
+            }
+
+            @Override
+            public TransactionVisibilityContract.IsolationView view(ClusterSession session, boolean readCommitted) {
+                return ((Session) session).isolationView(readCommitted);
+            }
+        };
     }
 
     private static final TopicPartition STATE_PARTITION = new TopicPartition("contract-topic", 0);
@@ -727,6 +786,88 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        /** A transactional producer's transaction of {@code records} records, begun and not ended. */
+        TransactionVisibilityContract.OpenTransaction beginTransaction(int records) {
+            StateModel model = stateModel();
+            int start;
+            synchronized (model) {
+                start = model.log.size();
+                model.open.add(start);
+                for (int i = 0; i < records; i++) {
+                    model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                }
+                model.openData += records;
+            }
+            return new TransactionVisibilityContract.OpenTransaction() {
+                @Override
+                public void commit() {
+                    end(false);
+                }
+
+                @Override
+                public void abort() {
+                    end(true);
+                }
+
+                private void end(boolean aborted) {
+                    synchronized (model) {
+                        if (txnFlaw != TxnFlaw.NO_MARKER_APPENDED) {
+                            model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {2}, new byte[] {2}));
+                            model.markers++;
+                        }
+                        if (txnFlaw != TxnFlaw.ENDED_TRANSACTION_STAYS_PINNED) {
+                            model.open.remove(Integer.valueOf(start));
+                        }
+                        model.openData -= records;
+                        if (aborted) {
+                            model.abortedData += records;
+                        }
+                    }
+                }
+
+                @Override
+                public void close() {
+                    // the producer's own close is not modelled
+                }
+            };
+        }
+
+        /** A consumer of one isolation level, told the end and delivered the records its level shows. */
+        TransactionVisibilityContract.IsolationView isolationView(boolean readCommitted) {
+            return new TransactionVisibilityContract.IsolationView() {
+                @Override
+                public long endOffset() {
+                    StateModel model = stateModel();
+                    synchronized (model) {
+                        long end = model.log.size();
+                        if (!readCommitted || txnFlaw == TxnFlaw.READ_COMMITTED_ENDS_AT_HIGH_WATERMARK || model.open.isEmpty()) {
+                            return end;
+                        }
+                        return model.open.get(0);
+                    }
+                }
+
+                @Override
+                public int visibleRecords() {
+                    StateModel model = stateModel();
+                    synchronized (model) {
+                        int data = model.log.size() - model.markers;
+                        if (!readCommitted) {
+                            return txnFlaw == TxnFlaw.READ_UNCOMMITTED_HIDES_OPEN ? data - model.openData : data;
+                        }
+                        int visible = data - model.openData - model.abortedData;
+                        if (txnFlaw == TxnFlaw.OPEN_VISIBLE_TO_READ_COMMITTED) {
+                            visible += model.openData;
+                        }
+                        if (txnFlaw == TxnFlaw.ABORTED_VISIBLE_TO_READ_COMMITTED) {
+                            visible += model.abortedData;
+                        }
+                        return visible;
+                    }
+                }
+            };
+        }
+
         void commit(String group, long offset) {
             StateModel model = stateModel();
             synchronized (model) {
@@ -907,7 +1048,9 @@ public final class ObservingBackend implements ClusterBackend {
                             throw new BackendError.NotFound("no partition " + partition);
                         }
                         long end = model.log.size() + (stateFlaw == StateFlaw.HIGH_WATERMARK_OFF_BY_ONE ? 1 : 0);
-                        offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(model.open.isEmpty() ? end : model.open.get(0))));
+                        long stable = model.open.isEmpty() || txnFlaw == TxnFlaw.LSO_IGNORES_OPEN_TRANSACTION ? end : model.open.get(0);
+                        offsets.put(partition, new StateValue.PartitionOffset(
+                                0, end, OptionalLong.of(txnFlaw == TxnFlaw.LSO_ABOVE_HIGH_WATERMARK ? end + 1 : stable)));
                     }
                     return new StateValue.PartitionOffsetsValue(offsets);
                 }

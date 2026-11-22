@@ -50,7 +50,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, `InitProducerIdFaultContract`; 31 withdrawn as unstable); epoch transitions are not witnessed | Partial |
 | D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2h | Verified for the request faults on AddPartitionsToTxn (15, 51, 90), AddOffsetsToTxn (15, 51, 90) and TxnOffsetCommit (15, 90) (`TransactionFaultContract`, unmodified transactional Java producer); transaction state and fencing are not witnessed | Partial |
 | D3-12 EndTxn hold, fail, lost response | W | S2h, S6a | Partial: EndTxn typed errors before apply (15, 51, 90) verified; S6a: `HoldRequest` and `WithholdResponse` (signal and bound) on EndTxn (`fault.before-apply.hold.api-26.*`, `fault.before-send.withhold.api-26.*`) verified by `HoldContract` with an unmodified transactional Java producer and the last stable offset as the witness of the commit; a lost response is a withheld one whose connection is lost (the effect stays applied). An after-apply disconnect cell for EndTxn and the other transaction APIs are not built |
-| D3-13 txn visibility | N | S6 | NotStarted |
+| D3-13 txn visibility | N | S6b | Verified for open, committed and aborted transactions as offsets and delivered-record counts (`TransactionVisibilityContract`, real sidecar with an unmodified transactional producer and consumers); never record contents; unresolved (ambiguous) commits not modelled |
 | D3-14 recovery after ambiguous commit | N | S6 | NotStarted: needs an after-apply disconnect of EndTxn with its own contract and what kfake answers to the producer's retry; not provable with the cells above |
 | D3-15 coordinator move in a txn | X targeted | none | Unsupported |
 
@@ -90,7 +90,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 |---|---|---|---|
 | D5b-01 / 04 record log witness | X | none (boundary recorded) | Unsupported |
 | D5b-02 offsets (log start, HW, LSO) | N | exists (B4); S3 adds epoch | Partial |
-| D5b-03 / 10 LSO, isolation | N | S6 | NotStarted |
+| D5b-03 / 10 LSO, isolation | N | S6b: `state.field.partition-offsets.last-stable-offset` and `transaction.visibility.isolation` | Verified on kfake (the witness pins the LSO at an open transaction and releases it at commit or abort; read_committed ends at the LSO and read_uncommitted at the high watermark); not projected on the remote host (the field already travels in `PartitionOffsets`) |
 | D5b-05 ListOffsets | N | S1 (contract) | NotStarted |
 | D5b-06 offset out of range | N | S1 + `TopicIncarnationContract` | Verified: a real client reading below the advanced log start is told it is out of range (bites: it fails when the advance is a no-op) | Verified |
 | D5b-07 truncation | X | none | Unsupported |

@@ -103,6 +103,7 @@ class KfakeBackendContractTest
                 OffsetCommitFaultContract,
                 HoldContract,
                 ConnectionFaultContract,
+                studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
@@ -198,6 +199,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<OffsetFetchFaultContract.OffsetFetchTraffic> offsetFetchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic> transactionVisibilityTraffic() {
         return Optional.of(traffic());
     }
 

@@ -37,6 +37,8 @@ public final class ContractRegistry {
         contracts.put(StateWitnessContract.PARTITION_OFFSETS, StateWitnessContract.class);
         contracts.put(StateWitnessContract.LOG, StateWitnessContract.class);
         contracts.put(StateWitnessContract.AT_LEAST, StateWitnessContract.class);
+        contracts.put(TransactionVisibilityContract.LAST_STABLE_OFFSET, TransactionVisibilityContract.class);
+        contracts.put(TransactionVisibilityContract.ISOLATION, TransactionVisibilityContract.class);
         contracts.put(CoreCapabilities.OBSERVATION, ObservationContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMED, RuleArmedEventContract.class);
         contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);

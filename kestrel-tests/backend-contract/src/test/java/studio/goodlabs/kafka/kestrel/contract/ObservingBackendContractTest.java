@@ -21,7 +21,8 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         StateWitnessContract,
         OffsetCommitFaultContract,
         HoldContract,
-        ConnectionFaultContract {
+        ConnectionFaultContract,
+        TransactionVisibilityContract {
 
     private static final int RETENTION = 64;
 
@@ -31,6 +32,11 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
     @Override
     public Optional<HoldTraffic> holdTraffic() {
         return Optional.of(backend.holdTraffic());
+    }
+
+    @Override
+    public Optional<TransactionVisibilityTraffic> transactionVisibilityTraffic() {
+        return Optional.of(backend.transactionVisibilityTraffic());
     }
 
     @Override
