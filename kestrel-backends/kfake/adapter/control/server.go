@@ -300,10 +300,22 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 		return nil, err
 	}
 	r := req.GetRule()
-	if r.GetRefuse() == nil {
+	if r.GetRefuse() == nil && r.GetStall() == nil {
 		return nil, invalid(ctx, "the connection rule names no action")
 	}
 	rule := session.ConnectionRule{ID: r.GetRuleId(), Count: int(r.GetCount())}
+	if st := r.GetStall(); st != nil {
+		shape := &session.StallShape{BoundMillis: st.GetReleaseAfterMillis()}
+		if st.InputAfterBytes != nil {
+			v := st.GetInputAfterBytes()
+			shape.InputAfter = &v
+		}
+		if st.OutputAfterBytes != nil {
+			v := st.GetOutputAfterBytes()
+			shape.OutputAfter = &v
+		}
+		rule.Stall = shape
+	}
 	if r.BrokerId != nil {
 		b := r.GetBrokerId()
 		rule.Broker = &b

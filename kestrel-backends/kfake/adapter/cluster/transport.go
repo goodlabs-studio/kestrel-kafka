@@ -299,7 +299,8 @@ func (l *listener) Accept() (net.Conn, error) {
 		_, port, _ := net.SplitHostPort(c.LocalAddr().String())
 		// The id is minted here, before a frame is read, and never handed out again in this session (#120).
 		id := l.t.mintConnectionIDLocked()
-		if armed, ok := l.t.takeRefuseLocked(); ok {
+		armed, spec, ok := l.t.takeRefuseLocked()
+		if ok && spec == nil {
 			obs := l.t.obs
 			l.t.mu.Unlock()
 			// The refused connection never reaches kfake: it is closed here, before any byte is read, and the
@@ -308,6 +309,9 @@ func (l *listener) Accept() (net.Conn, error) {
 			continue
 		}
 		tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: id, lost: make(chan struct{})}
+		if spec != nil {
+			tc.stall = newConnStall(*spec)
+		}
 		l.t.conns[tc] = struct{}{}
 		l.t.mu.Unlock()
 		return tc, nil
@@ -318,7 +322,16 @@ func (l *listener) Accept() (net.Conn, error) {
 type refuseRule struct {
 	id        string
 	remaining int
-	armed     uint64 // the sequence of the RuleArmed event that causes each refusal
+	armed     uint64     // the sequence of the RuleArmed event that causes each refusal
+	stall     *StallSpec // set for a stall rule: the connection is kept, and held back, instead of refused
+}
+
+// ArmStall installs a rule that stalls the next count accepted connections (D2-04, D2-06 to D2-08). It shares the
+// order and the id namespace of refusal rules: the first rule with a count left decides.
+func (t *Transport) ArmStall(id string, count int, armed uint64, spec StallSpec) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refuse_ = append(t.refuse_, &refuseRule{id: id, remaining: count, armed: armed, stall: &spec})
 }
 
 // ArmRefuse installs a rule that refuses the next count accepted connections; armed is the sequence of its
@@ -355,14 +368,14 @@ func (t *Transport) DisarmRefuse(id string) bool {
 }
 
 // takeRefuseLocked consumes one refusal from the first rule that has one left. Call with t.mu held.
-func (t *Transport) takeRefuseLocked() (armed uint64, ok bool) {
+func (t *Transport) takeRefuseLocked() (armed uint64, spec *StallSpec, ok bool) {
 	for _, r := range t.refuse_ {
 		if r.remaining > 0 {
 			r.remaining--
-			return r.armed, true
+			return r.armed, r.stall, true
 		}
 	}
-	return 0, false
+	return 0, nil, false
 }
 
 // refuse closes c with a reset and reports it. If the socket cannot be reset the close would be an orderly one,
@@ -405,6 +418,9 @@ type tconn struct {
 	lost     chan struct{}
 	lostOnce sync.Once
 
+	// stall is set when a connection rule stalls this connection at accept (D2-04, D2-06 to D2-08).
+	stall *connStall
+
 	mu       sync.Mutex
 	buf      []byte
 	queue    []*frame
@@ -414,7 +430,18 @@ type tconn struct {
 }
 
 func (c *tconn) Read(p []byte) (int, error) {
+	if c.stall != nil {
+		limit, ok := c.stall.readLimit(len(p), c.lost)
+		if !ok {
+			// Lost while input was held back: the connection is closed under the reader, as for a hold.
+			return 0, net.ErrClosed
+		}
+		p = p[:limit]
+	}
 	n, err := c.Conn.Read(p)
+	if n > 0 && c.stall != nil {
+		c.stall.read.Add(int64(n))
+	}
 	if n > 0 {
 		c.collect(p[:n])
 	}
@@ -501,7 +528,7 @@ func (c *tconn) dropAnswered() {
 // Write is called by kfake once per response; the first 8 bytes are size and correlation id.
 func (c *tconn) Write(p []byte) (int, error) {
 	if len(p) < 8 {
-		return c.Conn.Write(p)
+		return c.writeThrough(p)
 	}
 	if c.observed {
 		// Only an observed connection records its responses, so only its writes are waited for.
@@ -513,7 +540,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 	if f != nil && unattributed {
 		// The response to a request that could not be attributed: written as it is, never recorded as
 		// the response of some request, and not a defect, since the request says so itself.
-		return c.Conn.Write(p)
+		return c.writeThrough(p)
 	}
 	if f == nil || f.requestID == "" {
 		// A response nothing can be attributed to. On an observed connection its ResponseWritten
@@ -521,7 +548,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		if obs := c.t.observer(); obs != nil && c.observed {
 			obs.Defect(fmt.Errorf("transport: a response (correlation id %d) was written that cannot be attributed to a request", corr))
 		}
-		return c.Conn.Write(p)
+		return c.writeThrough(p)
 	}
 	if f.holdResponse != nil {
 		// The request is processed and its response exists: it is retained until the hold is resolved. Only this
@@ -538,7 +565,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
-	n, err := c.Conn.Write(p)
+	n, err := c.writeThrough(p)
 	if err == nil && n == len(p) && c.observed {
 		if obs := c.t.observer(); obs != nil {
 			errs, derr := decodeResponse(f.api, f.version, p[4:], c.t.resolve)
@@ -584,6 +611,9 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	c.closed = true
 	c.markLost()
+	if c.stall != nil {
+		c.stall.stop()
+	}
 	if cause != nil {
 		c.cause = cause
 	}

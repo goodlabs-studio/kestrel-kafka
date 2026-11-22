@@ -435,9 +435,20 @@ message ConnectionRule {
   // Only the connections of this broker. Not set is any broker. Needs fault.connection.match.broker.
   optional int32 broker_id = 3;
   message Refuse {}
+  // Keeps the connection and stops bytes at a declared boundary, counted from accept, until release_after_millis
+  // has passed since the stall first held something back, or the session closes (ADR-0015 amendment, D2-04, D2-06
+  // to D2-08). The capability is derived from the shape: input only at 0 is fault.connection.stop-reading, input
+  // only after n bytes is fault.connection.stall-input, output only is fault.connection.stall-output and both is
+  // fault.connection.blackhole. A boundary not set leaves that direction alone; neither set is invalid.
+  message Stall {
+    optional uint64 input_after_bytes = 1;
+    optional uint64 output_after_bytes = 2;
+    uint32 release_after_millis = 3;
+  }
   oneof action {
     // Close at accept with a reset, before any byte is read. Capability fault.connection.refuse.
     Refuse refuse = 4;
+    Stall stall = 5;
   }
 }
 

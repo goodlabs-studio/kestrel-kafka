@@ -229,13 +229,53 @@ type ConnectionRule struct {
 	ID     string
 	Count  int    // the next Count connections accepted after the arming
 	Broker *int32 // a broker-scoped rule needs fault.connection.match.broker, which is not advertised
+	// Stall, when set, makes the rule a stall instead of a refusal (D2-04, D2-06 to D2-08).
+	Stall *StallShape
+}
+
+// StallShape is where a stall stops bytes, and for how long. A nil boundary leaves that direction alone. The action
+// (and so the capability) is derived from the shape: input only at 0 is stop-reading, input only after n is a
+// stall of input, output only is a stall of output, both is a blackhole.
+type StallShape struct {
+	InputAfter  *uint64
+	OutputAfter *uint64
+	BoundMillis uint32
+}
+
+// MaxStallBoundMillis is the longest release bound of a stall: a stall that is never released is a leak, so it is
+// always bounded, and the close of the session releases it earlier.
+const MaxStallBoundMillis = 60000
+
+func (sh *StallShape) capabilityID() (string, error) {
+	switch {
+	case sh.InputAfter == nil && sh.OutputAfter == nil:
+		return "", fmt.Errorf("%w: a stall names no boundary", requestmatch.ErrInvalidRule)
+	case sh.InputAfter != nil && sh.OutputAfter != nil:
+		return capability.BlackholeConnection, nil
+	case sh.InputAfter != nil && *sh.InputAfter == 0:
+		return capability.StopReadingConnection, nil
+	case sh.InputAfter != nil:
+		return capability.StallInputConnection, nil
+	}
+	return capability.StallOutputConnection, nil
 }
 
 // ArmConnection installs a connection rule that refuses the next r.Count accepted connections and returns the
 // sequence of its RuleArmed event, which is the cause of every refusal. A rule id is armed once across request
 // rules and connection rules.
 func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
-	required := []string{capability.FaultArming, capability.RefuseConnection}
+	action := capability.RefuseConnection
+	if r.Stall != nil {
+		id, err := r.Stall.capabilityID()
+		if err != nil {
+			return 0, err
+		}
+		if r.Stall.BoundMillis < 1 || r.Stall.BoundMillis > MaxStallBoundMillis {
+			return 0, fmt.Errorf("%w: a stall is released after 1 to %d ms: %d", requestmatch.ErrInvalidRule, MaxStallBoundMillis, r.Stall.BoundMillis)
+		}
+		action = id
+	}
+	required := []string{capability.FaultArming, action}
 	if r.Broker != nil {
 		required = append(required, "fault.connection.match.broker")
 	}
@@ -260,6 +300,17 @@ func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 	cursor, err := s.obs.RecordRuleArmed(r.ID, 0)
 	if err != nil {
 		return 0, err
+	}
+	if r.Stall != nil {
+		spec := cluster.StallSpec{InputAfter: -1, OutputAfter: -1, Bound: time.Duration(r.Stall.BoundMillis) * time.Millisecond}
+		if r.Stall.InputAfter != nil {
+			spec.InputAfter = int64(*r.Stall.InputAfter)
+		}
+		if r.Stall.OutputAfter != nil {
+			spec.OutputAfter = int64(*r.Stall.OutputAfter)
+		}
+		tr.ArmStall(r.ID, r.Count, cursor, spec)
+		return cursor, nil
 	}
 	tr.ArmRefuse(r.ID, r.Count, cursor)
 	return cursor, nil

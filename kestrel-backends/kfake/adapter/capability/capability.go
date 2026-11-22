@@ -251,6 +251,8 @@ func Advertised() []string {
 		ResetID(PhaseAfterApply, ProduceAPI),
 		// Closing the next accepted connections at accept, before any byte is read (D2-01).
 		RefuseConnection,
+		// Stalls: bytes stop at a declared boundary, released by a bound or the close (D2-04, D2-06 to D2-08).
+		StopReadingConnection, StallInputConnection, StallOutputConnection, BlackholeConnection,
 	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
@@ -313,6 +315,14 @@ func ErrorID(phase string, api int16, code int16) string {
 // (ADR-0015 amendment, D2-01). A broker-scoped selector would need fault.connection.match.broker, which is not
 // advertised.
 const RefuseConnection = "fault.connection.refuse"
+
+// The stall capabilities (ADR-0015 amendment): one per action, each released by a bound.
+const (
+	StopReadingConnection = "fault.connection.stop-reading"
+	StallInputConnection  = "fault.connection.stall-input"
+	StallOutputConnection = "fault.connection.stall-output"
+	BlackholeConnection   = "fault.connection.blackhole"
+)
 
 // ResetID is the capability to reset (abort with RST) the connection at phase on api (D2-03).
 func ResetID(phase string, api int16) string {
