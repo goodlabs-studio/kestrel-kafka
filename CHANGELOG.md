@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S4a-1 (#60): `RuleAction.ResetConnection` (D2-03), a connection closed with a TCP reset (RST) instead of an orderly close, on kfake for Produce before apply and after apply (`fault.<phase>.reset.api-0`); the generic fault contracts prove it (connection lost, recorded as a reset, caused ConnectionClosed) and a Go test reads the client's socket (a reset is never a clean end of stream). Control protocol: additive `RuleAction.Reset` (field 7). Not projected on the remote host.
+
 - Milestone D, slice S2g (#59): Fetch (API 1) faults on kfake: typed errors `1`, `6` and `29` before apply, by topic and partition; `FetchFaultContract` drives an unmodified Java consumer (retried, surfaced as out of range, surfaced as authorization failure).
 
 - Milestone D, slice S2h (#63): typed errors before apply on the four transaction APIs on kfake (`fault.before-apply.error.api-{24,25,26}.code-{15,51,90}`, `api-28.code-{15,90}`); `TransactionFaultContract` drives an unmodified transactional Java producer (15 and 51 retried and the transaction commits, 90 fatal and reported). A fault on the request only; transaction state, fencing and visibility are not claimed.

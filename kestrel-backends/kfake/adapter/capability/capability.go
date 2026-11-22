@@ -246,6 +246,9 @@ func Advertised() []string {
 		DisconnectID(PhaseBeforeApply, ProduceAPI),
 		// Losing the acknowledgment of a Produce that was applied: the one after-apply fault proven.
 		DisconnectID(PhaseAfterApply, ProduceAPI),
+		// A reset (RST) in place of an orderly close, on the same two cells (D2-03).
+		ResetID(PhaseBeforeApply, ProduceAPI),
+		ResetID(PhaseAfterApply, ProduceAPI),
 	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api))
@@ -302,6 +305,11 @@ func Advertised() []string {
 // ErrorID is the capability to answer a request of api with code at phase.
 func ErrorID(phase string, api int16, code int16) string {
 	return fmt.Sprintf("fault.%s.error.api-%d.%s", phase, api, codeToken(code))
+}
+
+// ResetID is the capability to reset (abort with RST) the connection at phase on api (D2-03).
+func ResetID(phase string, api int16) string {
+	return fmt.Sprintf("fault.%s.reset.api-%d", phase, api)
 }
 
 // DisconnectID is the capability to disconnect at phase on api.

@@ -534,6 +534,8 @@ public final class WireMapper {
             builder.setReturnError(ControlProto.RuleAction.ReturnError.newBuilder().setErrorCode(e.error().value()));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             builder.setDisconnect(ControlProto.RuleAction.Disconnect.getDefaultInstance());
+        } else if (action instanceof RuleAction.ResetConnection) {
+            builder.setReset(ControlProto.RuleAction.Reset.getDefaultInstance());
         } else if (action instanceof RuleAction.Observe) {
             builder.setObserve(ControlProto.RuleAction.Observe.getDefaultInstance());
         } else if (action instanceof RuleAction.ApplyMutation m) {
@@ -572,6 +574,8 @@ public final class WireMapper {
                 return new RuleAction.ReturnError(KafkaErrorCode.of(action.getReturnError().getErrorCode()));
             case DISCONNECT:
                 return new RuleAction.DisconnectConnection();
+            case RESET:
+                return new RuleAction.ResetConnection();
             case OBSERVE:
                 return new RuleAction.Observe();
             case APPLY_MUTATION:

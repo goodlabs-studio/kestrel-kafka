@@ -28,7 +28,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 |---|---|---|---|
 | D2-01 refuse connect | W | S4 | NotStarted |
 | D2-02 close at an event | W | exists for Produce/OffsetCommit | Exists |
-| D2-03 reset versus close | W | S4 | NotStarted |
+| D2-03 reset versus close | W | `fault.<phase>.reset.api-0` (before-apply, after-apply) on Produce; `ResetConnection`; proven by the generic fault contracts and a client-socket test (RST, never a clean end of stream) | Verified for Produce; other APIs and `before-send` refused |
 | D2-04 stop reading | W | S4 | NotStarted |
 | D2-05 suppress writes | W | exists (withhold) | Exists |
 | D2-06 blackhole | W | S4 | NotStarted |

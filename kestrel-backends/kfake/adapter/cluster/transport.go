@@ -234,6 +234,7 @@ type frame struct {
 	responseCause uint64
 	responseError *int16
 	withhold      func() uint64 // after-apply: runs instead of writing the response
+	withholdReset bool          // the connection is then reset instead of closed in order (D2-03)
 	// holdResponse retains the response (before-send): it runs when the response is about to be written, blocks
 	// until the hold is resolved, and says whether the response is to be written (released) or dropped. lost is
 	// closed when the connection is lost, so a hold can resolve on it; conn is the connection's id.
@@ -302,6 +303,10 @@ type closeCause struct {
 	seq       uint64
 	// reason is CloseFault when unset: a close tied to a request is a fault's.
 	reason CloseReason
+	// reset closes the connection with a TCP reset (RST) instead of an orderly close (FIN), so the peer sees
+	// "connection reset" and never a clean end of stream (D2-03). The recorded reason is still CloseFault: the
+	// FaultApplied of the rule says it was a reset.
+	reset bool
 }
 
 type tconn struct {
@@ -449,7 +454,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 	if f.withhold != nil {
 		// The request is applied; the acknowledgment is not written, and the connection is lost.
 		seq := f.withhold()
-		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq})
+		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
 	n, err := c.Conn.Write(p)
@@ -516,6 +521,15 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	// find the connection closed) must still find its frame.
 	c.mu.Unlock()
 
+	if cause != nil && cause.reset {
+		// SO_LINGER with a zero timeout makes close send RST. If the socket cannot be set, the close would be an
+		// orderly one, which is not the fault asked for: the session fails instead of recording a reset that was not.
+		if l, ok := c.Conn.(interface{ SetLinger(int) error }); ok && l.SetLinger(0) == nil {
+			// reset is armed
+		} else if obs := c.t.observer(); obs != nil {
+			obs.Defect(errors.New("transport: the connection cannot be reset (no SO_LINGER); it was closed in order"))
+		}
+	}
 	err := c.Conn.Close()
 
 	c.t.mu.Lock()
@@ -867,6 +881,15 @@ func (t *Transport) HoldResponse(requestID string, hold func(lost <-chan struct{
 // has no response (an acks=0 Produce) or its connection is already gone, applied never runs: nothing
 // was lost, so nothing is recorded as a fault.
 func (t *Transport) Withhold(requestID string, applied func() uint64) {
+	t.withhold(requestID, applied, false)
+}
+
+// WithholdAndReset is Withhold, and the connection is then reset (RST) instead of closed in order.
+func (t *Transport) WithholdAndReset(requestID string, applied func() uint64) {
+	t.withhold(requestID, applied, true)
+}
+
+func (t *Transport) withhold(requestID string, applied func() uint64, reset bool) {
 	if t.refuseAmbiguous(requestID, "withhold its response") {
 		return
 	}
@@ -874,12 +897,18 @@ func (t *Transport) Withhold(requestID string, applied func() uint64) {
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse {
 		f.withhold = applied
+		f.withholdReset = reset
 	}
 }
 
 // CloseBecause tags the connection of requestID so that its next close is recorded as caused by the
 // FaultApplied with sequence seq. Call it before the close happens.
-func (t *Transport) CloseBecause(requestID string, seq uint64) {
+func (t *Transport) CloseBecause(requestID string, seq uint64) { t.closeBecause(requestID, seq, false) }
+
+// ResetBecause is CloseBecause for a connection that is reset (RST) when it closes (D2-03).
+func (t *Transport) ResetBecause(requestID string, seq uint64) { t.closeBecause(requestID, seq, true) }
+
+func (t *Transport) closeBecause(requestID string, seq uint64, reset bool) {
 	if t.refuseAmbiguous(requestID, "close its connection") {
 		return
 	}
@@ -892,7 +921,7 @@ func (t *Transport) CloseBecause(requestID string, seq uint64) {
 	f.conn.mu.Lock()
 	defer f.conn.mu.Unlock()
 	if !f.conn.closed && f.conn.cause == nil {
-		f.conn.cause = &closeCause{requestID: requestID, seq: seq}
+		f.conn.cause = &closeCause{requestID: requestID, seq: seq, reset: reset}
 	}
 }
 

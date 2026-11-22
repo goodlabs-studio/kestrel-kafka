@@ -18,6 +18,15 @@ public sealed interface RuleAction {
     record DisconnectConnection() implements RuleAction {}
 
     /**
+     * Close the connection the request arrived on abruptly, with a TCP reset (RST) instead of an orderly close (FIN),
+     * so the peer sees "connection reset" and not a clean end of stream (ADR-0015 section 11, D2-03). Same phases
+     * as {@link DisconnectConnection}; at {@code AFTER_APPLY_BEFORE_RESPONSE} the request is applied and its
+     * acknowledgment is lost. Capability {@code fault.<phase>.reset.<api>}. A backend that cannot reset a
+     * connection refuses the rule; it never substitutes an orderly close.
+     */
+    record ResetConnection() implements RuleAction {}
+
+    /**
      * Do nothing but be counted. The rule still matches (ADR-0005) and the backend still records
      * {@code RuleMatched}; no fault is applied, so there is no {@code FaultApplied}. This is the
      * backend-side trigger behind {@code WaitFor}: its {@code RuleMatched} event is the barrier,

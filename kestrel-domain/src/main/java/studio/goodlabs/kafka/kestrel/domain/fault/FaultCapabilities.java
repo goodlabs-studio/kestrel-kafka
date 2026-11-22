@@ -21,6 +21,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  *   fault.&lt;phase&gt;.error.&lt;api&gt;.&lt;error&gt;          answer with an error
  *   fault.&lt;phase&gt;.disconnect.&lt;api&gt;                disconnect the connection
  *   fault.&lt;phase&gt;.mutation.&lt;api&gt;.&lt;kind&gt;          apply a cluster mutation when a request matches
+ *   fault.&lt;phase&gt;.reset.&lt;api&gt;                     reset (RST) the connection instead of an orderly close
  *   fault.observe.&lt;api&gt;                         count and record a match, apply nothing
  *   fault.before-apply.hold.&lt;api&gt;.signal       hold the request before it is applied, release on signal
  *   fault.before-send.withhold.&lt;api&gt;.signal    withhold the genuine response, release on signal
@@ -63,6 +64,8 @@ public final class FaultCapabilities {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             required.add(id(prefix + "disconnect." + api));
+        } else if (action instanceof RuleAction.ResetConnection) {
+            required.add(id(prefix + "reset." + api));
         } else if (action instanceof RuleAction.Observe) {
             // Observing needs no fault, and so no phase: the match is recorded as the request arrives.
             required.add(id("fault.observe." + api));

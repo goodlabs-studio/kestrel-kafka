@@ -1347,8 +1347,12 @@ public final class ObservingBackend implements ClusterBackend {
             return advertised.contains(type);
         }
 
+        private static boolean losesTheConnection(RuleAction action) {
+            return action instanceof RuleAction.DisconnectConnection || action instanceof RuleAction.ResetConnection;
+        }
+
         private boolean executes(FaultRule rule) {
-            return rule.action() instanceof RuleAction.ReturnError || rule.action() instanceof RuleAction.DisconnectConnection;
+            return rule.action() instanceof RuleAction.ReturnError || losesTheConnection(rule.action());
         }
 
         /**
@@ -1377,7 +1381,7 @@ public final class ObservingBackend implements ClusterBackend {
                 connection = current;
             }
             RequestId request = new RequestId("req-" + requestNumber);
-            boolean disconnects = rules.stream().anyMatch(r -> r.action() instanceof RuleAction.DisconnectConnection);
+            boolean disconnects = rules.stream().anyMatch(r -> losesTheConnection(r.action()));
             if (flaw == Flaw.CLOSE_BEFORE_REQUEST && disconnects && has(ObservationCapabilities.CONNECTION_CLOSED)) {
                 record(seq -> new ScenarioEvent.ConnectionClosed(
                         eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
@@ -1421,7 +1425,7 @@ public final class ObservingBackend implements ClusterBackend {
                 return;
             }
             EventId cause = last;
-            if (applied != null && applied.action() instanceof RuleAction.DisconnectConnection) {
+            if (applied != null && losesTheConnection(applied.action())) {
                 if (has(ObservationCapabilities.CONNECTION_CLOSED) && flaw != Flaw.CLOSE_BEFORE_REQUEST) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
                             eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),

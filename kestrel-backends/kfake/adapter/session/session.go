@@ -36,6 +36,8 @@ const (
 	ActionObserve ActionKind = iota + 1
 	ActionReturnError
 	ActionDisconnect
+	// ActionReset closes the connection with a TCP reset instead of an orderly close (D2-03).
+	ActionReset
 	ActionApplyMutation
 	// ActionHoldRequest delays the request before it is applied until it is released or its connection is lost
 	// (ADR-0015 section 3a). Only at before-apply.
@@ -72,6 +74,8 @@ func (r Rule) Required() ([]string, error) {
 		ids = append(ids, capability.ErrorID(r.Phase, r.API, r.ErrorCode))
 	case ActionDisconnect:
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
+	case ActionReset:
+		ids = append(ids, capability.ResetID(r.Phase, r.API))
 	case ActionApplyMutation:
 		ids = append(ids, fmt.Sprintf("fault.%s.mutation.api-%d.move-leader", r.Phase, r.API))
 	case ActionHoldRequest:
@@ -271,6 +275,15 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
 		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen))
+		return cluster.Decision{Kind: cluster.Disconnect}
+	case ActionReset:
+		if p.phase == capability.PhaseAfterApply {
+			tr.WithholdAndReset(p.request, func() uint64 {
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", p.matched, p.gen)
+			})
+			return cluster.Decision{Kind: cluster.Proceed}
+		}
+		tr.ResetBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", p.matched, p.gen))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}

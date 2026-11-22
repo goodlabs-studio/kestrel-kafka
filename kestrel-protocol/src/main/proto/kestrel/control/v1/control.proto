@@ -386,7 +386,12 @@ message RuleAction {
   // REQUEST_PHASE_BEFORE_SEND. Additive within version 2: its capability is
   // fault.before-send.withhold.api-N.signal.
   message WithholdResponse {}
+  // Close the connection of the matched request with a TCP reset (RST) instead of an orderly close, so the peer
+  // sees "connection reset" and never a clean end of stream (D2-03). Same phases as Disconnect; additive within
+  // version 2: its capability is fault.<phase>.reset.api-N.
+  message Reset {}
   oneof action {
+    Reset reset = 7;
     ReturnError return_error = 1;
     Disconnect disconnect = 2;
     Observe observe = 3;

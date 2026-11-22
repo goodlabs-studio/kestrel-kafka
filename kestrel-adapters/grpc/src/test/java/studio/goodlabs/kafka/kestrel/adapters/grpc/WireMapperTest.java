@@ -104,6 +104,7 @@ class WireMapperTest {
                 new RuleAction.ReturnError(KafkaErrorCode.of(7)),
                 new RuleAction.ReturnError(KafkaErrorCode.of(-1)),
                 new RuleAction.DisconnectConnection(),
+                new RuleAction.ResetConnection(),
                 new RuleAction.Observe(),
                 new RuleAction.ApplyMutation(new ClusterMutation.MoveLeader(new TopicPartition("t", 2), new BrokerId(1))));
         List<RequestSelector> selectors = List.of(

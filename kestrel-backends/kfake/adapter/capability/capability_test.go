@@ -26,6 +26,7 @@ func TestIdsFollowTheJavaSchemeWithNumericKafkaIds(t *testing.T) {
 		ErrorID(PhaseBeforeApply, 0, 7):   "fault.before-apply.error.api-0.code-7",
 		ErrorID(PhaseBeforeApply, 0, -1):  "fault.before-apply.error.api-0.code-neg1",
 		DisconnectID(PhaseBeforeApply, 0): "fault.before-apply.disconnect.api-0",
+		ResetID(PhaseAfterApply, 0):     "fault.after-apply-before-response.reset.api-0",
 		ObserveID(0):                      "fault.observe.api-0",
 	}
 	for got, want := range cases {

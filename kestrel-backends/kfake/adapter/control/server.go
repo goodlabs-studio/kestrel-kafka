@@ -840,6 +840,8 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		rule.Action, rule.ErrorCode = session.ActionReturnError, int16(code)
 	case *wire.RuleAction_Disconnect_:
 		rule.Action = session.ActionDisconnect
+	case *wire.RuleAction_Reset_:
+		rule.Action = session.ActionReset
 	case *wire.RuleAction_Observe_:
 		rule.Action = session.ActionObserve
 	case *wire.RuleAction_ApplyMutation_:
