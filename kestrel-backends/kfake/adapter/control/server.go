@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -353,6 +354,8 @@ func holdCauseEnum(c hold.Cause) wire.HoldCause {
 		return wire.HoldCause_HOLD_CAUSE_CONNECTION_LOST
 	case hold.CauseSessionClosed:
 		return wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED
+	case hold.CauseBoundExpired:
+		return wire.HoldCause_HOLD_CAUSE_BOUND_EXPIRED
 	}
 	return wire.HoldCause_HOLD_CAUSE_UNSPECIFIED
 }
@@ -851,15 +854,37 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, errors.New("a request is held before it is applied: HoldRequest is valid only at the before-apply phase")
 		}
 		rule.Action = session.ActionHoldRequest
+		bound, err := releaseBound(a.HoldRequest.ReleaseAfterMillis)
+		if err != nil {
+			return session.Rule{}, err
+		}
+		rule.ReleaseAfter = bound
 	case *wire.RuleAction_WithholdResponse_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
 			return session.Rule{}, errors.New("a response is withheld before it is sent: WithholdResponse is valid only at the before-send phase")
 		}
 		rule.Action = session.ActionWithholdResponse
+		bound, err := releaseBound(a.WithholdResponse.ReleaseAfterMillis)
+		if err != nil {
+			return session.Rule{}, err
+		}
+		rule.ReleaseAfter = bound
 	default:
 		return session.Rule{}, errors.New("the rule names no action")
 	}
 	return rule, nil
+}
+
+// releaseBound is the release bound of a timed hold: not set is none, and a bound is at least 1 ms and at most
+// ten minutes (the Java domain's limits), never 0 and never silently clamped.
+func releaseBound(millis *uint32) (time.Duration, error) {
+	if millis == nil {
+		return 0, nil
+	}
+	if *millis < 1 || *millis > 10*60*1000 {
+		return 0, fmt.Errorf("a release bound is between 1 ms and 10 minutes: %d ms", *millis)
+	}
+	return time.Duration(*millis) * time.Millisecond, nil
 }
 
 func phaseEnum(token string) wire.RequestPhase {

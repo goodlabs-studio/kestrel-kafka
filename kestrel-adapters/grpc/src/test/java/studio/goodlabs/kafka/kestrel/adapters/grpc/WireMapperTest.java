@@ -136,6 +136,28 @@ class WireMapperTest {
     }
 
     @Test
+    void timedReleaseBoundsAndTheirCauseSurviveTheTripAndZeroIsNotABound() {
+        RequestSelector selector = RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER));
+        FaultRule hold = new FaultRule(new RuleId("hold"), selector, RequestPhase.BEFORE_APPLY,
+                RuleAction.HoldRequest.after(java.time.Duration.ofMillis(250)));
+        FaultRule withhold = new FaultRule(new RuleId("withhold"), selector, RequestPhase.BEFORE_SEND,
+                RuleAction.WithholdResponse.after(java.time.Duration.ofSeconds(3)));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(hold))).isEqualTo(hold);
+        assertThat(WireMapper.fromWire(WireMapper.toWire(withhold))).isEqualTo(withhold);
+
+        ControlProto.FaultRule zero = WireMapper.toWire(hold).toBuilder()
+                .setAction(ControlProto.RuleAction.newBuilder().setHoldRequest(
+                        ControlProto.RuleAction.HoldRequest.newBuilder().setReleaseAfterMillis(0)))
+                .build();
+        assertThatThrownBy(() -> WireMapper.fromWire(zero)).isInstanceOf(RuntimeException.class);
+
+        ScenarioEvent expired = new ScenarioEvent.RequestHoldResolved(
+                new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("hold"), new RequestId("req-1"),
+                new ConnectionId("conn-7"), HoldState.RELEASED, HoldCause.BOUND_EXPIRED, Optional.of(new EventId("e3")));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(expired))).isEqualTo(expired);
+    }
+
+    @Test
     void aHoldOnTheWireAtAnotherPhaseIsAProtocolViolationNotMovedToAnotherPhase() {
         ControlProto.FaultRule wire = WireMapper.toWire(new FaultRule(
                         new RuleId("hold"),

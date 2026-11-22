@@ -251,7 +251,7 @@ func Advertised() []string {
 		ResetID(PhaseAfterApply, ProduceAPI),
 	}
 	for _, api := range HoldAPIs {
-		ids = append(ids, HoldID(api), WithholdID(api))
+		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
@@ -326,6 +326,18 @@ func HoldID(api int16) string {
 // until it is released on signal.
 func WithholdID(api int16) string {
 	return fmt.Sprintf("fault.%s.withhold.api-%d.signal", PhaseBeforeSend, api)
+}
+
+// HoldBoundID is the capability to hold a request of api before it is applied until it is released on signal or a
+// bound has passed (D2-09, D2-10).
+func HoldBoundID(api int16) string {
+	return fmt.Sprintf("fault.%s.hold.api-%d.bound", PhaseBeforeApply, api)
+}
+
+// WithholdBoundID is the capability to withhold the genuine response of a request of api until it is released on
+// signal or a bound has passed (D2-09, D2-10).
+func WithholdBoundID(api int16) string {
+	return fmt.Sprintf("fault.%s.withhold.api-%d.bound", PhaseBeforeSend, api)
 }
 
 // MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.

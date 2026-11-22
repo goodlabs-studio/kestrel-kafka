@@ -541,9 +541,13 @@ public final class WireMapper {
         } else if (action instanceof RuleAction.ApplyMutation m) {
             builder.setApplyMutation(ControlProto.RuleAction.ApplyMutation.newBuilder().setMutation(toWire(m.mutation())));
         } else if (action instanceof RuleAction.HoldRequest) {
-            builder.setHoldRequest(ControlProto.RuleAction.HoldRequest.getDefaultInstance());
+            ControlProto.RuleAction.HoldRequest.Builder hold = ControlProto.RuleAction.HoldRequest.newBuilder();
+            ((RuleAction.HoldRequest) action).releaseAfter().ifPresent(d -> hold.setReleaseAfterMillis((int) d.toMillis()));
+            builder.setHoldRequest(hold);
         } else if (action instanceof RuleAction.WithholdResponse) {
-            builder.setWithholdResponse(ControlProto.RuleAction.WithholdResponse.getDefaultInstance());
+            ControlProto.RuleAction.WithholdResponse.Builder withhold = ControlProto.RuleAction.WithholdResponse.newBuilder();
+            ((RuleAction.WithholdResponse) action).releaseAfter().ifPresent(d -> withhold.setReleaseAfterMillis((int) d.toMillis()));
+            builder.setWithholdResponse(withhold);
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -568,6 +572,10 @@ public final class WireMapper {
         });
     }
 
+    private static java.time.Duration bound(int millis) {
+        return java.time.Duration.ofMillis(Integer.toUnsignedLong(millis));
+    }
+
     private static RuleAction fromWire(ControlProto.RuleAction action) {
         switch (action.getActionCase()) {
             case RETURN_ERROR:
@@ -581,9 +589,13 @@ public final class WireMapper {
             case APPLY_MUTATION:
                 return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
             case HOLD_REQUEST:
-                return new RuleAction.HoldRequest();
+                return action.getHoldRequest().hasReleaseAfterMillis()
+                        ? RuleAction.HoldRequest.after(bound(action.getHoldRequest().getReleaseAfterMillis()))
+                        : new RuleAction.HoldRequest();
             case WITHHOLD_RESPONSE:
-                return new RuleAction.WithholdResponse();
+                return action.getWithholdResponse().hasReleaseAfterMillis()
+                        ? RuleAction.WithholdResponse.after(bound(action.getWithholdResponse().getReleaseAfterMillis()))
+                        : new RuleAction.WithholdResponse();
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -1053,6 +1065,8 @@ public final class WireMapper {
                 return ControlProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
             case SESSION_CLOSED:
                 return ControlProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            case BOUND_EXPIRED:
+                return ControlProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }
@@ -1066,6 +1080,8 @@ public final class WireMapper {
                 return HoldCause.CONNECTION_LOST;
             case HOLD_CAUSE_SESSION_CLOSED:
                 return HoldCause.SESSION_CLOSED;
+            case HOLD_CAUSE_BOUND_EXPIRED:
+                return HoldCause.BOUND_EXPIRED;
             default:
                 throw new IllegalArgumentException("the hold cause is not a known value: " + cause);
         }

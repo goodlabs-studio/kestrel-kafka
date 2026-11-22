@@ -149,6 +149,8 @@ final class RemoteFaults {
                 return RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
             case SESSION_CLOSED:
                 return RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            case BOUND_EXPIRED:
+                return RemoteProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }

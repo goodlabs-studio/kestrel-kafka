@@ -380,12 +380,21 @@ message RuleAction {
   // Delay the processing of the matched request until it is released (release on signal) or its connection is
   // definitively lost (it is then discarded and never processed). Only at REQUEST_PHASE_BEFORE_APPLY (ADR-0015
   // section 3a). Additive within version 2: its capability is fault.before-apply.hold.api-N.signal.
-  message HoldRequest {}
+  // With release_after_millis the hold is also released by itself once that many milliseconds have passed since it
+  // was established (cause HOLD_CAUSE_BOUND_EXPIRED); its capability is then fault.before-apply.hold.api-N.bound
+  // (D2-09, D2-10). Not set is a hold released only on signal. 0 is not a bound.
+  message HoldRequest {
+    optional uint32 release_after_millis = 1;
+  }
   // Retain the genuine response of the matched request, after it was processed, until it is released (release on
   // signal) or its connection is lost (it is then dropped; the effect is never undone). Only at
   // REQUEST_PHASE_BEFORE_SEND. Additive within version 2: its capability is
   // fault.before-send.withhold.api-N.signal.
-  message WithholdResponse {}
+  // With release_after_millis the response is written by itself once that many milliseconds have passed since it
+  // was withheld (cause HOLD_CAUSE_BOUND_EXPIRED); capability fault.before-send.withhold.api-N.bound.
+  message WithholdResponse {
+    optional uint32 release_after_millis = 1;
+  }
   // Close the connection of the matched request with a TCP reset (RST) instead of an orderly close, so the peer
   // sees "connection reset" and never a clean end of stream (D2-03). Same phases as Disconnect; additive within
   // version 2: its capability is fault.<phase>.reset.api-N.
@@ -444,6 +453,8 @@ enum HoldCause {
   HOLD_CAUSE_CONNECTION_LOST = 2;
   // The session closed with the hold unresolved.
   HOLD_CAUSE_SESSION_CLOSED = 3;
+  // The release bound of a timed hold passed first (D2-09, D2-10): a release, never a discard.
+  HOLD_CAUSE_BOUND_EXPIRED = 4;
 }
 
 message HoldResolution {

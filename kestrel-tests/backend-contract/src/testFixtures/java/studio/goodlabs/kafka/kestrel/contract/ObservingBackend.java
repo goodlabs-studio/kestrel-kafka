@@ -239,7 +239,17 @@ public final class ObservingBackend implements ClusterBackend {
         /** A hold on a cell the backend does not advertise is armed instead of refused. */
         UNADVERTISED_CELL_ARMED,
         /** A release through a new arming of a rule id also releases the holds an earlier arming made. */
-        RELEASE_CROSSES_ARMINGS
+        RELEASE_CROSSES_ARMINGS,
+        /** The release bound of a timed hold never passes: nothing releases it. */
+        BOUND_NEVER_EXPIRES,
+        /** A timed hold is released at once, not after its bound. */
+        BOUND_EXPIRES_IMMEDIATELY,
+        /** A release by the bound is recorded as an explicit release request. */
+        BOUND_CAUSE_IS_A_REQUEST,
+        /** The bound passing after the hold was resolved records a second resolution. */
+        BOUND_RECORDS_AFTER_RESOLUTION,
+        /** The bound passing after a discard processes the discarded request. */
+        BOUND_RELEASES_A_DISCARD
     }
 
     /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
@@ -248,6 +258,10 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-apply.hold.api-8.signal"),
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
             new CapabilityId("fault.before-send.withhold.api-8.signal"),
+            new CapabilityId("fault.before-apply.hold.api-0.bound"),
+            new CapabilityId("fault.before-apply.hold.api-8.bound"),
+            new CapabilityId("fault.before-send.withhold.api-0.bound"),
+            new CapabilityId("fault.before-send.withhold.api-8.bound"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
@@ -842,6 +856,7 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                 }
                 closed = true;
+                boundTimer.cancel();
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
@@ -1057,6 +1072,46 @@ public final class ObservingBackend implements ClusterBackend {
         private final Map<RuleId, Integer> holdCounts = new HashMap<>();
         private final List<Runnable> blocked = new ArrayList<>();
         private int holdNumber;
+        /** Fires the release bounds of timed holds (D2-09, D2-10); cancelled with the session. */
+        private final java.util.Timer boundTimer = new java.util.Timer("observing-bound", true);
+
+        /** Starts the clock of a timed hold: when it passes, the hold is released by its bound unless resolved first. */
+        private void startBound(Held held) {
+            java.util.Optional<java.time.Duration> bound = held.rule == null
+                    ? java.util.Optional.empty()
+                    : held.rule.action() instanceof RuleAction.HoldRequest h ? h.releaseAfter()
+                    : held.rule.action() instanceof RuleAction.WithholdResponse w ? w.releaseAfter()
+                    : java.util.Optional.empty();
+            if (bound.isEmpty() || holdFlaw == HoldFlaw.BOUND_NEVER_EXPIRES) {
+                return;
+            }
+            long delay = holdFlaw == HoldFlaw.BOUND_EXPIRES_IMMEDIATELY ? 0 : bound.get().toMillis();
+            boundTimer.schedule(new java.util.TimerTask() {
+                @Override
+                public void run() {
+                    synchronized (lock) {
+                        if (closed) {
+                            return;
+                        }
+                        if (held.outcome != null) {
+                            if (holdFlaw == HoldFlaw.BOUND_RECORDS_AFTER_RESOLUTION && !held.response) {
+                                record(seq -> new ScenarioEvent.RequestHoldResolved(
+                                        eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                                        new ConnectionId("conn-" + held.connection), HoldState.RELEASED,
+                                        HoldCause.BOUND_EXPIRED, Optional.of(held.cause), stampArming(held.arming)));
+                            }
+                            if (holdFlaw == HoldFlaw.BOUND_RELEASES_A_DISCARD && held.outcome.state() == HoldState.DISCARDED
+                                    && !held.response) {
+                                applyEffect(held.api);
+                            }
+                            return;
+                        }
+                        resolve(held, HoldState.RELEASED,
+                                holdFlaw == HoldFlaw.BOUND_CAUSE_IS_A_REQUEST ? HoldCause.RELEASE_REQUESTED : HoldCause.BOUND_EXPIRED);
+                    }
+                }
+            }, delay);
+        }
         /** The latest arming of each rule id: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new HashMap<>();
 
@@ -1249,6 +1304,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 holds.add(held);
                 pending.held = held;
+                startBound(held);
                 return pending;
             }
         }

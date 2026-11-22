@@ -554,6 +554,8 @@ enum HoldCause {
   HOLD_CAUSE_CONNECTION_LOST = 2;
   // The session closed with the hold unresolved.
   HOLD_CAUSE_SESSION_CLOSED = 3;
+  // The release bound of a timed hold passed first (a release; the remote ArmFault does not arm a timed hold yet).
+  HOLD_CAUSE_BOUND_EXPIRED = 4;
 }
 
 enum RequestPhase {

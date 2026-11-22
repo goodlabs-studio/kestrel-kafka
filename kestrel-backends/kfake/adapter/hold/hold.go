@@ -68,6 +68,8 @@ const (
 	CauseConnectionLost Cause = "connection-lost"
 	// CauseSessionClosed is the close of the session with the hold unresolved.
 	CauseSessionClosed Cause = "session-closed"
+	// CauseBoundExpired is the release bound of a timed hold passing first (D2-09, D2-10). It is a release.
+	CauseBoundExpired Cause = "bound-expired"
 )
 
 // Resolution is the terminal state of a hold and why.

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
@@ -59,6 +60,9 @@ type Rule struct {
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
 	Action    ActionKind
 	ErrorCode int16 // ActionReturnError
+	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
+	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
+	ReleaseAfter time.Duration
 }
 
 // Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
@@ -81,9 +85,17 @@ func (r Rule) Required() ([]string, error) {
 	case ActionHoldRequest:
 		// A hold exists only at before-apply and a withheld response only at before-send: another phase is not
 		// moved to the neighbour, it is not a rule (Arm refuses it).
-		ids = append(ids, capability.HoldID(r.API))
+		if r.ReleaseAfter > 0 {
+			ids = append(ids, capability.HoldBoundID(r.API))
+		} else {
+			ids = append(ids, capability.HoldID(r.API))
+		}
 	case ActionWithholdResponse:
-		ids = append(ids, capability.WithholdID(r.API))
+		if r.ReleaseAfter > 0 {
+			ids = append(ids, capability.WithholdBoundID(r.API))
+		} else {
+			ids = append(ids, capability.WithholdID(r.API))
+		}
 	default:
 		return nil, fmt.Errorf("unknown action %d", r.Action)
 	}
@@ -113,6 +125,7 @@ type pendingFault struct {
 	phase   string
 	action  ActionKind
 	code    int16
+	after   time.Duration // the release bound of a timed hold, 0 for none
 	matched uint64 // sequence of the RuleMatched event
 	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
 }
@@ -230,7 +243,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched, gen: gen}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.

@@ -33,8 +33,8 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D2-05 suppress writes | W | exists (withhold) | Exists |
 | D2-06 blackhole | W | S4 | NotStarted |
 | D2-07 / D2-08 stalls | W | S4 | NotStarted |
-| D2-09 latency | W | S4 | NotStarted |
-| D2-10 timed release | W | S4 | NotStarted |
+| D2-09 latency | W | `WithholdResponse(releaseAfter)` (`fault.before-send.withhold.api-N.bound`, Produce and OffsetCommit): the genuine response is delayed by at least the bound, the effect already applied; `HoldRequest(releaseAfter)` delays processing; `HoldContract` on the real sidecar asserts bounds, not order | Verified for Produce and OffsetCommit; per-connection or random latency, jitter and other APIs not built; not projected on the remote host |
+| D2-10 timed release | W | `releaseAfter` on `HoldRequest`/`WithholdResponse`, cause `BOUND_EXPIRED`; an earlier explicit release or lost connection wins and the bound then changes nothing | Verified for Produce and OffsetCommit; not projected on the remote host (`ArmFault` has no bound) |
 | D2-11 per-connection target | W | exists (#120) | Exists |
 | D2-12 broker-scoped target | W | exists | Exists |
 

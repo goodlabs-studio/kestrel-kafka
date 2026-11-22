@@ -61,6 +61,32 @@ class FaultCapabilitiesTest {
     }
 
     @Test
+    void aTimedReleaseNeedsTheBoundCellNotTheSignalCell() {
+        assertThat(FaultCapabilities.required(ruleWith(RuleAction.HoldRequest.after(java.time.Duration.ofMillis(300)))))
+                .extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder("fault.arming", "fault.before-apply.hold.api-0.bound");
+        FaultRule withheld = new FaultRule(
+                new RuleId("rule"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_SEND,
+                RuleAction.WithholdResponse.after(java.time.Duration.ofSeconds(1)));
+        assertThat(FaultCapabilities.required(withheld))
+                .extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder("fault.arming", "fault.before-send.withhold.api-0.bound");
+    }
+
+    @Test
+    void aReleaseBoundIsPositiveAndBounded() {
+        for (java.time.Duration bad : new java.time.Duration[] {
+                java.time.Duration.ZERO, java.time.Duration.ofMillis(-5), java.time.Duration.ofNanos(10),
+                RuleAction.MAX_RELEASE_AFTER.plusMillis(1)}) {
+            assertThatThrownBy(() -> RuleAction.HoldRequest.after(bad)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> RuleAction.WithholdResponse.after(bad)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(RuleAction.HoldRequest.after(RuleAction.MAX_RELEASE_AFTER).releaseAfter()).isPresent();
+    }
+
+    @Test
     void aHoldIsOnlyEverBeforeApplyAndAWithheldResponseOnlyBeforeSend() {
         RequestSelector selector =
                 RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, new Occurrence(1, OccurrenceScope.CLUSTER));
