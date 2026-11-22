@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -207,6 +208,218 @@ public interface ConnectionFaultContract extends ObservationFixture {
                     .as("a broker-scoped refusal is refused, never narrowed to any broker")
                     .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, e ->
                             assertThat(e.missing()).isEqualTo(missing));
+        }
+    }
+
+    // --- stalls (D2-04, D2-06, D2-07, D2-08) ---
+
+    CapabilityId STOP_READING = new CapabilityId("fault.connection.stop-reading");
+    CapabilityId STALL_INPUT = new CapabilityId("fault.connection.stall-input");
+    CapabilityId STALL_OUTPUT = new CapabilityId("fault.connection.stall-output");
+    CapabilityId BLACKHOLE = new CapabilityId("fault.connection.blackhole");
+
+    /** The release bound the stall tests use: long enough to see the stall, short enough to see its release. */
+    Duration STALL_BOUND = Duration.ofMillis(800);
+
+    private void assumeStall(CapabilityId capability) {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(capability), capability + " is not advertised");
+    }
+
+    private void requireStallEvidence() {
+        requireEvidence();
+        Set<CapabilityId> missing = new HashSet<>(List.of(
+                ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.RESPONSE_WRITTEN));
+        missing.removeAll(createBackend().capabilities().supported());
+        assertThat(missing)
+                .as("a stall is advertised only together with the events that show what the broker did while it held")
+                .isEmpty();
+    }
+
+    private static ConnectionRule stall(String id, ConnectionAction action) {
+        return new ConnectionRule(new RuleId(id), ConnectionSelector.next(1), action);
+    }
+
+    private static List<ScenarioEvent.RequestObserved> requestsOf(ObservationProbe probe) {
+        return probe.events().stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved)
+                .map(e -> (ScenarioEvent.RequestObserved) e)
+                .toList();
+    }
+
+    private static List<ScenarioEvent.ResponseWritten> responsesOf(ObservationProbe probe) {
+        return probe.events().stream()
+                .filter(e -> e instanceof ScenarioEvent.ResponseWritten)
+                .map(e -> (ScenarioEvent.ResponseWritten) e)
+                .toList();
+    }
+
+    /** The size of a whole reply, learned on a session of its own so its traffic is not in the trace under test. */
+    private int wholeReply(ConnectionTraffic traffic) {
+        try (ClusterSession session = createBackend().start(sampleSpec());
+                ConnectionTraffic.Connection connection = traffic.connect(session)) {
+            connection.send();
+            ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+            assertThat(reply.complete()).as("an ordinary connection is answered in full").isTrue();
+            return reply.bytes();
+        }
+    }
+
+    private static void assertHeld(ConnectionTraffic.Reply reply, int bytes, String what) {
+        assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
+        assertThat(reply.complete()).as(what + ": the reply is not complete").isFalse();
+        assertThat(reply.bytes()).as(what + ": bytes that arrived").isEqualTo(bytes);
+    }
+
+    private static void assertAfterBound(long sentNanos, String what) {
+        assertThat(Duration.ofNanos(System.nanoTime() - sentNanos).plus(Duration.ofMillis(100)))
+                .as(what + ": nothing moved before the release bound")
+                .isGreaterThanOrEqualTo(STALL_BOUND);
+    }
+
+    @Test
+    default void stopReadingHoldsTheRequestUntilTheBoundAndKeepsTheConnectionOpen() {
+        assumeStall(STOP_READING);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        ConnectionRule rule = stall("stop-reading", new ConnectionAction.StopReading(STALL_BOUND));
+        assertThat(rule.required()).contains(STOP_READING);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(rule);
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a broker that stopped reading");
+                assertThat(requestsOf(probe)).as("nothing was read, so no request is recorded").isEmpty();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).as("after the bound the request is read and answered").isTrue();
+                assertThat(reply.bytes()).isEqualTo(whole);
+                assertAfterBound(sent, "stop-reading");
+                assertThat(probe.awaitMatching(e -> requestsOf(probe).size() == 1 && responsesOf(probe).size() == 1,
+                                observationTimeout()))
+                        .as("once released the request and its response are recorded").isTrue();
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.ConnectionClosed))
+                        .as("the connection was never closed").isEmpty();
+            }
+            try (ConnectionTraffic.Connection spent = traffic.connect(session)) {
+                assertThat(spent.answered()).as("the rule acted once and is spent: the next connection is served").isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void stallOutputWritesUpToTheBoundaryAndHoldsTheRestUntilTheBound() {
+        assumeStall(STALL_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        ConnectionRule rule = stall("stall-output", new ConnectionAction.StallOutput(6, STALL_BOUND));
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(rule);
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 6, "a response held back after 6 bytes");
+                assertThat(responsesOf(probe)).as("a response not written is not recorded as written").isEmpty();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).as("the rest arrives after the bound").isTrue();
+                assertThat(reply.bytes()).as("the whole frame").isEqualTo(whole);
+                assertAfterBound(sent, "stall-output");
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
+                        .as("the response is recorded once it is written").isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void stallInputReadsUpToTheBoundaryAndNoFurther() {
+        assumeStall(STALL_INPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            long frame;
+            try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
+                frame = sizing.requestBytes();
+            }
+            session.faults().armConnection(stall("stall-input", new ConnectionAction.StallInput(frame, STALL_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                connection.send();
+                ConnectionTraffic.Reply first = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(first.complete()).as("a request entirely before the boundary is answered").isTrue();
+                assertThat(first.bytes()).isEqualTo(whole);
+
+                long sent = System.nanoTime();
+                connection.send();
+                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a request beyond the input boundary");
+                assertThat(requestsOf(probe)).as("only the request before the boundary was read").hasSize(1);
+
+                ConnectionTraffic.Reply second = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(second.complete()).as("it is read and answered after the bound").isTrue();
+                assertAfterBound(sent, "stall-input");
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void aBlackholeStopsBothDirectionsAtTheirBoundaries() {
+        assumeStall(BLACKHOLE);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            long frame;
+            try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
+                frame = sizing.requestBytes();
+            }
+            session.faults().armConnection(stall("blackhole", new ConnectionAction.Blackhole(frame, 0, STALL_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a blackhole");
+                connection.send();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).as("the first answer arrives after the bound").isTrue();
+                assertThat(reply.bytes()).isEqualTo(whole);
+                assertAfterBound(sent, "blackhole");
+                ConnectionTraffic.Reply next = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(next.complete()).as("so does the answer to the request that was not read").isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void theCloseOfTheSessionReleasesAStallAndTheConnectionIsRecordedClosedOnce() {
+        assumeStall(STOP_READING);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ClusterSession session = createBackend().start(sampleSpec());
+        ObservationProbe probe = watch(session);
+        session.faults().armConnection(stall("stall-until-close", new ConnectionAction.StopReading(Duration.ofSeconds(60))));
+        try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+            connection.send();
+            assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a stall with a long bound");
+
+            session.close();
+            assertThat(probe.awaitEnd(observationTimeout())).as("the close ends the trace: a stall never blocks it").isTrue();
+            List<ScenarioEvent> closes = probe.events().stream()
+                    .filter(e -> e instanceof ScenarioEvent.ConnectionClosed c && c.reason() == ConnectionCloseReason.SHUTDOWN)
+                    .toList();
+            assertThat(closes).as("the stalled connection is closed by the session close, once").hasSize(1);
+            assertThat(requestsOf(probe)).as("a request that was never read is never recorded").isEmpty();
+            assertThat(connection.awaitReply(Duration.ofSeconds(10)).ended())
+                    .as("the client sees the connection end").isTrue();
         }
     }
 }

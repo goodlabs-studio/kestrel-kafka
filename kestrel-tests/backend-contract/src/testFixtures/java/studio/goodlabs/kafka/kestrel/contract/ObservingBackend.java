@@ -290,11 +290,34 @@ public final class ObservingBackend implements ClusterBackend {
         /** A broker-scoped rule is armed although the double has no cell for it. */
         UNADVERTISED_SCOPE_ARMED,
         /** A rule id already armed is armed again. */
-        DUPLICATE_ID_ARMED
+        DUPLICATE_ID_ARMED,
+        /** A stall is released long before its bound. */
+        STALL_RELEASED_EARLY,
+        /** A stall is never released by its bound. */
+        STALL_NEVER_RELEASED,
+        /** A stalled connection is closed instead of held. */
+        STALL_CLOSES_THE_CONNECTION,
+        /** A broker told to stop reading goes on processing. */
+        STOP_READING_STILL_PROCESSES,
+        /** The output boundary is ignored: nothing is written before it. */
+        OUTPUT_BOUNDARY_IGNORED,
+        /** A response held back is recorded as written while it is held. */
+        RESPONSE_RECORDED_WHILE_HELD,
+        /** The input boundary is ignored: the first request is held too. */
+        INPUT_BOUNDARY_IGNORED,
+        /** A blackhole holds input only. */
+        BLACKHOLE_DELIVERS_OUTPUT,
+        /** The close of the session leaves no record of a stalled connection. */
+        CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION
     }
 
     /** What the double can do to a connection. */
-    public static final Set<CapabilityId> ALL_CONNECTION_FAULTS = Set.of(new CapabilityId("fault.connection.refuse"));
+    public static final Set<CapabilityId> ALL_CONNECTION_FAULTS = Set.of(
+            new CapabilityId("fault.connection.refuse"),
+            new CapabilityId("fault.connection.stop-reading"),
+            new CapabilityId("fault.connection.stall-input"),
+            new CapabilityId("fault.connection.stall-output"),
+            new CapabilityId("fault.connection.blackhole"));
 
     private volatile ConnectionFlaw connectionFlaw = ConnectionFlaw.NONE;
 
@@ -907,6 +930,9 @@ public final class ObservingBackend implements ClusterBackend {
                         resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
                     }
                 }
+                for (StallClient stalled : List.copyOf(stallClients)) {
+                    stalled.sessionClosed();
+                }
                 closed = true;
                 boundTimer.cancel();
                 for (Subscription subscription : List.copyOf(subscriptions)) {
@@ -1188,11 +1214,200 @@ public final class ObservingBackend implements ClusterBackend {
                 return true;
             }
 
+            private StallClient plain;
+
+            private StallClient plain() {
+                synchronized (lock) {
+                    if (plain == null) {
+                        plain = new StallClient(++connections, null);
+                    }
+                    return plain;
+                }
+            }
+
+            @Override
+            public int requestBytes() {
+                return StallClient.REQUEST;
+            }
+
+            @Override
+            public void send() {
+                plain().send();
+            }
+
+            @Override
+            public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
+                return plain().awaitReply(wait);
+            }
+
             @Override
             public void close() {
                 synchronized (lock) {
                     openClients.remove(this);
                 }
+            }
+        }
+
+        private final List<StallClient> stallClients = new ArrayList<>();
+
+        /**
+         * A client whose connection a stall rule holds (D2-04, D2-06 to D2-08), with the time simulated by the clock:
+         * what the broker reads and writes is a function of the bytes sent and of whether the release bound has
+         * passed. Responses are recorded when they are completely written, the way a real broker records them.
+         */
+        private final class StallClient implements ConnectionTraffic.Connection {
+            static final int REQUEST = 14;
+            static final int RESPONSE = 20;
+            final long number;
+            final long inputAfter;
+            final long outputAfter;
+            final long boundNanos;
+            final boolean blackhole;
+            long engagedAt;
+            int sent;
+            int processed;
+            long queuedOut;
+            long deliveredOut;
+            long completedOut;
+            int recorded;
+            boolean ended;
+
+            StallClient(long number, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction action) {
+                this.number = number;
+                long in = -1;
+                long out = -1;
+                long bound = 0;
+                boolean hole = false;
+                if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StopReading a) {
+                    in = 0;
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallInput a) {
+                    in = a.afterBytes();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallOutput a) {
+                    out = a.afterBytes();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Blackhole a) {
+                    in = a.inputAfterBytes();
+                    out = a.outputAfterBytes();
+                    bound = a.releaseAfter().toNanos();
+                    hole = true;
+                }
+                this.inputAfter = in;
+                this.outputAfter = out;
+                this.boundNanos = bound;
+                this.blackhole = hole;
+            }
+
+            private boolean released(long now) {
+                if (engagedAt == 0 || connectionFlaw == ConnectionFlaw.STALL_NEVER_RELEASED) {
+                    return false;
+                }
+                long bound = connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
+                return now - engagedAt >= bound;
+            }
+
+            /** Moves what can move. Call with the session lock held. */
+            private void advance() {
+                long now = System.nanoTime();
+                boolean released = released(now);
+                long inLimit = released || inputAfter < 0 || connectionFlaw == ConnectionFlaw.STOP_READING_STILL_PROCESSES
+                        ? Long.MAX_VALUE
+                        : (connectionFlaw == ConnectionFlaw.INPUT_BOUNDARY_IGNORED ? 0 : inputAfter);
+                while (processed < sent) {
+                    if ((long) (processed + 1) * REQUEST > inLimit) {
+                        if (engagedAt == 0) {
+                            engagedAt = now;
+                        }
+                        break;
+                    }
+                    processed++;
+                    queuedOut += RESPONSE;
+                    if (connectionFlaw == ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD) {
+                        recordOne();
+                    }
+                }
+                long outLimit = released || outputAfter < 0 || (blackhole && connectionFlaw == ConnectionFlaw.BLACKHOLE_DELIVERS_OUTPUT)
+                        ? Long.MAX_VALUE
+                        : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED ? 0 : outputAfter);
+                if (queuedOut > outLimit && engagedAt == 0) {
+                    engagedAt = now;
+                }
+                deliveredOut = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                while (connectionFlaw != ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD && recorded < deliveredOut / RESPONSE) {
+                    recordOne();
+                }
+                if (connectionFlaw == ConnectionFlaw.STALL_CLOSES_THE_CONNECTION && engagedAt != 0) {
+                    ended = true;
+                }
+            }
+
+            private void recordOne() {
+                recorded++;
+                current = number;
+                handleRequest(false);
+            }
+
+            @Override
+            public int requestBytes() {
+                return REQUEST;
+            }
+
+            @Override
+            public void send() {
+                synchronized (lock) {
+                    sent++;
+                    advance();
+                }
+            }
+
+            @Override
+            public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
+                long deadline = System.nanoTime() + wait.toNanos();
+                while (true) {
+                    synchronized (lock) {
+                        advance();
+                        long inReply = deliveredOut - completedOut;
+                        boolean complete = inReply >= RESPONSE;
+                        if (complete || ended || System.nanoTime() >= deadline) {
+                            if (complete) {
+                                completedOut += RESPONSE;
+                            }
+                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete);
+                        }
+                    }
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }
+
+            @Override
+            public boolean answered() {
+                send();
+                return awaitReply(java.time.Duration.ofMillis(200)).complete();
+            }
+
+            /** The session closes: the connection ends, and is recorded once. Call with the session lock held. */
+            void sessionClosed() {
+                if (ended && connectionFlaw != ConnectionFlaw.STALL_CLOSES_THE_CONNECTION) {
+                    return;
+                }
+                ended = true;
+                if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)
+                        && connectionFlaw != ConnectionFlaw.CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION) {
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.SHUTDOWN, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, number), Optional.empty()));
+                }
+            }
+
+            @Override
+            public void close() {
+                // the client's own close is not modelled: the connection is released with the session
             }
         }
 
@@ -1213,6 +1428,11 @@ public final class ObservingBackend implements ClusterBackend {
                     return served;
                 }
                 acting.remaining--;
+                if (!(acting.rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
+                    StallClient stalled = new StallClient(++connections, acting.rule.action());
+                    stallClients.add(stalled);
+                    return stalled;
+                }
                 String id = connectionFlaw == ConnectionFlaw.REFUSAL_REUSES_THE_CONNECTION_ID && lastRefusedConnection != null
                         ? lastRefusedConnection
                         : "conn-refused-" + connectionNumber;

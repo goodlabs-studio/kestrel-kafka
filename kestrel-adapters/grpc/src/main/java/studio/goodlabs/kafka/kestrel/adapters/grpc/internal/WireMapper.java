@@ -42,6 +42,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
 import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
@@ -516,25 +517,69 @@ public final class WireMapper {
                 .setRuleId(rule.id().value())
                 .setCount(rule.selector().count());
         rule.selector().broker().ifPresent(b -> builder.setBrokerId(b.value()));
-        if (rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse) {
+        if (rule.action() instanceof ConnectionAction.Refuse) {
             builder.setRefuse(ControlProto.ConnectionRule.Refuse.getDefaultInstance());
+        } else if (rule.action() instanceof ConnectionAction.StopReading a) {
+            builder.setStall(stall(0L, null, a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.StallInput a) {
+            builder.setStall(stall(a.afterBytes(), null, a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.StallOutput a) {
+            builder.setStall(stall(null, a.afterBytes(), a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.Blackhole a) {
+            builder.setStall(stall(a.inputAfterBytes(), a.outputAfterBytes(), a.releaseAfter()));
         } else {
             throw new IllegalStateException("unmapped connection action " + rule.action());
         }
         return builder.build();
     }
 
+    private static ControlProto.ConnectionRule.Stall stall(Long input, Long output, java.time.Duration releaseAfter) {
+        ControlProto.ConnectionRule.Stall.Builder stall = ControlProto.ConnectionRule.Stall.newBuilder()
+                .setReleaseAfterMillis((int) releaseAfter.toMillis());
+        if (input != null) {
+            stall.setInputAfterBytes(input);
+        }
+        if (output != null) {
+            stall.setOutputAfterBytes(output);
+        }
+        return stall.build();
+    }
+
+    private static ConnectionAction stallFromWire(ControlProto.ConnectionRule.Stall stall) {
+        java.time.Duration bound = java.time.Duration.ofMillis(Integer.toUnsignedLong(stall.getReleaseAfterMillis()));
+        boolean in = stall.hasInputAfterBytes();
+        boolean out = stall.hasOutputAfterBytes();
+        if (in && out) {
+            return new ConnectionAction.Blackhole(stall.getInputAfterBytes(), stall.getOutputAfterBytes(), bound);
+        } else if (in) {
+            return stall.getInputAfterBytes() == 0
+                    ? new ConnectionAction.StopReading(bound)
+                    : new ConnectionAction.StallInput(stall.getInputAfterBytes(), bound);
+        } else if (out) {
+            return new ConnectionAction.StallOutput(stall.getOutputAfterBytes(), bound);
+        }
+        throw new IllegalArgumentException("a stall names no boundary");
+    }
+
     public static studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule fromWire(ControlProto.ConnectionRule rule) {
         return checked("connection rule", () -> {
-            if (rule.getActionCase() != ControlProto.ConnectionRule.ActionCase.REFUSE) {
-                throw new IllegalArgumentException("the connection rule names no action known to this version");
+            ConnectionAction action;
+            switch (rule.getActionCase()) {
+                case REFUSE:
+                    action = new ConnectionAction.Refuse();
+                    break;
+                case STALL:
+                    action = stallFromWire(rule.getStall());
+                    break;
+                default:
+                    throw new IllegalArgumentException("the connection rule names no action known to this version");
             }
             studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector selector = new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector(
                     rule.hasBrokerId()
                             ? java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(rule.getBrokerId()))
                             : java.util.Optional.empty(),
                     rule.getCount());
-            return new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule(new RuleId(rule.getRuleId()), selector, new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse());
+            return new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule(new RuleId(rule.getRuleId()), selector, action);
         });
     }
 

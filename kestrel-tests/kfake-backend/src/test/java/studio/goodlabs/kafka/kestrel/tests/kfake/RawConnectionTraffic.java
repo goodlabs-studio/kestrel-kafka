@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
@@ -35,6 +36,70 @@ final class RawConnectionTraffic implements ConnectionTraffic {
         }
         return new Connection() {
             private int correlation;
+            private final byte[] head = new byte[4];
+            private int received;      // bytes of the reply in progress (size prefix included)
+            private int expected = -1; // the whole frame, once its size prefix is in
+            private boolean ended;
+
+            private byte[] frame() {
+                ByteBuffer frame = ByteBuffer.allocate(4 + 10);
+                frame.putInt(10).putShort((short) 18).putShort((short) 0).putInt(++correlation).putShort((short) -1);
+                return frame.array();
+            }
+
+            @Override
+            public int requestBytes() {
+                return 4 + 10;
+            }
+
+            @Override
+            public void send() {
+                try {
+                    OutputStream out = socket.getOutputStream();
+                    out.write(frame());
+                    out.flush();
+                } catch (IOException e) {
+                    ended = true;
+                }
+            }
+
+            @Override
+            public Reply awaitReply(java.time.Duration wait) {
+                long deadline = System.nanoTime() + wait.toNanos();
+                byte[] buffer = new byte[256];
+                while (!ended && (expected < 0 || received < expected)) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) {
+                        break;
+                    }
+                    try {
+                        socket.setSoTimeout((int) Math.max(1, Math.min(left / 1_000_000, Integer.MAX_VALUE)));
+                        int want = expected < 0 ? 4 - received : Math.min(buffer.length, expected - received);
+                        int n = expected < 0
+                                ? socket.getInputStream().read(head, received, want)
+                                : socket.getInputStream().read(buffer, 0, want);
+                        if (n < 0) {
+                            ended = true;
+                            break;
+                        }
+                        received += n;
+                        if (expected < 0 && received == 4) {
+                            expected = 4 + ByteBuffer.wrap(head).getInt();
+                        }
+                    } catch (java.net.SocketTimeoutException e) {
+                        break;
+                    } catch (IOException e) {
+                        ended = true; // a reset, or a close under the reader
+                    }
+                }
+                boolean complete = expected >= 0 && received >= expected;
+                Reply reply = new Reply(received, complete, ended && !complete);
+                if (complete) {
+                    received = 0;
+                    expected = -1;
+                }
+                return reply;
+            }
 
             @Override
             public boolean answered() {

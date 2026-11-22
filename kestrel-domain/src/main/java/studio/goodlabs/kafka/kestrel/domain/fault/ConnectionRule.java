@@ -53,6 +53,74 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
          * {@code fault.connection.refuse}; recorded as {@code ConnectionClosed(REFUSED)}.
          */
         record Refuse() implements ConnectionAction {}
+
+        /**
+         * The broker stops reading the connection from accept (D2-04): bytes the client sends are accepted by the
+         * kernel and never processed, and the connection stays open (no close, no reset). Released when
+         * {@code releaseAfter} has passed since the stall first held something back, or the session closes.
+         * Capability {@code fault.connection.stop-reading}.
+         */
+        record StopReading(java.time.Duration releaseAfter) implements ConnectionAction {
+            public StopReading {
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
+         * The broker reads {@code afterBytes} bytes of the connection (counted from accept) and then stops reading, in
+         * the middle of a frame if the boundary falls there (D2-07). Capability {@code fault.connection.stall-input}.
+         */
+        record StallInput(long afterBytes, java.time.Duration releaseAfter) implements ConnectionAction {
+            public StallInput {
+                if (afterBytes < 1) {
+                    throw new IllegalArgumentException("a stall after no input at all is StopReading: " + afterBytes);
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
+         * The broker writes {@code afterBytes} bytes of its responses on the connection (counted from accept, size
+         * prefixes included) and holds the rest, mid-frame if the boundary falls there (D2-08); with 0 the whole first
+         * response is held after the request was processed. Capability {@code fault.connection.stall-output}.
+         */
+        record StallOutput(long afterBytes, java.time.Duration releaseAfter) implements ConnectionAction {
+            public StallOutput {
+                if (afterBytes < 0) {
+                    throw new IllegalArgumentException("a byte boundary is not negative: " + afterBytes);
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
+         * Both directions stop, each at its own boundary (D2-06): the broker reads {@code inputAfterBytes} and writes
+         * {@code outputAfterBytes}, and neither moves again until the release. Capability
+         * {@code fault.connection.blackhole}.
+         */
+        record Blackhole(long inputAfterBytes, long outputAfterBytes, java.time.Duration releaseAfter)
+                implements ConnectionAction {
+            public Blackhole {
+                if (inputAfterBytes < 0 || outputAfterBytes < 0) {
+                    throw new IllegalArgumentException("a byte boundary is not negative");
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+    }
+
+    /** The release bound of a stall: always present and finite, so a stall can never leak. */
+    static final class StallBound {
+        static final java.time.Duration MAX = java.time.Duration.ofSeconds(60);
+
+        private StallBound() {}
+
+        static void check(java.time.Duration releaseAfter) {
+            Objects.requireNonNull(releaseAfter, "releaseAfter");
+            if (releaseAfter.toMillis() < 1 || releaseAfter.compareTo(MAX) > 0) {
+                throw new IllegalArgumentException("a stall is released after 1 ms to " + MAX + ": " + releaseAfter);
+            }
+        }
     }
 
     /** The capabilities the rule needs: arming, its action and its predicates. Never fewer. */
@@ -61,6 +129,14 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         required.add(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.FAULT_ARMING);
         if (action instanceof ConnectionAction.Refuse) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.refuse"));
+        } else if (action instanceof ConnectionAction.StopReading) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stop-reading"));
+        } else if (action instanceof ConnectionAction.StallInput) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stall-input"));
+        } else if (action instanceof ConnectionAction.StallOutput) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stall-output"));
+        } else if (action instanceof ConnectionAction.Blackhole) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.blackhole"));
         } else {
             throw new IllegalStateException("no capability mapping for connection action " + action.getClass().getName());
         }
