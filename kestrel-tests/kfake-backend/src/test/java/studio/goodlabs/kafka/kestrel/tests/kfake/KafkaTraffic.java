@@ -584,6 +584,31 @@ final class KafkaTraffic
     public void prepare(ClusterSession session) {
         lister(session);
         list(session);
+        awaitRecorded(session);
+    }
+
+    /**
+     * Returns once the trace of the session has stopped growing. The transport records a response after it has
+     * written it, so the response to the last request of a preparation can be recorded after the client has read
+     * it, and so after the contract arms its rule and fixes the replay cursor: the probe would then see that
+     * ResponseWritten without the RequestObserved that caused it. Waiting for a quiet trace before the arming
+     * closes that window (a response is recorded within microseconds of its write; the wait is far longer).
+     */
+    private void awaitRecorded(ClusterSession session) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        long last = -1;
+        int quiet = 0;
+        while (quiet < 3 && System.nanoTime() < deadline) {
+            long now = sidecar.lastRecordedSequence(session.id().value());
+            quiet = now == last ? quiet + 1 : 0;
+            last = now;
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
     }
 
     private KafkaConsumer<byte[], byte[]> lister(ClusterSession session) {
@@ -645,6 +670,7 @@ final class KafkaTraffic
     @Override
     public void prepare(ClusterSession session, String group) {
         fetcher(session, group);
+        awaitRecorded(session);
     }
 
     private KafkaConsumer<byte[], byte[]> fetcher(ClusterSession session, String group) {
