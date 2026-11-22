@@ -62,10 +62,28 @@ public interface TransactionVisibilityContract extends BackendContractFixture {
         IsolationView view(ClusterSession session, boolean readCommitted);
     }
 
+    /** What a client was told of a commit: it was acknowledged, or the Kafka error it surfaced (empty for a failure that is not one). */
+    record CommitResult(boolean acknowledged, java.util.OptionalInt errorCode) {
+        public static final CommitResult ACKNOWLEDGED = new CommitResult(true, java.util.OptionalInt.empty());
+
+        public static CommitResult failed(java.util.OptionalInt errorCode) {
+            return new CommitResult(false, errorCode);
+        }
+    }
+
     /** A transaction begun and not yet ended. */
     interface OpenTransaction extends AutoCloseable {
         /** Commits the transaction and returns once the commit was acknowledged. */
         void commit();
+
+        /**
+         * Commits and reports what the client was told instead of failing: acknowledged, or the Kafka error it
+         * surfaced. For a commit whose acknowledgment was lost, either may be true and the commit happened.
+         */
+        default CommitResult tryCommit() {
+            commit();
+            return CommitResult.ACKNOWLEDGED;
+        }
 
         /** Aborts the transaction and returns once the abort was acknowledged. */
         void abort();

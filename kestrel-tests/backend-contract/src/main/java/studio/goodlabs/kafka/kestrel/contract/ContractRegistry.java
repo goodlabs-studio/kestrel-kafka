@@ -113,6 +113,9 @@ public final class ContractRegistry {
         if (OffsetCommitFaultContract.isOffsetCommitId(capability)) {
             return Optional.of(OffsetCommitFaultContract.class);
         }
+        if (TransactionAmbiguityContract.isEndTxnAfterApplyId(capability)) {
+            return Optional.of(TransactionAmbiguityContract.class);
+        }
         if (AfterApplyFaultContract.isAfterApplyId(capability)) {
             return Optional.of(AfterApplyFaultContract.class);
         }

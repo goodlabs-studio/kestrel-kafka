@@ -278,6 +278,9 @@ func Advertised() []string {
 		// A reset (RST) in place of an orderly close, on the same two cells (D2-03).
 		ResetID(PhaseBeforeApply, ProduceAPI),
 		ResetID(PhaseAfterApply, ProduceAPI),
+		// Losing the acknowledgment of an EndTxn that was applied: an ambiguous commit or abort (D3-14).
+		DisconnectID(PhaseAfterApply, EndTxnAPI),
+		ResetID(PhaseAfterApply, EndTxnAPI),
 		// Closing the next accepted connections at accept, before any byte is read (D2-01).
 		RefuseConnection,
 		// Stalls: bytes stop at a declared boundary, released by a bound or the close (D2-04, D2-06 to D2-08).

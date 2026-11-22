@@ -105,6 +105,7 @@ class KfakeBackendContractTest
                 ConnectionFaultContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
                 studio.goodlabs.kafka.kestrel.contract.TlsContract,
+                studio.goodlabs.kafka.kestrel.contract.TransactionAmbiguityContract,
                 studio.goodlabs.kafka.kestrel.contract.GroupLifecycleContract,
                 studio.goodlabs.kafka.kestrel.contract.TopologyContract,
                 studio.goodlabs.kafka.kestrel.contract.SecurityContract,

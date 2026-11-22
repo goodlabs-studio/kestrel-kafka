@@ -1008,6 +1008,18 @@ final class KafkaTraffic
             }
 
             @Override
+            public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.CommitResult tryCommit() {
+                try {
+                    producer.commitTransaction();
+                    return studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.CommitResult.ACKNOWLEDGED;
+                } catch (RuntimeException e) {
+                    Errors errors = Errors.forException(e);
+                    return studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.CommitResult.failed(
+                            errors == Errors.UNKNOWN_SERVER_ERROR ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(errors.code()));
+                }
+            }
+
+            @Override
             public void abort() {
                 producer.abortTransaction();
             }
