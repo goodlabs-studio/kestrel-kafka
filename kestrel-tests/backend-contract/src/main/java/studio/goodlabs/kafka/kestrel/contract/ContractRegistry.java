@@ -76,6 +76,9 @@ public final class ContractRegistry {
         if (FetchFaultContract.isFetchId(capability)) {
             return Optional.of(FetchFaultContract.class);
         }
+        if (TransactionFaultContract.isTransactionId(capability)) {
+            return Optional.of(TransactionFaultContract.class);
+        }
         if (InitProducerIdFaultContract.isInitProducerIdId(capability)) {
             return Optional.of(InitProducerIdFaultContract.class);
         }

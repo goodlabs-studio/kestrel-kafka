@@ -32,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
+import studio.goodlabs.kafka.kestrel.contract.TransactionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
@@ -58,6 +59,7 @@ final class KafkaTraffic
                 ListOffsetsFaultContract.ListOffsetsTraffic,
                 HeartbeatFaultContract.HeartbeatTraffic,
                 InitProducerIdFaultContract.InitProducerIdTraffic,
+                TransactionFaultContract.TransactionTraffic,
                 FetchFaultContract.FetchTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
@@ -541,6 +543,42 @@ final class KafkaTraffic
             }
         }
         return FetchFaultContract.Read.complete(read);
+    }
+
+    @Override
+    public TransactionFaultContract.Transacted transact(ClusterSession session, boolean withOffsets) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "contract-txn-" + java.util.UUID.randomUUID());
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "30000");
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "10000");
+        config.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, "30000");
+        KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config);
+        try {
+            producer.initTransactions();
+            producer.beginTransaction();
+            producer.send(new ProducerRecord<>("contract-topic", 0, new byte[] {1}, new byte[] {1}));
+            if (withOffsets) {
+                producer.sendOffsetsToTransaction(
+                        Map.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0),
+                                new org.apache.kafka.clients.consumer.OffsetAndMetadata(1)),
+                        new org.apache.kafka.clients.consumer.ConsumerGroupMetadata("contract-txn-group"));
+            }
+            producer.commitTransaction();
+            return TransactionFaultContract.Transacted.done();
+        } catch (org.apache.kafka.common.KafkaException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                Errors errors = Errors.forException(cause);
+                if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                    return TransactionFaultContract.Transacted.error(errors.code());
+                }
+            }
+            throw new IllegalStateException("the transactional producer failed in the client", e);
+        } finally {
+            producer.close(java.time.Duration.ofSeconds(5));
+        }
     }
 
     @Override

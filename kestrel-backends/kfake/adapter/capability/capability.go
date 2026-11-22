@@ -121,6 +121,12 @@ const (
 	// InitProducerIdAPI is the API a producer asks for its id and epoch with (D3-08).
 	InitProducerIdAPI int16 = 22
 
+	// The four transaction APIs a transactional producer calls after InitProducerId (D3-09..11, D3-12).
+	AddPartitionsToTxnAPI int16 = 24
+	AddOffsetsToTxnAPI    int16 = 25
+	EndTxnAPI             int16 = 26
+	TxnOffsetCommitAPI    int16 = 28
+
 	// FetchAPI is the API a consumer reads records with (D5a-10).
 	FetchAPI     int16 = 1
 	SyncGroupAPI int16 = 14
@@ -204,6 +210,17 @@ var (
 // be unstable under load (once of about fifteen runs the client reported no error), so no contract can prove it.
 var InitProducerIdErrorCodes = []int16{15, 51}
 
+// TransactionErrorCodes are the Kafka error codes the transaction APIs can be answered with before they are applied,
+// each driven through an unmodified transactional Java producer by the transaction fault contract: 15 (coordinator not
+// available) and 51 (concurrent transactions) are retried by the client, 90 (PRODUCER_FENCED) is fatal and surfaces as
+// what it is. TxnOffsetCommit has no 51: the client does not retry it.
+var (
+	AddPartitionsToTxnErrorCodes = []int16{15, 51, 90}
+	AddOffsetsToTxnErrorCodes    = []int16{15, 51, 90}
+	EndTxnErrorCodes             = []int16{15, 51, 90}
+	TxnOffsetCommitErrorCodes    = []int16{15, 90}
+)
+
 // FetchErrorCodes are the Kafka error codes a Fetch can be answered with before it is applied (D5a-10), each driven
 // through an unmodified Kafka consumer by the fetch contract: 6 (NOT_LEADER_OR_FOLLOWER) is retried after a metadata
 // refresh; 1 (OFFSET_OUT_OF_RANGE) and 29 (TOPIC_AUTHORIZATION_FAILED) surface as what they are, so 1 is the supported
@@ -258,6 +275,16 @@ func Advertised() []string {
 	}
 	for _, code := range FetchErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, FetchAPI, code))
+	}
+	for api, codes := range map[int16][]int16{
+		AddPartitionsToTxnAPI: AddPartitionsToTxnErrorCodes,
+		AddOffsetsToTxnAPI:    AddOffsetsToTxnErrorCodes,
+		EndTxnAPI:             EndTxnErrorCodes,
+		TxnOffsetCommitAPI:    TxnOffsetCommitErrorCodes,
+	} {
+		for _, code := range codes {
+			ids = append(ids, ErrorID(PhaseBeforeApply, api, code))
+		}
 	}
 	for _, code := range InitProducerIdErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, InitProducerIdAPI, code))
