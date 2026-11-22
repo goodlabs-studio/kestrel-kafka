@@ -48,7 +48,7 @@ final class RemoteWitnesses {
         return RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, hint);
     }
 
-    private static ConsistencyGuarantee minimum(RemoteProto.StateGuarantee wire) {
+    static ConsistencyGuarantee minimum(RemoteProto.StateGuarantee wire) {
         switch (wire) {
             case STATE_GUARANTEE_UNORDERED:
                 return ConsistencyGuarantee.UNORDERED;
@@ -62,7 +62,7 @@ final class RemoteWitnesses {
         }
     }
 
-    private static StateQuery query(RemoteProto.StateQuery wire) {
+    static StateQuery query(RemoteProto.StateQuery wire) {
         switch (wire.getKindCase()) {
             case COMMITTED_OFFSETS:
                 return new StateQuery.CommittedOffsets(

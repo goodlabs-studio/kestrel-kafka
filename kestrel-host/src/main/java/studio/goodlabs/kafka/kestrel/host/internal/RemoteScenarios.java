@@ -7,16 +7,50 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.OptionalLong;
+import java.util.function.UnaryOperator;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
+import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.FaultEffectivenessOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NeverObservedOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NoLossOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.RecoveryOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
+import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProtocolMode;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureId;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Condition;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -35,7 +69,21 @@ final class RemoteScenarios {
     private RemoteScenarios() {}
 
     /** A definition decoded and checked: what to run, where, and its identity for idempotency. */
-    record Plan(String backend, Map<String, String> options, Scenario scenario, boolean externalWorkload, String fingerprint) {}
+    record Plan(String backend, Map<String, String> options, Scenario scenario, boolean externalWorkload, String fingerprint,
+            Set<String> barriers, RemoteProto.DefinitionProvenance provenance, List<RemoteProto.VariantCapabilities> variantCapabilities,
+            boolean readsReport) {
+
+        /** What the selected variant required of the backend. */
+        List<String> capabilitiesOf(String variant) {
+            return variantCapabilities.stream().filter(v -> v.getVariant().equals(variant)).findFirst()
+                    .<List<String>>map(RemoteProto.VariantCapabilities::getRequiredCapabilityIdsList).orElse(List.of());
+        }
+
+        /** Everything a backend must provide for any variant (the scenario's own when it has none), sorted. */
+        List<String> requiredCapabilityIds() {
+            return provenance.getRequiredCapabilityIdsList();
+        }
+    }
 
     /**
      * Decodes a definition completely, or refuses it. Nothing here calls a backend: the backend's options are the backend's to
@@ -72,53 +120,386 @@ final class RemoteScenarios {
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the cluster is not valid: " + bad.getMessage());
         }
-        List<Step> steps = new ArrayList<>();
-        for (int i = 0; i < definition.getStepsCount(); i++) {
-            steps.add(step(i + 1, definition.getSteps(i), definition.getExternalWorkload(), holds));
-        }
+        List<Step> steps;
         List<Assertion> assertions = new ArrayList<>();
-        for (int i = 0; i < definition.getAssertionsCount(); i++) {
-            assertions.add(assertion(i + 1, definition.getAssertions(i)));
+        List<ScenarioVariant> variants = new ArrayList<>();
+        Map<String, String> bound = new TreeMap<>();
+        ScenarioCompatibility compatibility;
+        try {
+            // Parameters, fragments and arguments are expanded here, once: the engine runs plain steps and has no variable.
+            List<Fragment.Parameter> declared = parameters(definition.getParametersList());
+            UnaryOperator<String> binding = Fragment.binding(declared, definition.getArgumentsMap());
+            declared.forEach(parameter -> bound.put(parameter.name(), binding.apply("${" + parameter.name() + "}")));
+            Decoder decoder = new Decoder(definition.getExternalWorkload(), holds, fragments(definition, holds), binding);
+            if (definition.getVariantsCount() > 0 && definition.getStepsCount() > 0) {
+                throw invalid("a definition with variants takes its steps from the selected variant: state no steps of its own");
+            }
+            steps = Steps.map(decoder.steps(definition.getStepsList(), "step", 0, true), binding);
+            for (int i = 0; i < definition.getAssertionsCount(); i++) {
+                assertions.add(assertion(i + 1, definition.getAssertions(i), binding));
+            }
+            Optional<String> composition = Steps.problem(steps);
+            if (composition.isPresent()) {
+                throw invalid("the steps are not valid: " + composition.get());
+            }
+            for (Assertion assertion : assertions) {
+                if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !definition.getExternalWorkload()) {
+                    throw invalid("'" + assertion.name() + "' reads what the workload reports and the run has no external workload to report it");
+                }
+            }
+            for (RemoteProto.VariantSpec variant : definition.getVariantsList()) {
+                String where = "variant '" + variant.getName() + "'";
+                List<Step> variantSteps = Steps.map(decoder.steps(variant.getStepsList(), where + " step", 0, true), binding);
+                Optional<String> problem = Steps.problem(variantSteps);
+                if (problem.isPresent()) {
+                    throw invalid(where + ": the steps are not valid: " + problem.get());
+                }
+                List<RuntimePremise> premises = new ArrayList<>();
+                for (RemoteProto.PremiseSpec premise : variant.getPremisesList()) {
+                    premises.add(premise(where, premise));
+                }
+                variants.add(new ScenarioVariant(variant.getName(), requirements(where, variant.getApplicabilityList()), variantSteps, premises));
+            }
+            if (definition.hasClient() && !definition.getExternalWorkload()) {
+                throw invalid("a client profile describes the external workload's client, and the run has no external workload");
+            }
+            ClientProfile client = definition.hasClient()
+                    ? ClientProfile.declared(definition.getClient().getLibrary(),
+                            definition.getClient().getModesList().stream().map(ClientProtocolMode::new).collect(java.util.stream.Collectors.toSet()))
+                    : ClientProfile.undeclared();
+            compatibility = new ScenarioCompatibility(requirements("the definition", definition.getRequirementsList()), client);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the definition is not valid: " + bad.getMessage());
         }
         Scenario scenario;
         try {
             scenario = new Scenario(
                     definition.getName(), cluster, Set.of(), steps, assertions,
-                    Duration.ofMillis(Integer.toUnsignedLong(definition.getDeadlineMillis())));
+                    Duration.ofMillis(Integer.toUnsignedLong(definition.getDeadlineMillis())), compatibility, variants);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the scenario is not valid: " + bad.getMessage());
         }
+        List<RemoteProto.VariantCapabilities> variantCapabilities = new ArrayList<>();
+        Set<String> union = new java.util.TreeSet<>();
+        if (scenario.hasVariants()) {
+            for (ScenarioVariant variant : scenario.variants()) {
+                List<String> ids = capabilityIds(scenario.resolve(variant));
+                variantCapabilities.add(RemoteProto.VariantCapabilities.newBuilder().setVariant(variant.name()).addAllRequiredCapabilityIds(ids).build());
+                union.addAll(ids);
+            }
+        } else {
+            union.addAll(capabilityIds(scenario));
+        }
+        String fingerprint = Fingerprint.ofRun(definition);
+        RemoteProto.DefinitionProvenance provenance = RemoteProto.DefinitionProvenance.newBuilder()
+                .setDigest("sha-256:" + fingerprint).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
+                .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union).build();
         return new Plan(
                 definition.getBackend(), new TreeMap<>(definition.getBackendOptionsMap()), scenario, definition.getExternalWorkload(),
-                Fingerprint.ofRun(definition));
+                fingerprint, barriers(allSteps(steps, variants)), provenance, variantCapabilities,
+                assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
     }
 
-    private static Step step(int number, RemoteProto.ScenarioStep wire, boolean externalWorkload, boolean holds) {
-        switch (wire.getKindCase()) {
-            case WAIT_FOR:
-                if (!externalWorkload) {
-                    throw invalid("step " + number + " waits for traffic and the run has no external workload to produce it");
+    private static List<String> capabilityIds(Scenario resolved) {
+        return resolved.requiredCapabilities().stream().map(requirement -> requirement.id().value()).sorted().toList();
+    }
+
+    private static List<Step> allSteps(List<Step> steps, List<ScenarioVariant> variants) {
+        List<Step> all = new ArrayList<>(steps);
+        variants.forEach(variant -> all.addAll(variant.steps()));
+        return all;
+    }
+
+    private static CompatibilityRequirements requirements(String where, List<RemoteProto.CompatibilityRequirementSpec> wire) {
+        List<CompatibilityRequirement> all = new ArrayList<>();
+        for (RemoteProto.CompatibilityRequirementSpec spec : wire) {
+            switch (spec.getKindCase()) {
+                case API_VERSIONS: {
+                    RemoteProto.ApiVersionsRequirement api = spec.getApiVersions();
+                    all.add(new CompatibilityRequirement.ApiVersions(apiKey(where, api.hasApiKey(), api.getApiKey()),
+                            versionRange(where, api.hasMin(), api.getMin(), api.hasMax(), api.getMax())));
+                    break;
                 }
-                if (!wire.getWaitFor().hasSelector()) {
-                    throw invalid("step " + number + " must state its selector");
+                case FEATURE: {
+                    RemoteProto.FeatureRequirement feature = spec.getFeature();
+                    if (feature.getFeature().isBlank()) {
+                        throw invalid(where + ": a feature requirement must name the feature");
+                    }
+                    FeatureId id = new FeatureId(feature.getFeature());
+                    switch (feature.getState()) {
+                        case FEATURE_REQUIREMENT_STATE_ENABLED:
+                            all.add(feature.hasMinLevel()
+                                    ? CompatibilityRequirement.Feature.enabledAtLevel(id, feature.getMinLevel())
+                                    : CompatibilityRequirement.Feature.enabled(id));
+                            break;
+                        case FEATURE_REQUIREMENT_STATE_DISABLED:
+                            if (feature.hasMinLevel()) {
+                                throw invalid(where + ": a feature level only applies to an enabled feature");
+                            }
+                            all.add(CompatibilityRequirement.Feature.disabled(id));
+                            break;
+                        case FEATURE_REQUIREMENT_STATE_ABSENT:
+                            if (feature.hasMinLevel()) {
+                                throw invalid(where + ": a feature level only applies to an enabled feature");
+                            }
+                            all.add(CompatibilityRequirement.Feature.absent(id));
+                            break;
+                        default:
+                            throw invalid(where + ": the requirement on feature " + feature.getFeature() + " states no state");
+                    }
+                    break;
                 }
-                return new Step.WaitFor(RemoteFaults.selectorToDomain(wire.getWaitFor().getSelector()));
-            case ARM:
-                if (!wire.getArm().hasRule()) {
-                    throw invalid("step " + number + " must state its rule");
+                case CLIENT_MODE:
+                    all.add(new CompatibilityRequirement.ClientMode(new ClientProtocolMode(spec.getClientMode().getMode())));
+                    break;
+                default:
+                    throw invalid(where + ": a requirement states no kind");
+            }
+        }
+        return new CompatibilityRequirements(all);
+    }
+
+    private static RuntimePremise premise(String where, RemoteProto.PremiseSpec spec) {
+        if (spec.getKindCase() != RemoteProto.PremiseSpec.KindCase.API_VERSION_OBSERVED) {
+            throw invalid(where + ": a premise states no kind");
+        }
+        RemoteProto.ApiVersionObservedPremise observed = spec.getApiVersionObserved();
+        return new RuntimePremise.ApiVersionObserved(apiKey(where, observed.hasApiKey(), observed.getApiKey()),
+                versionRange(where, observed.hasMin(), observed.getMin(), observed.hasMax(), observed.getMax()));
+    }
+
+    private static KafkaApiKey apiKey(String where, boolean set, int value) {
+        if (!set) {
+            throw invalid(where + ": an API must state its key (0 is Produce, so not set is not 0)");
+        }
+        return KafkaApiKey.of(value);
+    }
+
+    private static ApiVersionRange versionRange(String where, boolean hasMin, int min, boolean hasMax, int max) {
+        if (!hasMin || !hasMax) {
+            throw invalid(where + ": a version range must state both bounds");
+        }
+        if (min < 0 || max < 0 || max > Short.MAX_VALUE) {
+            throw invalid(where + ": a version bound is out of range");
+        }
+        return ApiVersionRange.of(min, max);
+    }
+
+    /** The names of the external barriers the steps wait at. */
+    private static Set<String> barriers(List<Step> steps) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        for (Step step : Steps.flatten(steps)) {
+            if (step instanceof Step.AwaitSignal await) {
+                names.add(await.name());
+            }
+        }
+        return Set.copyOf(names);
+    }
+
+    private static List<Fragment.Parameter> parameters(List<RemoteProto.ParameterDecl> wire) {
+        List<Fragment.Parameter> parameters = new ArrayList<>();
+        for (RemoteProto.ParameterDecl decl : wire) {
+            Optional<String> value = decl.hasDefaultValue() ? Optional.of(decl.getDefaultValue()) : Optional.empty();
+            switch (decl.getType()) {
+                case PARAMETER_TYPE_STRING:
+                    if (!decl.hasPattern()) {
+                        throw invalid("string parameter " + decl.getName() + " must state its pattern");
+                    }
+                    parameters.add(Fragment.Parameter.string(decl.getName(), decl.getPattern(), value));
+                    break;
+                case PARAMETER_TYPE_INTEGER:
+                    if (!decl.hasMin() || !decl.hasMax()) {
+                        throw invalid("integer parameter " + decl.getName() + " must state its range (min and max)");
+                    }
+                    parameters.add(new Fragment.Parameter(decl.getName(), Fragment.Type.INTEGER, Optional.empty(),
+                            OptionalLong.of(decl.getMin()), OptionalLong.of(decl.getMax()), value));
+                    break;
+                default:
+                    throw invalid("parameter " + decl.getName() + " states no type");
+            }
+        }
+        return parameters;
+    }
+
+    private static Map<String, Fragment> fragments(RemoteProto.ScenarioDefinition definition, boolean holds) {
+        Map<String, Fragment> fragments = new java.util.LinkedHashMap<>();
+        // A fragment's own steps may not invoke one (no recursion) and are decoded as written: ${...} stays text until an invocation.
+        Decoder inside = new Decoder(definition.getExternalWorkload(), holds, Map.of(), text -> text);
+        for (RemoteProto.FragmentDecl decl : definition.getFragmentsList()) {
+            if (fragments.containsKey(decl.getName())) {
+                throw invalid("fragment " + decl.getName() + " is declared twice");
+            }
+            fragments.put(decl.getName(), new Fragment(decl.getName(), parameters(decl.getParametersList()),
+                    inside.steps(decl.getStepsList(), "fragment " + decl.getName() + " step", 0, false)));
+        }
+        return fragments;
+    }
+
+    /** Decodes the steps of a definition: nothing is defaulted, an unset or unknown thing is refused. */
+    private static final class Decoder {
+        private final boolean externalWorkload;
+        private final boolean holds;
+        private final Map<String, Fragment> fragments;
+        private final UnaryOperator<String> binding;
+
+        Decoder(boolean externalWorkload, boolean holds, Map<String, Fragment> fragments, UnaryOperator<String> binding) {
+            this.externalWorkload = externalWorkload;
+            this.holds = holds;
+            this.fragments = fragments;
+            this.binding = binding;
+        }
+
+        List<Step> steps(List<RemoteProto.ScenarioStep> wire, String where, int depth, boolean allowInvoke) {
+            if (depth > Steps.MAX_DEPTH) {
+                throw invalid(where + " is nested deeper than " + Steps.MAX_DEPTH);
+            }
+            List<Step> steps = new ArrayList<>();
+            for (int i = 0; i < wire.size(); i++) {
+                steps.addAll(step(where + " " + (i + 1), wire.get(i), depth, allowInvoke));
+            }
+            return steps;
+        }
+
+        private List<Step> step(String label, RemoteProto.ScenarioStep wire, int depth, boolean allowInvoke) {
+            switch (wire.getKindCase()) {
+                case WAIT_FOR:
+                    if (!externalWorkload) {
+                        throw invalid(label + " waits for traffic and the run has no external workload to produce it");
+                    }
+                    if (!wire.getWaitFor().hasSelector()) {
+                        throw invalid(label + " must state its selector");
+                    }
+                    return List.of(new Step.WaitFor(RemoteFaults.selectorToDomain(wire.getWaitFor().getSelector())));
+                case ARM:
+                    if (!wire.getArm().hasRule()) {
+                        throw invalid(label + " must state its rule");
+                    }
+                    return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case RELEASE_HOLD:
+                    if (wire.getReleaseHold().getRuleId().isBlank()) {
+                        throw invalid(label + " must name the rule whose hold it releases");
+                    }
+                    return List.of(new Step.ReleaseHold(new RuleId(wire.getReleaseHold().getRuleId())));
+                case PARALLEL: {
+                    RemoteProto.ParallelStep parallel = wire.getParallel();
+                    Step.JoinPolicy policy;
+                    switch (parallel.getJoin()) {
+                        case JOIN_POLICY_FAIL_FAST:
+                            policy = Step.JoinPolicy.FAIL_FAST;
+                            break;
+                        case JOIN_POLICY_WAIT_ALL:
+                            policy = Step.JoinPolicy.WAIT_ALL;
+                            break;
+                        default:
+                            throw invalid(label + " states no join policy");
+                    }
+                    List<Step.Branch> branches = new ArrayList<>();
+                    for (RemoteProto.BranchSpec branch : parallel.getBranchesList()) {
+                        branches.add(new Step.Branch(branch.getName(),
+                                steps(branch.getStepsList(), label + " branch " + branch.getName() + " step", depth + 1, allowInvoke)));
+                    }
+                    return List.of(new Step.Parallel(parallel.getName(), branches, policy));
                 }
-                return new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds));
-            case RELEASE_HOLD:
-                if (wire.getReleaseHold().getRuleId().isBlank()) {
-                    throw invalid("step " + number + " must name the rule whose hold it releases");
+                case CONDITIONAL: {
+                    RemoteProto.ConditionalStep conditional = wire.getConditional();
+                    return List.of(new Step.Conditional(conditional.getName(), condition(label, conditional.getCondition()),
+                            steps(conditional.getThenList(), label + " then step", depth + 1, allowInvoke),
+                            steps(conditional.getOtherwiseList(), label + " otherwise step", depth + 1, allowInvoke)));
                 }
-                return new Step.ReleaseHold(new RuleId(wire.getReleaseHold().getRuleId()));
-            default:
-                throw invalid("step " + number + " states no step kind");
+                case REPEAT: {
+                    RemoteProto.RepeatStep repeat = wire.getRepeat();
+                    if (Integer.toUnsignedLong(repeat.getMaxIterations()) > Step.Repeat.MAX_ITERATIONS) {
+                        throw invalid(label + " repeats more than " + Step.Repeat.MAX_ITERATIONS + " times");
+                    }
+                    return List.of(new Step.Repeat(repeat.getName(), repeat.getMaxIterations(),
+                            steps(repeat.getBodyList(), label + " body step", depth + 1, allowInvoke),
+                            repeat.hasUntil() ? Optional.of(condition(label, repeat.getUntil())) : Optional.empty()));
+                }
+                case BARRIER:
+                    return List.of(new Step.Barrier(wire.getBarrier().getName()));
+                case AWAIT_SIGNAL:
+                    if (!externalWorkload) {
+                        throw invalid(label + " waits for an external signal and the run has no external workload to give it");
+                    }
+                    return List.of(new Step.AwaitSignal(wire.getAwaitSignal().getName()));
+                case INVOKE: {
+                    if (!allowInvoke) {
+                        throw invalid(label + " invokes a fragment inside a fragment: fragments do not nest");
+                    }
+                    RemoteProto.InvokeFragmentStep invoke = wire.getInvoke();
+                    Fragment fragment = fragments.get(invoke.getFragment());
+                    if (fragment == null) {
+                        throw invalid(label + " invokes fragment '" + invoke.getFragment() + "', which the definition does not declare");
+                    }
+                    Map<String, String> arguments = new TreeMap<>();
+                    invoke.getArgumentsMap().forEach((name, value) -> arguments.put(name, binding.apply(value)));
+                    try {
+                        return fragment.expand(arguments);
+                    } catch (IllegalArgumentException bad) {
+                        throw invalid(label + " invokes fragment " + fragment.name() + ": " + bad.getMessage());
+                    }
+                }
+                case WITNESS: {
+                    RemoteProto.WitnessStep witness = wire.getWitness();
+                    StateRequest request;
+                    if (witness.hasQuery()) {
+                        if (witness.getPartitionsCount() > 0) {
+                            throw invalid(label + " states partitions and a query: state one of them");
+                        }
+                        // A query states the weakest guarantee the scenario accepts; unspecified is never read as the weakest.
+                        request = new StateRequest(RemoteWitnesses.query(witness.getQuery()), RemoteWitnesses.minimum(witness.getMinimum()));
+                    } else {
+                        if (witness.getPartitionsCount() == 0) {
+                            throw invalid(label + " must name at least one partition");
+                        }
+                        java.util.Set<TopicPartition> partitions = new java.util.HashSet<>();
+                        witness.getPartitionsList().forEach(ref -> partitions.add(new TopicPartition(ref.getTopic(), ref.getPartition())));
+                        request = StateRequest.unordered(new StateQuery.PartitionOffsets(partitions));
+                    }
+                    Step.WitnessTiming timing;
+                    switch (witness.getTiming()) {
+                        case WITNESS_TIMING_WHEN_REACHED:
+                            timing = Step.WitnessTiming.WHEN_REACHED;
+                            break;
+                        case WITNESS_TIMING_AFTER_WORKLOAD:
+                            timing = Step.WitnessTiming.AFTER_WORKLOAD;
+                            break;
+                        default:
+                            throw invalid(label + " states no timing");
+                    }
+                    return List.of(new Step.Witness(witness.getName(), request, timing));
+                }
+                case MUTATE:
+                    return List.of(new Step.Mutate(mutation(label, wire.getMutate())));
+                default:
+                    throw invalid(label + " states no step kind");
+            }
+        }
+
+        private static Condition condition(String label, RemoteProto.ScenarioCondition wire) {
+            switch (wire.getKindCase()) {
+                case WITNESS_ANSWERED:
+                    return new Condition.WitnessAnswered(wire.getWitnessAnswered().getWitness());
+                case PARTITION_END_AT_LEAST:
+                    RemoteProto.PartitionEndAtLeastCondition at = wire.getPartitionEndAtLeast();
+                    if (!at.hasPartition()) {
+                        throw invalid(label + " must state the partition of its condition");
+                    }
+                    if (!at.hasOffset()) {
+                        throw invalid(label + " must state the offset of its condition (0 is a real claim, so not set is not 0)");
+                    }
+                    if (at.getOffset() < 0) {
+                        throw invalid(label + " states an offset too large to compare");
+                    }
+                    return new Condition.PartitionEndAtLeast(at.getWitness(),
+                            new TopicPartition(at.getPartition().getTopic(), at.getPartition().getPartition()), at.getOffset());
+                default:
+                    throw invalid(label + " states no condition");
+            }
         }
     }
 
-    private static Assertion assertion(int number, RemoteProto.ScenarioAssertion wire) {
+    private static Assertion assertion(int number, RemoteProto.ScenarioAssertion wire, UnaryOperator<String> binding) {
         try {
             switch (wire.getKindCase()) {
                 case FAULT_APPLIED:
@@ -129,7 +510,7 @@ final class RemoteScenarios {
                     if (!applied.hasExactly()) {
                         throw new IllegalArgumentException("exactly must be stated (0 is a real claim, so not set is not 0)");
                     }
-                    return new FaultAppliedAssertion(new RuleId(applied.getRuleId()), applied.getExactly());
+                    return new FaultAppliedAssertion(new RuleId(binding.apply(applied.getRuleId())), applied.getExactly());
                 case REQUEST_OBSERVED:
                     RemoteProto.RequestObservedAssertion observed = wire.getRequestObserved();
                     if (!observed.hasAtLeast()) {
@@ -137,11 +518,201 @@ final class RemoteScenarios {
                     }
                     return new RequestObservedAssertion(
                             observed.hasApiKey() ? Optional.of(KafkaApiKey.of(observed.getApiKey())) : Optional.empty(), observed.getAtLeast());
+                case COUNT: {
+                    RemoteProto.CountAssertion count = wire.getCount();
+                    CountOracle.Target target;
+                    switch (count.getTarget()) {
+                        case COUNT_TARGET_REQUESTS:
+                            target = CountOracle.Target.REQUESTS;
+                            break;
+                        case COUNT_TARGET_RESPONSES:
+                            target = CountOracle.Target.RESPONSES;
+                            break;
+                        default:
+                            throw new IllegalArgumentException("a count states what it counts (requests or responses)");
+                    }
+                    if (!count.hasExpected()) {
+                        throw new IllegalArgumentException("expected must be stated (0 is a real claim, so not set is not 0)");
+                    }
+                    return new CountOracle(requiredApi(count.hasApiKey(), count.getApiKey()), target,
+                            comparison(count.getComparison().name(), count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST,
+                                    count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST,
+                                    count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY),
+                            count.getExpected());
+                }
+                case NEVER_OBSERVED: {
+                    RemoteProto.NeverObservedAssertion never = wire.getNeverObserved();
+                    return new NeverObservedOracle(requiredApi(never.hasApiKey(), never.getApiKey()),
+                            never.hasErrorCode() ? Optional.of(KafkaErrorCode.of(never.getErrorCode())) : Optional.empty());
+                }
+                case OBSERVED_ORDER: {
+                    List<KafkaApiKey> order = new ArrayList<>();
+                    wire.getObservedOrder().getApiKeysList().forEach(api -> order.add(KafkaApiKey.of(api)));
+                    return new ObservedOrderOracle(order);
+                }
+                case RECOVERY: {
+                    RemoteProto.RecoveryAssertion recovery = wire.getRecovery();
+                    if (recovery.getRuleId().isBlank()) {
+                        throw new IllegalArgumentException("it must name the rule");
+                    }
+                    if (!recovery.hasWithinMillis()) {
+                        throw new IllegalArgumentException("within_millis must be stated");
+                    }
+                    return new RecoveryOracle(new RuleId(binding.apply(recovery.getRuleId())),
+                            requiredApi(recovery.hasApiKey(), recovery.getApiKey()),
+                            Duration.ofMillis(Integer.toUnsignedLong(recovery.getWithinMillis())));
+                }
+                case STATE_INVARIANT: {
+                    RemoteProto.StateInvariantAssertion state = wire.getStateInvariant();
+                    List<StateInvariant> invariants = new ArrayList<>();
+                    for (RemoteProto.StateInvariantSpec spec : state.getInvariantsList()) {
+                        invariants.add(invariant(spec, binding));
+                    }
+                    return new StateInvariantOracle(binding.apply(state.getName()), invariants);
+                }
+                case NO_LOSS:
+                    return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));
+                case NO_UNJUSTIFIED_DUPLICATES:
+                    return new NoUnjustifiedDuplicatesOracle(names(wire.getNoUnjustifiedDuplicates().getLogWitnessesList(), binding));
+                case FAULT_EFFECTIVENESS:
+                    return new FaultEffectivenessOracle(names(wire.getFaultEffectiveness().getRulesList(), binding));
                 default:
                     throw new IllegalArgumentException("it states no assertion kind");
             }
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("assertion " + number + ": " + bad.getMessage());
+        }
+    }
+
+    private static List<String> names(List<String> wire, UnaryOperator<String> binding) {
+        List<String> names = new ArrayList<>();
+        wire.forEach(name -> names.add(binding.apply(name)));
+        return names;
+    }
+
+    private static KafkaApiKey requiredApi(boolean set, int value) {
+        if (!set) {
+            throw new IllegalArgumentException("api_key must be stated (0 is Produce, so not set is not 0)");
+        }
+        return KafkaApiKey.of(value);
+    }
+
+    private static Comparison comparison(String name, boolean atLeast, boolean atMost, boolean exactly) {
+        if (atLeast) {
+            return Comparison.AT_LEAST;
+        } else if (atMost) {
+            return Comparison.AT_MOST;
+        } else if (exactly) {
+            return Comparison.EXACTLY;
+        }
+        throw new IllegalArgumentException("a comparison states at least, at most or exactly (got " + name + ")");
+    }
+
+    private static Comparison stateComparison(RemoteProto.StateComparison wire) {
+        return comparison(wire.name(), wire == RemoteProto.StateComparison.STATE_COMPARISON_AT_LEAST,
+                wire == RemoteProto.StateComparison.STATE_COMPARISON_AT_MOST, wire == RemoteProto.StateComparison.STATE_COMPARISON_EXACTLY);
+    }
+
+    private static TopicPartition partitionOf(boolean set, RemoteProto.TopicPartitionRef ref, UnaryOperator<String> binding) {
+        if (!set) {
+            throw new IllegalArgumentException("the invariant must name its partition");
+        }
+        if (ref.getPartition() < 0) {
+            throw new IllegalArgumentException("partition index out of range: " + Integer.toUnsignedString(ref.getPartition()));
+        }
+        return new TopicPartition(binding.apply(ref.getTopic()), ref.getPartition());
+    }
+
+    private static StateInvariant invariant(RemoteProto.StateInvariantSpec spec, UnaryOperator<String> binding) {
+        switch (spec.getKindCase()) {
+            case END_OFFSET: {
+                RemoteProto.EndOffsetInvariant end = spec.getEndOffset();
+                if (!end.hasValue()) {
+                    throw new IllegalArgumentException("an end offset invariant must state its value (0 is a real claim, so not set is not 0)");
+                }
+                return new StateInvariant.EndOffset(binding.apply(end.getWitness()), partitionOf(end.hasPartition(), end.getPartition(), binding),
+                        stateComparison(end.getComparison()), end.getValue());
+            }
+            case COMMITTED_OFFSET: {
+                RemoteProto.CommittedOffsetInvariant committed = spec.getCommittedOffset();
+                if (!committed.hasValue()) {
+                    throw new IllegalArgumentException("a committed offset invariant must state its value (0 is a real claim, so not set is not 0)");
+                }
+                return new StateInvariant.CommittedOffset(binding.apply(committed.getWitness()),
+                        partitionOf(committed.hasPartition(), committed.getPartition(), binding), stateComparison(committed.getComparison()),
+                        committed.getValue());
+            }
+            case COMMITTED_ABSENT: {
+                RemoteProto.CommittedAbsentInvariant absent = spec.getCommittedAbsent();
+                return new StateInvariant.CommittedAbsent(binding.apply(absent.getWitness()),
+                        partitionOf(absent.hasPartition(), absent.getPartition(), binding));
+            }
+            case COMMITTED_NOT_BEYOND_END: {
+                RemoteProto.CommittedNotBeyondEndInvariant beyond = spec.getCommittedNotBeyondEnd();
+                return new StateInvariant.CommittedNotBeyondEnd(binding.apply(beyond.getCommittedWitness()), binding.apply(beyond.getOffsetsWitness()),
+                        partitionOf(beyond.hasPartition(), beyond.getPartition(), binding));
+            }
+            case OFFSETS_NEVER_REGRESSED: {
+                RemoteProto.OffsetsNeverRegressedInvariant regressed = spec.getOffsetsNeverRegressed();
+                return new StateInvariant.OffsetsNeverRegressed(binding.apply(regressed.getBefore()), binding.apply(regressed.getAfter()),
+                        partitionOf(regressed.hasPartition(), regressed.getPartition(), binding));
+            }
+            default:
+                throw new IllegalArgumentException("an invariant states no kind");
+        }
+    }
+
+    // ---- mutations ----------------------------------------------------------------------------------------------------
+
+    private static ClusterMutation mutation(String label, RemoteProto.MutateStep wire) {
+        try {
+            switch (wire.getMutationCase()) {
+                case CREATE_TOPIC: {
+                    RemoteProto.CreateTopicMutation create = wire.getCreateTopic();
+                    if (!create.hasTopic()) {
+                        throw new IllegalArgumentException("it must state the topic");
+                    }
+                    RemoteProto.TopicSpec topic = create.getTopic();
+                    return new ClusterMutation.CreateTopic(new TopicSpec(topic.getName(), topic.getPartitions(), topic.getConfigsMap()));
+                }
+                case DELETE_TOPIC:
+                    return new ClusterMutation.DeleteTopic(wire.getDeleteTopic().getTopic());
+                case EXPAND_PARTITIONS: {
+                    RemoteProto.ExpandPartitionsMutation expand = wire.getExpandPartitions();
+                    if (!expand.hasPartitions()) {
+                        throw new IllegalArgumentException("partitions must be stated");
+                    }
+                    return new ClusterMutation.ExpandPartitions(expand.getTopic(), expand.getPartitions());
+                }
+                case ADD_BROKER:
+                    return wire.getAddBroker().hasBrokerId()
+                            ? ClusterMutation.AddBroker.withId(wire.getAddBroker().getBrokerId()) : ClusterMutation.AddBroker.next();
+                case REMOVE_BROKER:
+                    if (!wire.getRemoveBroker().hasBrokerId()) {
+                        throw new IllegalArgumentException("broker_id must be stated");
+                    }
+                    return new ClusterMutation.RemoveBroker(new BrokerId(wire.getRemoveBroker().getBrokerId()));
+                case MOVE_LEADER: {
+                    RemoteProto.MoveLeaderMutation move = wire.getMoveLeader();
+                    if (!move.hasNewLeader()) {
+                        throw new IllegalArgumentException("new_leader must be stated");
+                    }
+                    return new ClusterMutation.MoveLeader(partitionOf(move.hasPartition(), move.getPartition(), text -> text), new BrokerId(move.getNewLeader()));
+                }
+                case ADVANCE_LOG_START: {
+                    RemoteProto.AdvanceLogStartMutation advance = wire.getAdvanceLogStart();
+                    if (!advance.hasOffset()) {
+                        throw new IllegalArgumentException("offset must be stated (0 is a real claim, so not set is not 0)");
+                    }
+                    return new ClusterMutation.AdvanceLogStart(partitionOf(advance.hasPartition(), advance.getPartition(), text -> text), advance.getOffset());
+                }
+                case REHASH_COORDINATORS:
+                    return new ClusterMutation.RehashCoordinators();
+                default:
+                    throw new IllegalArgumentException("it states no mutation kind");
+            }
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid(label + ": " + bad.getMessage());
         }
     }
 
@@ -188,8 +759,10 @@ final class RemoteScenarios {
             wire.setDetail(invalid.detail());
         } else if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
             wire.setDetail(cancelled.detail());
+            cancelled.assertions().forEach(result -> wire.addAssertions(assertion(result)));
         } else if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
             wire.setDetail(error.detail());
+            error.assertions().forEach(result -> wire.addAssertions(assertion(result)));
         }
         return wire.build();
     }
@@ -197,6 +770,81 @@ final class RemoteScenarios {
     private static RemoteProto.AssertionOutcome assertion(AssertionResult result) {
         return RemoteProto.AssertionOutcome.newBuilder()
                 .setName(result.assertion()).setPassed(result.passed()).setDetail(result.detail()).build();
+    }
+
+    /** What became of each step, as the wire states it. */
+    static List<RemoteProto.StepStatus> stepsToWire(List<StepResult> steps) {
+        List<RemoteProto.StepStatus> wire = new ArrayList<>();
+        for (StepResult step : steps) {
+            wire.add(RemoteProto.StepStatus.newBuilder()
+                    .setPath(step.path()).setKind(step.kind()).setDetail(step.detail())
+                    .setState(RemoteProto.StepState.valueOf("STEP_STATE_" + step.status().name())).build());
+        }
+        return wire;
+    }
+
+    /** The reference to a run's evidence, as the wire states it: summaries only, never event bodies or witness values. */
+    static RemoteProto.EvidenceReference evidenceToWire(studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary evidence) {
+        RemoteProto.TraceReference.Builder trace = RemoteProto.TraceReference.newBuilder()
+                .setComplete(evidence.trace().complete()).setEvents(evidence.trace().events())
+                .setFirstSequence(evidence.trace().firstSequence()).setLastSequence(evidence.trace().lastSequence());
+        evidence.trace().byType().forEach(trace::putEventsByType);
+        RemoteProto.EvidenceReference.Builder wire = RemoteProto.EvidenceReference.newBuilder().setTrace(trace);
+        for (studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary.WitnessSummary w : evidence.witnesses()) {
+            RemoteProto.WitnessReference.Builder witness = RemoteProto.WitnessReference.newBuilder()
+                    .setName(w.name()).setKind(w.kind()).setProvenance(w.provenance())
+                    .setAnswer(w.answer().equals("present") ? RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_PRESENT
+                            : w.answer().equals("unsupported") ? RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_UNSUPPORTED
+                            : RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_UNAVAILABLE)
+                    .setGuarantee(w.guarantee().equals("atomic-at-frontier") ? RemoteProto.StateGuarantee.STATE_GUARANTEE_ATOMIC_AT_FRONTIER
+                            : w.guarantee().equals("at-least-frontier") ? RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER
+                            : RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED);
+            if (w.frontier().isPresent()) {
+                witness.setFrontier(w.frontier().getAsLong());
+            }
+            wire.addWitnesses(witness);
+        }
+        return wire.build();
+    }
+
+    /** The domain's report of the workload, or {@code INVALID_ARGUMENT} for one that does not state a complete claim. */
+    static KafkaWorkloadReport report(RemoteProto.WorkloadReport wire) {
+        try {
+            KafkaWorkloadReport.DeliverySemantics semantics;
+            switch (wire.getSemantics()) {
+                case DELIVERY_SEMANTICS_AT_LEAST_ONCE:
+                    semantics = KafkaWorkloadReport.DeliverySemantics.AT_LEAST_ONCE;
+                    break;
+                case DELIVERY_SEMANTICS_EXACTLY_ONCE:
+                    semantics = KafkaWorkloadReport.DeliverySemantics.EXACTLY_ONCE;
+                    break;
+                default:
+                    throw new IllegalArgumentException("the report states no delivery semantics");
+            }
+            List<KafkaWorkloadReport.InputRecord> inputs = new ArrayList<>();
+            for (RemoteProto.ReportedRecord record : wire.getRecordsList()) {
+                if (!record.hasPartition()) {
+                    throw new IllegalArgumentException("a reported record names its partition");
+                }
+                if (record.getPartition().getPartition() < 0 || record.getSends() < 1) {
+                    throw new IllegalArgumentException("a reported record states a partition in range and was sent at least once");
+                }
+                inputs.add(new KafkaWorkloadReport.InputRecord(record.getIdentity(),
+                        new TopicPartition(record.getPartition().getTopic(), record.getPartition().getPartition()), record.getSends(),
+                        record.getAcknowledged()));
+            }
+            return new KafkaWorkloadReport(inputs, semantics);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the workload report is not valid: " + bad.getMessage());
+        }
+    }
+
+    /** The selection a run recorded, as the wire states it: the variant, the verdicts of its requirements and what it required. */
+    static RemoteProto.RunVariantSelection selectionToWire(studio.goodlabs.kafka.kestrel.domain.outcome.VariantSelection selection, Plan plan) {
+        RemoteProto.RunVariantSelection.Builder wire = RemoteProto.RunVariantSelection.newBuilder().setVariant(selection.variant())
+                .addAllRequiredCapabilityIds(plan.capabilitiesOf(selection.variant()));
+        selection.evidence().forEach(verdict -> wire.addEvidence(verdict.toString()));
+        return wire.build();
     }
 
     static RemoteProto.RunOutcome infrastructure(String detail) {

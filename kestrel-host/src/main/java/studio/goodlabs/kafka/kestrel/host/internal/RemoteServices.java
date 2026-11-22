@@ -166,7 +166,9 @@ public final class RemoteServices {
                     response.getLimitsBuilder()
                             .setMaxRunsPerPrincipal(core.runLimits().maxRunsPerPrincipal())
                             .setMaxConcurrentRuns(core.runLimits().maxConcurrentRuns())
-                            .setMaxDefinitionBytes(core.runLimits().maxDefinitionBytes());
+                            .setMaxDefinitionBytes(core.runLimits().maxDefinitionBytes())
+                            .setMaxRunEvents(core.runLimits().maxRunEvents())
+                            .setMaxStreamsPerRun(core.runLimits().maxStreamsPerRun());
                 }
                 return response.build();
             });
@@ -301,11 +303,32 @@ public final class RemoteServices {
         }
 
         @Override
+        public void exportRunEvidence(RemoteProto.ExportRunEvidenceRequest request, StreamObserver<RemoteProto.RunEvidenceExport> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.exportRunEvidence(request.getRunId());
+            });
+        }
+
+        @Override
         public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.signalWorkload(request.getRunId());
+                return core.signalWorkload(request.getRunId(), request.getBarrier(), request.hasReport() ? request.getReport() : null);
             });
+        }
+
+        @Override
+        public void streamRunEvents(RemoteProto.StreamRunEventsRequest request, StreamObserver<RemoteProto.RunEvent> out) {
+            try {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                core.streamRunEvents(request, (ServerCallStreamObserver<RemoteProto.RunEvent>) out);
+            } catch (StatusRuntimeException refused) {
+                out.onError(refused);
+            } catch (RuntimeException e) {
+                out.onError(RemoteErrors.refusal(
+                        RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "the host failed unexpectedly: " + e.getClass().getSimpleName()));
+            }
         }
 
         @Override

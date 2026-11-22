@@ -82,6 +82,22 @@ public final class HostCore {
     static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE);
     /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
+    /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */
+    static final String FEATURE_COMPOSITION = "scenario.composition.v1";
+    /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10; Proposed). */
+    static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
+    /** Variants selected on compatibility, runtime premises and the client profile (D8-15; Proposed). */
+    static final String FEATURE_VARIANTS = "scenario.variants.v1";
+    /** The provenance every run states of its definition (D8-19; Proposed). */
+    static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
+    /** Cluster mutation steps (D8-11; Proposed). */
+    static final String FEATURE_MUTATE = "scenario.mutate.v1";
+    /** Witness steps over any query kind and a stated minimum guarantee (Proposed). */
+    static final String FEATURE_WITNESS_V2 = "scenario.witness.v2";
+    /** The evidence assertions and the workload report (D8-12, D7-10 to D7-14; Proposed). */
+    static final String FEATURE_ASSERT_V2 = "scenario.assert.v2";
+    /** The evidence export of a terminal run (D7-18; Proposed). */
+    static final String FEATURE_EXPORT = "scenario.export.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -139,6 +155,14 @@ public final class HostCore {
         }
         if (runs != null) {
             all.add(FEATURE_SCENARIO);
+            all.add(FEATURE_COMPOSITION);
+            all.add(FEATURE_RUN_EVENTS);
+            all.add(FEATURE_VARIANTS);
+            all.add(FEATURE_PROVENANCE);
+            all.add(FEATURE_MUTATE);
+            all.add(FEATURE_WITNESS_V2);
+            all.add(FEATURE_ASSERT_V2);
+            all.add(FEATURE_EXPORT);
         }
         return List.copyOf(all);
     }
@@ -1055,8 +1079,7 @@ public final class HostCore {
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
-        plan.scenario().requiredCapabilities().stream().map(requirement -> requirement.id().value()).sorted()
-                .forEach(response::addRequiredCapabilityIds);
+        response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities());
         return response.build();
     }
 
@@ -1071,8 +1094,16 @@ public final class HostCore {
         return runs.get(runId);
     }
 
-    public RemoteProto.Run signalWorkload(String runId) {
-        return runs.signal(runId);
+    public RemoteProto.RunEvidenceExport exportRunEvidence(String runId) {
+        return runs.export(runId);
+    }
+
+    public void streamRunEvents(RemoteProto.StreamRunEventsRequest request, io.grpc.stub.ServerCallStreamObserver<RemoteProto.RunEvent> call) {
+        runs.stream(request.getRunId(), request.hasAfterSequence() ? java.util.OptionalLong.of(request.getAfterSequence()) : java.util.OptionalLong.empty(), call);
+    }
+
+    public RemoteProto.Run signalWorkload(String runId, String barrier, RemoteProto.WorkloadReport report) {
+        return runs.signal(runId, barrier, report);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

@@ -86,6 +86,11 @@ message Limits {
   uint32 max_concurrent_runs = 11;
   // The most serialized bytes a scenario definition may occupy; a larger one is refused RESOURCE_EXHAUSTED, never truncated.
   uint32 max_definition_bytes = 12;
+  // D9-09/10/18, Proposed (feature scenario.events.v1). The most events a run keeps for replay; an older one is dropped and a
+  // stream asking for it is OBSERVATION_LOST, never silently shortened. 0 means the host serves no run event stream.
+  uint32 max_run_events = 13;
+  // The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
+  uint32 max_streams_per_run = 14;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------
@@ -1069,6 +1074,124 @@ service Scenarios {
   // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
   // recorded outcome (cancelling never rewrites a result).
   rpc CancelRun(CancelRunRequest) returns (Run);
+  // The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+  // TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
+  // terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
+  // retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
+  // event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+  rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
+  // A read of a TERMINAL run's evidence as one deterministic document (D7-18; Proposed, feature `scenario.export.v1`): the outcome and
+  // the reasoning of every assertion, what became of each step, the variant that ran and a summary of the evidence with its
+  // provenance. A summary, never evidence: no event bodies and no witness values. The same run exports the same bytes every time. A
+  // run that is not terminal is BUSY (retryable) and exports nothing; an unknown run is NOT_FOUND.
+  rpc ExportRunEvidence(ExportRunEvidenceRequest) returns (RunEvidenceExport);
+}
+
+message ExportRunEvidenceRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+message RunEvidenceExport {
+  // The schema of `document`, `kestrel.evidence.v1`. A reader that does not know the schema keeps the bytes and decides nothing from them.
+  string schema = 1;
+  // UTF-8 JSON. Bounded by construction (a count per event type, the steps of the definition, the witnesses it took), never shortened.
+  bytes document = 2;
+}
+
+message StreamRunEventsRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+  // Events strictly after this sequence. Not set: from the first event of the run (OBSERVATION_LOST if it is no longer retained).
+  optional uint64 after_sequence = 4;
+}
+
+// One thing that happened to a run, in the order it was recorded (never a claim about causality across steps).
+// TIER 1: a body this reader does not know is ignored but counted; TIER 2: a terminal body it cannot read fails closed.
+message RunEvent {
+  uint64 sequence = 1;
+  oneof body {
+    RunStateChanged state_changed = 2;
+    StepStatus step_changed = 3;
+    BarrierSignalled barrier_signalled = 4;
+    RunTerminal terminal = 5;
+  }
+}
+
+message RunStateChanged {
+  RunState state = 1;
+}
+
+message BarrierSignalled {
+  string name = 1;
+}
+
+// The last event of a run. `outcome` is the immutable outcome; `evidence` is set when the run judged a complete trace.
+message RunTerminal {
+  RunOutcome outcome = 1;
+  EvidenceReference evidence = 2;
+  // Set when the definition had variants and one was selected (D8-15).
+  RunVariantSelection selection = 3;
+}
+
+// The variant a run took and why (D8-15), as immutable as the outcome. Never a claim about a run that was not selected.
+message RunVariantSelection {
+  string variant = 1;
+  // The requirements of the selected variant with their verdicts and reasons: human text, never a contract.
+  repeated string evidence = 2;
+  // What the selected variant required of the backend (the derived capability ids).
+  repeated string required_capability_ids = 3;
+}
+
+// What the run was a run of (D8-19): fixed when the run is created and as immutable as its id.
+message DefinitionProvenance {
+  // `sha-256:<hex>` of the definition's canonical meaning (the host's idempotency fingerprint): equal meanings have equal digests
+  // whatever order a set was written in, and any difference of meaning has a different one.
+  string digest = 1;
+  uint32 schema_version = 2;
+  string name = 3;
+  // The caller's own `revision`, as stated.
+  string revision = 4;
+  // The value every declared parameter was bound to (an argument or its default).
+  map<string, string> parameters = 5;
+  // What the definition requires of a backend; for a definition with variants the union over all of them (the selected
+  // variant's own is in the run's `selection`).
+  repeated string required_capability_ids = 6;
+}
+
+// What a run's evidence was (D9-08, D7-18): a reference, never the evidence (no event bodies, no witness values).
+message EvidenceReference {
+  TraceReference trace = 1;
+  repeated WitnessReference witnesses = 2;
+}
+
+message TraceReference {
+  // The backend completed the trace the assertions were judged on.
+  bool complete = 1;
+  uint32 events = 2;
+  uint64 first_sequence = 3;
+  uint64 last_sequence = 4;
+  map<string, uint32> events_by_type = 5;
+}
+
+enum WitnessAnswerKind {
+  WITNESS_ANSWER_KIND_UNSPECIFIED = 0;  // never valid
+  WITNESS_ANSWER_KIND_PRESENT = 1;
+  WITNESS_ANSWER_KIND_UNSUPPORTED = 2;
+  WITNESS_ANSWER_KIND_UNAVAILABLE = 3;
+}
+
+message WitnessReference {
+  string name = 1;
+  string kind = 2;
+  // TIER 2: an unset or unknown answer is never read as a state.
+  WitnessAnswerKind answer = 3;
+  StateGuarantee guarantee = 4;
+  // Not set when the backend stated none (never 0).
+  optional uint64 frontier = 5;
+  string provenance = 6;
 }
 
 // The portable definition (schema_version 1). A version the host does not know is refused UNSUPPORTED before any effect.
@@ -1086,6 +1209,110 @@ message ScenarioDefinition {
   // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
   // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
   bool external_workload = 9;
+  // Composition (S9b, Proposed; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
+  // ids may refer to as ${name}, the arguments bound to them (a parameter with no argument takes its default and is otherwise
+  // required; an argument that is not a parameter or breaks its constraint is refused), and fragments (D8-13) the steps may
+  // invoke. Everything is expanded when the definition is decoded: the engine runs plain steps and has no variable.
+  repeated ParameterDecl parameters = 10;
+  map<string, string> arguments = 11;
+  repeated FragmentDecl fragments = 12;
+  // Variants (D8-15, Proposed; feature `scenario.variants.v1`, ADR-0007). A definition with variants states no `steps` of its own
+  // (each variant has its steps; the assertions stay shared). The host selects exactly one variant on the compatibility it
+  // establishes (never by order, never a fallback); a selection that cannot be established is a run that ends UNSUPPORTED,
+  // INAPPLICABLE or INVALID, never a run of some other variant. `requirements` are shared by every variant.
+  repeated VariantSpec variants = 13;
+  repeated CompatibilityRequirementSpec requirements = 14;
+  // What the workload's client selects, declared by the caller (a claim; a client requirement is evaluated against it, and
+  // with none stated every client requirement is undecided). Not set: undeclared.
+  ClientProfileSpec client = 15;
+  // Provenance (D8-19, Proposed; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
+  // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
+  string revision = 16;
+}
+
+message VariantSpec {
+  string name = 1;
+  // What must hold for this variant to be the one that runs, together with the shared `requirements`.
+  repeated CompatibilityRequirementSpec applicability = 2;
+  repeated ScenarioStep steps = 3;
+  // What the variant assumes about the traffic, judged on the complete trace after the run: a violated one is INVALID.
+  repeated PremiseSpec premises = 4;
+}
+
+message ClientProfileSpec {
+  string library = 1;
+  repeated string modes = 2;
+}
+
+// A closed set. An unset requirement is refused.
+message CompatibilityRequirementSpec {
+  oneof kind {
+    ApiVersionsRequirement api_versions = 1;
+    FeatureRequirement feature = 2;
+    ClientModeRequirement client_mode = 3;
+  }
+}
+
+// The broker supports some version of the API in the inclusive range. All three are required (api key 0 is Produce, so a
+// missing one is never 0).
+message ApiVersionsRequirement {
+  optional int32 api_key = 1;
+  optional uint32 min = 2;
+  optional uint32 max = 3;
+}
+
+enum FeatureRequirementState {
+  FEATURE_REQUIREMENT_STATE_UNSPECIFIED = 0;  // never valid
+  FEATURE_REQUIREMENT_STATE_ENABLED = 1;
+  FEATURE_REQUIREMENT_STATE_DISABLED = 2;
+  FEATURE_REQUIREMENT_STATE_ABSENT = 3;
+}
+
+message FeatureRequirement {
+  string feature = 1;
+  FeatureRequirementState state = 2;
+  // Only for an enabled feature.
+  optional uint32 min_level = 3;
+}
+
+message ClientModeRequirement {
+  string mode = 1;
+}
+
+// A closed set. An unset premise is refused.
+message PremiseSpec {
+  oneof kind {
+    ApiVersionObservedPremise api_version_observed = 1;
+  }
+}
+
+// At least one request of the API was observed at a version in the inclusive range. All three are required.
+message ApiVersionObservedPremise {
+  optional int32 api_key = 1;
+  optional uint32 min = 2;
+  optional uint32 max = 3;
+}
+
+enum ParameterType {
+  PARAMETER_TYPE_UNSPECIFIED = 0;  // never valid
+  PARAMETER_TYPE_STRING = 1;       // `pattern` is required and the whole value must match it
+  PARAMETER_TYPE_INTEGER = 2;      // `min` and `max` are required (inclusive); the value is rendered as a decimal into text
+}
+
+message ParameterDecl {
+  string name = 1;
+  ParameterType type = 2;
+  optional string pattern = 3;
+  optional int64 min = 4;
+  optional int64 max = 5;
+  optional string default_value = 6;
+}
+
+// A named list of steps with a typed interface. Its steps may not invoke a fragment (no recursion).
+message FragmentDecl {
+  string name = 1;
+  repeated ParameterDecl parameters = 2;
+  repeated ScenarioStep steps = 3;
 }
 
 // A closed set. An unset step is refused.
@@ -1097,7 +1324,160 @@ message ScenarioStep {
     ArmStep arm = 2;
     // Release what a hold rule holds.
     ReleaseHoldStep release_hold = 3;
+    // Composition (Proposed, `scenario.composition.v1`).
+    ParallelStep parallel = 4;
+    ConditionalStep conditional = 5;
+    RepeatStep repeat = 6;
+    BarrierStep barrier = 7;
+    AwaitSignalStep await_signal = 8;
+    // Expanded in place when the definition is decoded.
+    InvokeFragmentStep invoke = 9;
+    // Takes a partition-offsets witness and keeps it as `name` for a condition to read (the only witness kind on the wire so far).
+    WitnessStep witness = 10;
+    // Apply a cluster mutation directly (S10a, Proposed; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
+    // run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
+    MutateStep mutate = 11;
   }
+}
+
+enum JoinPolicy {
+  JOIN_POLICY_UNSPECIFIED = 0;  // never valid
+  JOIN_POLICY_FAIL_FAST = 1;    // the first branch that ends badly cancels the rest
+  JOIN_POLICY_WAIT_ALL = 2;     // every branch runs to its own end
+}
+
+// Two to 16 branches on threads of their own, joined before the step ends.
+message ParallelStep {
+  string name = 1;
+  repeated BranchSpec branches = 2;
+  JoinPolicy join = 3;
+}
+
+message BranchSpec {
+  string name = 1;
+  repeated ScenarioStep steps = 2;
+}
+
+// One arm, chosen by a condition over witnesses an earlier step of the same path certainly took. A condition that cannot be
+// decided never selects an arm.
+message ConditionalStep {
+  string name = 1;
+  ScenarioCondition condition = 2;
+  repeated ScenarioStep then = 3;
+  repeated ScenarioStep otherwise = 4;
+}
+
+// 1 to 100 iterations; with `until` it stops at the first iteration whose end satisfies it, and using them all without that
+// is a failed run. A body arms no rule, releases no hold and defers no witness.
+message RepeatStep {
+  string name = 1;
+  uint32 max_iterations = 2;
+  repeated ScenarioStep body = 3;
+  ScenarioCondition until = 4;
+}
+
+// Waits until every branch of the enclosing parallel step that names it has arrived (at least two, once each, at the top level).
+message BarrierStep {
+  string name = 1;
+}
+
+// Waits for the external workload to give the named signal (SignalWorkload.barrier). A claim of the caller, never evidence.
+// Only for a definition with an external workload.
+message AwaitSignalStep {
+  string name = 1;
+}
+
+message InvokeFragmentStep {
+  string fragment = 1;
+  map<string, string> arguments = 2;
+}
+
+enum WitnessTiming {
+  WITNESS_TIMING_UNSPECIFIED = 0;  // never valid
+  WITNESS_TIMING_WHEN_REACHED = 1;
+  WITNESS_TIMING_AFTER_WORKLOAD = 2;
+}
+
+// Takes a witness and keeps it as `name`. Either `partitions` (the partition-offsets witness, as before, unordered) or `query` with
+// its `minimum` (S10a, Proposed; feature `scenario.witness.v2`: any query kind of the State service and the weakest guarantee the
+// scenario accepts; an unspecified or unknown `minimum` is refused, never read as the weakest). Not both.
+message WitnessStep {
+  string name = 1;
+  repeated TopicPartitionRef partitions = 2;
+  WitnessTiming timing = 3;
+  StateQuery query = 4;
+  StateGuarantee minimum = 5;
+}
+
+// A closed set of cluster mutations. An unset one is refused. A number that can be 0 or an id is `optional`: not set is refused
+// (or, where it says so, the backend's choice), never read as 0.
+message MutateStep {
+  oneof mutation {
+    CreateTopicMutation create_topic = 1;
+    DeleteTopicMutation delete_topic = 2;
+    ExpandPartitionsMutation expand_partitions = 3;
+    AddBrokerMutation add_broker = 4;
+    RemoveBrokerMutation remove_broker = 5;
+    MoveLeaderMutation move_leader = 6;
+    AdvanceLogStartMutation advance_log_start = 7;
+    RehashCoordinatorsMutation rehash_coordinators = 8;
+  }
+}
+
+message CreateTopicMutation {
+  TopicSpec topic = 1;
+}
+
+message DeleteTopicMutation {
+  string topic = 1;
+}
+
+message ExpandPartitionsMutation {
+  string topic = 1;
+  // At least 2.
+  optional uint32 partitions = 2;
+}
+
+message AddBrokerMutation {
+  // Not set: the next id the backend assigns.
+  optional int32 broker_id = 1;
+}
+
+message RemoveBrokerMutation {
+  optional int32 broker_id = 1;
+}
+
+message MoveLeaderMutation {
+  TopicPartitionRef partition = 1;
+  optional int32 new_leader = 2;
+}
+
+message AdvanceLogStartMutation {
+  TopicPartitionRef partition = 1;
+  optional uint64 offset = 2;
+}
+
+message RehashCoordinatorsMutation {}
+
+// A closed condition over the named result of an earlier witness step. An unset condition is refused.
+message ScenarioCondition {
+  oneof kind {
+    WitnessAnsweredCondition witness_answered = 1;
+    PartitionEndAtLeastCondition partition_end_at_least = 2;
+  }
+}
+
+// True if the witness was answered with a state (false if the backend stated it cannot answer; unavailable cannot be decided).
+message WitnessAnsweredCondition {
+  string witness = 1;
+}
+
+// The partition-offsets witness shows the partition's high watermark at or above `offset`. `offset` is optional: 0 is a real
+// claim and not set is refused.
+message PartitionEndAtLeastCondition {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  optional uint64 offset = 3;
 }
 
 message WaitForStep {
@@ -1117,7 +1497,151 @@ message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
+    // Evidence assertions (S10a, Proposed; feature `scenario.assert.v2`): the domain's oracles over the complete trace, the witnesses
+    // the run took and, for the three that read it, the workload's report. Fail closed exactly as in Java: a witness no step took
+    // is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
+    // is not complete is never judged.
+    CountAssertion count = 3;
+    NeverObservedAssertion never_observed = 4;
+    ObservedOrderAssertion observed_order = 5;
+    RecoveryAssertion recovery = 6;
+    StateInvariantAssertion state_invariant = 7;
+    NoLossAssertion no_loss = 8;
+    NoUnjustifiedDuplicatesAssertion no_unjustified_duplicates = 9;
+    FaultEffectivenessAssertion fault_effectiveness = 10;
   }
+}
+
+enum CountTarget {
+  COUNT_TARGET_UNSPECIFIED = 0;  // never valid
+  COUNT_TARGET_REQUESTS = 1;
+  COUNT_TARGET_RESPONSES = 2;
+}
+
+enum CountComparison {
+  COUNT_COMPARISON_UNSPECIFIED = 0;  // never valid
+  COUNT_COMPARISON_AT_LEAST = 1;
+  COUNT_COMPARISON_AT_MOST = 2;
+  COUNT_COMPARISON_EXACTLY = 3;
+}
+
+// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim).
+message CountAssertion {
+  optional int32 api_key = 1;
+  CountTarget target = 2;
+  CountComparison comparison = 3;
+  optional uint64 expected = 4;
+}
+
+// No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
+// trace: absence is claimed only from a complete interval, and an unreported error is never read as none.
+message NeverObservedAssertion {
+  optional int32 api_key = 1;
+  optional int32 error_code = 2;
+}
+
+// The APIs were observed in this order (a subsequence of the observation order, which is not processing order).
+message ObservedOrderAssertion {
+  repeated int32 api_keys = 1;
+}
+
+// After the rule's fault was applied, the API's next clean response came within the bound.
+message RecoveryAssertion {
+  string rule_id = 1;
+  optional int32 api_key = 2;
+  optional uint32 within_millis = 3;
+}
+
+message StateInvariantAssertion {
+  // Names the assertion in the outcome.
+  string name = 1;
+  repeated StateInvariantSpec invariants = 2;
+}
+
+enum StateComparison {
+  STATE_COMPARISON_UNSPECIFIED = 0;  // never valid
+  STATE_COMPARISON_AT_LEAST = 1;
+  STATE_COMPARISON_AT_MOST = 2;
+  STATE_COMPARISON_EXACTLY = 3;
+}
+
+// A closed set; an unset one is refused. Each reads the named witnesses (steps of the same definition) and nothing else.
+message StateInvariantSpec {
+  oneof kind {
+    EndOffsetInvariant end_offset = 1;
+    CommittedOffsetInvariant committed_offset = 2;
+    CommittedAbsentInvariant committed_absent = 3;
+    CommittedNotBeyondEndInvariant committed_not_beyond_end = 4;
+    OffsetsNeverRegressedInvariant offsets_never_regressed = 5;
+  }
+}
+
+message EndOffsetInvariant {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  StateComparison comparison = 3;
+  optional uint64 value = 4;
+}
+
+message CommittedOffsetInvariant {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  StateComparison comparison = 3;
+  optional uint64 value = 4;
+}
+
+message CommittedAbsentInvariant {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+}
+
+message CommittedNotBeyondEndInvariant {
+  string committed_witness = 1;
+  string offsets_witness = 2;
+  TopicPartitionRef partition = 3;
+}
+
+// The later witness shows no smaller offset than the earlier: needs a frontier that orders the two, else undecidable.
+message OffsetsNeverRegressedInvariant {
+  string before = 1;
+  string after = 2;
+  TopicPartitionRef partition = 3;
+}
+
+// Reads the workload's report (WorkloadReport, a client claim) and complete log witnesses taken by witness steps. Needs an
+// external workload and a backend that serves the log witness; on one that does not (kfake) a run that needs it is UNSUPPORTED.
+message NoLossAssertion {
+  repeated string log_witnesses = 1;
+}
+
+message NoUnjustifiedDuplicatesAssertion {
+  repeated string log_witnesses = 1;
+}
+
+// Every rule was recorded applied and the workload's report shows an effect the client could see. Needs an external workload.
+message FaultEffectivenessAssertion {
+  repeated string rules = 1;
+}
+
+enum DeliverySemantics {
+  DELIVERY_SEMANTICS_UNSPECIFIED = 0;  // never valid
+  DELIVERY_SEMANTICS_AT_LEAST_ONCE = 1;
+  DELIVERY_SEMANTICS_EXACTLY_ONCE = 2;
+}
+
+// What the caller's producing workload says it did (client reported application evidence, never a broker witness): the records it
+// sent under a deterministic identity (the record's key as UTF-8).
+message WorkloadReport {
+  DeliverySemantics semantics = 1;
+  repeated ReportedRecord records = 2;
+}
+
+message ReportedRecord {
+  string identity = 1;
+  TopicPartitionRef partition = 2;
+  // At least 1.
+  uint32 sends = 3;
+  bool acknowledged = 4;
 }
 
 // The rule's fault was recorded as executed exactly `exactly` times. `exactly` is optional: 0 is a real claim (never applied)
@@ -1143,6 +1667,14 @@ message ValidateScenarioRequest {
 message ValidateScenarioResponse {
   // What a backend must provide for the definition to run: derived from its steps and assertions, never trusted from the caller.
   repeated string required_capability_ids = 1;
+  // For a definition with variants (D8-15): `required_capability_ids` is the union over all of them, and each variant's own is
+  // here by name, in declaration order. Only a variant's own ids are what a run that selects it requires.
+  repeated VariantCapabilities variants = 2;
+}
+
+message VariantCapabilities {
+  string variant = 1;
+  repeated string required_capability_ids = 2;
 }
 
 message CreateRunRequest {
@@ -1167,6 +1699,13 @@ message SignalWorkloadRequest {
   string run_id = 1;
   repeated string required_features = 2;
   string host_instance_id = 3;
+  // Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
+  // definition does not await is refused. Idempotent: a signal is given once and stays given.
+  string barrier = 4;
+  // With the final signal only (barrier empty; S10a, Proposed, feature `scenario.assert.v2`): what the workload reports, for the
+  // assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
+  // ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
+  optional WorkloadReport report = 5;
 }
 
 message CancelRunRequest {
@@ -1192,6 +1731,37 @@ message Run {
   RunOutcome outcome = 4;
   // The external workload has been signalled (a claim made by the caller, never evidence).
   bool workload_signalled = 5;
+  // The external barriers that have been signalled (claims made by the caller), sorted.
+  repeated string signalled_barriers = 6;
+  // What became of each step, in declaration order (D9-06, D8-16): readable while the run goes and final once it is terminal.
+  // TIER 2: an unspecified or unknown status is never read as completed.
+  repeated StepStatus steps = 7;
+  // Set when the run is TERMINAL and judged a complete trace (D9-08). Not set is not "no events": it says nothing about the trace.
+  EvidenceReference evidence = 8;
+  // What the run is a run of (D8-19). Always set on a run this host created.
+  DefinitionProvenance provenance = 9;
+  // Set when the run is TERMINAL and a variant was selected (D8-15). Not set says nothing about variants.
+  RunVariantSelection selection = 10;
+}
+
+enum StepState {
+  STEP_STATE_UNSPECIFIED = 0;  // never valid
+  STEP_STATE_PENDING = 1;
+  STEP_STATE_RUNNING = 2;
+  STEP_STATE_COMPLETED = 3;
+  STEP_STATE_FAILED = 4;
+  STEP_STATE_CANCELLED = 5;
+  STEP_STATE_SKIPPED = 6;      // on a path that was not taken
+  STEP_STATE_NOT_REACHED = 7;  // the run ended before it started
+}
+
+// The path names a step: its 1-based position, joined by dots through the composites that contain it (3, 3.fast.2, 4.then.1,
+// 5.i2.1). `kind` and `detail` are human text, never a contract.
+message StepStatus {
+  string path = 1;
+  string kind = 2;
+  StepState state = 3;
+  string detail = 4;
 }
 
 // Every kind of the domain's ScenarioOutcome. Only PASSED is a pass.
@@ -1213,7 +1783,8 @@ message RunOutcome {
   string detail = 2;
   // UNSUPPORTED: what the backend lacks.
   repeated string missing_capability_ids = 3;
-  // The assertions that were evaluated (PASSED and FAILED).
+  // The assertions that were evaluated: the verdict for PASSED and FAILED; for CANCELLED and INFRASTRUCTURE_ERROR a
+  // diagnostic only (what had been decided when the run ended, never a verdict, and empty when nothing had been).
   repeated AssertionOutcome assertions = 4;
 }
 

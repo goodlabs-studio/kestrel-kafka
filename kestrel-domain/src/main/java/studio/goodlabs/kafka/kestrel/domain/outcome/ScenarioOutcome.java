@@ -93,10 +93,20 @@ public sealed interface ScenarioOutcome {
         }
     }
 
-    /** The caller cancelled execution. Distinct from a deadline, which is a failure. */
-    record Cancelled(String detail) implements ScenarioOutcome {
+    /**
+     * The caller cancelled execution. Distinct from a deadline, which is a failure. {@code assertions} is a
+     * diagnostic and never a verdict: the assertions that had been decided when the cancellation took effect (a
+     * conclusive failure followed by cancellation is reported cancelled, never passed, and the failure is kept
+     * here). Empty when nothing had been decided.
+     */
+    record Cancelled(String detail, List<AssertionResult> assertions) implements ScenarioOutcome {
         public Cancelled {
             Objects.requireNonNull(detail, "detail");
+            assertions = List.copyOf(assertions);
+        }
+
+        public Cancelled(String detail) {
+            this(detail, List.of());
         }
 
         @Override
@@ -105,10 +115,19 @@ public sealed interface ScenarioOutcome {
         }
     }
 
-    /** The backend could not start, run, or reliably observe the scenario. */
-    record InfrastructureError(String detail) implements ScenarioOutcome {
+    /**
+     * The backend could not start, run, or reliably observe the scenario. {@code assertions} is a diagnostic and
+     * never a verdict: what had been decided when the infrastructure failed (every assertion held, then the cleanup
+     * of the run failed, is an infrastructure error that keeps the facts it asserted). Empty when nothing had been decided.
+     */
+    record InfrastructureError(String detail, List<AssertionResult> assertions) implements ScenarioOutcome {
         public InfrastructureError {
             Objects.requireNonNull(detail, "detail");
+            assertions = List.copyOf(assertions);
+        }
+
+        public InfrastructureError(String detail) {
+            this(detail, List.of());
         }
 
         @Override

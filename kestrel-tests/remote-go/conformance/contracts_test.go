@@ -696,7 +696,7 @@ func TestTheCatalogueIsHonest_everyContractRowHasATestAndEveryTestARow(t *testin
 	}
 	tests := map[string]bool{}
 	files, _ := filepath.Glob("*_test.go")
-	named := regexp.MustCompile(`(?m)^func Test(C\d\d)_`)
+	named := regexp.MustCompile(`(?m)^func Test(C\d{2,3})_`)
 	for _, file := range files {
 		src, err := os.ReadFile(file)
 		if err != nil {

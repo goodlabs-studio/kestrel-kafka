@@ -1046,11 +1046,13 @@ var Faults_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Scenarios_ValidateScenario_FullMethodName = "/kestrel.remote.v1.Scenarios/ValidateScenario"
-	Scenarios_CreateRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CreateRun"
-	Scenarios_GetRun_FullMethodName           = "/kestrel.remote.v1.Scenarios/GetRun"
-	Scenarios_SignalWorkload_FullMethodName   = "/kestrel.remote.v1.Scenarios/SignalWorkload"
-	Scenarios_CancelRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CancelRun"
+	Scenarios_ValidateScenario_FullMethodName  = "/kestrel.remote.v1.Scenarios/ValidateScenario"
+	Scenarios_CreateRun_FullMethodName         = "/kestrel.remote.v1.Scenarios/CreateRun"
+	Scenarios_GetRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/GetRun"
+	Scenarios_SignalWorkload_FullMethodName    = "/kestrel.remote.v1.Scenarios/SignalWorkload"
+	Scenarios_CancelRun_FullMethodName         = "/kestrel.remote.v1.Scenarios/CancelRun"
+	Scenarios_StreamRunEvents_FullMethodName   = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
+	Scenarios_ExportRunEvidence_FullMethodName = "/kestrel.remote.v1.Scenarios/ExportRunEvidence"
 )
 
 // ScenariosClient is the client API for Scenarios service.
@@ -1074,6 +1076,17 @@ type ScenariosClient interface {
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*Run, error)
+	// The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+	// TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
+	// terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
+	// retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
+	// event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+	StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error)
+	// A read of a TERMINAL run's evidence as one deterministic document (D7-18; Proposed, feature `scenario.export.v1`): the outcome and
+	// the reasoning of every assertion, what became of each step, the variant that ran and a summary of the evidence with its
+	// provenance. A summary, never evidence: no event bodies and no witness values. The same run exports the same bytes every time. A
+	// run that is not terminal is BUSY (retryable) and exports nothing; an unknown run is NOT_FOUND.
+	ExportRunEvidence(ctx context.Context, in *ExportRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidenceExport, error)
 }
 
 type scenariosClient struct {
@@ -1134,6 +1147,35 @@ func (c *scenariosClient) CancelRun(ctx context.Context, in *CancelRunRequest, o
 	return out, nil
 }
 
+func (c *scenariosClient) StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[0], Scenarios_StreamRunEvents_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StreamRunEventsRequest, RunEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Scenarios_StreamRunEventsClient = grpc.ServerStreamingClient[RunEvent]
+
+func (c *scenariosClient) ExportRunEvidence(ctx context.Context, in *ExportRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidenceExport, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunEvidenceExport)
+	err := c.cc.Invoke(ctx, Scenarios_ExportRunEvidence_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ScenariosServer is the server API for Scenarios service.
 // All implementations must embed UnimplementedScenariosServer
 // for forward compatibility.
@@ -1155,6 +1197,17 @@ type ScenariosServer interface {
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	CancelRun(context.Context, *CancelRunRequest) (*Run, error)
+	// The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+	// TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
+	// terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
+	// retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
+	// event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+	StreamRunEvents(*StreamRunEventsRequest, grpc.ServerStreamingServer[RunEvent]) error
+	// A read of a TERMINAL run's evidence as one deterministic document (D7-18; Proposed, feature `scenario.export.v1`): the outcome and
+	// the reasoning of every assertion, what became of each step, the variant that ran and a summary of the evidence with its
+	// provenance. A summary, never evidence: no event bodies and no witness values. The same run exports the same bytes every time. A
+	// run that is not terminal is BUSY (retryable) and exports nothing; an unknown run is NOT_FOUND.
+	ExportRunEvidence(context.Context, *ExportRunEvidenceRequest) (*RunEvidenceExport, error)
 	mustEmbedUnimplementedScenariosServer()
 }
 
@@ -1179,6 +1232,12 @@ func (UnimplementedScenariosServer) SignalWorkload(context.Context, *SignalWorkl
 }
 func (UnimplementedScenariosServer) CancelRun(context.Context, *CancelRunRequest) (*Run, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CancelRun not implemented")
+}
+func (UnimplementedScenariosServer) StreamRunEvents(*StreamRunEventsRequest, grpc.ServerStreamingServer[RunEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method StreamRunEvents not implemented")
+}
+func (UnimplementedScenariosServer) ExportRunEvidence(context.Context, *ExportRunEvidenceRequest) (*RunEvidenceExport, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ExportRunEvidence not implemented")
 }
 func (UnimplementedScenariosServer) mustEmbedUnimplementedScenariosServer() {}
 func (UnimplementedScenariosServer) testEmbeddedByValue()                   {}
@@ -1291,6 +1350,35 @@ func _Scenarios_CancelRun_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Scenarios_StreamRunEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(StreamRunEventsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(ScenariosServer).StreamRunEvents(m, &grpc.GenericServerStream[StreamRunEventsRequest, RunEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Scenarios_StreamRunEventsServer = grpc.ServerStreamingServer[RunEvent]
+
+func _Scenarios_ExportRunEvidence_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExportRunEvidenceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ExportRunEvidence(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ExportRunEvidence_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ExportRunEvidence(ctx, req.(*ExportRunEvidenceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Scenarios_ServiceDesc is the grpc.ServiceDesc for Scenarios service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1318,7 +1406,17 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "CancelRun",
 			Handler:    _Scenarios_CancelRun_Handler,
 		},
+		{
+			MethodName: "ExportRunEvidence",
+			Handler:    _Scenarios_ExportRunEvidence_Handler,
+		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "StreamRunEvents",
+			Handler:       _Scenarios_StreamRunEvents_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "kestrel/remote/v1/remote.proto",
 }

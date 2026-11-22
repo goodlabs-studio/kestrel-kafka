@@ -1,6 +1,8 @@
 package studio.goodlabs.kafka.kestrel.bootstrap;
 
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
+import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
@@ -252,7 +254,21 @@ public final class BackendRegistry implements AutoCloseable {
 
     /** Scenario runs started through this registry are counted, so shutdown knows what to wait for. */
     ExecuteScenario track(ExecuteScenario inner) {
-        return scenario -> {
+        return new ExecuteScenario() {
+            @Override
+            public ScenarioResult run(Scenario scenario) {
+                return tracked(inner, scenario, null);
+            }
+
+            @Override
+            public ScenarioResult run(Scenario scenario, StepProgress progress) {
+                return tracked(inner, scenario, java.util.Objects.requireNonNull(progress, "progress"));
+            }
+        };
+    }
+
+    private ScenarioResult tracked(ExecuteScenario inner, Scenario scenario, StepProgress progress) {
+        {
             lock.lock();
             try {
                 if (state != State.OPEN) {
@@ -268,7 +284,7 @@ public final class BackendRegistry implements AutoCloseable {
             ScenarioResult result;
             boolean closedWhileRunning;
             try {
-                result = inner.run(scenario);
+                result = progress == null ? inner.run(scenario) : inner.run(scenario, progress);
             } finally {
                 lock.lock();
                 try {
@@ -289,10 +305,12 @@ public final class BackendRegistry implements AutoCloseable {
                         new ScenarioOutcome.Cancelled(
                                 "the registry was closed while the scenario was running; it would have ended as "
                                         + outcome.getClass().getSimpleName()),
-                        result.selection());
+                        result.selection(),
+                        result.steps(),
+                        result.evidence());
             }
             return result;
-        };
+        }
     }
 
     // --- shutdown ---

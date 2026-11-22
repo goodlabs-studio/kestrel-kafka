@@ -125,15 +125,15 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D7-07 attribution, unknown preserved | exists (ADR-0013) | Exists |
 | D7-08 cursors, gap signals | exists on the host (`Cursors`), Java partial | Partial |
 | D7-09 fault-applied oracle | exists | Exists |
-| D7-10 counts, errors, order | S8 | Partial: observed order and "no error code in the run" verified (`TraceOraclesTest`, `TraceOracleRunnerTest`); request and response counts are covered by the S5 portable assertions | Partial |
+| D7-10 counts, errors, order | S8 | Verified: observed order and "no error code in the run" (`TraceOraclesTest`, `TraceOracleRunnerTest`), request and response counts exactly, at least and at most on the complete trace (`CountOracle`, `CountOracleTest`, `EvidenceRunnerTest`); a response to a request the trace never saw is undecidable | Verified |
 | D7-11 recovery oracle | S8 | Verified in the domain and through the runner against the scripted double; not yet driven by a real client against kfake | Partial |
 | D7-12 negative over a complete interval | S8 | Verified (`NeverObservedOracle`: complete trace, truncation and unreported errors never prove absence) | Verified |
-| D7-13 state invariant oracle | S8 | NotStarted |
+| D7-13 state invariant oracle | S8 | Verified in the domain and through the engine (`StateInvariantOracle`: end offsets, committed offsets and their absence, commit not beyond the end, offsets never regressing between two witnesses; transitions need a frontier that orders the witnesses, else undecidable; `StateOraclesTest`, `EvidenceRunnerTest`); on the wire as `state_invariant` (Proposed; an end-offset invariant passes and fails against the real sidecar, a witness no step took is INVALID: C100) | Verified |
 | D7-14 no-duplicate oracle | exists (needs log witness: Unsupported on kfake) | Partial |
-| D7-15 group recovery oracle | S8 after S3 | NotStarted |
-| D7-16 transaction visibility oracle | S8 after S6 | NotStarted |
+| D7-15 group recovery oracle | S8 after S3 | Partial: `GroupRecoveryOracle` (stable, enough members, every partition assigned exactly once, epoch advanced between two ordered witnesses) is verified against scripted group-state witnesses; it is not yet driven by a real consumer against kfake (the S3 witness exists for the classic protocol; the recovery contract with a real client is a follow-up) |
+| D7-16 transaction visibility oracle | S8 after S6 | Blocked on S6: it needs the transaction witness (D3-13), which is the backend track's and does not exist; no oracle is written against a witness that is not there |
 | D7-17 insufficiency explicit | exists (`AssertionEvidenceException`) | Exists |
-| D7-18 evidence export | S5 | NotStarted |
+| D7-18 evidence export | S8 | Verified: `EvidenceExport.toJson` (schema `kestrel.evidence.v1`: outcome, assertion reasoning, diagnostics, steps, variant, trace and witness summary with provenance; deterministic; `null` evidence when the trace never completed) and `ScenarioResult.evidence` are verified in Java (`EvidenceExportTest`, `EvidenceRunnerTest`); the remote reference is `Run.evidence` (C90); the same document is served remotely by `Scenarios.ExportRunEvidence` (Proposed; made once when the run ends, byte-identical on every read, BUSY while the run goes: C103, C104) |
 
 ## D8 and D9 scenarios and remote runs
 
@@ -142,26 +142,34 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | ID | Slice | Status |
 |---|---|---|
 | D8-01..04 definition, validation, ordered steps | S5 | Partial: a closed, schema-versioned definition with ordered steps `WaitFor`, `Arm`, `ReleaseHold`, validated without effect; typed parameters (D8-03) not built |
-| D8-05..14 parallel, conditional, repeat, barrier, fragment, binding | S9 | NotStarted |
-| D8-15 variants | exists (ADR-0007), not on the wire | Partial |
-| D8-16 / 17 per-step results, composition | S9 | NotStarted |
+| D8-05 parallel branches, join and cancel policy | S9a, S9b | Verified (Proposed on the wire; Java engine `CompositionRunnerTest`, remote C84, C85) |
+| D8-06 conditional by typed evidence | S9a, S9b | Verified (Proposed on the wire; conditions over witnesses: `WitnessAnswered`, `PartitionEndAtLeast`; C84, C85) |
+| D8-07 bounded repetition | S9a, S9b | Verified (Proposed on the wire; iterations and `until`, `RETRIES_EXHAUSTED` in the engine; C84 refuses the unbounded); a repetition bounded by wall time alone is the run's deadline |
+| D8-08 event-driven waits | exists (`WaitFor`) | Exists |
+| D8-11 topology mutation steps | S10a | Verified (Proposed on the wire; `MutateStep` over the eight domain mutations, an unadvertised kind is UNSUPPORTED naming the ids, never applied: C99 to C101); what a backend advertises is the backend track's |
+| D8-12 oracle and assertion steps | S10a | Partial (Proposed on the wire; counts, observed order, never-observed, recovery, state invariants, no loss, no unjustified duplicates, fault effectiveness decode into the domain's own oracles, fail closed, rows C99 to C102; group recovery is not on the wire, no group-state witness query exists; a pass of the log oracles cannot be driven against kfake) |
+| D8-09 barriers | S9a, S9b | Verified (Proposed on the wire; branch barriers and external signals; C84, C85, C87) |
+| D8-13 fragments with typed interfaces | S9a, S9b | Verified (Proposed on the wire; `Fragment`, typed parameters substituted into text slots; C86); only text is parameterised |
+| D8-14 typed runtime bindings | S9a, S9b | Verified (Proposed on the wire): the named results of witness steps are the only runtime values, no global variable |
+| D8-15 variants | exists (ADR-0007); S9d on the wire | Verified (Proposed on the wire; `ScenarioDefinition.variants`, requirements on API versions, features and client mode, premises, the declared client profile, selection recorded in `Run.selection`: C95 to C97 in Java and against the real sidecar); no requirement on a Kafka release as such exists in the engine |
+| D8-16 / 17 per-step results, composition | S9a, S9b | Verified (Proposed on the wire: `Run.steps`; deterministic precedence among branch failures in the engine; C85, C88, C89) |
 | D8-18 cleanup on all terminal paths | exists (runner restore) | Exists |
-| D8-19 definition provenance | S5 | NotStarted |
+| D8-19 definition provenance | S9d | Verified (Proposed; `Run.provenance`: digest of the canonical meaning, schema version, name, the caller's revision, bound parameters, required capabilities, and the selected variant in `Run.selection`: C98); the digest is not a signature |
 | D9-01 versioned portable typed schema | S5 | Verified (Proposed; C74, C83) |
 | D9-02 side-effect-free validation | S5 | Verified (Proposed; C74; diagnostics are hints only) |
 | D9-03 preflight against the backend | S5 | Verified (Proposed; C78, a run that ends UNSUPPORTED) |
 | D9-04 stable run creation, ownership | S5 | Partial (Proposed; C75, C76; the owner is the principal, not a session) |
 | D9-05 asynchronous start and lifecycle | S5 | Verified (Proposed; C75, C77) |
-| D9-06 query status and step progress | S5 | Partial (state and bootstrap servers; no step progress) |
+| D9-06 query status and step progress | S5, S9b | Verified (Proposed; state, bootstrap servers and `Run.steps`: C85, C88, C89) |
 | D9-07 cancel with consistent cleanup | S5 | Verified (Proposed; C77) |
-| D9-08 terminal outcome, assertions, evidence references | S5 | Partial (outcome and assertions; no evidence references) |
-| D9-09 / 10 run event stream and replay | none | NotStarted (a run is read by polling `GetRun`) |
+| D9-08 terminal outcome, assertions, evidence references | S5, S9c | Verified (Proposed; outcome, assertions and `Run.evidence`, a reference with provenance and no event bodies or witness values, absent for a run that never completed its trace: C90) |
+| D9-09 / 10 run event stream and replay | S9c | Verified (Proposed; `Scenarios.StreamRunEvents`: gap free sequences from creation, one terminal event last, replay from a cursor out of a bounded window, observation-lost for a cursor out of it, invalid for a future one: C91, C92, reader C94) |
 | D9-11 idempotent submission | S5 | Verified (Proposed; C76) |
 | D9-12 / 13 isolation, ownership | exists (C73) for sessions | Partial |
 | D9-14 / 15 typed errors, version rejection | S5 | Verified for runs (Proposed; C74, C80, C83) |
 | D9-16 host failure semantics | exists (C71, C72) for sessions; a killed-host Go test for runs | Partial (no recorded terminal outcome survives a host) |
-| D9-17 / 18 retention, limits for runs | S5 | Partial (never evicted, caps C80; no expiry, no stream limits) |
-| D9-19 external barrier | S5 first cut | Partial (a single external signal, C75; no barriers) |
+| D9-17 / 18 retention, limits for runs | S5, S9c | Partial: limits Verified (caps C80, the retained event window and the streams open on a run, advertised: C92, C93); retention is the host's life and the run cap (never evicted), and **expiry is not built**: it would reverse the accepted-in-principle rule that a run is never evicted, which is the owner's decision (ADR-0017, D9 scenario runs) |
+| D9-19 external barrier | S5, S9b | Verified (Proposed; the final signal C75 and named barriers C85, C87) |
 | D9-21 durable run recovery | none | Deferred (E) |
 
 ## D10
