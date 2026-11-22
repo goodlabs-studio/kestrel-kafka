@@ -71,7 +71,8 @@ public final class HostCore {
             "credential.sha-256");
     /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
-            "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1");
+            "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
+            "witness.query.group-state.v1", "witness.query.topology.v1");
     /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1");
@@ -96,6 +97,10 @@ public final class HostCore {
     static final String FEATURE_WITNESS_V2 = "scenario.witness.v2";
     /** The evidence assertions and the workload report (D8-12, D7-10 to D7-14; Proposed). */
     static final String FEATURE_ASSERT_V2 = "scenario.assert.v2";
+    /** The group recovery oracle (D7-15; Proposed). */
+    static final String FEATURE_ASSERT_GROUP_RECOVERY = "scenario.assert.group-recovery.v1";
+    /** The transaction visibility oracle, on offsets and counts only (D7-16; Proposed). */
+    static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
     /** The evidence export of a terminal run (D7-18; Proposed). */
     static final String FEATURE_EXPORT = "scenario.export.v1";
     static final int PROTOCOL_MINOR = 0;
@@ -162,6 +167,8 @@ public final class HostCore {
             all.add(FEATURE_MUTATE);
             all.add(FEATURE_WITNESS_V2);
             all.add(FEATURE_ASSERT_V2);
+            all.add(FEATURE_ASSERT_GROUP_RECOVERY);
+            all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_EXPORT);
         }
         return List.copyOf(all);

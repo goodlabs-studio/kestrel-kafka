@@ -79,6 +79,11 @@ final class RemoteWitnesses {
                     throw invalid("max_records must be between 1 and " + Integer.MAX_VALUE);
                 }
                 return new StateQuery.LogRead(partition(log.getPartition()), log.getMaxRecords(), isolation(log.getIsolation()));
+            case GROUP_STATE:
+                return new StateQuery.GroupState(wire.getGroupState().getGroup());
+            case TOPOLOGY:
+                return new StateQuery.Topology(
+                        new LinkedHashSet<>(wire.getTopology().getTopicsList()), new LinkedHashSet<>(wire.getTopology().getGroupsList()));
             default:
                 throw invalid("a witness request states exactly one kind of query");
         }
@@ -167,6 +172,12 @@ final class RemoteWitnesses {
                     .setIsolation(log.isolation() == ReadIsolation.READ_COMMITTED
                             ? RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED
                             : RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED));
+        } else if (query instanceof StateQuery.GroupState group) {
+            wire.setGroupState(RemoteProto.GroupStateQuery.newBuilder().setGroup(group.group()));
+        } else if (query instanceof StateQuery.Topology topology) {
+            wire.setTopology(RemoteProto.TopologyQuery.newBuilder()
+                    .addAllTopics(topology.topics().stream().sorted().toList())
+                    .addAllGroups(topology.groups().stream().sorted().toList()));
         } else {
             throw unmapped(query);
         }
@@ -225,6 +236,41 @@ final class RemoteWitnesses {
                     .setEnd(log.end())
                     .addAllRecords(records)
                     .setComplete(log.complete()));
+        } else if (value instanceof StateValue.GroupStateValue group) {
+            RemoteProto.GroupStateValue.Builder out = RemoteProto.GroupStateValue.newBuilder().setGroup(group.group()).setExists(group.exists());
+            if (group.exists()) {
+                out.setState(group.state()).setEpoch(group.epoch());
+                group.protocol().ifPresent(out::setProtocol);
+            }
+            for (StateValue.GroupMemberState member : group.members()) {
+                RemoteProto.GroupStateValue.Member.Builder m = RemoteProto.GroupStateValue.Member.newBuilder().setMemberId(member.memberId());
+                member.instanceId().ifPresent(m::setInstanceId);
+                member.assignment().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> m.addAssignment(
+                        RemoteProto.GroupStateValue.TopicAssignment.newBuilder().setTopic(e.getKey())
+                                .addAllPartitions(e.getValue().stream().sorted().toList())));
+                out.addMembers(m);
+            }
+            wire.setGroupState(out);
+        } else if (value instanceof StateValue.TopologyValue topology) {
+            RemoteProto.TopologyValue.Builder out = RemoteProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
+            topology.topics().stream().sorted(Comparator.comparing(StateValue.TopicTopology::topic)).forEach(t -> {
+                RemoteProto.TopologyValue.Topic.Builder topic = RemoteProto.TopologyValue.Topic.newBuilder().setTopic(t.topic()).setExists(t.exists());
+                if (t.exists()) {
+                    topic.setTopicId(t.topicId()).setReplicationFactor(t.replicationFactor());
+                    t.partitions().stream().sorted(Comparator.comparingInt(StateValue.PartitionLeader::partition)).forEach(l -> {
+                        RemoteProto.TopologyValue.PartitionLeader.Builder leader = RemoteProto.TopologyValue.PartitionLeader.newBuilder()
+                                .setPartition(l.partition()).setLeader(l.leader());
+                        if (l.leaderEpoch().isPresent()) {
+                            leader.setLeaderEpoch(l.leaderEpoch().getAsInt());
+                        }
+                        topic.addPartitions(leader);
+                    });
+                }
+                out.addTopics(topic);
+            });
+            topology.coordinators().stream().sorted(Comparator.comparing(StateValue.GroupCoordinator::group)).forEach(c ->
+                    out.addCoordinators(RemoteProto.TopologyValue.Coordinator.newBuilder().setGroup(c.group()).setCoordinator(c.coordinator())));
+            wire.setTopology(out);
         } else {
             throw unmapped(value);
         }

@@ -151,6 +151,12 @@ final class Fingerprint {
                 case FAULT_EFFECTIVENESS:
                     assertions.add("fault-effectiveness:" + framed(assertion.getFaultEffectiveness().toString()));
                     break;
+                case GROUP_RECOVERY:
+                    assertions.add("group-recovery:" + framed(assertion.getGroupRecovery().toString()));
+                    break;
+                case TRANSACTION_VISIBILITY:
+                    assertions.add("transaction-visibility:" + framed(assertion.getTransactionVisibility().toString()));
+                    break;
                 default:
                     assertions.add("unset");
                     break;

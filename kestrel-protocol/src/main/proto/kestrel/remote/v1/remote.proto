@@ -688,7 +688,22 @@ message StateQuery {
     CommittedOffsetsQuery committed_offsets = 1;
     PartitionOffsetsQuery partition_offsets = 2;
     LogReadQuery log = 3;
+    // Proposed (D4-02, D1-11; features `witness.query.group-state.v1` and `witness.query.topology.v1`).
+    GroupStateQuery group_state = 4;
+    TopologyQuery topology = 5;
   }
+}
+
+// The state of one consumer group as the backend holds it. A group the backend has never heard of is a present witness whose
+// value says `exists = false`, not an empty group.
+message GroupStateQuery {
+  string group = 1;
+}
+
+// The topology of the topics and the group coordinators named; at least one of the two lists is not empty.
+message TopologyQuery {
+  repeated string topics = 1;
+  repeated string groups = 2;
 }
 
 // The offsets a group committed. No partitions means every partition the group has a commit for.
@@ -748,7 +763,57 @@ message StateValue {
     CommittedOffsetsValue committed_offsets = 1;
     PartitionOffsetsValue partition_offsets = 2;
     LogValue log = 3;
+    GroupStateValue group_state = 4;
+    TopologyValue topology = 5;
   }
+}
+
+// A group as the backend holds it. `exists = false` has no state, epoch, protocol or member. For a group that exists `state` is
+// set (an unset state of an existing group is an unrecognised witness on the reader, tier 2). `epoch` is the generation of a
+// classic group or the group epoch of a consumer-protocol group and means nothing without `protocol`; `protocol` (`classic` or
+// `consumer`) is set only when the backend reports it, and not set means not known, never a default. The assignment is what the
+// broker holds, not what a member has acted on.
+message GroupStateValue {
+  message TopicAssignment {
+    string topic = 1;
+    repeated uint32 partitions = 2;
+  }
+  message Member {
+    string member_id = 1;
+    optional string instance_id = 2;
+    repeated TopicAssignment assignment = 3;
+  }
+  string group = 1;
+  bool exists = 2;
+  optional string state = 3;
+  optional int64 epoch = 4;
+  repeated Member members = 5;
+  optional string protocol = 6;
+}
+
+// The brokers (in id order), each named topic and each named group's coordinator, in the order asked (sorted by name).
+message TopologyValue {
+  message PartitionLeader {
+    uint32 partition = 1;
+    int32 leader = 2;
+    // Not set when the backend does not report a leader epoch; absent is never 0.
+    optional uint32 leader_epoch = 3;
+  }
+  message Topic {
+    string topic = 1;
+    // false: the topic does not exist and nothing else is set. It is not a topic with no partitions.
+    bool exists = 2;
+    optional string topic_id = 3;
+    optional uint32 replication_factor = 4;
+    repeated PartitionLeader partitions = 5;
+  }
+  message Coordinator {
+    string group = 1;
+    int32 coordinator = 2;
+  }
+  repeated int32 brokers = 1;
+  repeated Topic topics = 2;
+  repeated Coordinator coordinators = 3;
 }
 
 // A partition with no commit is NOT listed (absent is not 0). Entries are in topic then partition order.
@@ -1509,7 +1574,31 @@ message ScenarioAssertion {
     NoLossAssertion no_loss = 8;
     NoUnjustifiedDuplicatesAssertion no_unjustified_duplicates = 9;
     FaultEffectivenessAssertion fault_effectiveness = 10;
+    // Proposed: the group and the transaction oracles over state witnesses of the same definition. Features
+    // `scenario.assert.group-recovery.v1` and `scenario.assert.transaction-visibility.v1`.
+    GroupRecoveryAssertion group_recovery = 11;
+    TransactionVisibilityAssertion transaction_visibility = 12;
   }
+}
+
+// D7-15: the group-state witness `after` shows the group stable, with at least `minimum_members` members and every partition of
+// `assigned` assigned to exactly one of them; with `before` set it also shows the epoch advanced beyond that witness (the group
+// rebalanced), and then both witnesses need a frontier that orders them, else the run is INVALID. A group-state witness the backend
+// cannot give is UNSUPPORTED before anything runs.
+message GroupRecoveryAssertion {
+  string after = 1;
+  optional string before = 2;
+  repeated TopicPartitionRef assigned = 3;
+  optional uint32 minimum_members = 4;
+}
+
+// D7-16, on offsets and counts only (no record-level claim): partition-offsets witness `during` was taken while a transaction was
+// open and shows the last stable offset behind the high watermark, `after` once it ended and shows them equal, and neither
+// went backwards. Both witnesses need a frontier that orders them and must state a last stable offset, else the run is INVALID.
+message TransactionVisibilityAssertion {
+  string during = 1;
+  string after = 2;
+  TopicPartitionRef partition = 3;
 }
 
 enum CountTarget {

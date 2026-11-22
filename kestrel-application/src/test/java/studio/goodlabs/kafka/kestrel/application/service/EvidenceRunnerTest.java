@@ -18,6 +18,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupRecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
@@ -56,6 +57,7 @@ class EvidenceRunnerTest {
         all.add(new StateQuery.PartitionOffsets(Set.of(T)).capability());
         all.add(new StateQuery.GroupState("g").capability());
         all.add(ConsistencyGuarantee.AT_LEAST_FRONTIER.capability());
+        all.add(TransactionVisibilityOracle.LAST_STABLE_OFFSET_FIELD);
         all.add(studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities.RESPONSE_WRITTEN);
         WITH_STATE = Set.copyOf(all);
     }
@@ -162,6 +164,47 @@ class EvidenceRunnerTest {
         assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class,
                 unsupported -> assertThat(unsupported.missing().stream().map(CapabilityId::value)).contains("state.read.group-state"));
         assertThat(without.sessions).as("no cluster was provisioned").isEmpty();
+    }
+
+    // --- D7-16 through the engine ---
+
+    private static StateSnapshot withLso(long hwm, long lso, long frontier) {
+        return new StateSnapshot(new StateQuery.PartitionOffsets(Set.of(T)),
+                new StateAnswer.Present(new StateValue.PartitionOffsetsValue(Map.of(T, new StateValue.PartitionOffset(0, hwm, OptionalLong.of(lso))))),
+                OptionalLong.of(frontier), ConsistencyGuarantee.AT_LEAST_FRONTIER, "scripted cluster");
+    }
+
+    @Test
+    void anOpenTransactionThenItsEndAreJudgedOnOffsetsAndAGapThatNeverClosedIsAFailure() {
+        StateQuery.PartitionOffsets query = new StateQuery.PartitionOffsets(Set.of(T));
+        List<Step> steps = List.of(witness("during", query, ConsistencyGuarantee.AT_LEAST_FRONTIER), witness("after", query, ConsistencyGuarantee.AT_LEAST_FRONTIER));
+        AtomicInteger reads = new AtomicInteger();
+        cluster.stateScript = request -> reads.incrementAndGet() == 1 ? withLso(5, 2, 3) : withLso(6, 6, 9);
+
+        assertThat(run(steps, new TransactionVisibilityOracle("during", "after", T)).outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+
+        AtomicInteger again = new AtomicInteger();
+        cluster.stateScript = request -> again.incrementAndGet() == 1 ? withLso(5, 2, 3) : withLso(6, 2, 9);
+        assertThat(run(steps, new TransactionVisibilityOracle("during", "after", T)).outcome()).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.assertions().get(0).detail()).contains("did not meet"));
+    }
+
+    @Test
+    void aBackendThatDoesNotReportTheLastStableOffsetIsUnsupportedBeforeAnythingRuns() {
+        Set<CapabilityId> without = new HashSet<>(WITH_STATE);
+        without.remove(TransactionVisibilityOracle.LAST_STABLE_OFFSET_FIELD);
+        ScriptedCluster lacking = new ScriptedCluster(without);
+        StateQuery.PartitionOffsets query = new StateQuery.PartitionOffsets(Set.of(T));
+
+        ScenarioResult result = new ScenarioExecutionService(lacking, StepScenarioRunner.withoutWorkload()).run(
+                new Scenario("evidence", SPEC, Set.of(),
+                        List.of(witness("during", query, ConsistencyGuarantee.AT_LEAST_FRONTIER), witness("after", query, ConsistencyGuarantee.AT_LEAST_FRONTIER)),
+                        List.of(new TransactionVisibilityOracle("during", "after", T)), Duration.ofSeconds(5)), StepProgress.create());
+
+        assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class,
+                unsupported -> assertThat(unsupported.missing().stream().map(CapabilityId::value))
+                        .contains("state.field.partition-offsets.last-stable-offset"));
+        assertThat(lacking.sessions).as("no cluster was provisioned").isEmpty();
     }
 
     // --- D7-10 through the engine ---

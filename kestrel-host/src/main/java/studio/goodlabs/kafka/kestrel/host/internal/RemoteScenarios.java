@@ -2,6 +2,7 @@ package studio.goodlabs.kafka.kestrel.host.internal;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,6 +24,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.GroupRecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
@@ -576,6 +579,33 @@ final class RemoteScenarios {
                     return new NoUnjustifiedDuplicatesOracle(names(wire.getNoUnjustifiedDuplicates().getLogWitnessesList(), binding));
                 case FAULT_EFFECTIVENESS:
                     return new FaultEffectivenessOracle(names(wire.getFaultEffectiveness().getRulesList(), binding));
+                case GROUP_RECOVERY: {
+                    RemoteProto.GroupRecoveryAssertion group = wire.getGroupRecovery();
+                    if (group.getAfter().isBlank()) {
+                        throw new IllegalArgumentException("it must name the witness taken after");
+                    }
+                    if (!group.hasMinimumMembers() || group.getMinimumMembers() < 1) {
+                        throw new IllegalArgumentException("minimum_members must be stated and at least 1 (not set is not 0)");
+                    }
+                    Set<TopicPartition> assigned = new LinkedHashSet<>();
+                    for (RemoteProto.TopicPartitionRef ref : group.getAssignedList()) {
+                        assigned.add(partitionOf(true, ref, binding));
+                    }
+                    if (assigned.isEmpty()) {
+                        throw new IllegalArgumentException("it must name the partitions that must be assigned");
+                    }
+                    return new GroupRecoveryOracle(binding.apply(group.getAfter()),
+                            group.hasBefore() ? Optional.of(binding.apply(group.getBefore())) : Optional.empty(), assigned,
+                            group.getMinimumMembers());
+                }
+                case TRANSACTION_VISIBILITY: {
+                    RemoteProto.TransactionVisibilityAssertion visibility = wire.getTransactionVisibility();
+                    if (visibility.getDuring().isBlank() || visibility.getAfter().isBlank()) {
+                        throw new IllegalArgumentException("it must name the witness taken during and the one taken after");
+                    }
+                    return new TransactionVisibilityOracle(binding.apply(visibility.getDuring()), binding.apply(visibility.getAfter()),
+                            partitionOf(visibility.hasPartition(), visibility.getPartition(), binding));
+                }
                 default:
                     throw new IllegalArgumentException("it states no assertion kind");
             }
