@@ -1592,6 +1592,7 @@ public final class WireMapper {
                 });
                 body.addMembers(entry);
             }
+            group.protocol().ifPresent(body::setProtocol);
             return wire.setGroupState(body).build();
         }
         if (value instanceof StateValue.LogValue log) {
@@ -1724,7 +1725,8 @@ public final class WireMapper {
                             assignment));
                 }
                 return new StateValue.GroupStateValue(
-                        group.getGroup(), group.getExists(), group.getState(), group.getEpoch(), members);
+                        group.getGroup(), group.getExists(), group.getState(), group.getEpoch(), members,
+                        group.hasProtocol() ? java.util.Optional.of(group.getProtocol()) : java.util.Optional.empty());
             }
             case LOG: {
                 ControlProto.LogValue log = value.getLog();

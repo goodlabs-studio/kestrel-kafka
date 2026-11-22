@@ -75,6 +75,8 @@ Unknown enum values, unset `oneof`s, absent messages the domain needs (a release
 
 `StateQuery` gains `group_state` and `StateValue` gains `GroupStateValue` (the group, whether it exists, its state, its epoch, its members with an optional instance id and their assignment by topic). Nothing in version 1 or the rest of version 2 changes. `exists = false` carries no state, epoch or member and is never read as an empty group; a member or a partition reported twice in one answer is a protocol violation (`StateWireTest`).
 
+`GroupStateValue` also gains an optional `protocol` (`classic` or `consumer`, not set when unknown), additive in version 2.
+
 `StateQuery` also gains `topology` (the named topics and groups) and `StateValue` `TopologyValue` (the brokers, one entry per named topic with its identity, replication factor and the leader and optional leader epoch of each partition, and one per named group with its coordinator), additive in version 2 like `group_state`.
 
 ### Holds (C2, #125, #58): additive within version 2

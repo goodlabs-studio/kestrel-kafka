@@ -187,9 +187,12 @@ public sealed interface StateValue {
      * A group as the backend holds it. {@code exists} is false for a group the backend has never heard of, and
      * then there is no state, no epoch and no member; it is not an empty group. {@code epoch} is the generation of
      * a classic group or the group epoch of a Consumer-protocol group, and means nothing without the protocol the
-     * group uses, which a backend that reports it distinguishes by its capability, not here.
+     * group uses. {@code protocol} says which ({@code classic} or {@code consumer}) when the backend advertises
+     * {@code state.field.group-state.protocol} and has seen a member of the group join; absent means not known, never
+     * a default.
      */
-    record GroupStateValue(String group, boolean exists, String state, long epoch, List<GroupMemberState> members)
+    record GroupStateValue(
+            String group, boolean exists, String state, long epoch, List<GroupMemberState> members, java.util.Optional<String> protocol)
             implements StateValue {
         public GroupStateValue {
             Objects.requireNonNull(group, "group");
@@ -201,6 +204,15 @@ public sealed interface StateValue {
             if (exists && state.isEmpty()) {
                 throw new IllegalArgumentException("a group that exists has a state");
             }
+            Objects.requireNonNull(protocol, "protocol");
+            if (protocol.isPresent() && (!exists || !(protocol.get().equals("classic") || protocol.get().equals("consumer")))) {
+                throw new IllegalArgumentException("a group's protocol is classic or consumer, and only a group that exists has one");
+            }
+        }
+
+        /** A group whose protocol the backend does not report. */
+        public GroupStateValue(String group, boolean exists, String state, long epoch, List<GroupMemberState> members) {
+            this(group, exists, state, epoch, members, java.util.Optional.empty());
         }
 
         @Override

@@ -58,8 +58,12 @@ const (
 
 	// StateTopology is the brokers, the named topics (identity, partitions, leaders) and the named group coordinators (D1-11).
 	// StateLeaderEpoch is the leader epoch of each partition in it (D5b-12): how many times kfake moved the partition.
-	StateTopology         = "state.read.topology"
-	StateLeaderEpoch      = "state.field.topology.leader-epoch"
+	StateTopology    = "state.read.topology"
+	StateLeaderEpoch = "state.field.topology.leader-epoch"
+
+	// StateGroupProtocol says which protocol a group uses, classic or consumer, learned from the joins the cluster
+	// saw (D4-16). A group no member ever joined has none, reported as unknown.
+	StateGroupProtocol    = "state.field.group-state.protocol"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
 
@@ -256,7 +260,7 @@ var FetchErrorCodes = []int16{1, 6, 29}
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateLeaderEpoch, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,

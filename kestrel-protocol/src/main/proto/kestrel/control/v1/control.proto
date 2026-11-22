@@ -1018,6 +1018,9 @@ message GroupStateValue {
   // The generation of a classic group or the epoch of a Consumer-protocol group.
   int64 epoch = 4;
   repeated GroupMemberEntry members = 5;
+  // "classic" or "consumer", from the join requests the backend saw (capability state.field.group-state.protocol). Not set is not
+  // known, never a default.
+  optional string protocol = 6;
 }
 
 message GroupMemberEntry {

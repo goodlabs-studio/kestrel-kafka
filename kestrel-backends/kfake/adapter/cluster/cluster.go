@@ -139,12 +139,13 @@ type APIRange struct {
 
 // Cluster is a running kfake cluster with the request-matching engine installed.
 type Cluster struct {
-	c     *kfake.Cluster
-	eng   *requestmatch.Engine
-	tr    *Transport
-	ep    Endpoints
-	major int
-	minor int
+	c         *kfake.Cluster
+	eng       *requestmatch.Engine
+	tr        *Transport
+	protocols *groupProtocols
+	ep        Endpoints
+	major     int
+	minor     int
 
 	mu         sync.Mutex
 	nodes      map[int32]node // the brokers there are now
@@ -221,12 +222,13 @@ func Start(spec Spec) (*Cluster, error) {
 	}
 	tr.install(c)
 	eng := requestmatch.Install(c)
-	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID) })
+	protocols := &groupProtocols{}
+	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID); protocols.note(r) })
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
-	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	if spec.TLS != nil {
 		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
 	}

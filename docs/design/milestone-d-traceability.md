@@ -60,15 +60,15 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 |---|---|---|---|
 | D4-01 FindCoordinator faults | N | S2a | Verified for before-apply codes 15 and 30 and the group predicate (`CoordinatorDiscoveryFaultContract`); stale discovery after a rehash is covered by client recovery in S3 | Partial |
 | D4-02 / 03 / 04 classic state, generation, member | N | S3 | Verified for the witness (`GroupStateContract`, classic protocol, unmodified Java consumer); stale-generation enforcement is not witnessed | Partial |
-| D4-05 / 06 session timeout, rebalance | N | S3 | NotStarted |
+| D4-05 / 06 session timeout, rebalance | N | S3b | Verified locally: a member that stops heartbeating without leaving (`close(Duration.ZERO)`) is removed by the session timeout and its partitions go to the other member; joins, leaves and expiries move the epoch and the assignment stays disjoint and complete (`GroupLifecycleContract`, unmodified Java consumers). Rebalances triggered by the coordinator moving or by topology change are not driven | Partial |
 | D4-07 faults in join and sync | N | S2d | Heartbeat (22, 25, 27) and JoinGroup (15, 16, 25, 27) and SyncGroup (22, 25, 27) verified: rejoin or join despite the fault (`HeartbeatFaultContract`, `GroupJoinFaultContract`); after-apply answers and fencing not done | Partial |
 | D4-08 static membership | N | S3 | Verified for the witness of an instance id; instance fencing is not exercised | Partial |
-| D4-09 / 10 eager and cooperative | N (client side) | S3 | NotStarted |
+| D4-09 / 10 eager and cooperative | N (client side) | S3b | Verified locally: the client's rebalance callbacks show that RangeAssignor revokes everything the first member owned (even what it keeps) and CooperativeStickyAssignor only what moves, and the witness shows the resulting assignment (`GroupLifecycleContract`); the semantics are the client's, the backend is shown to support both |
 | D4-11 OffsetCommit faults | W | exists (C1, C2) | Exists |
 | D4-12 OffsetFetch errors | N | S2b | Verified for before-apply codes 15, 16, 30 and the group predicate (`OffsetFetchFaultContract`); holds on OffsetFetch are not offered | Partial |
 | D4-13 committed offsets witness | N | exists (B4) | Exists |
-| D4-14 / 15 consumer protocol epochs | N, unverified with the Java client | S3 | NotStarted |
-| D4-16 protocol specific witness | N | S3 | Partial: the epoch is reported without saying which protocol the group uses; the Consumer protocol is not driven | Partial |
+| D4-14 / 15 consumer protocol epochs | N | S3b | Partial: a Java client on `group.protocol=consumer` is run by ConsumerGroupHeartbeat and never by JoinGroup, the group epoch moves with membership and the assignment transitions (revoked from one member, handed to the other); fencing of a stale member epoch is not driven (a fenced client recovers by itself) |
+| D4-16 protocol specific witness | N | S3b | Verified locally: `state.field.group-state.protocol` says classic or consumer, learned from the join requests the cluster saw (kfake does not say), and unknown for a group nobody joined; the epoch is then a generation or a member epoch | Verified |
 
 ## D5a response controls
 

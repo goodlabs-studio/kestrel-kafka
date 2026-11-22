@@ -188,6 +188,9 @@ func topologyValue(t cluster.Topology) *wire.StateValue {
 
 func groupValue(name string, g cluster.Group) *wire.StateValue {
 	body := &wire.GroupStateValue{Group: name, Exists: g.Exists, State: g.State, Epoch: g.Epoch}
+	if g.Protocol != "" {
+		body.Protocol = &g.Protocol
+	}
 	for _, m := range g.Members {
 		entry := &wire.GroupMemberEntry{MemberId: m.MemberID, InstanceId: m.InstanceID}
 		topics := make([]string, 0, len(m.Assignment))

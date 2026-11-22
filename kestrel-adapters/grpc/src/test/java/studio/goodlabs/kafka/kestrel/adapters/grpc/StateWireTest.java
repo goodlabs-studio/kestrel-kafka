@@ -118,6 +118,25 @@ class StateWireTest {
     }
 
     @Test
+    void aGroupsProtocolSurvivesTheTripAndAbsentStaysAbsent() {
+        StateQuery query = new StateQuery.GroupState("g");
+        for (java.util.Optional<String> protocol : List.of(
+                java.util.Optional.of("classic"), java.util.Optional.of("consumer"), java.util.Optional.<String>empty())) {
+            StateSnapshot snapshot = new StateSnapshot(
+                    query,
+                    new StateAnswer.Present(new StateValue.GroupStateValue("g", true, "Stable", 3, List.of(), protocol)),
+                    OptionalLong.of(7),
+                    ConsistencyGuarantee.AT_LEAST_FRONTIER,
+                    "t");
+
+            assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new StateValue.GroupStateValue(
+                        "g", true, "Stable", 1, List.of(), java.util.Optional.of("share")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void aTopologySurvivesTheTripAndAnAbsentTopicOrEpochStaysAbsent() {
         StateQuery query = new StateQuery.Topology(Set.of("t", "gone"), Set.of("g"));
         StateValue value = new StateValue.TopologyValue(
