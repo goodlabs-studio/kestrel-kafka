@@ -249,6 +249,8 @@ func Advertised() []string {
 		// A reset (RST) in place of an orderly close, on the same two cells (D2-03).
 		ResetID(PhaseBeforeApply, ProduceAPI),
 		ResetID(PhaseAfterApply, ProduceAPI),
+		// Closing the next accepted connections at accept, before any byte is read (D2-01).
+		RefuseConnection,
 	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
@@ -306,6 +308,11 @@ func Advertised() []string {
 func ErrorID(phase string, api int16, code int16) string {
 	return fmt.Sprintf("fault.%s.error.api-%d.%s", phase, api, codeToken(code))
 }
+
+// RefuseConnection is the capability of a connection rule that closes the next accepted connections at accept
+// (ADR-0015 amendment, D2-01). A broker-scoped selector would need fault.connection.match.broker, which is not
+// advertised.
+const RefuseConnection = "fault.connection.refuse"
 
 // ResetID is the capability to reset (abort with RST) the connection at phase on api (D2-03).
 func ResetID(phase string, api int16) string {

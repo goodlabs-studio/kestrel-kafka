@@ -268,6 +268,47 @@ public final class ObservingBackend implements ClusterBackend {
 
     private volatile HoldFlaw holdFlaw = HoldFlaw.NONE;
 
+    /** One deliberate departure from the connection fault contract (D2-01): each must be caught by {@link ConnectionFaultContract}. */
+    public enum ConnectionFlaw {
+        NONE,
+        /** The connection is served although a refusal was recorded. */
+        SERVES_THE_REFUSED_CONNECTION,
+        /** The rule never runs out: every later connection is refused too. */
+        NEVER_SPENT,
+        /** A refusal is not recorded. */
+        REFUSAL_NOT_RECORDED,
+        /** A refusal is recorded as a close by the peer. */
+        RECORDED_AS_PEER_CLOSE,
+        /** A refusal is recorded with no cause. */
+        REFUSAL_WITHOUT_CAUSE,
+        /** A refusal reuses the connection id of the previous one. */
+        REFUSAL_REUSES_THE_CONNECTION_ID,
+        /** A disarmed rule keeps refusing. */
+        DISARM_IS_IGNORED,
+        /** Arming a connection rule disturbs the connections that were already open. */
+        ARMING_CLOSES_OPEN_CONNECTIONS,
+        /** A broker-scoped rule is armed although the double has no cell for it. */
+        UNADVERTISED_SCOPE_ARMED,
+        /** A rule id already armed is armed again. */
+        DUPLICATE_ID_ARMED
+    }
+
+    /** What the double can do to a connection. */
+    public static final Set<CapabilityId> ALL_CONNECTION_FAULTS = Set.of(new CapabilityId("fault.connection.refuse"));
+
+    private volatile ConnectionFlaw connectionFlaw = ConnectionFlaw.NONE;
+
+    /** This double, with this deliberate departure from the connection fault contract. */
+    public ObservingBackend withConnectionFlaw(ConnectionFlaw connectionFlaw) {
+        this.connectionFlaw = connectionFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can connect the way an unmodified one does. */
+    public ConnectionTraffic connectionTraffic() {
+        return session -> ((Session) session).connectClient();
+    }
+
     /** This double, with this deliberate departure from the hold contract. */
     public ObservingBackend withHoldFlaw(HoldFlaw holdFlaw) {
         this.holdFlaw = holdFlaw;
@@ -324,7 +365,7 @@ public final class ObservingBackend implements ClusterBackend {
 
     /** Everything the double observes, says about state, and can do to an OffsetCommit. */
     public static final Set<CapabilityId> ALL_CAPABILITIES =
-            unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS),
+            unionOf(unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS), ALL_CONNECTION_FAULTS),
                     Set.of(ObservationCapabilities.RULE_ARMING));
 
     private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
@@ -599,11 +640,22 @@ public final class ObservingBackend implements ClusterBackend {
                 }
 
                 @Override
+                public ArmedRule armConnection(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                    return armConnectionRule(rule);
+                }
+
+                @Override
                 public void disarm(RuleId ruleId) {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
                     synchronized (lock) {
+                        if (connectionRules.containsKey(ruleId)) {
+                            if (connectionFlaw != ConnectionFlaw.DISARM_IS_IGNORED) {
+                                connectionRules.remove(ruleId);
+                            }
+                            return;
+                        }
                         if (!armedRules.removeIf(r -> r.id().equals(ruleId)) && flaw != Flaw.UNKNOWN_DISARM_SILENT) {
                             throw new BackendError.NotFound("no rule " + ruleId + " is armed");
                         }
@@ -1063,6 +1115,124 @@ public final class ObservingBackend implements ClusterBackend {
                 } else {
                     subscriber.onError(error);
                 }
+            }
+        }
+
+        // --- connection rules (D2-01) ---
+
+        /** A connection rule, how many connections it may still refuse, and the arming that caused its refusals. */
+        private final class Refusal {
+            final studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule;
+            int remaining;
+            EventId armedEvent;
+
+            Refusal(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                this.rule = rule;
+                this.remaining = rule.selector().count();
+            }
+        }
+
+        private final Map<RuleId, Refusal> connectionRules = new java.util.LinkedHashMap<>();
+        private int connectionNumber;
+        private String lastRefusedConnection;
+
+        ArmedRule armConnectionRule(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+            if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
+                throw missing(CoreCapabilities.FAULT_ARMING);
+            }
+            Set<CapabilityId> lacking = new java.util.HashSet<>(rule.required());
+            lacking.removeAll(advertised);
+            if (!lacking.isEmpty() && connectionFlaw != ConnectionFlaw.UNADVERTISED_SCOPE_ARMED) {
+                throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
+            }
+            Refusal refusal = new Refusal(rule);
+            synchronized (lock) {
+                boolean taken = connectionRules.containsKey(rule.id())
+                        || armedRules.stream().anyMatch(r -> r.id().equals(rule.id()));
+                if (taken && connectionFlaw != ConnectionFlaw.DUPLICATE_ID_ARMED) {
+                    throw new BackendError.AlreadyExists("rule " + rule.id() + " is already armed");
+                }
+                connectionRules.put(rule.id(), refusal);
+                if (connectionFlaw == ConnectionFlaw.ARMING_CLOSES_OPEN_CONNECTIONS) {
+                    openClients.forEach(c -> c.broken = true);
+                }
+            }
+            if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
+                return ArmedRule.acknowledged(rule.id());
+            }
+            long sequence = record(seq -> new ScenarioEvent.RuleArmed(
+                    eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
+            synchronized (lock) {
+                refusal.armedEvent = eventId(sequence);
+            }
+            return new ArmedRule(rule.id(), OptionalLong.of(sequence));
+        }
+
+        private final List<Client> openClients = new ArrayList<>();
+
+        /** One client connection of the double: refused at accept or served, and later broken or not. */
+        private final class Client implements ConnectionTraffic.Connection {
+            final boolean refused;
+            volatile boolean broken;
+
+            Client(boolean refused) {
+                this.refused = refused;
+            }
+
+            @Override
+            public boolean answered() {
+                if (refused || broken) {
+                    return false;
+                }
+                handleRequest(false);
+                return true;
+            }
+
+            @Override
+            public void close() {
+                synchronized (lock) {
+                    openClients.remove(this);
+                }
+            }
+        }
+
+        /** A client connects: the first rule with a count left, in arming order, refuses it at accept. */
+        ConnectionTraffic.Connection connectClient() {
+            synchronized (lock) {
+                connectionNumber++;
+                Refusal acting = null;
+                for (Refusal refusal : connectionRules.values()) {
+                    if (refusal.remaining > 0 || connectionFlaw == ConnectionFlaw.NEVER_SPENT) {
+                        acting = refusal;
+                        break;
+                    }
+                }
+                if (acting == null) {
+                    Client served = new Client(false);
+                    openClients.add(served);
+                    return served;
+                }
+                acting.remaining--;
+                String id = connectionFlaw == ConnectionFlaw.REFUSAL_REUSES_THE_CONNECTION_ID && lastRefusedConnection != null
+                        ? lastRefusedConnection
+                        : "conn-refused-" + connectionNumber;
+                lastRefusedConnection = id;
+                if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)
+                        && connectionFlaw != ConnectionFlaw.REFUSAL_NOT_RECORDED) {
+                    Refusal refusal = acting;
+                    boolean asPeer = connectionFlaw == ConnectionFlaw.RECORDED_AS_PEER_CLOSE;
+                    boolean noCause = connectionFlaw == ConnectionFlaw.REFUSAL_WITHOUT_CAUSE;
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(),
+                            asPeer ? ConnectionCloseReason.PEER : ConnectionCloseReason.REFUSED,
+                            Optional.empty(), Optional.of(new ConnectionId(id)),
+                            noCause || asPeer ? Optional.empty() : Optional.ofNullable(refusal.armedEvent)));
+                }
+                Client client = new Client(connectionFlaw != ConnectionFlaw.SERVES_THE_REFUSED_CONNECTION);
+                if (!client.refused) {
+                    openClients.add(client);
+                }
+                return client;
             }
         }
 

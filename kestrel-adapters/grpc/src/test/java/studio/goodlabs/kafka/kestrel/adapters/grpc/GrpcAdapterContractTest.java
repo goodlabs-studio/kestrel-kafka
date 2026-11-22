@@ -48,7 +48,8 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         ConnectionIdentityContract,
         StateWitnessContract,
         OffsetCommitFaultContract,
-        HoldContract {
+        HoldContract,
+        studio.goodlabs.kafka.kestrel.contract.ConnectionFaultContract {
 
     private static final int RETENTION = 64;
 
@@ -60,6 +61,12 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
     @Override
     public Optional<HoldTraffic> holdTraffic() {
         return Optional.of(new HostedHoldTraffic(fixture.host, double_.holdTraffic()));
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic> connectionTraffic() {
+        studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic direct = double_.connectionTraffic();
+        return Optional.of(session -> direct.connect(fixture.host.session(session.id())));
     }
 
     @Override

@@ -293,6 +293,33 @@ func (s *Server) ArmRule(ctx context.Context, req *wire.ArmRuleRequest) (*wire.A
 	return &wire.ArmRuleResponse{ReplayCursor: &c}, nil
 }
 
+// ArmConnectionRule installs a connection rule: a fault on the next accepted connections (ADR-0015 amendment, D2-01).
+func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionRuleRequest) (*wire.ArmRuleResponse, error) {
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	r := req.GetRule()
+	if r.GetRefuse() == nil {
+		return nil, invalid(ctx, "the connection rule names no action")
+	}
+	rule := session.ConnectionRule{ID: r.GetRuleId(), Count: int(r.GetCount())}
+	if r.BrokerId != nil {
+		b := r.GetBrokerId()
+		rule.Broker = &b
+	}
+	cursor, err := sess.ArmConnection(rule)
+	if err != nil {
+		var m *session.MissingError
+		if errors.As(err, &m) {
+			return nil, missing(ctx, m)
+		}
+		return nil, translate(ctx, err)
+	}
+	c := int64(cursor)
+	return &wire.ArmRuleResponse{ReplayCursor: &c}, nil
+}
+
 func (s *Server) DisarmRule(ctx context.Context, req *wire.DisarmRuleRequest) (*wire.DisarmRuleResponse, error) {
 	sess, err := s.open(ctx, req.GetSessionId())
 	if err != nil {
@@ -925,6 +952,8 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_SHUTDOWN
 	case "broker-removed":
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
+	case "refused":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

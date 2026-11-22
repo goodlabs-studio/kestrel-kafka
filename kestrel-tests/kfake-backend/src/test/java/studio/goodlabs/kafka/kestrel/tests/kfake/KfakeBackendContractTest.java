@@ -21,6 +21,8 @@ import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
@@ -100,6 +102,7 @@ class KfakeBackendContractTest
                 AfterApplyFaultContract,
                 OffsetCommitFaultContract,
                 HoldContract,
+                ConnectionFaultContract,
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
@@ -216,6 +219,11 @@ class KfakeBackendContractTest
     @Override
     public Optional<HoldTraffic> holdTraffic() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ConnectionTraffic> connectionTraffic() {
+        return Optional.of(new RawConnectionTraffic());
     }
 
     @Override

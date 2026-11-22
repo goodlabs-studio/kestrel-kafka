@@ -58,6 +58,8 @@ const (
 	CloseShutdown
 	// CloseBrokerRemoved is a close because the broker the connection was to left the cluster.
 	CloseBrokerRemoved
+	// CloseRefused is a close at accept by a connection rule, before any byte was read (D2-01).
+	CloseRefused
 )
 
 // TransportObserver is told what the transport sees, from the goroutines that write and close
@@ -107,6 +109,9 @@ type Transport struct {
 	// nothing fails closed, so nothing is ever guessed.
 	lostBound      map[string]*frame
 	lostBoundOrder []string
+
+	// refuse_ are the connection rules that close the next accepted connections at accept (D2-01), in arming order.
+	refuse_ []*refuseRule
 
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
@@ -283,19 +288,95 @@ func (advertisedAddr) Network() string  { return "tcp" }
 func (a advertisedAddr) String() string { return string(a) }
 
 func (l *listener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		l.t.mu.Lock()
+		// A connection accepted before an observer was attached (the backend's own probes while the
+		// session starts) is never reported: the stream holds what the system under test did.
+		_, port, _ := net.SplitHostPort(c.LocalAddr().String())
+		// The id is minted here, before a frame is read, and never handed out again in this session (#120).
+		id := l.t.mintConnectionIDLocked()
+		if armed, ok := l.t.takeRefuseLocked(); ok {
+			obs := l.t.obs
+			l.t.mu.Unlock()
+			// The refused connection never reaches kfake: it is closed here, before any byte is read, and the
+			// loop accepts the next one (D2-01).
+			l.t.refuse(c, id, armed, obs)
+			continue
+		}
+		tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: id, lost: make(chan struct{})}
+		l.t.conns[tc] = struct{}{}
+		l.t.mu.Unlock()
+		return tc, nil
 	}
-	l.t.mu.Lock()
-	defer l.t.mu.Unlock()
-	// A connection accepted before an observer was attached (the backend's own probes while the
-	// session starts) is never reported: the stream holds what the system under test did.
-	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
-	// The id is minted here, before a frame is read, and never handed out again in this session (#120).
-	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: l.t.mintConnectionIDLocked(), lost: make(chan struct{})}
-	l.t.conns[tc] = struct{}{}
-	return tc, nil
+}
+
+// refuseRule is a connection rule that closes the next accepted connections at accept (D2-01).
+type refuseRule struct {
+	id        string
+	remaining int
+	armed     uint64 // the sequence of the RuleArmed event that causes each refusal
+}
+
+// ArmRefuse installs a rule that refuses the next count accepted connections; armed is the sequence of its
+// RuleArmed event. Rules are consulted in arming order and the first with a count left decides.
+func (t *Transport) ArmRefuse(id string, count int, armed uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refuse_ = append(t.refuse_, &refuseRule{id: id, remaining: count, armed: armed})
+}
+
+// HasRefuse reports whether a connection rule with this id is armed.
+func (t *Transport) HasRefuse(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, r := range t.refuse_ {
+		if r.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// DisarmRefuse removes a connection rule and reports whether it was armed.
+func (t *Transport) DisarmRefuse(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, r := range t.refuse_ {
+		if r.id == id {
+			t.refuse_ = append(t.refuse_[:i], t.refuse_[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// takeRefuseLocked consumes one refusal from the first rule that has one left. Call with t.mu held.
+func (t *Transport) takeRefuseLocked() (armed uint64, ok bool) {
+	for _, r := range t.refuse_ {
+		if r.remaining > 0 {
+			r.remaining--
+			return r.armed, true
+		}
+	}
+	return 0, false
+}
+
+// refuse closes c with a reset and reports it. If the socket cannot be reset the close would be an orderly one,
+// which is not the fault asked for: the session fails instead of recording a refusal that was not (as for D2-03).
+func (t *Transport) refuse(c net.Conn, id string, armed uint64, obs TransportObserver) {
+	if l, ok := c.(interface{ SetLinger(int) error }); !ok || l.SetLinger(0) != nil {
+		if obs != nil {
+			obs.Defect(errors.New("transport: a refused connection cannot be reset (no SO_LINGER); it was closed in order"))
+		}
+	}
+	_ = c.Close()
+	if obs != nil {
+		obs.ConnectionClosed("", id, CloseRefused, armed)
+	}
 }
 
 type closeCause struct {

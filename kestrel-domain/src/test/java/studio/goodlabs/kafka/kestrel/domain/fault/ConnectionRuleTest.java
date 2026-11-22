@@ -1,0 +1,68 @@
+package studio.goodlabs.kafka.kestrel.domain.fault;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.EventTrace;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+
+class ConnectionRuleTest {
+
+    private static final Instant NOW = Instant.parse("2026-11-21T00:00:00Z");
+
+    @Test
+    void aRefusalNeedsArmingAndTheRefuseCellAndABrokerScopeTheBrokerMatch() {
+        assertThat(new ConnectionRule(new RuleId("r"), ConnectionSelector.next(1), new ConnectionAction.Refuse()).required())
+                .extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder("fault.arming", "fault.connection.refuse");
+        assertThat(new ConnectionRule(new RuleId("r"), ConnectionSelector.nextOn(new BrokerId(1), 2), new ConnectionAction.Refuse())
+                        .required())
+                .extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder("fault.arming", "fault.connection.refuse", "fault.connection.match.broker");
+    }
+
+    @Test
+    void aConnectionRuleActsOnOneToAThousandConnections() {
+        for (int bad : new int[] {0, -1, ConnectionSelector.MAX_COUNT + 1}) {
+            assertThatThrownBy(() -> ConnectionSelector.next(bad)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(ConnectionSelector.next(ConnectionSelector.MAX_COUNT).count()).isEqualTo(1000);
+    }
+
+    private static ScenarioEvent armed(long seq) {
+        return new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, NOW, new RuleId("r"), Optional.empty());
+    }
+
+    private static ScenarioEvent refused(long seq, Optional<RequestId> request, Optional<EventId> cause) {
+        return new ScenarioEvent.ConnectionClosed(
+                new EventId("e" + seq), seq, NOW, ConnectionCloseReason.REFUSED, request,
+                Optional.of(new ConnectionId("conn-1")), cause);
+    }
+
+    @Test
+    void aRefusedConnectionNamesNoRequestAndIsCausedByTheArmingOfItsRule() {
+        assertThat(EventTrace.completed(List.of(armed(1), refused(2, Optional.empty(), Optional.of(new EventId("e1"))))))
+                .isNotNull();
+        assertThatThrownBy(() -> EventTrace.completed(List.of(armed(1), refused(2, Optional.empty(), Optional.empty()))))
+                .as("a refusal with no cause").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> EventTrace.completed(List.of(
+                        armed(1), refused(2, Optional.of(new RequestId("req-1")), Optional.of(new EventId("e1"))))))
+                .as("a refusal naming a request").isInstanceOf(IllegalArgumentException.class);
+        ScenarioEvent other = new ScenarioEvent.ConnectionClosed(
+                new EventId("e2"), 2, NOW, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
+        assertThatThrownBy(() -> EventTrace.completed(List.of(armed(1), other, refused(3, Optional.empty(), Optional.of(new EventId("e2"))))))
+                .as("a refusal caused by something that is not an arming").isInstanceOf(IllegalArgumentException.class);
+    }
+}

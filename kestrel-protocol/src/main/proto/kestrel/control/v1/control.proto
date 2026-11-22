@@ -58,6 +58,11 @@ service KestrelControl {
   rpc ArmRule(ArmRuleRequest) returns (ArmRuleResponse);
 
   rpc DisarmRule(DisarmRuleRequest) returns (DisarmRuleResponse);
+  // Installs a connection rule (ADR-0015 amendment, D2-01): a fault on the next accepted connections, not on a
+  // request. Same acknowledgement as ArmRule (RuleArmed first, its sequence as the replay cursor); removed with
+  // DisarmRule. Additive within version 2: a client calls it only for a session that advertises its capability
+  // fault.connection.refuse.
+  rpc ArmConnectionRule(ArmConnectionRuleRequest) returns (ArmRuleResponse);
   // Releases what a hold rule holds now (#125, #58, ADR-0015 section 3a): a request held before apply or a response
   // withheld. A mutating call. Additive within version 2: a backend that does not advertise a hold capability
   // never has a hold, so a client that has not seen one advertised never calls it.
@@ -423,6 +428,24 @@ message ArmRuleRequest {
   FaultRule rule = 2;
 }
 
+message ConnectionRule {
+  string rule_id = 1;
+  // The next count connections accepted after the arming (1 to 1000).
+  uint32 count = 2;
+  // Only the connections of this broker. Not set is any broker. Needs fault.connection.match.broker.
+  optional int32 broker_id = 3;
+  message Refuse {}
+  oneof action {
+    // Close at accept with a reset, before any byte is read. Capability fault.connection.refuse.
+    Refuse refuse = 4;
+  }
+}
+
+message ArmConnectionRuleRequest {
+  string session_id = 1;
+  ConnectionRule rule = 2;
+}
+
 message ArmRuleResponse {
   // The sequence of the RuleArmed event of the rule, present exactly when replayable observation
   // is negotiated for the session. Arming and observation are independent (ADR-0006).
@@ -521,6 +544,8 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_PEER = 2;
   CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
+  // A connection rule closed it at accept, before any byte was read (ADR-0015 amendment, D2-01). Names no request.
+  CONNECTION_CLOSE_REASON_REFUSED = 5;
 }
 
 message PartitionReference {

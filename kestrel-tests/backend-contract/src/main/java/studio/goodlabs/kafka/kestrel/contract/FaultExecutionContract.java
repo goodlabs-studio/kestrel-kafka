@@ -120,6 +120,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !FetchFaultContract.isFetchId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
+                // A connection rule acts on a connection, not a request: its own contract drives it.
+                .filter(id -> !ConnectionFaultContract.isConnectionFaultId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
     }

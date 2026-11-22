@@ -571,6 +571,8 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_PEER = 2;
   CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
+  // A connection rule closed it at accept, before any byte was read (the remote host does not arm connection rules yet).
+  CONNECTION_CLOSE_REASON_REFUSED = 5;
 }
 
 message PartitionReference {

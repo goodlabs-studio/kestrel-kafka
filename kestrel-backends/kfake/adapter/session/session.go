@@ -114,6 +114,7 @@ type Session struct {
 
 	holds *hold.Registry // the requests held and the responses withheld, resolved once each
 
+	armMu   sync.Mutex // serialises the arming of rules, so a rule id is armed once across both kinds
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
 	closed  bool
@@ -189,6 +190,11 @@ func (s *Session) Recorder() *recorder.Recorder { return s.rec }
 // Arm installs r and returns the sequence of its RuleArmed event. It returns only after the rule is
 // active: a request that arrives afterwards is counted against it.
 func (s *Session) Arm(r Rule) (uint64, error) {
+	s.armMu.Lock()
+	defer s.armMu.Unlock()
+	if s.cl.Transport().HasRefuse(r.ID) {
+		return 0, fmt.Errorf("rule %q: %w", r.ID, requestmatch.ErrDuplicateRule)
+	}
 	switch {
 	case r.Action == ActionHoldRequest && r.Phase != capability.PhaseBeforeApply:
 		return 0, fmt.Errorf("%w: a request is held before it is applied, not at %s", requestmatch.ErrInvalidRule, r.Phase)
@@ -218,12 +224,56 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	return cursor, nil
 }
 
+// ConnectionRule is a rule that acts on the next accepted connections, not on a request (ADR-0015 amendment, D2-01).
+type ConnectionRule struct {
+	ID     string
+	Count  int    // the next Count connections accepted after the arming
+	Broker *int32 // a broker-scoped rule needs fault.connection.match.broker, which is not advertised
+}
+
+// ArmConnection installs a connection rule that refuses the next r.Count accepted connections and returns the
+// sequence of its RuleArmed event, which is the cause of every refusal. A rule id is armed once across request
+// rules and connection rules.
+func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
+	required := []string{capability.FaultArming, capability.RefuseConnection}
+	if r.Broker != nil {
+		required = append(required, "fault.connection.match.broker")
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
+		return 0, &MissingError{IDs: missing, Reason: "connection rule " + r.ID + " cannot be honored by this backend"}
+	}
+	switch {
+	case r.ID == "":
+		return 0, fmt.Errorf("%w: rule needs an id", requestmatch.ErrInvalidRule)
+	case len(r.ID) > requestmatch.MaxRuleIDBytes:
+		return 0, fmt.Errorf("%w: rule id is %d bytes, over the %d byte limit", requestmatch.ErrInvalidRule, len(r.ID), requestmatch.MaxRuleIDBytes)
+	case r.Count < 1 || r.Count > 1000:
+		return 0, fmt.Errorf("%w: a connection rule acts on 1 to 1000 connections: %d", requestmatch.ErrInvalidRule, r.Count)
+	}
+	s.armMu.Lock()
+	defer s.armMu.Unlock()
+	tr := s.cl.Transport()
+	if tr.HasRefuse(r.ID) || s.obs.IsArmed(r.ID) {
+		return 0, fmt.Errorf("rule %q: %w", r.ID, requestmatch.ErrDuplicateRule)
+	}
+	// RuleArmed is recorded before the rule is active, so it exists before the first refusal it causes.
+	cursor, err := s.obs.RecordRuleArmed(r.ID, 0)
+	if err != nil {
+		return 0, err
+	}
+	tr.ArmRefuse(r.ID, r.Count, cursor)
+	return cursor, nil
+}
+
 // ErrNoSuchRule is returned by Disarm for a rule that is not armed (never armed, or already disarmed).
 var ErrNoSuchRule = errors.New("no such rule is armed")
 
 // Disarm stops a rule from counting or matching. A rule that is not armed is ErrNoSuchRule, never a silent
 // success.
 func (s *Session) Disarm(id string) error {
+	if s.cl.Transport().DisarmRefuse(id) {
+		return nil
+	}
 	if !s.obs.Disarm(id) {
 		return fmt.Errorf("rule %q: %w", id, ErrNoSuchRule)
 	}
@@ -344,6 +394,8 @@ func (t transportObserver) ConnectionClosed(requestID, connection string, reason
 		name = "shutdown"
 	case cluster.CloseBrokerRemoved:
 		name = "broker-removed"
+	case cluster.CloseRefused:
+		name = "refused"
 	}
 	t.obs.RecordConnectionClosed(requestID, connection, name, cause)
 }

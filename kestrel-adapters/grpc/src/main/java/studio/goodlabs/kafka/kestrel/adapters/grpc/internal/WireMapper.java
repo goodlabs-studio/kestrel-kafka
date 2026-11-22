@@ -511,6 +511,33 @@ public final class WireMapper {
         });
     }
 
+    public static ControlProto.ConnectionRule toWire(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+        ControlProto.ConnectionRule.Builder builder = ControlProto.ConnectionRule.newBuilder()
+                .setRuleId(rule.id().value())
+                .setCount(rule.selector().count());
+        rule.selector().broker().ifPresent(b -> builder.setBrokerId(b.value()));
+        if (rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse) {
+            builder.setRefuse(ControlProto.ConnectionRule.Refuse.getDefaultInstance());
+        } else {
+            throw new IllegalStateException("unmapped connection action " + rule.action());
+        }
+        return builder.build();
+    }
+
+    public static studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule fromWire(ControlProto.ConnectionRule rule) {
+        return checked("connection rule", () -> {
+            if (rule.getActionCase() != ControlProto.ConnectionRule.ActionCase.REFUSE) {
+                throw new IllegalArgumentException("the connection rule names no action known to this version");
+            }
+            studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector selector = new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector(
+                    rule.hasBrokerId()
+                            ? java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(rule.getBrokerId()))
+                            : java.util.Optional.empty(),
+                    rule.getCount());
+            return new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule(new RuleId(rule.getRuleId()), selector, new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse());
+        });
+    }
+
     public static ControlProto.FaultRule toWire(FaultRule rule) {
         RequestSelector selector = rule.selector();
         ControlProto.RequestSelector.Builder wireSelector = ControlProto.RequestSelector.newBuilder()
@@ -617,6 +644,8 @@ public final class WireMapper {
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_SHUTDOWN;
             case BROKER_REMOVED:
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_REMOVED;
+            case REFUSED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -632,6 +661,8 @@ public final class WireMapper {
                 return ConnectionCloseReason.SHUTDOWN;
             case CONNECTION_CLOSE_REASON_BROKER_REMOVED:
                 return ConnectionCloseReason.BROKER_REMOVED;
+            case CONNECTION_CLOSE_REASON_REFUSED:
+                return ConnectionCloseReason.REFUSED;
             default:
                 throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
         }
