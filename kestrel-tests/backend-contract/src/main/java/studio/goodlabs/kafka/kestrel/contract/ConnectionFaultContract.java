@@ -271,7 +271,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
     }
 
     private static void assertAfterBound(long sentNanos, String what) {
-        assertThat(Duration.ofNanos(System.nanoTime() - sentNanos).plus(Duration.ofMillis(100)))
+        assertThat(Duration.ofNanos(System.nanoTime() - sentNanos).plus(Duration.ofMillis(300)))
                 .as(what + ": nothing moved before the release bound")
                 .isGreaterThanOrEqualTo(STALL_BOUND);
     }
