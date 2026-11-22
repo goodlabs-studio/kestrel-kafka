@@ -11,6 +11,9 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
+import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
+import studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals;
+import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
@@ -132,13 +135,20 @@ final class HostRuns {
      * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
      * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
      */
-    RemoteProto.Run signal(String runId) {
+    RemoteProto.Run signal(String runId, String barrier) {
         Run run = find(runId);
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
         }
-        run.signal();
+        if (barrier.isEmpty()) {
+            run.signal();
+        } else if (run.plan.barriers().contains(barrier)) {
+            run.signalBarrier(barrier);
+        } else {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "the run's definition awaits no external barrier named '" + barrier + "' (it awaits " + run.plan.barriers() + ")");
+        }
         return run.snapshot();
     }
 
@@ -176,10 +186,11 @@ final class HostRuns {
                 run.awaitSignal();
                 return new ExternalWorkloadDone();
             };
+            ExternalSignals signals = (name, max) -> run.awaitBarrier(name, max);
             ExecuteScenario executing = run.plan.externalWorkload()
-                    ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver)
+                    ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver, signals)
                     : KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options());
-            outcome = RemoteScenarios.toWire(executing.run(run.plan.scenario()).outcome());
+            outcome = RemoteScenarios.toWire(executing.run(run.plan.scenario(), run.progress).outcome());
         } catch (IllegalArgumentException refused) {
             // The registry or the backend refused its name or options: nothing ran, and the definition is what is wrong.
             outcome = RemoteScenarios.toWire(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()));
@@ -220,7 +231,11 @@ final class HostRuns {
         private List<String> endpoints = List.of();
         private RemoteProto.RunOutcome outcome;
         private boolean signalled;
+        private final java.util.TreeSet<String> barriers = new java.util.TreeSet<>();
         private Thread thread;
+        /** What becomes of each step; the engine writes it while the run goes. */
+        final StepProgress progress = StepProgress.create();
+        private List<StepResult> finalSteps = List.of();
 
         Run(String id, RemoteScenarios.Plan plan) {
             this.id = id;
@@ -228,7 +243,9 @@ final class HostRuns {
         }
 
         synchronized RemoteProto.Run snapshot() {
-            RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled);
+            RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
+                    .addAllSignalledBarriers(barriers)
+                    .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
                 run.addAllBootstrapServers(endpoints);
             }
@@ -261,6 +278,26 @@ final class HostRuns {
             }
         }
 
+        /** Gives the external barrier {@code name}; given once, it stays given. */
+        synchronized void signalBarrier(String name) {
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && barriers.add(name)) {
+                notifyAll();
+            }
+        }
+
+        /** Waits at most {@code max} for the barrier; true once it has been given. An interrupt ends the wait. */
+        synchronized boolean awaitBarrier(String name, java.time.Duration max) throws InterruptedException {
+            long limit = System.nanoTime() + max.toNanos();
+            while (!barriers.contains(name)) {
+                long remaining = limit - System.nanoTime();
+                if (remaining <= 0) {
+                    return false;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            return true;
+        }
+
         synchronized void signal() {
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && !signalled) {
                 signalled = true;
@@ -288,6 +325,9 @@ final class HostRuns {
             }
             state = RemoteProto.RunState.RUN_STATE_TERMINAL;
             outcome = result;
+            // What the steps came to is as final as the outcome: a step still pending was never reached.
+            progress.finish();
+            finalSteps = progress.snapshot();
             endpoints = List.of();
             thread = null;
             notifyAll();

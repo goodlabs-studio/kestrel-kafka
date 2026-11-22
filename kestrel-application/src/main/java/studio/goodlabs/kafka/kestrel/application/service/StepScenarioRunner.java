@@ -269,7 +269,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
      * later, or armed with another action has nothing to release, so it could only fail at run time.
      */
     private static Optional<ScenarioOutcome> releaseOfANonHold(Scenario scenario) {
-        List<Step> steps = scenario.steps();
+        List<Step> steps = Steps.flatten(scenario.steps());
         for (int i = 0; i < steps.size(); i++) {
             if (!(steps.get(i) instanceof Step.ReleaseHold release)) {
                 continue;
@@ -903,6 +903,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void awaitSignal(String path, Step.AwaitSignal step) {
+            // The signal comes from the workload, so the workload starts here if it has not (as at a WaitFor): traffic is what
+            // an external barrier waits for, and a rule must be armed before it, which is what the steps before this one did.
+            startWorkload();
             while (true) {
                 long left = deadline - System.nanoTime();
                 if (left <= 0) {

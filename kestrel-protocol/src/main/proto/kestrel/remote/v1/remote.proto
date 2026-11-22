@@ -1082,6 +1082,35 @@ message ScenarioDefinition {
   // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
   // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
   bool external_workload = 9;
+  // Composition (S9b, Proposed; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
+  // ids may refer to as ${name}, the arguments bound to them (a parameter with no argument takes its default and is otherwise
+  // required; an argument that is not a parameter or breaks its constraint is refused), and fragments (D8-13) the steps may
+  // invoke. Everything is expanded when the definition is decoded: the engine runs plain steps and has no variable.
+  repeated ParameterDecl parameters = 10;
+  map<string, string> arguments = 11;
+  repeated FragmentDecl fragments = 12;
+}
+
+enum ParameterType {
+  PARAMETER_TYPE_UNSPECIFIED = 0;  // never valid
+  PARAMETER_TYPE_STRING = 1;       // `pattern` is required and the whole value must match it
+  PARAMETER_TYPE_INTEGER = 2;      // `min` and `max` are required (inclusive); the value is rendered as a decimal into text
+}
+
+message ParameterDecl {
+  string name = 1;
+  ParameterType type = 2;
+  optional string pattern = 3;
+  optional int64 min = 4;
+  optional int64 max = 5;
+  optional string default_value = 6;
+}
+
+// A named list of steps with a typed interface. Its steps may not invoke a fragment (no recursion).
+message FragmentDecl {
+  string name = 1;
+  repeated ParameterDecl parameters = 2;
+  repeated ScenarioStep steps = 3;
 }
 
 // A closed set. An unset step is refused.
@@ -1093,7 +1122,102 @@ message ScenarioStep {
     ArmStep arm = 2;
     // Release what a hold rule holds.
     ReleaseHoldStep release_hold = 3;
+    // Composition (Proposed, `scenario.composition.v1`).
+    ParallelStep parallel = 4;
+    ConditionalStep conditional = 5;
+    RepeatStep repeat = 6;
+    BarrierStep barrier = 7;
+    AwaitSignalStep await_signal = 8;
+    // Expanded in place when the definition is decoded.
+    InvokeFragmentStep invoke = 9;
+    // Takes a partition-offsets witness and keeps it as `name` for a condition to read (the only witness kind on the wire so far).
+    WitnessStep witness = 10;
   }
+}
+
+enum JoinPolicy {
+  JOIN_POLICY_UNSPECIFIED = 0;  // never valid
+  JOIN_POLICY_FAIL_FAST = 1;    // the first branch that ends badly cancels the rest
+  JOIN_POLICY_WAIT_ALL = 2;     // every branch runs to its own end
+}
+
+// Two to 16 branches on threads of their own, joined before the step ends.
+message ParallelStep {
+  string name = 1;
+  repeated BranchSpec branches = 2;
+  JoinPolicy join = 3;
+}
+
+message BranchSpec {
+  string name = 1;
+  repeated ScenarioStep steps = 2;
+}
+
+// One arm, chosen by a condition over witnesses an earlier step of the same path certainly took. A condition that cannot be
+// decided never selects an arm.
+message ConditionalStep {
+  string name = 1;
+  ScenarioCondition condition = 2;
+  repeated ScenarioStep then = 3;
+  repeated ScenarioStep otherwise = 4;
+}
+
+// 1 to 100 iterations; with `until` it stops at the first iteration whose end satisfies it, and using them all without that
+// is a failed run. A body arms no rule, releases no hold and defers no witness.
+message RepeatStep {
+  string name = 1;
+  uint32 max_iterations = 2;
+  repeated ScenarioStep body = 3;
+  ScenarioCondition until = 4;
+}
+
+// Waits until every branch of the enclosing parallel step that names it has arrived (at least two, once each, at the top level).
+message BarrierStep {
+  string name = 1;
+}
+
+// Waits for the external workload to give the named signal (SignalWorkload.barrier). A claim of the caller, never evidence.
+// Only for a definition with an external workload.
+message AwaitSignalStep {
+  string name = 1;
+}
+
+message InvokeFragmentStep {
+  string fragment = 1;
+  map<string, string> arguments = 2;
+}
+
+enum WitnessTiming {
+  WITNESS_TIMING_UNSPECIFIED = 0;  // never valid
+  WITNESS_TIMING_WHEN_REACHED = 1;
+  WITNESS_TIMING_AFTER_WORKLOAD = 2;
+}
+
+message WitnessStep {
+  string name = 1;
+  repeated TopicPartitionRef partitions = 2;
+  WitnessTiming timing = 3;
+}
+
+// A closed condition over the named result of an earlier witness step. An unset condition is refused.
+message ScenarioCondition {
+  oneof kind {
+    WitnessAnsweredCondition witness_answered = 1;
+    PartitionEndAtLeastCondition partition_end_at_least = 2;
+  }
+}
+
+// True if the witness was answered with a state (false if the backend stated it cannot answer; unavailable cannot be decided).
+message WitnessAnsweredCondition {
+  string witness = 1;
+}
+
+// The partition-offsets witness shows the partition's high watermark at or above `offset`. `offset` is optional: 0 is a real
+// claim and not set is refused.
+message PartitionEndAtLeastCondition {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  optional uint64 offset = 3;
 }
 
 message WaitForStep {
@@ -1163,6 +1287,9 @@ message SignalWorkloadRequest {
   string run_id = 1;
   repeated string required_features = 2;
   string host_instance_id = 3;
+  // Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
+  // definition does not await is refused. Idempotent: a signal is given once and stays given.
+  string barrier = 4;
 }
 
 message CancelRunRequest {
@@ -1188,6 +1315,31 @@ message Run {
   RunOutcome outcome = 4;
   // The external workload has been signalled (a claim made by the caller, never evidence).
   bool workload_signalled = 5;
+  // The external barriers that have been signalled (claims made by the caller), sorted.
+  repeated string signalled_barriers = 6;
+  // What became of each step, in declaration order (D9-06, D8-16): readable while the run goes and final once it is terminal.
+  // TIER 2: an unspecified or unknown status is never read as completed.
+  repeated StepStatus steps = 7;
+}
+
+enum StepState {
+  STEP_STATE_UNSPECIFIED = 0;  // never valid
+  STEP_STATE_PENDING = 1;
+  STEP_STATE_RUNNING = 2;
+  STEP_STATE_COMPLETED = 3;
+  STEP_STATE_FAILED = 4;
+  STEP_STATE_CANCELLED = 5;
+  STEP_STATE_SKIPPED = 6;      // on a path that was not taken
+  STEP_STATE_NOT_REACHED = 7;  // the run ended before it started
+}
+
+// The path names a step: its 1-based position, joined by dots through the composites that contain it (3, 3.fast.2, 4.then.1,
+// 5.i2.1). `kind` and `detail` are human text, never a contract.
+message StepStatus {
+  string path = 1;
+  string kind = 2;
+  StepState state = 3;
+  string detail = 4;
 }
 
 // Every kind of the domain's ScenarioOutcome. Only PASSED is a pass.

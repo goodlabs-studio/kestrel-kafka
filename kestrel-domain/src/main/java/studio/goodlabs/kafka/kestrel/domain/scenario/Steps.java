@@ -131,6 +131,12 @@ public final class Steps {
             return Optional.of("the scenario has " + all.size() + " steps, more than " + MAX_STEPS);
         }
         Checker checker = new Checker();
+        for (Step step : all) {
+            if (step instanceof Step.Inject inject && (inject.rule().action() instanceof RuleAction.HoldRequest
+                    || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
+                checker.holdIds.add(inject.rule().id().value());
+            }
+        }
         checker.sequence(steps, new Path(Set.of(), Set.of()), 0, null);
         return Optional.ofNullable(checker.problem);
     }
@@ -150,6 +156,8 @@ public final class Steps {
         String problem;
         final Map<String, Integer> rules = new HashMap<>();
         final Set<String> witnessNames = new HashSet<>();
+        /** The rules armed as a hold anywhere in the steps. */
+        final Set<String> holdIds = new HashSet<>();
 
         void fail(String text) {
             if (problem == null) {
@@ -185,7 +193,8 @@ public final class Steps {
                 if (repeat != null) {
                     fail("repetition " + repeat + " releases rule " + release.rule() + ": a hold is released once, so a repetition cannot contain a ReleaseHold");
                 }
-                if (!path.holds().contains(release.rule().value())) {
+                // A release of a rule that is not a hold at all is the runner's to refuse; here, a hold released out of order.
+                if (holdIds.contains(release.rule().value()) && !path.holds().contains(release.rule().value())) {
                     fail("a step releases rule " + release.rule() + " but is not certainly after the step that arms it as a hold: "
                             + "it is armed in a sibling branch or on a path that may not run, so there may be nothing to release");
                 }

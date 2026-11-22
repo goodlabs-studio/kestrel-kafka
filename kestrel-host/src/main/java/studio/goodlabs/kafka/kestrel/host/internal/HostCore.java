@@ -82,6 +82,8 @@ public final class HostCore {
     static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE);
     /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
+    /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */
+    static final String FEATURE_COMPOSITION = "scenario.composition.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -139,6 +141,7 @@ public final class HostCore {
         }
         if (runs != null) {
             all.add(FEATURE_SCENARIO);
+            all.add(FEATURE_COMPOSITION);
         }
         return List.copyOf(all);
     }
@@ -1071,8 +1074,8 @@ public final class HostCore {
         return runs.get(runId);
     }
 
-    public RemoteProto.Run signalWorkload(String runId) {
-        return runs.signal(runId);
+    public RemoteProto.Run signalWorkload(String runId, String barrier) {
+        return runs.signal(runId, barrier);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

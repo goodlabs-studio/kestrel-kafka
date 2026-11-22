@@ -121,6 +121,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch closeEntered;
     /** Starting a session throws, as a backend that broke would. */
     volatile boolean failStart;
+    /** Whether the backend advertises state inspection and the partition-offsets witness, which a scenario's witness step needs. */
+    volatile boolean statesAdvertised;
     /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
     volatile Function<StateRequest, StateSnapshot> stateScript;
     /** State reads that reached a session. */
@@ -141,11 +143,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     @Override
     public BackendCapabilities capabilities() {
-        if (!faultsAdvertised && !holdsAdvertised) {
+        if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
         all.addAll(ADVERTISED);
+        if (statesAdvertised) {
+            all.add(CoreCapabilities.STATE_INSPECTION);
+            all.add(new CapabilityId("state.read.partition-offsets"));
+        }
         all.addAll(FAULTS);
         if (holdsAdvertised) {
             all.addAll(HOLDS);

@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.OptionalLong;
+import java.util.function.UnaryOperator;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion;
@@ -16,7 +18,14 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Condition;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -35,7 +44,8 @@ final class RemoteScenarios {
     private RemoteScenarios() {}
 
     /** A definition decoded and checked: what to run, where, and its identity for idempotency. */
-    record Plan(String backend, Map<String, String> options, Scenario scenario, boolean externalWorkload, String fingerprint) {}
+    record Plan(String backend, Map<String, String> options, Scenario scenario, boolean externalWorkload, String fingerprint,
+            Set<String> barriers) {}
 
     /**
      * Decodes a definition completely, or refuses it. Nothing here calls a backend: the backend's options are the backend's to
@@ -72,13 +82,22 @@ final class RemoteScenarios {
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the cluster is not valid: " + bad.getMessage());
         }
-        List<Step> steps = new ArrayList<>();
-        for (int i = 0; i < definition.getStepsCount(); i++) {
-            steps.add(step(i + 1, definition.getSteps(i), definition.getExternalWorkload(), holds));
-        }
+        List<Step> steps;
         List<Assertion> assertions = new ArrayList<>();
-        for (int i = 0; i < definition.getAssertionsCount(); i++) {
-            assertions.add(assertion(i + 1, definition.getAssertions(i)));
+        try {
+            // Parameters, fragments and arguments are expanded here, once: the engine runs plain steps and has no variable.
+            UnaryOperator<String> binding = Fragment.binding(parameters(definition.getParametersList()), definition.getArgumentsMap());
+            Decoder decoder = new Decoder(definition.getExternalWorkload(), holds, fragments(definition, holds), binding);
+            steps = Steps.map(decoder.steps(definition.getStepsList(), "step", 0, true), binding);
+            for (int i = 0; i < definition.getAssertionsCount(); i++) {
+                assertions.add(assertion(i + 1, definition.getAssertions(i), binding));
+            }
+            Optional<String> composition = Steps.problem(steps);
+            if (composition.isPresent()) {
+                throw invalid("the steps are not valid: " + composition.get());
+            }
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the definition is not valid: " + bad.getMessage());
         }
         Scenario scenario;
         try {
@@ -90,35 +109,212 @@ final class RemoteScenarios {
         }
         return new Plan(
                 definition.getBackend(), new TreeMap<>(definition.getBackendOptionsMap()), scenario, definition.getExternalWorkload(),
-                Fingerprint.ofRun(definition));
+                Fingerprint.ofRun(definition), barriers(steps));
     }
 
-    private static Step step(int number, RemoteProto.ScenarioStep wire, boolean externalWorkload, boolean holds) {
-        switch (wire.getKindCase()) {
-            case WAIT_FOR:
-                if (!externalWorkload) {
-                    throw invalid("step " + number + " waits for traffic and the run has no external workload to produce it");
+    /** The names of the external barriers the steps wait at. */
+    private static Set<String> barriers(List<Step> steps) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        for (Step step : Steps.flatten(steps)) {
+            if (step instanceof Step.AwaitSignal await) {
+                names.add(await.name());
+            }
+        }
+        return Set.copyOf(names);
+    }
+
+    private static List<Fragment.Parameter> parameters(List<RemoteProto.ParameterDecl> wire) {
+        List<Fragment.Parameter> parameters = new ArrayList<>();
+        for (RemoteProto.ParameterDecl decl : wire) {
+            Optional<String> value = decl.hasDefaultValue() ? Optional.of(decl.getDefaultValue()) : Optional.empty();
+            switch (decl.getType()) {
+                case PARAMETER_TYPE_STRING:
+                    if (!decl.hasPattern()) {
+                        throw invalid("string parameter " + decl.getName() + " must state its pattern");
+                    }
+                    parameters.add(Fragment.Parameter.string(decl.getName(), decl.getPattern(), value));
+                    break;
+                case PARAMETER_TYPE_INTEGER:
+                    if (!decl.hasMin() || !decl.hasMax()) {
+                        throw invalid("integer parameter " + decl.getName() + " must state its range (min and max)");
+                    }
+                    parameters.add(new Fragment.Parameter(decl.getName(), Fragment.Type.INTEGER, Optional.empty(),
+                            OptionalLong.of(decl.getMin()), OptionalLong.of(decl.getMax()), value));
+                    break;
+                default:
+                    throw invalid("parameter " + decl.getName() + " states no type");
+            }
+        }
+        return parameters;
+    }
+
+    private static Map<String, Fragment> fragments(RemoteProto.ScenarioDefinition definition, boolean holds) {
+        Map<String, Fragment> fragments = new java.util.LinkedHashMap<>();
+        // A fragment's own steps may not invoke one (no recursion) and are decoded as written: ${...} stays text until an invocation.
+        Decoder inside = new Decoder(definition.getExternalWorkload(), holds, Map.of(), text -> text);
+        for (RemoteProto.FragmentDecl decl : definition.getFragmentsList()) {
+            if (fragments.containsKey(decl.getName())) {
+                throw invalid("fragment " + decl.getName() + " is declared twice");
+            }
+            fragments.put(decl.getName(), new Fragment(decl.getName(), parameters(decl.getParametersList()),
+                    inside.steps(decl.getStepsList(), "fragment " + decl.getName() + " step", 0, false)));
+        }
+        return fragments;
+    }
+
+    /** Decodes the steps of a definition: nothing is defaulted, an unset or unknown thing is refused. */
+    private static final class Decoder {
+        private final boolean externalWorkload;
+        private final boolean holds;
+        private final Map<String, Fragment> fragments;
+        private final UnaryOperator<String> binding;
+
+        Decoder(boolean externalWorkload, boolean holds, Map<String, Fragment> fragments, UnaryOperator<String> binding) {
+            this.externalWorkload = externalWorkload;
+            this.holds = holds;
+            this.fragments = fragments;
+            this.binding = binding;
+        }
+
+        List<Step> steps(List<RemoteProto.ScenarioStep> wire, String where, int depth, boolean allowInvoke) {
+            if (depth > Steps.MAX_DEPTH) {
+                throw invalid(where + " is nested deeper than " + Steps.MAX_DEPTH);
+            }
+            List<Step> steps = new ArrayList<>();
+            for (int i = 0; i < wire.size(); i++) {
+                steps.addAll(step(where + " " + (i + 1), wire.get(i), depth, allowInvoke));
+            }
+            return steps;
+        }
+
+        private List<Step> step(String label, RemoteProto.ScenarioStep wire, int depth, boolean allowInvoke) {
+            switch (wire.getKindCase()) {
+                case WAIT_FOR:
+                    if (!externalWorkload) {
+                        throw invalid(label + " waits for traffic and the run has no external workload to produce it");
+                    }
+                    if (!wire.getWaitFor().hasSelector()) {
+                        throw invalid(label + " must state its selector");
+                    }
+                    return List.of(new Step.WaitFor(RemoteFaults.selectorToDomain(wire.getWaitFor().getSelector())));
+                case ARM:
+                    if (!wire.getArm().hasRule()) {
+                        throw invalid(label + " must state its rule");
+                    }
+                    return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case RELEASE_HOLD:
+                    if (wire.getReleaseHold().getRuleId().isBlank()) {
+                        throw invalid(label + " must name the rule whose hold it releases");
+                    }
+                    return List.of(new Step.ReleaseHold(new RuleId(wire.getReleaseHold().getRuleId())));
+                case PARALLEL: {
+                    RemoteProto.ParallelStep parallel = wire.getParallel();
+                    Step.JoinPolicy policy;
+                    switch (parallel.getJoin()) {
+                        case JOIN_POLICY_FAIL_FAST:
+                            policy = Step.JoinPolicy.FAIL_FAST;
+                            break;
+                        case JOIN_POLICY_WAIT_ALL:
+                            policy = Step.JoinPolicy.WAIT_ALL;
+                            break;
+                        default:
+                            throw invalid(label + " states no join policy");
+                    }
+                    List<Step.Branch> branches = new ArrayList<>();
+                    for (RemoteProto.BranchSpec branch : parallel.getBranchesList()) {
+                        branches.add(new Step.Branch(branch.getName(),
+                                steps(branch.getStepsList(), label + " branch " + branch.getName() + " step", depth + 1, allowInvoke)));
+                    }
+                    return List.of(new Step.Parallel(parallel.getName(), branches, policy));
                 }
-                if (!wire.getWaitFor().hasSelector()) {
-                    throw invalid("step " + number + " must state its selector");
+                case CONDITIONAL: {
+                    RemoteProto.ConditionalStep conditional = wire.getConditional();
+                    return List.of(new Step.Conditional(conditional.getName(), condition(label, conditional.getCondition()),
+                            steps(conditional.getThenList(), label + " then step", depth + 1, allowInvoke),
+                            steps(conditional.getOtherwiseList(), label + " otherwise step", depth + 1, allowInvoke)));
                 }
-                return new Step.WaitFor(RemoteFaults.selectorToDomain(wire.getWaitFor().getSelector()));
-            case ARM:
-                if (!wire.getArm().hasRule()) {
-                    throw invalid("step " + number + " must state its rule");
+                case REPEAT: {
+                    RemoteProto.RepeatStep repeat = wire.getRepeat();
+                    if (Integer.toUnsignedLong(repeat.getMaxIterations()) > Step.Repeat.MAX_ITERATIONS) {
+                        throw invalid(label + " repeats more than " + Step.Repeat.MAX_ITERATIONS + " times");
+                    }
+                    return List.of(new Step.Repeat(repeat.getName(), repeat.getMaxIterations(),
+                            steps(repeat.getBodyList(), label + " body step", depth + 1, allowInvoke),
+                            repeat.hasUntil() ? Optional.of(condition(label, repeat.getUntil())) : Optional.empty()));
                 }
-                return new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds));
-            case RELEASE_HOLD:
-                if (wire.getReleaseHold().getRuleId().isBlank()) {
-                    throw invalid("step " + number + " must name the rule whose hold it releases");
+                case BARRIER:
+                    return List.of(new Step.Barrier(wire.getBarrier().getName()));
+                case AWAIT_SIGNAL:
+                    if (!externalWorkload) {
+                        throw invalid(label + " waits for an external signal and the run has no external workload to give it");
+                    }
+                    return List.of(new Step.AwaitSignal(wire.getAwaitSignal().getName()));
+                case INVOKE: {
+                    if (!allowInvoke) {
+                        throw invalid(label + " invokes a fragment inside a fragment: fragments do not nest");
+                    }
+                    RemoteProto.InvokeFragmentStep invoke = wire.getInvoke();
+                    Fragment fragment = fragments.get(invoke.getFragment());
+                    if (fragment == null) {
+                        throw invalid(label + " invokes fragment '" + invoke.getFragment() + "', which the definition does not declare");
+                    }
+                    Map<String, String> arguments = new TreeMap<>();
+                    invoke.getArgumentsMap().forEach((name, value) -> arguments.put(name, binding.apply(value)));
+                    try {
+                        return fragment.expand(arguments);
+                    } catch (IllegalArgumentException bad) {
+                        throw invalid(label + " invokes fragment " + fragment.name() + ": " + bad.getMessage());
+                    }
                 }
-                return new Step.ReleaseHold(new RuleId(wire.getReleaseHold().getRuleId()));
-            default:
-                throw invalid("step " + number + " states no step kind");
+                case WITNESS: {
+                    RemoteProto.WitnessStep witness = wire.getWitness();
+                    if (witness.getPartitionsCount() == 0) {
+                        throw invalid(label + " must name at least one partition");
+                    }
+                    java.util.Set<TopicPartition> partitions = new java.util.HashSet<>();
+                    witness.getPartitionsList().forEach(ref -> partitions.add(new TopicPartition(ref.getTopic(), ref.getPartition())));
+                    Step.WitnessTiming timing;
+                    switch (witness.getTiming()) {
+                        case WITNESS_TIMING_WHEN_REACHED:
+                            timing = Step.WitnessTiming.WHEN_REACHED;
+                            break;
+                        case WITNESS_TIMING_AFTER_WORKLOAD:
+                            timing = Step.WitnessTiming.AFTER_WORKLOAD;
+                            break;
+                        default:
+                            throw invalid(label + " states no timing");
+                    }
+                    return List.of(new Step.Witness(witness.getName(), StateRequest.unordered(new StateQuery.PartitionOffsets(partitions)), timing));
+                }
+                default:
+                    throw invalid(label + " states no step kind");
+            }
+        }
+
+        private static Condition condition(String label, RemoteProto.ScenarioCondition wire) {
+            switch (wire.getKindCase()) {
+                case WITNESS_ANSWERED:
+                    return new Condition.WitnessAnswered(wire.getWitnessAnswered().getWitness());
+                case PARTITION_END_AT_LEAST:
+                    RemoteProto.PartitionEndAtLeastCondition at = wire.getPartitionEndAtLeast();
+                    if (!at.hasPartition()) {
+                        throw invalid(label + " must state the partition of its condition");
+                    }
+                    if (!at.hasOffset()) {
+                        throw invalid(label + " must state the offset of its condition (0 is a real claim, so not set is not 0)");
+                    }
+                    if (at.getOffset() < 0) {
+                        throw invalid(label + " states an offset too large to compare");
+                    }
+                    return new Condition.PartitionEndAtLeast(at.getWitness(),
+                            new TopicPartition(at.getPartition().getTopic(), at.getPartition().getPartition()), at.getOffset());
+                default:
+                    throw invalid(label + " states no condition");
+            }
         }
     }
 
-    private static Assertion assertion(int number, RemoteProto.ScenarioAssertion wire) {
+    private static Assertion assertion(int number, RemoteProto.ScenarioAssertion wire, UnaryOperator<String> binding) {
         try {
             switch (wire.getKindCase()) {
                 case FAULT_APPLIED:
@@ -129,7 +325,7 @@ final class RemoteScenarios {
                     if (!applied.hasExactly()) {
                         throw new IllegalArgumentException("exactly must be stated (0 is a real claim, so not set is not 0)");
                     }
-                    return new FaultAppliedAssertion(new RuleId(applied.getRuleId()), applied.getExactly());
+                    return new FaultAppliedAssertion(new RuleId(binding.apply(applied.getRuleId())), applied.getExactly());
                 case REQUEST_OBSERVED:
                     RemoteProto.RequestObservedAssertion observed = wire.getRequestObserved();
                     if (!observed.hasAtLeast()) {
@@ -199,6 +395,17 @@ final class RemoteScenarios {
     private static RemoteProto.AssertionOutcome assertion(AssertionResult result) {
         return RemoteProto.AssertionOutcome.newBuilder()
                 .setName(result.assertion()).setPassed(result.passed()).setDetail(result.detail()).build();
+    }
+
+    /** What became of each step, as the wire states it. */
+    static List<RemoteProto.StepStatus> stepsToWire(List<StepResult> steps) {
+        List<RemoteProto.StepStatus> wire = new ArrayList<>();
+        for (StepResult step : steps) {
+            wire.add(RemoteProto.StepStatus.newBuilder()
+                    .setPath(step.path()).setKind(step.kind()).setDetail(step.detail())
+                    .setState(RemoteProto.StepState.valueOf("STEP_STATE_" + step.status().name())).build());
+        }
+        return wire;
     }
 
     static RemoteProto.RunOutcome infrastructure(String detail) {

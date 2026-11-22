@@ -140,15 +140,15 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | ID | Slice | Status |
 |---|---|---|
 | D8-01..04 definition, validation, ordered steps | S5 | Partial: a closed, schema-versioned definition with ordered steps `WaitFor`, `Arm`, `ReleaseHold`, validated without effect; typed parameters (D8-03) not built |
-| D8-05 parallel branches, join and cancel policy | S9a | Partial: Verified in the Java engine (`CompositionRunnerTest`, `CompositionTest`); not on the wire |
-| D8-06 conditional by typed evidence | S9a | Partial: Verified in the Java engine (conditions over witnesses: `WitnessAnswered`, `PartitionEndAtLeast`) |
-| D8-07 bounded repetition | S9a | Partial: Verified in the Java engine (iterations and `until`; `RETRIES_EXHAUSTED`); a repetition bounded by deadline alone is the run's deadline |
+| D8-05 parallel branches, join and cancel policy | S9a, S9b | Verified (Proposed on the wire; Java engine `CompositionRunnerTest`, remote C84, C85) |
+| D8-06 conditional by typed evidence | S9a, S9b | Verified (Proposed on the wire; conditions over witnesses: `WitnessAnswered`, `PartitionEndAtLeast`; C84, C85) |
+| D8-07 bounded repetition | S9a, S9b | Verified (Proposed on the wire; iterations and `until`, `RETRIES_EXHAUSTED` in the engine; C84 refuses the unbounded); a repetition bounded by wall time alone is the run's deadline |
 | D8-08 event-driven waits | exists (`WaitFor`) | Exists |
-| D8-09 barriers | S9a | Partial: Verified in the Java engine for branch barriers and external signals (`AwaitSignal`, `ExternalSignals`) |
-| D8-13 fragments with typed interfaces | S9a | Partial: Verified in the Java engine (`Fragment`: typed, constrained, defaulted string and integer parameters substituted into text slots) |
-| D8-14 typed runtime bindings | S9a | Partial: the named results of witness steps are the only runtime values, no global variable; not on the wire |
+| D8-09 barriers | S9a, S9b | Verified (Proposed on the wire; branch barriers and external signals; C84, C85, C87) |
+| D8-13 fragments with typed interfaces | S9a, S9b | Verified (Proposed on the wire; `Fragment`, typed parameters substituted into text slots; C86); only text is parameterised |
+| D8-14 typed runtime bindings | S9a, S9b | Verified (Proposed on the wire): the named results of witness steps are the only runtime values, no global variable |
 | D8-15 variants | exists (ADR-0007), not on the wire | Partial |
-| D8-16 / 17 per-step results, composition | S9a | Partial: Verified in the Java engine (`StepProgress`, `ScenarioResult.steps`, deterministic precedence among branch failures); not on the wire |
+| D8-16 / 17 per-step results, composition | S9a, S9b | Verified (Proposed on the wire: `Run.steps`; deterministic precedence among branch failures in the engine; C85, C88, C89) |
 | D8-18 cleanup on all terminal paths | exists (runner restore) | Exists |
 | D8-19 definition provenance | S5 | NotStarted |
 | D9-01 versioned portable typed schema | S5 | Verified (Proposed; C74, C83) |
@@ -156,7 +156,7 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | D9-03 preflight against the backend | S5 | Verified (Proposed; C78, a run that ends UNSUPPORTED) |
 | D9-04 stable run creation, ownership | S5 | Partial (Proposed; C75, C76; the owner is the principal, not a session) |
 | D9-05 asynchronous start and lifecycle | S5 | Verified (Proposed; C75, C77) |
-| D9-06 query status and step progress | S5 | Partial (state and bootstrap servers; no step progress) |
+| D9-06 query status and step progress | S5, S9b | Verified (Proposed; state, bootstrap servers and `Run.steps`: C85, C88, C89) |
 | D9-07 cancel with consistent cleanup | S5 | Verified (Proposed; C77) |
 | D9-08 terminal outcome, assertions, evidence references | S5 | Partial (outcome and assertions; no evidence references) |
 | D9-09 / 10 run event stream and replay | none | NotStarted (a run is read by polling `GetRun`) |
@@ -165,7 +165,7 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | D9-14 / 15 typed errors, version rejection | S5 | Verified for runs (Proposed; C74, C80, C83) |
 | D9-16 host failure semantics | exists (C71, C72) for sessions; a killed-host Go test for runs | Partial (no recorded terminal outcome survives a host) |
 | D9-17 / 18 retention, limits for runs | S5 | Partial (never evicted, caps C80; no expiry, no stream limits) |
-| D9-19 external barrier | S5 first cut | Partial (a single external signal, C75; no barriers) |
+| D9-19 external barrier | S5, S9b | Verified (Proposed; the final signal C75 and named barriers C85, C87) |
 | D9-21 durable run recovery | none | Deferred (E) |
 
 ## D10

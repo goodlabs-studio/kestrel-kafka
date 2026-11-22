@@ -331,6 +331,9 @@ final class RemoteReader {
 
     /** Tier 2: a state or an outcome kind this reader does not know is unrecognised, never terminal and never a pass. */
     RunReading run(RemoteProto.Run run) {
+        if (!stepsReadable(run)) {
+            return RunReading.UNRECOGNISED;
+        }
         switch (run.getState()) {
             case RUN_STATE_CREATED:
                 return RunReading.CREATED;
@@ -355,6 +358,57 @@ final class RemoteReader {
             default:
                 return RunReading.UNRECOGNISED;
         }
+    }
+
+    /** What a consumer concludes about one step of a run (D9-06, S9b): a state this reader does not know is never completed. */
+    enum StepReading {
+        PENDING,
+        RUNNING,
+        COMPLETED,
+        FAILED,
+        CANCELLED,
+        SKIPPED,
+        NOT_REACHED,
+        UNRECOGNISED
+    }
+
+    StepReading step(RemoteProto.StepStatus step) {
+        switch (step.getState()) {
+            case STEP_STATE_PENDING:
+                return StepReading.PENDING;
+            case STEP_STATE_RUNNING:
+                return StepReading.RUNNING;
+            case STEP_STATE_COMPLETED:
+                return StepReading.COMPLETED;
+            case STEP_STATE_FAILED:
+                return StepReading.FAILED;
+            case STEP_STATE_CANCELLED:
+                return StepReading.CANCELLED;
+            case STEP_STATE_SKIPPED:
+                return StepReading.SKIPPED;
+            case STEP_STATE_NOT_REACHED:
+                return StepReading.NOT_REACHED;
+            default:
+                return StepReading.UNRECOGNISED;
+        }
+    }
+
+    /**
+     * Tier 2: every step of a run states a state this reader knows, and a terminal run has no step still pending or running (the
+     * host ends every step with the run, so one that did not is a contradiction, never a completed run).
+     */
+    boolean stepsReadable(RemoteProto.Run run) {
+        for (RemoteProto.StepStatus step : run.getStepsList()) {
+            StepReading reading = step(step);
+            if (reading == StepReading.UNRECOGNISED) {
+                return false;
+            }
+            if (run.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL
+                    && (reading == StepReading.PENDING || reading == StepReading.RUNNING)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

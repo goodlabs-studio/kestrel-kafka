@@ -101,7 +101,7 @@ final class Fingerprint {
      * and carry unknown fields. Versioned, so two versions never compare equal by accident.
      */
     static String ofRun(RemoteProto.ScenarioDefinition definition) {
-        StringBuilder canonical = new StringBuilder("run/v1\n");
+        StringBuilder canonical = new StringBuilder("run/v2\n");
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
         field(canonical, "name", definition.getName());
         field(canonical, "backend", definition.getBackend());
@@ -111,29 +111,7 @@ final class Fingerprint {
         field(canonical, "external", definition.getExternalWorkload() ? "yes" : "no");
         List<String> steps = new ArrayList<>();
         for (RemoteProto.ScenarioStep step : definition.getStepsList()) {
-            StringBuilder one = new StringBuilder();
-            switch (step.getKindCase()) {
-                case WAIT_FOR:
-                    one.append("wait-for\n");
-                    selector(one, step.getWaitFor().getSelector());
-                    break;
-                case ARM:
-                    RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
-                    one.append("arm\n");
-                    field(one, "rule", rule.getRuleId());
-                    selector(one, rule.getSelector());
-                    field(one, "phase", Integer.toString(rule.getPhaseValue()));
-                    field(one, "action", actionKind(rule.getAction()));
-                    break;
-                case RELEASE_HOLD:
-                    one.append("release-hold\n");
-                    field(one, "rule", step.getReleaseHold().getRuleId());
-                    break;
-                default:
-                    one.append("unset\n");
-                    break;
-            }
-            steps.add(one.toString());
+            steps.add(canonicalStep(step));
         }
         field(canonical, "steps", framedAll(steps));
         List<String> assertions = new ArrayList<>();
@@ -155,7 +133,126 @@ final class Fingerprint {
             }
         }
         field(canonical, "assertions", framedAll(assertions));
+        List<String> parameters = new ArrayList<>();
+        for (RemoteProto.ParameterDecl parameter : definition.getParametersList()) {
+            parameters.add(canonicalParameter(parameter));
+        }
+        field(canonical, "parameters", framedAll(parameters));
+        field(canonical, "arguments", sorted(definition.getArgumentsMap()));
+        // Fragments are a set by name: the order they are declared in is not part of the meaning.
+        java.util.TreeMap<String, String> fragments = new java.util.TreeMap<>();
+        for (RemoteProto.FragmentDecl fragment : definition.getFragmentsList()) {
+            StringBuilder one = new StringBuilder();
+            List<String> declared = new ArrayList<>();
+            fragment.getParametersList().forEach(parameter -> declared.add(canonicalParameter(parameter)));
+            field(one, "parameters", framedAll(declared));
+            List<String> body = new ArrayList<>();
+            fragment.getStepsList().forEach(step -> body.add(canonicalStep(step)));
+            field(one, "steps", framedAll(body));
+            fragments.merge(fragment.getName(), one.toString(), (a, b) -> a + "|duplicate|" + b);
+        }
+        field(canonical, "fragments", sorted(fragments));
         return sha256(canonical.toString());
+    }
+
+    private static String canonicalParameter(RemoteProto.ParameterDecl parameter) {
+        return framed(parameter.getName()) + parameter.getTypeValue() + ":"
+                + (parameter.hasPattern() ? framed(parameter.getPattern()) : "-")
+                + (parameter.hasMin() ? Long.toString(parameter.getMin()) : "-") + ":"
+                + (parameter.hasMax() ? Long.toString(parameter.getMax()) : "-") + ":"
+                + (parameter.hasDefaultValue() ? framed(parameter.getDefaultValue()) : "-");
+    }
+
+    private static String canonicalSteps(List<RemoteProto.ScenarioStep> steps) {
+        List<String> all = new ArrayList<>();
+        steps.forEach(step -> all.add(canonicalStep(step)));
+        return framedAll(all);
+    }
+
+    private static String canonicalCondition(RemoteProto.ScenarioCondition condition) {
+        switch (condition.getKindCase()) {
+            case WITNESS_ANSWERED:
+                return "answered:" + framed(condition.getWitnessAnswered().getWitness());
+            case PARTITION_END_AT_LEAST:
+                RemoteProto.PartitionEndAtLeastCondition at = condition.getPartitionEndAtLeast();
+                return "end-at-least:" + framed(at.getWitness()) + framed(at.getPartition().getTopic()) + at.getPartition().getPartition() + ":"
+                        + (at.hasOffset() ? Long.toUnsignedString(at.getOffset()) : "unset");
+            default:
+                return "unset";
+        }
+    }
+
+    /** One step, canonically; a composite includes its parts, so two definitions are equal only if every part is. */
+    private static String canonicalStep(RemoteProto.ScenarioStep step) {
+        StringBuilder one = new StringBuilder();
+        switch (step.getKindCase()) {
+            case WAIT_FOR:
+                one.append("wait-for\n");
+                selector(one, step.getWaitFor().getSelector());
+                break;
+            case ARM:
+                RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
+                one.append("arm\n");
+                field(one, "rule", rule.getRuleId());
+                selector(one, rule.getSelector());
+                field(one, "phase", Integer.toString(rule.getPhaseValue()));
+                field(one, "action", actionKind(rule.getAction()));
+                break;
+            case RELEASE_HOLD:
+                one.append("release-hold\n");
+                field(one, "rule", step.getReleaseHold().getRuleId());
+                break;
+            case PARALLEL:
+                one.append("parallel\n");
+                field(one, "name", step.getParallel().getName());
+                field(one, "join", Integer.toString(step.getParallel().getJoinValue()));
+                List<String> branches = new ArrayList<>();
+                for (RemoteProto.BranchSpec branch : step.getParallel().getBranchesList()) {
+                    branches.add(framed(branch.getName()) + canonicalSteps(branch.getStepsList()));
+                }
+                field(one, "branches", framedAll(branches));
+                break;
+            case CONDITIONAL:
+                one.append("conditional\n");
+                field(one, "name", step.getConditional().getName());
+                field(one, "condition", canonicalCondition(step.getConditional().getCondition()));
+                field(one, "then", canonicalSteps(step.getConditional().getThenList()));
+                field(one, "otherwise", canonicalSteps(step.getConditional().getOtherwiseList()));
+                break;
+            case REPEAT:
+                one.append("repeat\n");
+                field(one, "name", step.getRepeat().getName());
+                field(one, "max", Integer.toUnsignedString(step.getRepeat().getMaxIterations()));
+                field(one, "until", step.getRepeat().hasUntil() ? canonicalCondition(step.getRepeat().getUntil()) : "none");
+                field(one, "body", canonicalSteps(step.getRepeat().getBodyList()));
+                break;
+            case BARRIER:
+                one.append("barrier\n");
+                field(one, "name", step.getBarrier().getName());
+                break;
+            case AWAIT_SIGNAL:
+                one.append("await-signal\n");
+                field(one, "name", step.getAwaitSignal().getName());
+                break;
+            case INVOKE:
+                one.append("invoke\n");
+                field(one, "fragment", step.getInvoke().getFragment());
+                field(one, "arguments", sorted(step.getInvoke().getArgumentsMap()));
+                break;
+            case WITNESS:
+                one.append("witness\n");
+                field(one, "name", step.getWitness().getName());
+                field(one, "timing", Integer.toString(step.getWitness().getTimingValue()));
+                List<String> partitions = new ArrayList<>();
+                step.getWitness().getPartitionsList().forEach(partition -> partitions.add(framed(partition.getTopic()) + partition.getPartition()));
+                java.util.Collections.sort(partitions);
+                field(one, "partitions", framedAll(partitions));
+                break;
+            default:
+                one.append("unset\n");
+                break;
+        }
+        return one.toString();
     }
 
     static String ofDisarm(String sessionId, String ruleId) {
