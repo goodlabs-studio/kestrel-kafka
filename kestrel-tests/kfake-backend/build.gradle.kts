@@ -6,6 +6,11 @@ dependencies {
     testImplementation(project(":kestrel-bootstrap"))
     testImplementation(project(":kestrel-tests:backend-contract"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
+    // The cross-client run (CrossClientScenarioTest) starts the remote host over the real sidecar, as the Go suite does.
+    testImplementation(project(":kestrel-host"))
+    testImplementation(libs.grpc.api)
+    testImplementation(libs.grpc.stub)
+    testImplementation(libs.protobuf.java)
     testImplementation(libs.grpc.netty.shaded)
     testImplementation(libs.kafka.clients)
     testRuntimeOnly(libs.slf4j.simple)
@@ -25,6 +30,8 @@ tasks.test {
     )
     // The sidecar is an external process whose source Gradle cannot see through the Java inputs.
     inputs.files(buildSidecar.get().outputs.files)
+    // The scenario both clients run (CrossClientScenarioTest here, crossclient_test.go in the Go suite).
+    inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/cross-client.textproto")).withPropertyName("crossClientScenario")
 }
 
 // The Docker-network reachability witness (#55) needs a Docker daemon, so it is not part of `test` or `build`:

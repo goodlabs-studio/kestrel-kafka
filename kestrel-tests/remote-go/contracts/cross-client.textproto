@@ -1,0 +1,34 @@
+# The one scenario that both clients run (kestrel.remote.v1 ScenarioDefinition, protobuf text format).
+#
+# The Go suite (conformance/crossclient_test.go, franz-go) and the Java suite (kestrel-tests/kfake-backend, an unmodified Apache
+# Kafka producer) each read THIS file, add only what is theirs (the sidecar executable in backend_options), run it against
+# the real host and the real sidecar with an external workload, and require the same outcome from the same assertions: the run
+# PASSED, every assertion passed, and the same three assertions were judged. A change to what is asserted is a change here, so the
+# two clients cannot silently be held to different things.
+#
+# The fault: the first Produce of t-0 is answered NOT_LEADER_OR_FOLLOWER (6) before it is applied, a retriable error. A client
+# that retries is answered cleanly afterwards.
+
+schema_version: 1
+name: "cross-client-retry-after-a-retriable-error"
+backend: "kfake"
+cluster {
+  brokers: 1
+  topics { name: "t" partitions: 1 }
+  kafka_release { major: 3 minor: 7 }
+}
+steps {
+  arm {
+    rule {
+      rule_id: "r1"
+      selector { api_key: 0 topic: "t" partition: 0 occurrence: 1 scope: OCCURRENCE_SCOPE_CLUSTER }
+      phase: REQUEST_PHASE_BEFORE_APPLY
+      action { return_error { error_code: 6 } }
+    }
+  }
+}
+assertions { request_observed { api_key: 0 at_least: 2 } }
+assertions { fault_applied { rule_id: "r1" exactly: 1 } }
+assertions { recovery { rule_id: "r1" api_key: 0 within_millis: 30000 } }
+deadline_millis: 120000
+external_workload: true
