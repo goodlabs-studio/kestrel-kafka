@@ -86,6 +86,11 @@ message Limits {
   uint32 max_concurrent_runs = 11;
   // The most serialized bytes a scenario definition may occupy; a larger one is refused RESOURCE_EXHAUSTED, never truncated.
   uint32 max_definition_bytes = 12;
+  // D9-09/10/18, Proposed (feature scenario.events.v1). The most events a run keeps for replay; an older one is dropped and a
+  // stream asking for it is OBSERVATION_LOST, never silently shortened. 0 means the host serves no run event stream.
+  uint32 max_run_events = 13;
+  // The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
+  uint32 max_streams_per_run = 14;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------
@@ -1065,6 +1070,79 @@ service Scenarios {
   // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
   // recorded outcome (cancelling never rewrites a result).
   rpc CancelRun(CancelRunRequest) returns (Run);
+  // The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+  // TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
+  // terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
+  // retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
+  // event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+  rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
+}
+
+message StreamRunEventsRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+  // Events strictly after this sequence. Not set: from the first event of the run (OBSERVATION_LOST if it is no longer retained).
+  optional uint64 after_sequence = 4;
+}
+
+// One thing that happened to a run, in the order it was recorded (never a claim about causality across steps).
+// TIER 1: a body this reader does not know is ignored but counted; TIER 2: a terminal body it cannot read fails closed.
+message RunEvent {
+  uint64 sequence = 1;
+  oneof body {
+    RunStateChanged state_changed = 2;
+    StepStatus step_changed = 3;
+    BarrierSignalled barrier_signalled = 4;
+    RunTerminal terminal = 5;
+  }
+}
+
+message RunStateChanged {
+  RunState state = 1;
+}
+
+message BarrierSignalled {
+  string name = 1;
+}
+
+// The last event of a run. `outcome` is the immutable outcome; `evidence` is set when the run judged a complete trace.
+message RunTerminal {
+  RunOutcome outcome = 1;
+  EvidenceReference evidence = 2;
+}
+
+// What a run's evidence was (D9-08, D7-18): a reference, never the evidence (no event bodies, no witness values).
+message EvidenceReference {
+  TraceReference trace = 1;
+  repeated WitnessReference witnesses = 2;
+}
+
+message TraceReference {
+  // The backend completed the trace the assertions were judged on.
+  bool complete = 1;
+  uint32 events = 2;
+  uint64 first_sequence = 3;
+  uint64 last_sequence = 4;
+  map<string, uint32> events_by_type = 5;
+}
+
+enum WitnessAnswerKind {
+  WITNESS_ANSWER_KIND_UNSPECIFIED = 0;  // never valid
+  WITNESS_ANSWER_KIND_PRESENT = 1;
+  WITNESS_ANSWER_KIND_UNSUPPORTED = 2;
+  WITNESS_ANSWER_KIND_UNAVAILABLE = 3;
+}
+
+message WitnessReference {
+  string name = 1;
+  string kind = 2;
+  // TIER 2: an unset or unknown answer is never read as a state.
+  WitnessAnswerKind answer = 3;
+  StateGuarantee guarantee = 4;
+  // Not set when the backend stated none (never 0).
+  optional uint64 frontier = 5;
+  string provenance = 6;
 }
 
 // The portable definition (schema_version 1). A version the host does not know is refused UNSUPPORTED before any effect.
@@ -1320,6 +1398,8 @@ message Run {
   // What became of each step, in declaration order (D9-06, D8-16): readable while the run goes and final once it is terminal.
   // TIER 2: an unspecified or unknown status is never read as completed.
   repeated StepStatus steps = 7;
+  // Set when the run is TERMINAL and judged a complete trace (D9-08). Not set is not "no events": it says nothing about the trace.
+  EvidenceReference evidence = 8;
 }
 
 enum StepState {

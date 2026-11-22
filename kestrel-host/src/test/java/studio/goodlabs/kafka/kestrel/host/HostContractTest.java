@@ -3543,6 +3543,182 @@ class HostContractTest {
                 .as("a step that is going in a run that is going is read as itself").isEqualTo(RemoteReader.RunReading.RUNNING);
     }
 
+    // ---- C90 .. C94: the run's evidence reference and its event stream (D9-08, D9-09, D9-10, D9-18; Proposed) ----------------------
+
+    private List<RemoteProto.RunEvent> streamAll(String runId, Long after) {
+        RemoteProto.StreamRunEventsRequest.Builder request = RemoteProto.StreamRunEventsRequest.newBuilder().setRunId(runId);
+        if (after != null) {
+            request.setAfterSequence(after);
+        }
+        List<RemoteProto.RunEvent> events = new java.util.ArrayList<>();
+        principal.scenarios.streamRunEvents(request.build()).forEachRemaining(events::add);
+        return events;
+    }
+
+    private Map<String, Integer> described(List<RemoteProto.RunEvent> events) {
+        Map<String, Integer> kinds = new java.util.TreeMap<>();
+        events.forEach(e -> kinds.merge(e.getBodyCase().name(), 1, Integer::sum));
+        return kinds;
+    }
+
+    @Test
+    void c90_aRunThatJudgedACompleteTraceReferencesItsEvidenceWithProvenanceAndOneThatDidNotReferencesNone() {
+        scriptPartitionEnd(1);
+        String runId = runIdOf(createRun("k1", definition("c90").addSteps(witnessStep("end", "t", 0)).build()));
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        RemoteProto.Run done = awaitTerminal(runId);
+
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(done.hasEvidence()).isTrue();
+        assertThat(done.getEvidence().getTrace().getComplete()).as("the backend completed the trace it was judged on").isTrue();
+        assertThat(done.getEvidence().getTrace().getEvents()).isGreaterThanOrEqualTo(1);
+        assertThat(done.getEvidence().getTrace().getFirstSequence()).isEqualTo(1);
+        assertThat(done.getEvidence().getTrace().getEventsByTypeMap()).containsKey("RequestObserved");
+        assertThat(done.getEvidence().getWitnessesList()).singleElement().satisfies(w -> {
+            assertThat(w.getName()).isEqualTo("end");
+            assertThat(w.getKind()).isEqualTo("partition-offsets");
+            assertThat(w.getAnswer()).isEqualTo(RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_PRESENT);
+            assertThat(w.getGuarantee()).isEqualTo(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED);
+            assertThat(w.hasFrontier()).as("not stated is not 0").isFalse();
+            assertThat(w.getProvenance()).isEqualTo("scripted-simulator-state");
+        });
+        assertThat(getRun(runId)).as("the reference is as immutable as the outcome").isEqualTo(done);
+
+        // A run that never established a complete trace claims none: cancelled while it waited.
+        String cancelledId = runIdOf(createRun("k2", definition("c90b").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(cancelledId);
+        RemoteProto.Run cancelled = cancel(cancelledId);
+        assertThat(cancelled.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(cancelled.hasEvidence()).as("no complete trace, so no reference: absence is not 'no events'").isFalse();
+    }
+
+    @Test
+    void c91_aRunStreamsItsOwnEventsInOrderWithGapFreeSequencesFromTheStartThroughTheTerminalOneAndThenEnds() throws Exception {
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioDefinition d = definition("c91").addSteps(awaitSignalStep("go")).addSteps(witnessStep("end", "t", 0)).build();
+        String runId = runIdOf(createRun("k1", d));
+        awaitPublished(runId);
+        java.util.concurrent.CompletableFuture<List<RemoteProto.RunEvent>> live = java.util.concurrent.CompletableFuture.supplyAsync(() -> streamAll(runId, null));
+
+        signalBarrier(runId, "go");
+        backend.last().request();
+        signal(runId);
+        List<RemoteProto.RunEvent> events = live.get(60, TimeUnit.SECONDS);
+
+        for (int i = 0; i < events.size(); i++) {
+            assertThat(events.get(i).getSequence()).as("gap free from 1").isEqualTo(i + 1L);
+        }
+        assertThat(events.get(0).getStateChanged().getState()).as("the story starts at creation").isEqualTo(RemoteProto.RunState.RUN_STATE_CREATED);
+        assertThat(events.stream().filter(e -> e.hasStateChanged()).map(e -> e.getStateChanged().getState()).toList())
+                .contains(RemoteProto.RunState.RUN_STATE_RUNNING);
+        assertThat(events.stream().filter(e -> e.hasBarrierSignalled()).map(e -> e.getBarrierSignalled().getName()).toList()).containsExactly("go");
+        List<String> stepOne = events.stream().filter(e -> e.hasStepChanged() && e.getStepChanged().getPath().equals("1"))
+                .map(e -> e.getStepChanged().getState().name()).toList();
+        assertThat(stepOne).as("step 1 is seen going and then done, in that order").containsSubsequence("STEP_STATE_RUNNING", "STEP_STATE_COMPLETED");
+        RemoteProto.RunEvent last = events.get(events.size() - 1);
+        assertThat(last.hasTerminal()).as("the stream ends with the terminal event").isTrue();
+        assertThat(events.stream().filter(RemoteProto.RunEvent::hasTerminal).count()).isEqualTo(1);
+        assertThat(last.getTerminal().getOutcome()).isEqualTo(awaitTerminal(runId).getOutcome());
+        assertThat(last.getTerminal().hasEvidence()).isTrue();
+    }
+
+    @Test
+    void c92_aReaderThatReconnectsGetsExactlyTheEventsAfterItsCursorFromARetainedWindowAndALostOrFutureCursorIsNeverASilentSkip() throws IOException {
+        startWithRunLimits(RunLimits.defaults().withMaxRunEvents(6));
+        scriptPartitionEnd(1);
+        String runId = runIdOf(createRun("k1", definition("c92").addSteps(witnessStep("a", "t", 0)).addSteps(witnessStep("b", "t", 0))
+                .addSteps(witnessStep("c", "t", 0)).build()));
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        awaitTerminal(runId);
+
+        // The window holds the last six events; the start is gone, so a stream from the start says so.
+        StatusRuntimeException lost = refusal(() -> streamAll(runId, null));
+        assertThat(RemoteClient.kindOf(lost)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_OBSERVATION_LOST);
+        long oldest = java.nio.ByteBuffer.wrap(RemoteClient.detailOf(lost).getOldestRetainedCursor().toByteArray()).getLong();
+        assertThat(oldest).as("the oldest retained sequence").isGreaterThan(1);
+        assertThat(java.nio.ByteBuffer.wrap(RemoteClient.detailOf(lost).getRequestedCursor().toByteArray()).getLong()).isLessThan(oldest);
+
+        List<RemoteProto.RunEvent> window = streamAll(runId, oldest - 1);
+        assertThat(window).hasSize(6).first().satisfies(e -> assertThat(e.getSequence()).isEqualTo(oldest));
+        assertThat(window.get(window.size() - 1).hasTerminal()).isTrue();
+        long cursor = window.get(2).getSequence();
+        assertThat(streamAll(runId, cursor)).as("exactly what follows the cursor").isEqualTo(window.subList(3, window.size()));
+        assertThat(streamAll(runId, window.get(window.size() - 1).getSequence())).as("nothing follows the terminal event").isEmpty();
+        assertThat(refusedWith(() -> streamAll(runId, window.get(window.size() - 1).getSequence() + 1)))
+                .as("a cursor beyond the last event was never issued").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> streamAll("run-nobody", null))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c93_theHostBoundsTheStreamsOpenOnARunAndAdvertisesItsEventLimitsAndAFreedStreamIsAvailableAgain() throws Exception {
+        startWithRunLimits(RunLimits.defaults().withMaxStreamsPerRun(1).withMaxRunEvents(50));
+        RemoteProto.Limits limits = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getLimits();
+        assertThat(limits.getMaxRunEvents()).isEqualTo(50);
+        assertThat(limits.getMaxStreamsPerRun()).isEqualTo(1);
+        String runId = runIdOf(createRun("k1", definition("c93").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(runId);
+
+        java.util.Iterator<RemoteProto.RunEvent> held = principal.scenarios.streamRunEvents(
+                RemoteProto.StreamRunEventsRequest.newBuilder().setRunId(runId).build());
+        assertThat(held.next().getSequence()).isEqualTo(1);
+
+        StatusRuntimeException over = refusal(() -> streamAll(runId, null));
+        assertThat(RemoteClient.kindOf(over)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(RemoteClient.detailOf(over).getRetryable()).as("retryable once a stream is released").isTrue();
+
+        cancel(runId);
+        // The held stream ends when the run does; only then is the slot free for another.
+        while (held.hasNext()) {
+            held.next();
+        }
+        assertThat(streamAll(runId, null)).isNotEmpty();
+    }
+
+    @Test
+    void c94_aConsumerOfTheRunStreamFailsClosedOnAGapAnUnreadableTerminalEventAndAStreamThatEndedWithoutOneAndCountsWhatItDoesNotKnow() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.RunOutcome passed = RemoteProto.RunOutcome.newBuilder().setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED)
+                .addAssertions(RemoteProto.AssertionOutcome.newBuilder().setName("a").setPassed(true)).build();
+        RemoteProto.RunEvent created = RemoteProto.RunEvent.newBuilder().setSequence(1)
+                .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED)).build();
+        RemoteProto.RunEvent terminal = RemoteProto.RunEvent.newBuilder().setSequence(2)
+                .setTerminal(RemoteProto.RunTerminal.newBuilder().setOutcome(passed)).build();
+
+        RemoteReader.RunStreamReading ok = reader.runStream(List.of(created, terminal));
+        assertThat(ok.result()).isEqualTo(RemoteReader.RunStreamResult.TERMINAL);
+        assertThat(ok.outcome()).isEqualTo(passed);
+
+        assertThat(reader.runStream(List.of(created)).result()).as("a stream that ended with no terminal event is no result")
+                .isEqualTo(RemoteReader.RunStreamResult.INCOMPLETE);
+        assertThat(reader.runStream(List.of(created, terminal.toBuilder().setSequence(3).build())).result()).as("a skipped sequence is lost evidence")
+                .isEqualTo(RemoteReader.RunStreamResult.GAP);
+        assertThat(reader.runStream(List.of(created, created)).result()).as("a repeated sequence").isEqualTo(RemoteReader.RunStreamResult.GAP);
+        assertThat(reader.runStream(List.of(created, RemoteProto.RunEvent.newBuilder().setSequence(2)
+                .setTerminal(RemoteProto.RunTerminal.getDefaultInstance()).build())).result())
+                .as("a terminal event with no readable outcome fails closed").isEqualTo(RemoteReader.RunStreamResult.UNREADABLE_TERMINAL);
+
+        RemoteProto.RunEvent future = RemoteProto.RunEvent.newBuilder().setSequence(2).build();
+        RemoteProto.RunEvent terminal3 = terminal.toBuilder().setSequence(3).build();
+        RemoteReader.RunStreamReading counted = reader.runStream(List.of(created, future, terminal3));
+        assertThat(counted.result()).as("a body of a newer schema is ignored").isEqualTo(RemoteReader.RunStreamResult.TERMINAL);
+        assertThat(counted.ignored()).as("but counted").isEqualTo(1);
+        assertThat(reader.runStream(List.of(created, terminal, RemoteProto.RunEvent.newBuilder().setSequence(3).setStateChanged(
+                RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_RUNNING)).build())).result())
+                .as("nothing follows a terminal event").isEqualTo(RemoteReader.RunStreamResult.GAP);
+
+        // The evidence reference: an unset or unknown answer is never read as a state.
+        assertThat(reader.witnessAnswer(RemoteProto.WitnessReference.getDefaultInstance())).isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+        assertThat(reader.witnessAnswer(RemoteProto.WitnessReference.newBuilder().setAnswerValue(99).build())).isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+        assertThat(reader.witnessAnswer(RemoteProto.WitnessReference.newBuilder().setAnswer(RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_PRESENT).build()))
+                .isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(reader.witnessAnswer(RemoteProto.WitnessReference.newBuilder().setAnswer(RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_UNAVAILABLE).build()))
+                .isEqualTo(RemoteReader.WitnessReading.UNAVAILABLE);
+    }
+
     @Test
     void theHostRefusesAnUnknownFeatureOnEveryCallThatCarriesTheField() {
         // A guard for the schema review: a request message of the slice without required_features would let an unknown

@@ -63,7 +63,7 @@ Each slice is red first, across Java, wire, sidecar and contract, and lands in a
 | S2 generic typed errors for the APIs kfake can answer | D5a-01/02/09/10, D3-08, D4-01/07/12 | S2a FindCoordinator, S2b OffsetFetch, S2c ListOffsets and S2d Heartbeat and S2e JoinGroup and SyncGroup and S2f InitProducerId and S2g Fetch verified locally; the transaction APIs NotStarted |
 | S3 group state witness and richer partition offsets | D4-02..08, D4-13, D4-16, D5b-02/12 | NotStarted |
 | S4 transport faults: refuse-connect, reset, latency, timer release | D2-01/03/09/10 | NotStarted |
-| S5 remote scenario runs (validate, create, get, cancel, retention, limits) | D8-01..04, D9-01..08, D9-11, D9-14..18 | NotStarted |
+| S5 remote scenario runs (validate, create, get, cancel, retention, limits) | D8-01..04, D9-01..08, D9-11, D9-14..18 | First cut merged (PR #190, Proposed); S9c (evidence reference, run event stream and replay, stream and event limits) Verified locally; run expiry deliberately not built |
 | S6 EndTxn hold and the transaction witness | D3-12/13/14 | NotStarted |
 | S7 security options (ACL, SASL), TLS only after the frame-visibility proof | D6-09/10/11 | NotStarted |
 | S8 recovery and negative-interval oracles | D7-10/11/12 (earlier), D7-13, D7-15, D7-18 | D7-10/11/12 verified earlier; S8b (state invariants, group recovery against scripted witnesses, counts, evidence summary and export) Verified locally; D7-16 Blocked on S6 |

@@ -132,6 +132,68 @@ final class HostRuns {
     }
 
     /**
+     * Streams the run's events to {@code call} from {@code after} (D9-09, D9-10): admitted or refused before anything is sent,
+     * then replayed from the retained window and followed live on a thread of its own until the terminal event, which is the
+     * last and ends the stream. A stream that cannot go on (the cursor fell out of the window, the call was cancelled) ends
+     * without a terminal event: it is never a result.
+     */
+    void stream(String runId, java.util.OptionalLong after, io.grpc.stub.ServerCallStreamObserver<RemoteProto.RunEvent> call) {
+        Run run = find(runId);
+        long first = run.openStream(after);
+        boolean[] cancelled = {false};
+        call.setOnCancelHandler(() -> {
+            synchronized (cancelled) {
+                cancelled[0] = true;
+            }
+        });
+        Thread streamer = new Thread(() -> {
+            long next = first;
+            try {
+                while (true) {
+                    synchronized (cancelled) {
+                        if (cancelled[0]) {
+                            return;
+                        }
+                    }
+                    RemoteProto.RunEvent event = run.awaitEvent(next, 100);
+                    if (event == null) {
+                        continue;
+                    }
+                    if (event.getSequence() == 0) {
+                        call.onCompleted();
+                        return;
+                    }
+                    while (!call.isReady()) {
+                        synchronized (cancelled) {
+                            if (cancelled[0]) {
+                                return;
+                            }
+                        }
+                        Thread.sleep(2);
+                    }
+                    call.onNext(event);
+                    next++;
+                    if (event.hasTerminal()) {
+                        call.onCompleted();
+                        return;
+                    }
+                }
+            } catch (io.grpc.StatusRuntimeException lost) {
+                call.onError(lost);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException failure) {
+                call.onError(RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                        "the run stream failed unexpectedly: " + failure.getClass().getSimpleName()));
+            } finally {
+                run.closeStream();
+            }
+        }, "kestrel-run-stream");
+        streamer.setDaemon(true);
+        streamer.start();
+    }
+
+    /**
      * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
      * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
      */
@@ -233,6 +295,11 @@ final class HostRuns {
         private boolean signalled;
         private final java.util.TreeSet<String> barriers = new java.util.TreeSet<>();
         private Thread thread;
+        /** The retained window of the run's events, oldest first; the sequence of the last one issued. Guarded by this monitor. */
+        private final List<RemoteProto.RunEvent> events = new java.util.ArrayList<>();
+        private long lastSequence;
+        private int streams;
+        private RemoteProto.EvidenceReference finalEvidence;
         /** What becomes of each step; the engine writes it while the run goes. */
         final StepProgress progress = StepProgress.create();
         private List<StepResult> finalSteps = List.of();
@@ -240,6 +307,80 @@ final class HostRuns {
         Run(String id, RemoteScenarios.Plan plan) {
             this.id = id;
             this.plan = plan;
+            progress.onChange(step -> append(RemoteProto.RunEvent.newBuilder()
+                    .setStepChanged(RemoteScenarios.stepsToWire(List.of(step)).get(0))));
+            append(RemoteProto.RunEvent.newBuilder()
+                    .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED)));
+        }
+
+        /** Records an event under the next sequence, dropping the oldest beyond the window. */
+        synchronized void append(RemoteProto.RunEvent.Builder event) {
+            events.add(event.setSequence(++lastSequence).build());
+            while (events.size() > limits.maxRunEvents()) {
+                events.remove(0);
+            }
+            notifyAll();
+        }
+
+        /**
+         * Admits a stream from {@code after} (events strictly after it; empty: from the first event): refused if the cursor is
+         * beyond the last event, older than the retained window, or the run already has its streams. Returns the sequence to
+         * read next.
+         */
+        synchronized long openStream(java.util.OptionalLong after) {
+            long next = after.isPresent() ? after.getAsLong() + 1 : 1;
+            if (after.isPresent() && after.getAsLong() > lastSequence) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "after_sequence " + after.getAsLong() + " is beyond the last event (" + lastSequence + "): no such cursor was issued");
+            }
+            long oldest = events.get(0).getSequence();
+            if (next < oldest) {
+                throw lost(after.orElse(0), oldest);
+            }
+            if (streams >= limits.maxStreamsPerRun()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED).setRetryable(true)
+                        .setHint("the run already has " + streams + " event streams open, the limit; retry once one has ended").build());
+            }
+            streams++;
+            return next;
+        }
+
+        synchronized void closeStream() {
+            streams--;
+        }
+
+        private io.grpc.StatusRuntimeException lost(long requested, long oldest) {
+            return RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_OBSERVATION_LOST)
+                    .setRequestedCursor(com.google.protobuf.ByteString.copyFrom(java.nio.ByteBuffer.allocate(Long.BYTES).putLong(requested).array()))
+                    .setOldestRetainedCursor(com.google.protobuf.ByteString.copyFrom(java.nio.ByteBuffer.allocate(Long.BYTES).putLong(oldest).array()))
+                    .setHint("the run keeps its last " + limits.maxRunEvents() + " events and the cursor is older than the oldest of them; "
+                            + "events are never skipped silently").build());
+        }
+
+        /**
+         * The event with sequence {@code next}, waiting at most {@code millis} for it; null if none came yet. Throws if it has
+         * been dropped from the window meanwhile, and returns the end marker (an event with sequence 0) once the run is
+         * terminal and every event has been read.
+         */
+        synchronized RemoteProto.RunEvent awaitEvent(long next, long millis) throws InterruptedException {
+            long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            while (next > lastSequence) {
+                if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
+                    return RemoteProto.RunEvent.getDefaultInstance();
+                }
+                long remaining = limit - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            long oldest = events.get(0).getSequence();
+            if (next < oldest) {
+                throw lost(next - 1, oldest);
+            }
+            return events.get((int) (next - oldest));
         }
 
         synchronized RemoteProto.Run snapshot() {
@@ -251,6 +392,9 @@ final class HostRuns {
             }
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 run.setOutcome(outcome);
+                if (finalEvidence != null) {
+                    run.setEvidence(finalEvidence);
+                }
             }
             return run.build();
         }
@@ -262,6 +406,8 @@ final class HostRuns {
             }
             state = RemoteProto.RunState.RUN_STATE_RUNNING;
             thread = runner;
+            append(RemoteProto.RunEvent.newBuilder()
+                    .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_RUNNING)));
             return true;
         }
 
@@ -281,6 +427,7 @@ final class HostRuns {
         /** Gives the external barrier {@code name}; given once, it stays given. */
         synchronized void signalBarrier(String name) {
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && barriers.add(name)) {
+                append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(name)));
                 notifyAll();
             }
         }
@@ -328,8 +475,14 @@ final class HostRuns {
             // What the steps came to is as final as the outcome: a step still pending was never reached.
             progress.finish();
             finalSteps = progress.snapshot();
+            finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
             endpoints = List.of();
             thread = null;
+            RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(result);
+            if (finalEvidence != null) {
+                terminal.setEvidence(finalEvidence);
+            }
+            append(RemoteProto.RunEvent.newBuilder().setTerminal(terminal));
             notifyAll();
             return true;
         }

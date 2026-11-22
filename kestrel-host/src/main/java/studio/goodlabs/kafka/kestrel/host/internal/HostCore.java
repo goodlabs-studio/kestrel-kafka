@@ -84,6 +84,8 @@ public final class HostCore {
     static final String FEATURE_SCENARIO = "scenario.v1";
     /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */
     static final String FEATURE_COMPOSITION = "scenario.composition.v1";
+    /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10; Proposed). */
+    static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -142,6 +144,7 @@ public final class HostCore {
         if (runs != null) {
             all.add(FEATURE_SCENARIO);
             all.add(FEATURE_COMPOSITION);
+            all.add(FEATURE_RUN_EVENTS);
         }
         return List.copyOf(all);
     }
@@ -1072,6 +1075,10 @@ public final class HostCore {
 
     public RemoteProto.Run getRun(String runId) {
         return runs.get(runId);
+    }
+
+    public void streamRunEvents(RemoteProto.StreamRunEventsRequest request, io.grpc.stub.ServerCallStreamObserver<RemoteProto.RunEvent> call) {
+        runs.stream(request.getRunId(), request.hasAfterSequence() ? java.util.OptionalLong.of(request.getAfterSequence()) : java.util.OptionalLong.empty(), call);
     }
 
     public RemoteProto.Run signalWorkload(String runId, String barrier) {

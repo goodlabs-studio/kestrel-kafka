@@ -131,7 +131,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D7-15 group recovery oracle | S8 after S3 | Partial: `GroupRecoveryOracle` (stable, enough members, every partition assigned exactly once, epoch advanced between two ordered witnesses) is verified against scripted group-state witnesses; it is not yet driven by a real consumer against kfake (the S3 witness exists for the classic protocol; the recovery contract with a real client is a follow-up) |
 | D7-16 transaction visibility oracle | S8 after S6 | Blocked on S6: it needs the transaction witness (D3-13), which is the backend track's and does not exist; no oracle is written against a witness that is not there |
 | D7-17 insufficiency explicit | exists (`AssertionEvidenceException`) | Exists |
-| D7-18 evidence export | S8 | Partial: `EvidenceExport.toJson` (schema `kestrel.evidence.v1`: outcome, assertion reasoning, diagnostics, steps, variant, trace and witness summary with provenance; deterministic; `null` evidence when the trace never completed) and `ScenarioResult.evidence` are verified in Java (`EvidenceExportTest`, `EvidenceRunnerTest`); not exported remotely yet |
+| D7-18 evidence export | S8 | Partial: `EvidenceExport.toJson` (schema `kestrel.evidence.v1`: outcome, assertion reasoning, diagnostics, steps, variant, trace and witness summary with provenance; deterministic; `null` evidence when the trace never completed) and `ScenarioResult.evidence` are verified in Java (`EvidenceExportTest`, `EvidenceRunnerTest`); the remote reference is `Run.evidence` (C90); the JSON export is Java only |
 
 ## D8 and D9 scenarios and remote runs
 
@@ -158,13 +158,13 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | D9-05 asynchronous start and lifecycle | S5 | Verified (Proposed; C75, C77) |
 | D9-06 query status and step progress | S5, S9b | Verified (Proposed; state, bootstrap servers and `Run.steps`: C85, C88, C89) |
 | D9-07 cancel with consistent cleanup | S5 | Verified (Proposed; C77) |
-| D9-08 terminal outcome, assertions, evidence references | S5 | Partial (outcome and assertions; no evidence references) |
-| D9-09 / 10 run event stream and replay | none | NotStarted (a run is read by polling `GetRun`) |
+| D9-08 terminal outcome, assertions, evidence references | S5, S9c | Verified (Proposed; outcome, assertions and `Run.evidence`, a reference with provenance and no event bodies or witness values, absent for a run that never completed its trace: C90) |
+| D9-09 / 10 run event stream and replay | S9c | Verified (Proposed; `Scenarios.StreamRunEvents`: gap free sequences from creation, one terminal event last, replay from a cursor out of a bounded window, observation-lost for a cursor out of it, invalid for a future one: C91, C92, reader C94) |
 | D9-11 idempotent submission | S5 | Verified (Proposed; C76) |
 | D9-12 / 13 isolation, ownership | exists (C73) for sessions | Partial |
 | D9-14 / 15 typed errors, version rejection | S5 | Verified for runs (Proposed; C74, C80, C83) |
 | D9-16 host failure semantics | exists (C71, C72) for sessions; a killed-host Go test for runs | Partial (no recorded terminal outcome survives a host) |
-| D9-17 / 18 retention, limits for runs | S5 | Partial (never evicted, caps C80; no expiry, no stream limits) |
+| D9-17 / 18 retention, limits for runs | S5, S9c | Partial: limits Verified (caps C80, the retained event window and the streams open on a run, advertised: C92, C93); retention is the host's life and the run cap (never evicted), and **expiry is not built**: it would reverse the accepted-in-principle rule that a run is never evicted, which is the owner's decision (ADR-0017, D9 scenario runs) |
 | D9-19 external barrier | S5, S9b | Verified (Proposed; the final signal C75 and named barriers C85, C87) |
 | D9-21 durable run recovery | none | Deferred (E) |
 

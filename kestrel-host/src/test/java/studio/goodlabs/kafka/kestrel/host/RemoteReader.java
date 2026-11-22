@@ -360,6 +360,69 @@ final class RemoteReader {
         }
     }
 
+    // ---- the run event stream (D9-09, D9-10; Proposed) ------------------------------------------------------------------
+
+    /** What a consumer concludes about the events of a run stream it has read. */
+    enum RunStreamResult {
+        /** Gap free, ending in a terminal event this reader can read: the only way a stream tells a reader how the run did. */
+        TERMINAL,
+        /** Gap free but it ended without a terminal event: no result, whatever the events before it said. */
+        INCOMPLETE,
+        /** A skipped or repeated sequence, or an event after the terminal one: lost evidence. */
+        GAP,
+        /** A terminal event with no outcome, or one of a kind this reader does not know: fails closed. */
+        UNREADABLE_TERMINAL
+    }
+
+    record RunStreamReading(RunStreamResult result, RemoteProto.RunOutcome outcome, int ignored) {}
+
+    /**
+     * Tier 1: an event whose body this reader does not know is ignored and counted. Tier 2: a terminal event it cannot read
+     * fails closed. The sequence is gap free from the first event the reader holds, and nothing follows a terminal event.
+     */
+    RunStreamReading runStream(java.util.List<RemoteProto.RunEvent> events) {
+        int ignored = 0;
+        long expected = events.isEmpty() ? 0 : events.get(0).getSequence();
+        RemoteProto.RunOutcome outcome = null;
+        for (RemoteProto.RunEvent event : events) {
+            if (event.getSequence() != expected || outcome != null) {
+                return new RunStreamReading(RunStreamResult.GAP, null, ignored);
+            }
+            expected++;
+            switch (event.getBodyCase()) {
+                case STATE_CHANGED:
+                case STEP_CHANGED:
+                case BARRIER_SIGNALLED:
+                    break;
+                case TERMINAL:
+                    if (!event.getTerminal().hasOutcome() || run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                            .setOutcome(event.getTerminal().getOutcome()).build()) != RunReading.TERMINAL) {
+                        return new RunStreamReading(RunStreamResult.UNREADABLE_TERMINAL, null, ignored);
+                    }
+                    outcome = event.getTerminal().getOutcome();
+                    break;
+                default:
+                    ignored++;
+                    break;
+            }
+        }
+        return new RunStreamReading(outcome == null ? RunStreamResult.INCOMPLETE : RunStreamResult.TERMINAL, outcome, ignored);
+    }
+
+    /** Tier 2: an unset or unknown answer of a witness reference is never read as a state. */
+    WitnessReading witnessAnswer(RemoteProto.WitnessReference witness) {
+        switch (witness.getAnswer()) {
+            case WITNESS_ANSWER_KIND_PRESENT:
+                return WitnessReading.PRESENT;
+            case WITNESS_ANSWER_KIND_UNSUPPORTED:
+                return WitnessReading.UNSUPPORTED;
+            case WITNESS_ANSWER_KIND_UNAVAILABLE:
+                return WitnessReading.UNAVAILABLE;
+            default:
+                return WitnessReading.UNRECOGNISED;
+        }
+    }
+
     /** What a consumer concludes about one step of a run (D9-06, S9b): a state this reader does not know is never completed. */
     enum StepReading {
         PENDING,

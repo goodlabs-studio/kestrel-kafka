@@ -408,6 +408,30 @@ final class RemoteScenarios {
         return wire;
     }
 
+    /** The reference to a run's evidence, as the wire states it: summaries only, never event bodies or witness values. */
+    static RemoteProto.EvidenceReference evidenceToWire(studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary evidence) {
+        RemoteProto.TraceReference.Builder trace = RemoteProto.TraceReference.newBuilder()
+                .setComplete(evidence.trace().complete()).setEvents(evidence.trace().events())
+                .setFirstSequence(evidence.trace().firstSequence()).setLastSequence(evidence.trace().lastSequence());
+        evidence.trace().byType().forEach(trace::putEventsByType);
+        RemoteProto.EvidenceReference.Builder wire = RemoteProto.EvidenceReference.newBuilder().setTrace(trace);
+        for (studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary.WitnessSummary w : evidence.witnesses()) {
+            RemoteProto.WitnessReference.Builder witness = RemoteProto.WitnessReference.newBuilder()
+                    .setName(w.name()).setKind(w.kind()).setProvenance(w.provenance())
+                    .setAnswer(w.answer().equals("present") ? RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_PRESENT
+                            : w.answer().equals("unsupported") ? RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_UNSUPPORTED
+                            : RemoteProto.WitnessAnswerKind.WITNESS_ANSWER_KIND_UNAVAILABLE)
+                    .setGuarantee(w.guarantee().equals("atomic-at-frontier") ? RemoteProto.StateGuarantee.STATE_GUARANTEE_ATOMIC_AT_FRONTIER
+                            : w.guarantee().equals("at-least-frontier") ? RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER
+                            : RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED);
+            if (w.frontier().isPresent()) {
+                witness.setFrontier(w.frontier().getAsLong());
+            }
+            wire.addWitnesses(witness);
+        }
+        return wire.build();
+    }
+
     static RemoteProto.RunOutcome infrastructure(String detail) {
         return RemoteProto.RunOutcome.newBuilder()
                 .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR).setDetail(detail).build();
