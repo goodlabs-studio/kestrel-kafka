@@ -104,6 +104,7 @@ class KfakeBackendContractTest
                 HoldContract,
                 ConnectionFaultContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
+                studio.goodlabs.kafka.kestrel.contract.TlsContract,
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
@@ -230,6 +231,11 @@ class KfakeBackendContractTest
     @Override
     public Optional<ConnectionTraffic> connectionTraffic() {
         return Optional.of(new RawConnectionTraffic());
+    }
+
+    @Override
+    public Optional<TlsClient> tlsClient() {
+        return Optional.of(new TlsKafkaClient());
     }
 
     @Override

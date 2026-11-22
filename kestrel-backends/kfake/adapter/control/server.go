@@ -5,6 +5,7 @@ package control
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -803,6 +804,14 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 	}
 	if e := s.GetEndpoints(); e != nil {
 		out.Endpoints = cluster.Endpoints{BindHost: e.GetBindHost(), AdvertisedHost: e.GetAdvertisedHost(), BasePort: int(e.GetBasePort())}
+	}
+	if t := s.GetSecurity().GetTls(); t != nil {
+		// The error never carries the material: crypto/tls reports what was wrong with the key pair, not the key.
+		pair, err := tls.X509KeyPair([]byte(t.GetCertificateChainPem()), []byte(t.GetPrivateKeyPem()))
+		if err != nil {
+			return out, errors.New("the TLS certificate chain and private key are not a usable key pair")
+		}
+		out.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
 	if out.Brokers < 1 {
 		return out, errors.New("a cluster needs at least one broker")

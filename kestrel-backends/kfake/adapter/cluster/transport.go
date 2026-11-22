@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -86,6 +87,9 @@ type Transport struct {
 	obs       TransportObserver
 	shutdown  bool
 	nextConn  uint64 // the last connection number minted (#120)
+
+	// tls, when set, is terminated on each accepted connection, so that the frame view reads plaintext (S7a).
+	tls *tls.Config
 
 	resolve TopicResolver // names topic ids in responses; set once before traffic
 
@@ -308,7 +312,13 @@ func (l *listener) Accept() (net.Conn, error) {
 			l.t.refuse(c, id, armed, obs)
 			continue
 		}
-		tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: id, lost: make(chan struct{})}
+		var conn net.Conn = c
+		if l.t.tls != nil {
+			// The handshake runs on the first read, in kfake's reader for this connection, and a failed one is
+			// a failed read: the connection is lost and closed, and no request was ever made on it.
+			conn = tls.Server(c, l.t.tls)
+		}
+		tc := &tconn{Conn: conn, t: l.t, observed: l.t.obs != nil, port: port, id: id, lost: make(chan struct{})}
 		if spec != nil {
 			tc.stall = newConnStall(*spec)
 		}
@@ -316,6 +326,15 @@ func (l *listener) Accept() (net.Conn, error) {
 		l.t.mu.Unlock()
 		return tc, nil
 	}
+}
+
+// rawConn is the socket under a TLS connection, or the connection itself: options of the socket (a reset)
+// are set on it, never on the TLS layer.
+func rawConn(c net.Conn) net.Conn {
+	if t, ok := c.(*tls.Conn); ok {
+		return t.NetConn()
+	}
+	return c
 }
 
 // refuseRule is a connection rule that closes the next accepted connections at accept (D2-01).
@@ -635,7 +654,7 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	if cause != nil && cause.reset {
 		// SO_LINGER with a zero timeout makes close send RST. If the socket cannot be set, the close would be an
 		// orderly one, which is not the fault asked for: the session fails instead of recording a reset that was not.
-		if l, ok := c.Conn.(interface{ SetLinger(int) error }); ok && l.SetLinger(0) == nil {
+		if l, ok := rawConn(c.Conn).(interface{ SetLinger(int) error }); ok && l.SetLinger(0) == nil {
 			// reset is armed
 		} else if obs := c.t.observer(); obs != nil {
 			obs.Defect(errors.New("transport: the connection cannot be reset (no SO_LINGER); it was closed in order"))

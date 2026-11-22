@@ -34,5 +34,11 @@ public final class CoreCapabilities {
     /** A request for an unknown topic creates it (#84). Derived from an enabled {@code TopicAutoCreation}. */
     public static final CapabilityId TOPIC_AUTO_CREATE = new CapabilityId("cluster.topic.auto-create");
 
+    /**
+     * The data-plane endpoints speak TLS with the certificate the caller supplied (D6-07). Derived from a
+     * {@code ClusterSpecification.security()} with TLS settings.
+     */
+    public static final CapabilityId CLUSTER_TLS = new CapabilityId("cluster.security.tls");
+
     private CoreCapabilities() {}
 }

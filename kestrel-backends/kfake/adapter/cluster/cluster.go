@@ -9,6 +9,7 @@ package cluster
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -58,6 +59,10 @@ type Spec struct {
 	Settings   map[string]string
 	Endpoints  Endpoints
 	AutoCreate AutoCreate
+	// TLS, when set, is terminated by the transport on every accepted data-plane connection, below the
+	// frame view, so frames stay observable (S7a). kfake's own TLS option is never used: it applies TLS
+	// above the listener the transport wraps and would hide every frame.
+	TLS *tls.Config
 }
 
 const loopback = "127.0.0.1"
@@ -142,6 +147,9 @@ type Cluster struct {
 	mu         sync.Mutex
 	nodes      map[int32]node // the brokers there are now
 	controller int32          // kfake picks it at start and never elects another
+	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
+	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
+	probeTLS *tls.Config
 	closed     bool
 }
 
@@ -173,6 +181,7 @@ func Start(spec Spec) (*Cluster, error) {
 		return nil, err
 	}
 	tr := newTransport()
+	tr.tls = spec.TLS
 	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn(ep.BindHost, ep.AdvertisedHost))}
 	if ep.BasePort > 0 {
 		ports := make([]int, spec.Brokers)
@@ -214,6 +223,9 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	if spec.TLS != nil {
+		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
+	}
 	// kfake numbers the brokers it starts with from 0, in the order of its listeners.
 	advertised := c.ListenAddrs()
 	for i, local := range localAddrs(advertised, ep.BindHost) {
@@ -664,7 +676,7 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 	c.mu.Unlock()
 	out := make(map[int32][]APIRange, len(local))
 	for id, addr := range local {
-		ranges, err := apiVersions(ctx, addr)
+		ranges, err := apiVersions(ctx, addr, c.probeTLS)
 		if err != nil {
 			return nil, fmt.Errorf("asking broker %d for its API versions: %w", id, err)
 		}
@@ -676,8 +688,12 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 // Release is the Kafka release this cluster was asked to present.
 func (c *Cluster) Release() (major, minor int) { return c.major, c.minor }
 
-func apiVersions(ctx context.Context, addr string) ([]APIRange, error) {
-	cl, err := kgo.NewClient(kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat"))
+func apiVersions(ctx context.Context, addr string, probeTLS *tls.Config) ([]APIRange, error) {
+	opts := []kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat")}
+	if probeTLS != nil {
+		opts = append(opts, kgo.DialTLSConfig(probeTLS))
+	}
+	cl, err := kgo.NewClient(opts...)
 	if err != nil {
 		return nil, err
 	}

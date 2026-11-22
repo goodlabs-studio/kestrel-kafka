@@ -156,6 +156,26 @@ message ClusterSpec {
   EndpointSpec endpoints = 5;
   // Absent means a topic is created only by being asked for. Additive like endpoints.
   TopicAutoCreation topic_auto_creation = 6;
+  // Security of the data plane (S7). Absent means plaintext, no authentication, no authorisation. Additive: a
+  // backend that does not know it never advertises the capabilities it derives, so a client that needs it is
+  // refused at preflight and never silently served plaintext.
+  SecuritySpec security = 7;
+}
+
+// What the data plane protects. Secrets in it (the private key) cross the loopback control plane once, at start,
+// and are never echoed in an error, an event, a capability id or a log.
+message SecuritySpec {
+  // Absent means the brokers speak plaintext (capability cluster.security.tls when present).
+  TlsSpec tls = 1;
+}
+
+// TLS terminated by the backend on every data-plane connection. The caller chooses the certificate, so the caller
+// also chooses a bad one (expired, wrong host, untrusted): the backend never mints or alters trust material.
+message TlsSpec {
+  // PEM, leaf first.
+  string certificate_chain_pem = 1;
+  // PEM, PKCS#8 or the key type's own format.
+  string private_key_pem = 2;
 }
 
 message EndpointSpec {

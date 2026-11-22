@@ -16,6 +16,8 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
@@ -145,6 +147,10 @@ public final class WireMapper {
                 .setAdvertisedHost(endpoints.advertisedHost());
         endpoints.basePort().ifPresent(wire::setBasePort);
         builder.setEndpoints(wire);
+        spec.security().tls().ifPresent(tls -> builder.setSecurity(ControlProto.SecuritySpec.newBuilder()
+                .setTls(ControlProto.TlsSpec.newBuilder()
+                        .setCertificateChainPem(tls.certificateChainPem())
+                        .setPrivateKeyPem(tls.privateKeyPem()))));
         return builder.build();
     }
 
@@ -172,7 +178,13 @@ public final class WireMapper {
             if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
                 autoCreation = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
             }
-            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, autoCreation);
+            // Absent means plaintext.
+            ClusterSecurity security = ClusterSecurity.NONE;
+            if (spec.hasSecurity() && spec.getSecurity().hasTls()) {
+                ControlProto.TlsSpec tls = spec.getSecurity().getTls();
+                security = ClusterSecurity.withTls(new TlsSettings(tls.getCertificateChainPem(), tls.getPrivateKeyPem()));
+            }
+            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, autoCreation, security);
         });
     }
 

@@ -61,6 +61,11 @@ const (
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
 
+	// TLS is TLS on the data-plane endpoints with the certificate the caller supplies (D6-07). The transport terminates
+	// it below the frame view, so every frame stays observable and attributed (S7a); kfake's own TLS option is never
+	// used, because it applies TLS above the listener the transport wraps and hides every frame.
+	TLS = "cluster.security.tls"
+
 	RuleArmed        = "observation.event.rule-armed"
 	RequestObserved  = "observation.event.request-observed"
 	RuleMatched      = "observation.event.rule-matched"
@@ -238,7 +243,7 @@ var FetchErrorCodes = []int16{1, 6, 29}
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
-		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
+		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,

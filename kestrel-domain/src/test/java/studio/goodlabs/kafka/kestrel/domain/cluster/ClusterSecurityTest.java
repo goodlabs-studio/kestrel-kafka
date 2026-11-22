@@ -1,0 +1,48 @@
+package studio.goodlabs.kafka.kestrel.domain.cluster;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+
+class ClusterSecurityTest {
+
+    private static final String CERT = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n";
+    private static final String KEY = "-----BEGIN PRIVATE KEY-----\nU0VDUkVULUtFWS1CT0RZ\n-----END PRIVATE KEY-----\n";
+
+    private static ClusterSpecification plain() {
+        return new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7));
+    }
+
+    @Test
+    void noSecurityDerivesNothingAndIsTheDefault() {
+        assertThat(plain().security()).isEqualTo(ClusterSecurity.NONE);
+        assertThat(plain().derivedRequirements()).isEmpty();
+    }
+
+    @Test
+    void tlsDerivesTheTlsCapability() {
+        ClusterSpecification spec = plain().withSecurity(ClusterSecurity.withTls(new TlsSettings(CERT, KEY)));
+
+        assertThat(spec.derivedRequirements()).extracting(r -> r.id()).containsExactly(CoreCapabilities.CLUSTER_TLS);
+    }
+
+    @Test
+    void theKeyIsInNoTextTheSpecificationProduces() {
+        TlsSettings tls = new TlsSettings(CERT, KEY);
+        ClusterSpecification spec = plain().withSecurity(ClusterSecurity.withTls(tls));
+
+        assertThat(tls.toString()).doesNotContain("U0VDUkVULUtFWS1CT0RZ").doesNotContain("QUJD");
+        assertThat(spec.toString()).doesNotContain("U0VDUkVULUtFWS1CT0RZ");
+        assertThat(spec.derivedRequirements().toString()).doesNotContain("U0VDUkVULUtFWS1CT0RZ");
+    }
+
+    @Test
+    void materialThatIsNotPemIsRefused() {
+        assertThatThrownBy(() -> new TlsSettings("nope", KEY)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new TlsSettings(CERT, "nope")).isInstanceOf(IllegalArgumentException.class);
+    }
+}

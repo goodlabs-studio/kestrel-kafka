@@ -108,7 +108,8 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D6-01 ApiVersions range | N | exists (ADR-0007) | Exists |
 | D6-02 / 03 per-version applicability | N | S2 | NotStarted |
 | D6-04 / 05 / 06 flexible headers, families, client matrix | N | S10 | NotStarted |
-| D6-07 / 08 TLS | N, frame visibility unproven | S7 | NotStarted |
+| D6-07 TLS endpoint (caller-supplied certificate) | N | S7a | Verified locally: `TlsContract` against the real sidecar with an unmodified Kafka client, frames observed and attributed under TLS (`docs/spikes/kfake-tls-frame-visibility.md`) |
+| D6-08 certificate, trust, hostname and handshake failures | N | S7a | Partial: untrusted authority, wrong host, expired certificate and plaintext on a TLS endpoint are real client failures and never a pass; mutual TLS, protocol-version and cipher refusals and a server-side handshake fault rule are not provided |
 | D6-09 / 10 SASL | N | S7 | NotStarted |
 | D6-11 authorisation failures | N | S7 | NotStarted |
 | D6-12 no credential leaks | W | S7 | NotStarted |

@@ -471,6 +471,17 @@ class WireMapperTest {
     }
 
     @Test
+    void tlsSettingsSurviveTheTripAndAbsenceMeansPlaintext() {
+        studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings tls = new studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings(
+                "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n", "-----BEGIN PRIVATE KEY-----\nS0VZ\n-----END PRIVATE KEY-----\n");
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7))
+                .withSecurity(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity.withTls(tls));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec).toBuilder().clearSecurity().build()).security().isNone()).isTrue();
+    }
+
+    @Test
     void aLogStartAdvanceWithoutAPartitionIsAProtocolViolationNotADefault() {
         ControlProto.ClusterMutation wire = ControlProto.ClusterMutation.newBuilder()
                 .setAdvanceLogStart(ControlProto.ClusterMutation.AdvanceLogStart.newBuilder().setOffset(3))
