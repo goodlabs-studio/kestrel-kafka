@@ -41,6 +41,13 @@ class PackagedBackendFailuresTest {
             new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7));
 
     /** A scenario with nothing to assert: mis-defined, so the engine says it is invalid. */
+    /** A well formed scenario that needs a backend: the failure under test is the backend's, not the definition's. */
+    private static Scenario needsABackend() {
+        return new Scenario("needs-a-backend", SPEC, Set.of(), List.of(),
+                List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(java.util.Optional.empty(), 1)),
+                Duration.ofSeconds(5));
+    }
+
     private static Scenario assertsNothing() {
         return new Scenario("asserts-nothing", SPEC, Set.of(), List.of(), List.of(), Duration.ofSeconds(5));
     }
@@ -49,7 +56,7 @@ class PackagedBackendFailuresTest {
     @Kestrel(backend = "kfake", options = {"executable=/no/such/directory/kestrel-kfake"})
     void aMissingExecutableIsAnInfrastructureFailureThatSaysWhichOne(Scenarios scenarios) {
         ScenarioInfrastructureException failure =
-                assertThrows(ScenarioInfrastructureException.class, () -> scenarios.run(assertsNothing()));
+                assertThrows(ScenarioInfrastructureException.class, () -> scenarios.run(needsABackend()));
 
         assertThat(failure.result().outcome()).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
         assertThat(failure).hasMessageContaining("kestrel-kfake");
@@ -59,7 +66,7 @@ class PackagedBackendFailuresTest {
     @Kestrel(backend = "kfake", options = {"address=127.0.0.1:1"})
     void aSidecarThatIsNotThereIsAnInfrastructureFailureNotASkip(Scenarios scenarios) {
         ScenarioInfrastructureException failure =
-                assertThrows(ScenarioInfrastructureException.class, () -> scenarios.run(assertsNothing()));
+                assertThrows(ScenarioInfrastructureException.class, () -> scenarios.run(needsABackend()));
 
         assertThat(failure.result().outcome()).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
         assertThat(failure).hasMessageContaining("negotiating the control protocol failed");
