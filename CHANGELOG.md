@@ -16,6 +16,7 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- The D0 invariant "support is negotiated, not a property of the scenario" is stated in ADR-0004 and tested (`SupportIsNegotiatedTest`, #205): one immutable scenario is unsupported on one backend and runs on another, and what is asked of every backend is the same full derivation.
 - Milestone D, slice S2g (#59): Fetch (API 1) faults on kfake: typed errors `1`, `6` and `29` before apply, by topic and partition; `FetchFaultContract` drives an unmodified Java consumer (retried, surfaced as out of range, surfaced as authorization failure).
 
 - Milestone D, slice S2f (#63): InitProducerId (API 22) faults on kfake: typed errors `15` and `51` before apply (both retried by the client); `InitProducerIdFaultContract` drives an unmodified idempotent Java producer. `31` is not offered: its client-visible effect was seen to be unstable under load. A fault on the request only; producer-id state and fencing are not claimed.
