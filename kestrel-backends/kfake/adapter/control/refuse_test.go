@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -39,13 +40,24 @@ func apiVersionsFrame() []byte {
 }
 
 // answered sends an ApiVersions request on a fresh connection and reports whether an answer came, and the error the
-// client saw if it did not.
+// client saw if it did not. A refused connection is accepted by the kernel and reset by the broker at once, so on a
+// fast loopback the reset can reach the client before its connect() has reported success: the dial itself then fails
+// with ECONNRESET (seen on Linux). That is the refusal observed one step earlier, not a failure to connect, so a
+// reset at dial counts as "no answer"; any other dial error still fails the test.
 func answered(t *testing.T, addr string) (bool, error) {
 	t.Helper()
-	rc := dialRaw(t, addr)
+	c, err := net.DialTimeout("tcp", addr, holdSettle)
+	if err != nil {
+		if isReset(err) {
+			return false, err
+		}
+		t.Fatal(err)
+	}
+	rc := &rawClient{t: t, conn: c.(*net.TCPConn)}
+	t.Cleanup(func() { _ = rc.conn.Close() })
 	// the write may itself fail on a reset connection: that is also "no answer"
 	_, _ = rc.conn.Write(apiVersionsFrame())
-	_, err := rc.response(holdSettle)
+	_, err = rc.response(holdSettle)
 	return err == nil, err
 }
 
@@ -55,7 +67,14 @@ func isReset(err error) bool {
 
 func isNetReset(err error) bool {
 	var op *net.OpError
-	return errors.As(err, &op) && op.Err != nil && (errors.Is(op.Err, syscall.ECONNRESET) || op.Err.Error() == "wsarecv: An existing connection was forcibly closed by the remote host.")
+	if !errors.As(err, &op) || op.Err == nil {
+		return false
+	}
+	// Windows reports the same reset as WSAECONNRESET or WSAECONNABORTED, depending on timing; neither maps to a
+	// portable syscall.Errno
+	msg := op.Err.Error()
+	return errors.Is(op.Err, syscall.ECONNRESET) || errors.Is(op.Err, syscall.ECONNABORTED) ||
+		strings.Contains(msg, "forcibly closed by the remote host") || strings.Contains(msg, "aborted by the software")
 }
 
 func isRefused(ev *wire.ScenarioEvent) bool {
