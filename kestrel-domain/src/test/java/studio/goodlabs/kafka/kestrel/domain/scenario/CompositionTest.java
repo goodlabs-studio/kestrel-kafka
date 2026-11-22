@@ -264,4 +264,21 @@ class CompositionTest {
                 List.of(Fragment.Parameter.integer("n", 1, 2, Optional.of(3))), List.of(offsets("w", "t"))))
                 .as("a default outside its own constraint").isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void aMutationsTopicsAreParameterisedLikeAnyOtherTextSlot() {
+        Fragment fragment = new Fragment("grow",
+                List.of(Fragment.Parameter.string("topic", "[a-z]+", Optional.empty())),
+                List.of(new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CreateTopic(
+                                new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("${topic}", 2))),
+                        new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ExpandPartitions("${topic}", 4)),
+                        new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(
+                                new TopicPartition("${topic}", 1), new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(2))),
+                        new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AdvanceLogStart(new TopicPartition("${topic}", 0), 5)),
+                        new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.DeleteTopic("${topic}"))));
+
+        List<Step> steps = fragment.expand(Map.of("topic", "orders"));
+
+        assertThat(steps).extracting(step -> ((Step.Mutate) step).mutation().toString()).allMatch(text -> text.contains("orders") && !text.contains("${"));
+    }
 }

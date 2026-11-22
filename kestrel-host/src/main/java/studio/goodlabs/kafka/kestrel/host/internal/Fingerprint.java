@@ -127,6 +127,30 @@ final class Fingerprint {
                     assertions.add("request-observed:" + (observed.hasApiKey() ? Integer.toString(observed.getApiKey()) : "any") + ":"
                             + (observed.hasAtLeast() ? Integer.toUnsignedString(observed.getAtLeast()) : "unset"));
                     break;
+                case COUNT:
+                    assertions.add("count:" + framed(assertion.getCount().toString()));
+                    break;
+                case NEVER_OBSERVED:
+                    assertions.add("never-observed:" + framed(assertion.getNeverObserved().toString()));
+                    break;
+                case OBSERVED_ORDER:
+                    assertions.add("observed-order:" + framed(assertion.getObservedOrder().toString()));
+                    break;
+                case RECOVERY:
+                    assertions.add("recovery:" + framed(assertion.getRecovery().toString()));
+                    break;
+                case STATE_INVARIANT:
+                    assertions.add("state-invariant:" + framed(assertion.getStateInvariant().toString()));
+                    break;
+                case NO_LOSS:
+                    assertions.add("no-loss:" + framed(assertion.getNoLoss().toString()));
+                    break;
+                case NO_UNJUSTIFIED_DUPLICATES:
+                    assertions.add("no-unjustified-duplicates:" + framed(assertion.getNoUnjustifiedDuplicates().toString()));
+                    break;
+                case FAULT_EFFECTIVENESS:
+                    assertions.add("fault-effectiveness:" + framed(assertion.getFaultEffectiveness().toString()));
+                    break;
                 default:
                     assertions.add("unset");
                     break;
@@ -303,6 +327,13 @@ final class Fingerprint {
                 step.getWitness().getPartitionsList().forEach(partition -> partitions.add(framed(partition.getTopic()) + partition.getPartition()));
                 java.util.Collections.sort(partitions);
                 field(one, "partitions", framedAll(partitions));
+                // The text form of a message is deterministic (fields in number order, maps by key, presence kept).
+                field(one, "query", step.getWitness().hasQuery() ? step.getWitness().getQuery().toString() : "-");
+                field(one, "minimum", Integer.toString(step.getWitness().getMinimumValue()));
+                break;
+            case MUTATE:
+                one.append("mutate\n");
+                field(one, "mutation", step.getMutate().toString());
                 break;
             default:
                 one.append("unset\n");

@@ -90,6 +90,12 @@ public final class HostCore {
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
     /** The provenance every run states of its definition (D8-19; Proposed). */
     static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
+    /** Cluster mutation steps (D8-11; Proposed). */
+    static final String FEATURE_MUTATE = "scenario.mutate.v1";
+    /** Witness steps over any query kind and a stated minimum guarantee (Proposed). */
+    static final String FEATURE_WITNESS_V2 = "scenario.witness.v2";
+    /** The evidence assertions and the workload report (D8-12, D7-10 to D7-14; Proposed). */
+    static final String FEATURE_ASSERT_V2 = "scenario.assert.v2";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -151,6 +157,9 @@ public final class HostCore {
             all.add(FEATURE_RUN_EVENTS);
             all.add(FEATURE_VARIANTS);
             all.add(FEATURE_PROVENANCE);
+            all.add(FEATURE_MUTATE);
+            all.add(FEATURE_WITNESS_V2);
+            all.add(FEATURE_ASSERT_V2);
         }
         return List.copyOf(all);
     }
@@ -1086,8 +1095,8 @@ public final class HostCore {
         runs.stream(request.getRunId(), request.hasAfterSequence() ? java.util.OptionalLong.of(request.getAfterSequence()) : java.util.OptionalLong.empty(), call);
     }
 
-    public RemoteProto.Run signalWorkload(String runId, String barrier) {
-        return runs.signal(runId, barrier);
+    public RemoteProto.Run signalWorkload(String runId, String barrier, RemoteProto.WorkloadReport report) {
+        return runs.signal(runId, barrier, report);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

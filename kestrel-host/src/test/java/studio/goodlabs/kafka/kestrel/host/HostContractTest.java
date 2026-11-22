@@ -3222,7 +3222,7 @@ class HostContractTest {
             }
         }
         Set<String> tests = new TreeSet<>();
-        Pattern named = Pattern.compile("^c(\\d\\d)_");
+        Pattern named = Pattern.compile("^c(\\d{2,3})_");
         for (java.lang.reflect.Method method : HostContractTest.class.getDeclaredMethods()) {
             Matcher m = named.matcher(method.getName());
             if (m.find() && method.isAnnotationPresent(Test.class)) {
@@ -3917,6 +3917,266 @@ class HostContractTest {
                 .as("the revision is part of the identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
         String revised = runIdOf(createRun("k4", d.clone().setRevision("rev-8").build()));
         assertThat(getRun(revised).getProvenance().getDigest()).as("and of the digest").isNotEqualTo(created.getDigest());
+    }
+
+    // ---- C99 .. C102: mutation and witness steps and evidence assertions (D8-11, D8-12, D7-10 to D7-14, Proposed) ---------------------------------
+
+    private static RemoteProto.ScenarioStep mutation(RemoteProto.MutateStep.Builder mutation) {
+        return RemoteProto.ScenarioStep.newBuilder().setMutate(mutation).build();
+    }
+
+    private static RemoteProto.ScenarioStep createTopic(String topic, int partitions) {
+        return mutation(RemoteProto.MutateStep.newBuilder().setCreateTopic(RemoteProto.CreateTopicMutation.newBuilder()
+                .setTopic(RemoteProto.TopicSpec.newBuilder().setName(topic).setPartitions(partitions))));
+    }
+
+    private static RemoteProto.TopicPartitionRef tp(String topic, int partition) {
+        return RemoteProto.TopicPartitionRef.newBuilder().setTopic(topic).setPartition(partition).build();
+    }
+
+    private static RemoteProto.ScenarioStep witnessAfter(String name, String topic, int partition) {
+        return witnessStep(name, topic, partition).toBuilder().setWitness(
+                witnessStep(name, topic, partition).getWitness().toBuilder().setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build();
+    }
+
+    private static RemoteProto.ScenarioStep witnessQuery(String name, RemoteProto.StateQuery query, RemoteProto.StateGuarantee minimum) {
+        return RemoteProto.ScenarioStep.newBuilder().setWitness(RemoteProto.WitnessStep.newBuilder().setName(name).setQuery(query)
+                .setMinimum(minimum).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build();
+    }
+
+    private static RemoteProto.StateQuery logQuery(String topic, int partition) {
+        return RemoteProto.StateQuery.newBuilder().setLog(RemoteProto.LogReadQuery.newBuilder().setPartition(tp(topic, partition)).setMaxRecords(10)
+                .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED)).build();
+    }
+
+    private static RemoteProto.ScenarioAssertion count(Integer api, RemoteProto.CountTarget target, RemoteProto.CountComparison comparison, Long expected) {
+        RemoteProto.CountAssertion.Builder b = RemoteProto.CountAssertion.newBuilder().setTarget(target).setComparison(comparison);
+        if (api != null) {
+            b.setApiKey(api);
+        }
+        if (expected != null) {
+            b.setExpected(expected);
+        }
+        return RemoteProto.ScenarioAssertion.newBuilder().setCount(b).build();
+    }
+
+    private static RemoteProto.ScenarioAssertion neverObserved(Integer api, Integer error) {
+        RemoteProto.NeverObservedAssertion.Builder b = RemoteProto.NeverObservedAssertion.newBuilder();
+        if (api != null) {
+            b.setApiKey(api);
+        }
+        if (error != null) {
+            b.setErrorCode(error);
+        }
+        return RemoteProto.ScenarioAssertion.newBuilder().setNeverObserved(b).build();
+    }
+
+    private static RemoteProto.ScenarioAssertion observedOrder(int... apis) {
+        RemoteProto.ObservedOrderAssertion.Builder b = RemoteProto.ObservedOrderAssertion.newBuilder();
+        for (int api : apis) {
+            b.addApiKeys(api);
+        }
+        return RemoteProto.ScenarioAssertion.newBuilder().setObservedOrder(b).build();
+    }
+
+    private static RemoteProto.StateInvariantSpec endOffset(String witness, String topic, int partition, RemoteProto.StateComparison comparison, Long value) {
+        RemoteProto.EndOffsetInvariant.Builder b = RemoteProto.EndOffsetInvariant.newBuilder().setWitness(witness).setPartition(tp(topic, partition)).setComparison(comparison);
+        if (value != null) {
+            b.setValue(value);
+        }
+        return RemoteProto.StateInvariantSpec.newBuilder().setEndOffset(b).build();
+    }
+
+    private static RemoteProto.ScenarioAssertion stateInvariant(String name, RemoteProto.StateInvariantSpec... invariants) {
+        return RemoteProto.ScenarioAssertion.newBuilder().setStateInvariant(
+                RemoteProto.StateInvariantAssertion.newBuilder().setName(name).addAllInvariants(List.of(invariants))).build();
+    }
+
+    private static RemoteProto.WorkloadReport report(String identity, int sends) {
+        return RemoteProto.WorkloadReport.newBuilder().setSemantics(RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_AT_LEAST_ONCE)
+                .addRecords(RemoteProto.ReportedRecord.newBuilder().setIdentity(identity).setPartition(tp("t", 0)).setSends(sends).setAcknowledged(true)).build();
+    }
+
+    private RemoteProto.Run signalWith(String runId, RemoteProto.WorkloadReport report) {
+        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).setReport(report).build());
+    }
+
+    private RemoteProto.Run runToEnd(String key, RemoteProto.ScenarioDefinition definition) {
+        String runId = runIdOf(createRun(key, definition));
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        return awaitTerminal(runId);
+    }
+
+    private static final RemoteProto.CountTarget REQUESTS = RemoteProto.CountTarget.COUNT_TARGET_REQUESTS;
+    private static final RemoteProto.CountComparison AT_LEAST = RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST;
+    private static final RemoteProto.CountComparison EXACTLY = RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY;
+    private static final RemoteProto.StateComparison STATE_EXACTLY = RemoteProto.StateComparison.STATE_COMPARISON_EXACTLY;
+
+    @Test
+    void c99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingAreRefusedBeforeAnyRunRecordOrClusterAndAValidDefinitionAnswersWhatItNeeds() {
+        backend.mutationsAdvertised = true;
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioStep w = witnessAfter("w", "t", 0);
+        RemoteProto.StateQuery offsets = RemoteProto.StateQuery.newBuilder().setPartitionOffsets(
+                RemoteProto.PartitionOffsetsQuery.newBuilder().addPartitions(tp("t", 0))).build();
+        Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("an unset mutation kind", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder())).build());
+        invalid.put("a topic expanded to one partition", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setExpandPartitions(
+                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t").setPartitions(1)))).build());
+        invalid.put("an expansion with no partition count", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setExpandPartitions(
+                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t")))).build());
+        invalid.put("a broker removal naming no broker", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setRemoveBroker(
+                RemoteProto.RemoveBrokerMutation.newBuilder()))).build());
+        invalid.put("a leader move to no broker", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setMoveLeader(
+                RemoteProto.MoveLeaderMutation.newBuilder().setPartition(tp("t", 0))))).build());
+        invalid.put("a topic created with no name", definition("n").addSteps(createTopic("", 1)).build());
+        invalid.put("a witness with partitions and a query", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
+                RemoteProto.WitnessStep.newBuilder().setName("w").addPartitions(tp("t", 0)).setQuery(offsets)
+                        .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build()).build());
+        invalid.put("a witness with a query and no stated minimum", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
+                RemoteProto.WitnessStep.newBuilder().setName("w").setQuery(offsets).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build()).build());
+        invalid.put("an unset assertion kind", definition("n").addAssertions(RemoteProto.ScenarioAssertion.getDefaultInstance()).build());
+        invalid.put("a count with no target", definition("n").addAssertions(count(0, RemoteProto.CountTarget.COUNT_TARGET_UNSPECIFIED, AT_LEAST, 1L)).build());
+        invalid.put("a count with no comparison", definition("n").addAssertions(count(0, REQUESTS, RemoteProto.CountComparison.COUNT_COMPARISON_UNSPECIFIED, 1L)).build());
+        invalid.put("a count with no expected value (0 is a claim)", definition("n").addAssertions(count(0, REQUESTS, AT_LEAST, null)).build());
+        invalid.put("a count with no API (0 is Produce)", definition("n").addAssertions(count(null, REQUESTS, AT_LEAST, 1L)).build());
+        invalid.put("a never-observed with no API", definition("n").addAssertions(neverObserved(null, null)).build());
+        invalid.put("an empty observed order", definition("n").addAssertions(observedOrder()).build());
+        invalid.put("a recovery with no bound", definition("n").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setRecovery(
+                RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0)).build()).build());
+        invalid.put("a state invariant with no invariants", definition("n").addAssertions(stateInvariant("empty")).build());
+        invalid.put("an unset state invariant", definition("n").addAssertions(stateInvariant("unset", RemoteProto.StateInvariantSpec.getDefaultInstance())).build());
+        invalid.put("an end offset with no value (0 is a claim)", definition("n").addSteps(w).addAssertions(stateInvariant("no value", endOffset("w", "t", 0, STATE_EXACTLY, null))).build());
+        invalid.put("an end offset with no comparison", definition("n").addSteps(w).addAssertions(stateInvariant("no comparison",
+                endOffset("w", "t", 0, RemoteProto.StateComparison.STATE_COMPARISON_UNSPECIFIED, 1L))).build());
+        invalid.put("an assertion reading the workload report with no external workload", definition("n").setExternalWorkload(false).clearAssertions()
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1"))).build());
+        invalid.put("a no-loss assertion naming no log witness", definition("n").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(
+                RemoteProto.NoLossAssertion.getDefaultInstance())).build());
+        for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
+                    .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(refusedWith(() -> createRun("bad", entry.getValue())))
+                    .as("creating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+
+        RemoteProto.ScenarioDefinition valid = definition("c99").addSteps(createTopic("u", 1)).addSteps(w)
+                .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addAssertions(count(0, REQUESTS, AT_LEAST, 1L))
+                .addAssertions(stateInvariant("end", endOffset("w", "t", 0, STATE_EXACTLY, 1L))).build();
+        assertThat(principal.scenarios.validateScenario(validating(valid)).getRequiredCapabilityIdsList())
+                .contains("cluster.mutation", "cluster.mutation.create-topic", "state.read.partition-offsets", "state.read.log",
+                        "state.guarantee.at-least-frontier", "observation.events");
+        assertThat(backend.sessions).as("no cluster was provisioned for any of them").isEmpty();
+        assertThat(backend.mutationsApplied).isEmpty();
+    }
+
+    @Test
+    void c100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceAndStateInvariantsPassesFailsConclusivelyAndIsInvalidForAWitnessNoStepTook() {
+        backend.mutationsAdvertised = true;
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioDefinition.Builder base = definition("c100").addSteps(createTopic("u", 1)).addSteps(witnessAfter("ends", "t", 0));
+        RemoteProto.ScenarioDefinition passing = base.clone()
+                .addAssertions(count(0, REQUESTS, AT_LEAST, 1L))
+                .addAssertions(neverObserved(1, null))
+                .addAssertions(observedOrder(0))
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+        RemoteProto.Run done = runToEnd("k1", passing);
+
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(done.getOutcome().getAssertionsList()).hasSize(5).allMatch(RemoteProto.AssertionOutcome::getPassed);
+        assertThat(done.getOutcome().getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName).contains("end of t-0");
+        assertThat(backend.mutationsApplied).as("the mutation was applied exactly once").hasSize(1);
+        assertThat(done.getEvidence().getWitnessesList()).extracting(RemoteProto.WitnessReference::getName).containsExactly("ends");
+
+        Map<String, RemoteProto.ScenarioDefinition> falsified = new java.util.LinkedHashMap<>();
+        falsified.put("a count that is not exact", base.clone().addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build());
+        falsified.put("an absence that is false", base.clone().addAssertions(neverObserved(0, null)).build());
+        falsified.put("an end offset that is not the state", base.clone().addAssertions(stateInvariant("end", endOffset("ends", "t", 0, STATE_EXACTLY, 7L))).build());
+        int key = 2;
+        for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : falsified.entrySet()) {
+            RemoteProto.Run failed = runToEnd("k" + key++, entry.getValue());
+            assertThat(failed.getOutcome().getKind()).as(entry.getKey() + ": " + failed).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+            assertThat(failed.getOutcome().getAssertionsList()).as(entry.getKey()).anyMatch(a -> !a.getPassed());
+            assertThat(RUNS.isRunPass(failed)).isFalse();
+        }
+
+        RemoteProto.Run ghost = runToEnd("k9", base.clone().addAssertions(
+                stateInvariant("ghost", endOffset("ghost", "t", 0, STATE_EXACTLY, 1L))).build());
+        assertThat(ghost.getOutcome().getKind()).as("a witness no step took: " + ghost).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(RUNS.isRunPass(ghost)).isFalse();
+    }
+
+    @Test
+    void c101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsupportedNamingTheCapabilityIdsAndIsNeverAppliedOrSubstituted() {
+        backend.mutationsAdvertised = true;
+        scriptPartitionEnd(1);
+        RemoteProto.Run expand = awaitTerminal(runIdOf(createRun("k1", definition("c101").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setExpandPartitions(
+                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t").setPartitions(2)))).build())));
+        assertThat(expand.getOutcome().getKind()).as(expand.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(expand.getOutcome().getMissingCapabilityIdsList()).contains("cluster.mutation.expand-partitions");
+
+        RemoteProto.Run log = awaitTerminal(runIdOf(createRun("k2", definition("c101b")
+                .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).build())));
+        assertThat(log.getOutcome().getKind()).as(log.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(log.getOutcome().getMissingCapabilityIdsList()).contains("state.read.log");
+
+        assertThat(RUNS.isRunPass(expand)).isFalse();
+        assertThat(RUNS.isRunPass(log)).isFalse();
+        assertThat(backend.sessions).as("preflight refused both before a cluster existed").isEmpty();
+        assertThat(backend.mutationsApplied).isEmpty();
+    }
+
+    @Test
+    void c102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracleThatCannotBeServedOrJudgedIsNeverPassed() {
+        backend.faultsAdvertised = true;
+        // A report nobody reads, or one given with a barrier, is refused, and refusing it leaves the run as it was.
+        String plain = runIdOf(createRun("k1", definition("c102").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(plain);
+        assertThat(refusedWith(() -> signalWith(plain, report("a", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder()
+                .setRunId(plain).setBarrier("go").setReport(report("a", 1)).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(plain).getWorkloadSignalled()).as("a refused report changed nothing").isFalse();
+        assertThat(getRun(plain).getSignalledBarriersList()).isEmpty();
+        signalBarrier(plain, "go");
+        backend.last().request();
+        signal(plain);
+        assertThat(RUNS.isRunPass(awaitTerminal(plain))).isTrue();
+        assertThat(refusedWith(() -> signalWith(plain, report("a", 1)))).as("no assertion of this run reads a report").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        // An oracle that reads the report records it once: the same one is idempotent and a different one is refused.
+        RemoteProto.ScenarioDefinition effective = definition("c102b").clearAssertions()
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1")))
+                .build();
+        String reported = runIdOf(createRun("k2", effective));
+        awaitPublished(reported);
+        backend.last().request();
+        signalWith(reported, report("a", 2));
+        RemoteProto.Run done = awaitTerminal(reported);
+        assertThat(signalWith(reported, report("a", 2))).as("the same report is idempotent").isEqualTo(getRun(reported));
+        assertThat(refusedWith(() -> signalWith(reported, report("a", 3)))).as("a different one is refused").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        assertThat(getRun(reported)).as("and changes nothing").isEqualTo(done);
+        assertThat(RUNS.isRunPass(done)).as("the fault never applied, so the oracle cannot judge: " + done).isFalse();
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        // A final signal given without a report cannot be given one afterwards.
+        String bare = runIdOf(createRun("k3", effective));
+        awaitPublished(bare);
+        signal(bare);
+        assertThat(awaitTerminal(bare).getOutcome().getKind()).as("no report to read").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(refusedWith(() -> signalWith(bare, report("a", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+
+        // The oracles over a log the backend cannot serve are unsupported, not judged.
+        scriptPartitionEnd(1);
+        RemoteProto.Run noLog = awaitTerminal(runIdOf(createRun("k4", definition("c102c").clearAssertions()
+                .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.newBuilder().addLogWitnesses("log"))).build())));
+        assertThat(noLog.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(noLog.getOutcome().getMissingCapabilityIdsList()).contains("state.read.log");
+        assertThat(RUNS.isRunPass(noLog)).isFalse();
     }
 
     @Test

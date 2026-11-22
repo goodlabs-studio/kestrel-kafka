@@ -18,6 +18,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
@@ -197,14 +198,26 @@ final class HostRuns {
      * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
      * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
      */
-    RemoteProto.Run signal(String runId, String barrier) {
+    RemoteProto.Run signal(String runId, String barrier, RemoteProto.WorkloadReport report) {
         Run run = find(runId);
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
         }
+        KafkaWorkloadReport domainReport = null;
+        if (report != null) {
+            if (!barrier.isEmpty()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "a workload report accompanies the final signal, not a barrier");
+            }
+            if (!run.plan.readsReport()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "no assertion of this run reads a workload report, so it is not accepted");
+            }
+            domainReport = RemoteScenarios.report(report);
+        }
         if (barrier.isEmpty()) {
-            run.signal();
+            run.signalFinal(report, domainReport);
         } else if (run.plan.barriers().contains(barrier)) {
             run.signalBarrier(barrier);
         } else {
@@ -255,7 +268,9 @@ final class HostRuns {
                 public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
                     run.publish(endpoints.addresses());
                     run.awaitSignal();
-                    return new ExternalWorkloadDone();
+                    // What the caller reported, if it reported: client reported evidence, never a broker witness.
+                    KafkaWorkloadReport reported = run.workloadReport();
+                    return reported != null ? reported : new ExternalWorkloadDone();
                 }
             };
             ExternalSignals signals = (name, max) -> run.awaitBarrier(name, max);
@@ -305,6 +320,9 @@ final class HostRuns {
         private List<String> endpoints = List.of();
         private RemoteProto.RunOutcome outcome;
         private boolean signalled;
+        /** The report given with the final signal, as sent and as the domain reads it: a claim, recorded once. */
+        private RemoteProto.WorkloadReport report;
+        private KafkaWorkloadReport workloadReport;
         private final java.util.TreeSet<String> barriers = new java.util.TreeSet<>();
         private Thread thread;
         /** The retained window of the run's events, oldest first; the sequence of the last one issued. Guarded by this monitor. */
@@ -460,6 +478,29 @@ final class HostRuns {
                 TimeUnit.NANOSECONDS.timedWait(this, remaining);
             }
             return true;
+        }
+
+        /**
+         * The final signal, with the workload's report if it gave one. A signal and its report are recorded together and once:
+         * the same again is idempotent, a different report (or one that comes after a signal given without it) is refused.
+         */
+        synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain) {
+            if (given != null) {
+                if (report != null ? !report.equals(given) : signalled) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS, report != null
+                            ? "the run already recorded a different workload report; a report is recorded once"
+                            : "the final signal was already given without a report; a report cannot be added after it");
+                }
+                if (report == null && state != RemoteProto.RunState.RUN_STATE_TERMINAL) {
+                    report = given;
+                    workloadReport = domain;
+                }
+            }
+            signal();
+        }
+
+        synchronized KafkaWorkloadReport workloadReport() {
+            return workloadReport;
         }
 
         synchronized void signal() {

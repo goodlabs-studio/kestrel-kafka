@@ -121,6 +121,11 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch closeEntered;
     /** Starting a session throws, as a backend that broke would. */
     volatile boolean failStart;
+    /** Whether the backend advertises the mutation capability and creating a topic (the one kind this double applies). */
+    volatile boolean mutationsAdvertised;
+    /** The mutations a session applied, in order. */
+    final java.util.List<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation> mutationsApplied =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     /** Whether the backend advertises state inspection and the partition-offsets witness, which a scenario's witness step needs. */
     volatile boolean statesAdvertised;
     /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
@@ -160,11 +165,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     @Override
     public BackendCapabilities capabilities() {
-        if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised) {
+        if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised && !mutationsAdvertised) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
         all.addAll(ADVERTISED);
+        if (mutationsAdvertised) {
+            all.add(CoreCapabilities.CLUSTER_MUTATION);
+            all.add(new CapabilityId("cluster.mutation.create-topic"));
+        }
         if (statesAdvertised) {
             all.add(CoreCapabilities.STATE_INSPECTION);
             all.add(new CapabilityId("state.read.partition-offsets"));
@@ -539,7 +548,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
         @Override
         public ClusterMutationPort mutations() {
-            throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.CLUSTER_MUTATION), "no mutations");
+            if (!capabilities.supports(CoreCapabilities.CLUSTER_MUTATION)) {
+                throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.CLUSTER_MUTATION), "no mutations");
+            }
+            return mutation -> {
+                if (!capabilities.supports(new CapabilityId("cluster.mutation." + mutation.kind()))) {
+                    throw new BackendError.CapabilityMissing(mutation.requiredCapabilities(), "this double applies create-topic only");
+                }
+                mutationsApplied.add(mutation);
+            };
         }
 
         @Override

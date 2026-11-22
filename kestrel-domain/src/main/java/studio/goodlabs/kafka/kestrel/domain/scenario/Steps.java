@@ -12,6 +12,8 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -323,6 +325,8 @@ public final class Steps {
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));
         } else if (step instanceof Step.ReleaseHold release) {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())));
+        } else if (step instanceof Step.Mutate mutate) {
+            return new Step.Mutate(mutation(mutate.mutation(), text));
         } else if (step instanceof Step.Witness witness) {
             return new Step.Witness(text.apply(witness.name()),
                     new StateRequest(query(witness.request().query(), text), witness.request().minimum()), witness.timing());
@@ -347,6 +351,24 @@ public final class Steps {
     /** {@link #map(Step, UnaryOperator)} over a list. */
     public static List<Step> map(List<Step> steps, UnaryOperator<String> text) {
         return steps.stream().map(step -> map(step, text)).toList();
+    }
+
+    private static ClusterMutation mutation(ClusterMutation mutation, UnaryOperator<String> text) {
+        if (mutation instanceof ClusterMutation.CreateTopic create) {
+            return new ClusterMutation.CreateTopic(
+                    new TopicSpec(text.apply(create.topic().name()), create.topic().partitions(), create.topic().configs()));
+        } else if (mutation instanceof ClusterMutation.DeleteTopic delete) {
+            return new ClusterMutation.DeleteTopic(text.apply(delete.topic()));
+        } else if (mutation instanceof ClusterMutation.ExpandPartitions expand) {
+            return new ClusterMutation.ExpandPartitions(text.apply(expand.topic()), expand.partitions());
+        } else if (mutation instanceof ClusterMutation.MoveLeader move) {
+            return new ClusterMutation.MoveLeader(
+                    new TopicPartition(text.apply(move.partition().topic()), move.partition().partition()), move.newLeader());
+        } else if (mutation instanceof ClusterMutation.AdvanceLogStart advance) {
+            return new ClusterMutation.AdvanceLogStart(
+                    new TopicPartition(text.apply(advance.partition().topic()), advance.partition().partition()), advance.offset());
+        }
+        return mutation;
     }
 
     private static RequestSelector selector(RequestSelector selector, UnaryOperator<String> text) {

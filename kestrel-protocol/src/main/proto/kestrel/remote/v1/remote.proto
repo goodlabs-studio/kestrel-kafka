@@ -1312,6 +1312,9 @@ message ScenarioStep {
     InvokeFragmentStep invoke = 9;
     // Takes a partition-offsets witness and keeps it as `name` for a condition to read (the only witness kind on the wire so far).
     WitnessStep witness = 10;
+    // Apply a cluster mutation directly (S10a, Proposed; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
+    // run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
+    MutateStep mutate = 11;
   }
 }
 
@@ -1373,11 +1376,66 @@ enum WitnessTiming {
   WITNESS_TIMING_AFTER_WORKLOAD = 2;
 }
 
+// Takes a witness and keeps it as `name`. Either `partitions` (the partition-offsets witness, as before, unordered) or `query` with
+// its `minimum` (S10a, Proposed; feature `scenario.witness.v2`: any query kind of the State service and the weakest guarantee the
+// scenario accepts; an unspecified or unknown `minimum` is refused, never read as the weakest). Not both.
 message WitnessStep {
   string name = 1;
   repeated TopicPartitionRef partitions = 2;
   WitnessTiming timing = 3;
+  StateQuery query = 4;
+  StateGuarantee minimum = 5;
 }
+
+// A closed set of cluster mutations. An unset one is refused. A number that can be 0 or an id is `optional`: not set is refused
+// (or, where it says so, the backend's choice), never read as 0.
+message MutateStep {
+  oneof mutation {
+    CreateTopicMutation create_topic = 1;
+    DeleteTopicMutation delete_topic = 2;
+    ExpandPartitionsMutation expand_partitions = 3;
+    AddBrokerMutation add_broker = 4;
+    RemoveBrokerMutation remove_broker = 5;
+    MoveLeaderMutation move_leader = 6;
+    AdvanceLogStartMutation advance_log_start = 7;
+    RehashCoordinatorsMutation rehash_coordinators = 8;
+  }
+}
+
+message CreateTopicMutation {
+  TopicSpec topic = 1;
+}
+
+message DeleteTopicMutation {
+  string topic = 1;
+}
+
+message ExpandPartitionsMutation {
+  string topic = 1;
+  // At least 2.
+  optional uint32 partitions = 2;
+}
+
+message AddBrokerMutation {
+  // Not set: the next id the backend assigns.
+  optional int32 broker_id = 1;
+}
+
+message RemoveBrokerMutation {
+  optional int32 broker_id = 1;
+}
+
+message MoveLeaderMutation {
+  TopicPartitionRef partition = 1;
+  optional int32 new_leader = 2;
+}
+
+message AdvanceLogStartMutation {
+  TopicPartitionRef partition = 1;
+  optional uint64 offset = 2;
+}
+
+message RehashCoordinatorsMutation {}
 
 // A closed condition over the named result of an earlier witness step. An unset condition is refused.
 message ScenarioCondition {
@@ -1417,7 +1475,151 @@ message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
+    // Evidence assertions (S10a, Proposed; feature `scenario.assert.v2`): the domain's oracles over the complete trace, the witnesses
+    // the run took and, for the three that read it, the workload's report. Fail closed exactly as in Java: a witness no step took
+    // is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
+    // is not complete is never judged.
+    CountAssertion count = 3;
+    NeverObservedAssertion never_observed = 4;
+    ObservedOrderAssertion observed_order = 5;
+    RecoveryAssertion recovery = 6;
+    StateInvariantAssertion state_invariant = 7;
+    NoLossAssertion no_loss = 8;
+    NoUnjustifiedDuplicatesAssertion no_unjustified_duplicates = 9;
+    FaultEffectivenessAssertion fault_effectiveness = 10;
   }
+}
+
+enum CountTarget {
+  COUNT_TARGET_UNSPECIFIED = 0;  // never valid
+  COUNT_TARGET_REQUESTS = 1;
+  COUNT_TARGET_RESPONSES = 2;
+}
+
+enum CountComparison {
+  COUNT_COMPARISON_UNSPECIFIED = 0;  // never valid
+  COUNT_COMPARISON_AT_LEAST = 1;
+  COUNT_COMPARISON_AT_MOST = 2;
+  COUNT_COMPARISON_EXACTLY = 3;
+}
+
+// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim).
+message CountAssertion {
+  optional int32 api_key = 1;
+  CountTarget target = 2;
+  CountComparison comparison = 3;
+  optional uint64 expected = 4;
+}
+
+// No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
+// trace: absence is claimed only from a complete interval, and an unreported error is never read as none.
+message NeverObservedAssertion {
+  optional int32 api_key = 1;
+  optional int32 error_code = 2;
+}
+
+// The APIs were observed in this order (a subsequence of the observation order, which is not processing order).
+message ObservedOrderAssertion {
+  repeated int32 api_keys = 1;
+}
+
+// After the rule's fault was applied, the API's next clean response came within the bound.
+message RecoveryAssertion {
+  string rule_id = 1;
+  optional int32 api_key = 2;
+  optional uint32 within_millis = 3;
+}
+
+message StateInvariantAssertion {
+  // Names the assertion in the outcome.
+  string name = 1;
+  repeated StateInvariantSpec invariants = 2;
+}
+
+enum StateComparison {
+  STATE_COMPARISON_UNSPECIFIED = 0;  // never valid
+  STATE_COMPARISON_AT_LEAST = 1;
+  STATE_COMPARISON_AT_MOST = 2;
+  STATE_COMPARISON_EXACTLY = 3;
+}
+
+// A closed set; an unset one is refused. Each reads the named witnesses (steps of the same definition) and nothing else.
+message StateInvariantSpec {
+  oneof kind {
+    EndOffsetInvariant end_offset = 1;
+    CommittedOffsetInvariant committed_offset = 2;
+    CommittedAbsentInvariant committed_absent = 3;
+    CommittedNotBeyondEndInvariant committed_not_beyond_end = 4;
+    OffsetsNeverRegressedInvariant offsets_never_regressed = 5;
+  }
+}
+
+message EndOffsetInvariant {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  StateComparison comparison = 3;
+  optional uint64 value = 4;
+}
+
+message CommittedOffsetInvariant {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  StateComparison comparison = 3;
+  optional uint64 value = 4;
+}
+
+message CommittedAbsentInvariant {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+}
+
+message CommittedNotBeyondEndInvariant {
+  string committed_witness = 1;
+  string offsets_witness = 2;
+  TopicPartitionRef partition = 3;
+}
+
+// The later witness shows no smaller offset than the earlier: needs a frontier that orders the two, else undecidable.
+message OffsetsNeverRegressedInvariant {
+  string before = 1;
+  string after = 2;
+  TopicPartitionRef partition = 3;
+}
+
+// Reads the workload's report (WorkloadReport, a client claim) and complete log witnesses taken by witness steps. Needs an
+// external workload and a backend that serves the log witness; on one that does not (kfake) a run that needs it is UNSUPPORTED.
+message NoLossAssertion {
+  repeated string log_witnesses = 1;
+}
+
+message NoUnjustifiedDuplicatesAssertion {
+  repeated string log_witnesses = 1;
+}
+
+// Every rule was recorded applied and the workload's report shows an effect the client could see. Needs an external workload.
+message FaultEffectivenessAssertion {
+  repeated string rules = 1;
+}
+
+enum DeliverySemantics {
+  DELIVERY_SEMANTICS_UNSPECIFIED = 0;  // never valid
+  DELIVERY_SEMANTICS_AT_LEAST_ONCE = 1;
+  DELIVERY_SEMANTICS_EXACTLY_ONCE = 2;
+}
+
+// What the caller's producing workload says it did (client reported application evidence, never a broker witness): the records it
+// sent under a deterministic identity (the record's key as UTF-8).
+message WorkloadReport {
+  DeliverySemantics semantics = 1;
+  repeated ReportedRecord records = 2;
+}
+
+message ReportedRecord {
+  string identity = 1;
+  TopicPartitionRef partition = 2;
+  // At least 1.
+  uint32 sends = 3;
+  bool acknowledged = 4;
 }
 
 // The rule's fault was recorded as executed exactly `exactly` times. `exactly` is optional: 0 is a real claim (never applied)
@@ -1478,6 +1680,10 @@ message SignalWorkloadRequest {
   // Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
   // definition does not await is refused. Idempotent: a signal is given once and stays given.
   string barrier = 4;
+  // With the final signal only (barrier empty; S10a, Proposed, feature `scenario.assert.v2`): what the workload reports, for the
+  // assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
+  // ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
+  optional WorkloadReport report = 5;
 }
 
 message CancelRunRequest {
