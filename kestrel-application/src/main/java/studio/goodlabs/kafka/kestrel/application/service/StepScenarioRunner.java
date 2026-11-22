@@ -146,8 +146,27 @@ public final class StepScenarioRunner implements ScenarioRunner {
         return new Run(scenario, session).execute();
     }
 
-    /** Why the scenario cannot be run as described, found before anything is touched. */
+    /** Why the scenario cannot be run as described on this session, found before anything is touched. */
     private Optional<ScenarioOutcome> invalidity(Scenario scenario, ClusterSession session) {
+        Optional<ScenarioOutcome> definition = validate(scenario);
+        if (definition.isPresent()) {
+            return definition;
+        }
+        if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
+            return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
+                    + "an assertion is decided on the observed trace, so it cannot be evaluated");
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why the scenario's definition cannot be run as described, found before any backend is asked (DEC-D16, M-D3): a
+     * definition-stage {@code Invalid} is decided before capability preflight, because the scenario is rejected
+     * before it is negotiated for. Everything here is a property of the definition and of this runner's workload.
+     */
+    @Override
+    public Optional<ScenarioOutcome> validate(Scenario scenario) {
+        Objects.requireNonNull(scenario, "scenario");
         if (scenario.hasVariants()) {
             return invalid("scenario " + scenario.name() + " still has variants; the runner runs the selected one");
         }
@@ -169,10 +188,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
         Optional<ScenarioOutcome> late = ruleAfterItsAwaitedRequest(scenario);
         if (late.isPresent()) {
             return late;
-        }
-        if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
-            return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
-                    + "an assertion is decided on the observed trace, so it cannot be evaluated");
         }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
         for (Step step : scenario.steps()) {
@@ -353,10 +368,23 @@ public final class StepScenarioRunner implements ScenarioRunner {
             // The faults are over: restore the cluster while it is still open, so a rule that cannot be
             // taken away is reported instead of vanishing with the session.
             Restoration restored = restore(takeArmed());
-            if (!restored.clean()) {
+            if (restored.timedOut) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError(
                         "the rules the run armed could not be restored: " + restored.describe()));
             }
+            if (restored.clean()) {
+                return judge(observations);
+            }
+            // The backend answered that it could not take a rule away. The run still completes its trace and judges it,
+            // so the facts it asserted survive as a diagnostic, but a run whose cleanup failed is never a pass.
+            try {
+                return restored.annotate(judge(observations));
+            } catch (Abort abort) {
+                throw new Abort(restored.annotate(abort.outcome));
+            }
+        }
+
+        private ScenarioOutcome judge(WorkloadObservations observations) {
             List<ScenarioEvent> complete = completeTrace();
             requireRunning("the trace to complete");
             Optional<ScenarioOutcome> unexecuted = unexecutedFault(complete);
@@ -383,18 +411,22 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (Thread.currentThread().isInterrupted()) {
                 // An assertion may swallow the interrupt and still return a result.
                 return new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted while the assertions "
-                        + "were evaluated, so their verdict is not reported");
+                        + "were evaluated, so their verdict is not reported", decided(verdict));
             }
             if (System.nanoTime() - deadline > 0) {
-                List<AssertionResult> results = verdict instanceof ScenarioOutcome.Passed passed
-                        ? passed.assertions()
-                        : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
                 return new ScenarioOutcome.Failed(
                         FailureReason.DEADLINE_EXCEEDED,
-                        results,
+                        decided(verdict),
                         "the deadline of " + scenario.deadline() + " passed while the assertions were evaluated");
             }
             return verdict;
+        }
+
+        /** What an assertion verdict decided, kept as a diagnostic when something else ends the run. */
+        private List<AssertionResult> decided(ScenarioOutcome verdict) {
+            return verdict instanceof ScenarioOutcome.Passed passed
+                    ? passed.assertions()
+                    : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
         }
 
         private void stopWorkload() {
@@ -606,16 +638,17 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     return new ScenarioOutcome.Invalid(invalid.detail() + note);
                 }
                 if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
-                    return new ScenarioOutcome.Cancelled(cancelled.detail() + note);
+                    return new ScenarioOutcome.Cancelled(cancelled.detail() + note, cancelled.assertions());
                 }
                 if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
-                    return new ScenarioOutcome.InfrastructureError(error.detail() + note);
+                    return new ScenarioOutcome.InfrastructureError(error.detail() + note, error.assertions());
                 }
                 if (outcome instanceof ScenarioOutcome.Failed failed) {
                     return new ScenarioOutcome.Failed(failed.reason(), failed.assertions(), failed.detail() + note);
                 }
+                // A pass whose cleanup failed is not a pass; the facts it asserted stay as a diagnostic.
                 return new ScenarioOutcome.InfrastructureError("the run ended " + outcome.getClass().getSimpleName()
-                        + note);
+                        + note, outcome instanceof ScenarioOutcome.Passed passed ? passed.assertions() : List.of());
             }
         }
 

@@ -188,8 +188,10 @@ final class RemoteScenarios {
             wire.setDetail(invalid.detail());
         } else if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
             wire.setDetail(cancelled.detail());
+            cancelled.assertions().forEach(result -> wire.addAssertions(assertion(result)));
         } else if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
             wire.setDetail(error.detail());
+            error.assertions().forEach(result -> wire.addAssertions(assertion(result)));
         }
         return wire.build();
     }

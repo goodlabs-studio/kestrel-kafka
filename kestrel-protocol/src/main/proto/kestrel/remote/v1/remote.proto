@@ -1209,7 +1209,8 @@ message RunOutcome {
   string detail = 2;
   // UNSUPPORTED: what the backend lacks.
   repeated string missing_capability_ids = 3;
-  // The assertions that were evaluated (PASSED and FAILED).
+  // The assertions that were evaluated: the verdict for PASSED and FAILED; for CANCELLED and INFRASTRUCTURE_ERROR a
+  // diagnostic only (what had been decided when the run ended, never a verdict, and empty when nothing had been).
   repeated AssertionOutcome assertions = 4;
 }
 

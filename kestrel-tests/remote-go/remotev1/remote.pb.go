@@ -7842,7 +7842,8 @@ type RunOutcome struct {
 	Detail string `protobuf:"bytes,2,opt,name=detail,proto3" json:"detail,omitempty"`
 	// UNSUPPORTED: what the backend lacks.
 	MissingCapabilityIds []string `protobuf:"bytes,3,rep,name=missing_capability_ids,json=missingCapabilityIds,proto3" json:"missing_capability_ids,omitempty"`
-	// The assertions that were evaluated (PASSED and FAILED).
+	// The assertions that were evaluated: the verdict for PASSED and FAILED; for CANCELLED and INFRASTRUCTURE_ERROR a
+	// diagnostic only (what had been decided when the run ended, never a verdict, and empty when nothing had been).
 	Assertions    []*AssertionOutcome `protobuf:"bytes,4,rep,name=assertions,proto3" json:"assertions,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

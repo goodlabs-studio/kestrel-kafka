@@ -24,6 +24,16 @@ public interface ScenarioRunner {
     ScenarioOutcome run(Scenario scenario, ClusterSession session);
 
     /**
+     * Whether the definition of the scenario (already resolved to its variant, if it had any) can be run as described
+     * at all: an {@code Invalid} outcome if it cannot. Asked by the service before any backend is, so that a
+     * definition-stage {@code Invalid} takes precedence over {@code Inapplicable} and {@code Unsupported} (DEC-D16:
+     * the scenario is rejected before it is negotiated for). It must not touch a backend. Empty by default.
+     */
+    default java.util.Optional<ScenarioOutcome> validate(Scenario scenario) {
+        return java.util.Optional.empty();
+    }
+
+    /**
      * Whether this runner checks the scenario's runtime premises itself, on a trace it knows to be
      * complete, and reports a violated one as {@code Invalid} before it evaluates assertions
      * (ADR-0007, ADR-0012). The service does not check premises on a runner's behalf: a premise

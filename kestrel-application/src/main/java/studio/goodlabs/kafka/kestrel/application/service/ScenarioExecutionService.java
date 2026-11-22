@@ -78,9 +78,31 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                             + "so that exactly one is selected"),
                     Optional.empty());
         }
+        Optional<ScenarioOutcome> invalid = invalidDefinition(scenario);
+        if (invalid.isPresent()) {
+            return new ScenarioResult(invalid.get(), Optional.empty());
+        }
         AtomicReference<VariantSelection> selected = new AtomicReference<>();
         ScenarioOutcome outcome = execute(scenario, selected);
         return new ScenarioResult(outcome, Optional.ofNullable(selected.get()));
+    }
+
+    /**
+     * A definition the runner cannot run as described is {@code Invalid} before any backend is asked (DEC-D16): it
+     * takes precedence over {@code Inapplicable} and {@code Unsupported}. Every variant is checked, because a variant
+     * that is invalid is a defect of the definition whichever one a target would select.
+     */
+    private Optional<ScenarioOutcome> invalidDefinition(Scenario scenario) {
+        if (!scenario.hasVariants()) {
+            return runner.validate(scenario);
+        }
+        for (var variant : scenario.variants()) {
+            Optional<ScenarioOutcome> invalid = runner.validate(scenario.resolve(variant));
+            if (invalid.isPresent() && invalid.get() instanceof ScenarioOutcome.Invalid detail) {
+                return Optional.of(new ScenarioOutcome.Invalid("variant " + variant.name() + ": " + detail.detail()));
+            }
+        }
+        return Optional.empty();
     }
 
     private ScenarioOutcome execute(Scenario scenario, AtomicReference<VariantSelection> selected) {

@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, M-D3 (#93, #33; DEC-D16): a definition-stage `Invalid` is now decided before any backend is asked (`ScenarioRunner.validate`; it takes precedence over `Unsupported` and `Inapplicable`); `ScenarioOutcome.Cancelled` and `InfrastructureError` gain an additive `assertions` diagnostic (the 1-argument constructors remain); a run whose cleanup failed completes and judges its trace and keeps the asserted facts; `OutcomeAggregationTest` is the single table over the aggregation matrix; the remote `RunOutcome.assertions` carries the diagnostic for CANCELLED and INFRASTRUCTURE_ERROR.
+
 - Milestone D, slice S2g (#59): Fetch (API 1) faults on kfake: typed errors `1`, `6` and `29` before apply, by topic and partition; `FetchFaultContract` drives an unmodified Java consumer (retried, surfaced as out of range, surfaced as authorization failure).
 
 - Milestone D, slice S2f (#63): InitProducerId (API 22) faults on kfake: typed errors `15` and `51` before apply (both retried by the client); `InitProducerIdFaultContract` drives an unmodified idempotent Java producer. `31` is not offered: its client-visible effect was seen to be unstable under load. A fault on the request only; producer-id state and fencing are not claimed.
