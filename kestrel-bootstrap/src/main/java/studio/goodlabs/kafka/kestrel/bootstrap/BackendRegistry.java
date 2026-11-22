@@ -306,7 +306,8 @@ public final class BackendRegistry implements AutoCloseable {
                                 "the registry was closed while the scenario was running; it would have ended as "
                                         + outcome.getClass().getSimpleName()),
                         result.selection(),
-                        result.steps());
+                        result.steps(),
+                        result.evidence());
             }
             return result;
         }

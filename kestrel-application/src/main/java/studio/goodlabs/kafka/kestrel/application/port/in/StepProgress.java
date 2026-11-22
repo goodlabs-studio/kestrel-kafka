@@ -5,6 +5,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
 
@@ -20,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
 public final class StepProgress {
 
     private final Map<String, StepResult> steps = new LinkedHashMap<>();
+    private EvidenceSummary evidence;
 
     private StepProgress() {}
 
@@ -32,7 +35,17 @@ public final class StepProgress {
         return List.copyOf(new ArrayList<>(steps.values()));
     }
 
+    /** A summary of the evidence the run judged (D7-18), once the backend completed its trace; empty before and for a run that never did. */
+    public synchronized Optional<EvidenceSummary> evidence() {
+        return Optional.ofNullable(evidence);
+    }
+
     // ---- recording (the engine) ----
+
+    /** Keeps the summary of the evidence of a run whose trace is complete. */
+    public synchronized void recordEvidence(EvidenceSummary summary) {
+        this.evidence = Objects.requireNonNull(summary, "summary");
+    }
 
     /** Declares a step that has not started. Declaring a known path changes nothing. */
     public synchronized void declare(String path, String kind) {

@@ -91,7 +91,7 @@ public final class ScenarioExecutionService implements ExecuteScenario {
         AtomicReference<VariantSelection> selected = new AtomicReference<>();
         ScenarioOutcome outcome = execute(scenario, selected, progress);
         progress.finish();
-        return new ScenarioResult(outcome, Optional.ofNullable(selected.get()), progress.snapshot());
+        return new ScenarioResult(outcome, Optional.ofNullable(selected.get()), progress.snapshot(), progress.evidence());
     }
 
     /**

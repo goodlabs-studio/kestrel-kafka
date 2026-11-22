@@ -123,15 +123,15 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D7-07 attribution, unknown preserved | exists (ADR-0013) | Exists |
 | D7-08 cursors, gap signals | exists on the host (`Cursors`), Java partial | Partial |
 | D7-09 fault-applied oracle | exists | Exists |
-| D7-10 counts, errors, order | S8 | Partial: observed order and "no error code in the run" verified (`TraceOraclesTest`, `TraceOracleRunnerTest`); request and response counts are covered by the S5 portable assertions | Partial |
+| D7-10 counts, errors, order | S8 | Verified: observed order and "no error code in the run" (`TraceOraclesTest`, `TraceOracleRunnerTest`), request and response counts exactly, at least and at most on the complete trace (`CountOracle`, `CountOracleTest`, `EvidenceRunnerTest`); a response to a request the trace never saw is undecidable | Verified |
 | D7-11 recovery oracle | S8 | Verified in the domain and through the runner against the scripted double; not yet driven by a real client against kfake | Partial |
 | D7-12 negative over a complete interval | S8 | Verified (`NeverObservedOracle`: complete trace, truncation and unreported errors never prove absence) | Verified |
-| D7-13 state invariant oracle | S8 | NotStarted |
+| D7-13 state invariant oracle | S8 | Verified in the domain and through the engine (`StateInvariantOracle`: end offsets, committed offsets and their absence, commit not beyond the end, offsets never regressing between two witnesses; transitions need a frontier that orders the witnesses, else undecidable; `StateOraclesTest`, `EvidenceRunnerTest`); not on the wire (no evidence assertions remotely) | Partial |
 | D7-14 no-duplicate oracle | exists (needs log witness: Unsupported on kfake) | Partial |
-| D7-15 group recovery oracle | S8 after S3 | NotStarted |
-| D7-16 transaction visibility oracle | S8 after S6 | NotStarted |
+| D7-15 group recovery oracle | S8 after S3 | Partial: `GroupRecoveryOracle` (stable, enough members, every partition assigned exactly once, epoch advanced between two ordered witnesses) is verified against scripted group-state witnesses; it is not yet driven by a real consumer against kfake (the S3 witness exists for the classic protocol; the recovery contract with a real client is a follow-up) |
+| D7-16 transaction visibility oracle | S8 after S6 | Blocked on S6: it needs the transaction witness (D3-13), which is the backend track's and does not exist; no oracle is written against a witness that is not there |
 | D7-17 insufficiency explicit | exists (`AssertionEvidenceException`) | Exists |
-| D7-18 evidence export | S5 | NotStarted |
+| D7-18 evidence export | S8 | Partial: `EvidenceExport.toJson` (schema `kestrel.evidence.v1`: outcome, assertion reasoning, diagnostics, steps, variant, trace and witness summary with provenance; deterministic; `null` evidence when the trace never completed) and `ScenarioResult.evidence` are verified in Java (`EvidenceExportTest`, `EvidenceRunnerTest`); not exported remotely yet |
 
 ## D8 and D9 scenarios and remote runs
 
