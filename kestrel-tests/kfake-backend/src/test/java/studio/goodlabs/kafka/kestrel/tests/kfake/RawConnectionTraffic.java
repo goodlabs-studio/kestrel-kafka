@@ -31,6 +31,15 @@ final class RawConnectionTraffic implements ConnectionTraffic {
             socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))),
                     CONNECT_MILLIS);
             socket.setSoTimeout(READ_MILLIS);
+        } catch (java.net.SocketException e) {
+            // A connection refused at accept is accepted by the kernel and reset at once; on a fast loopback the reset
+            // can reach the client before connect() reports success, so the connect itself ends with a reset. That is
+            // the refusal seen one step early: the returned connection has ended and its first exchange says so (the
+            // socket is not connected, so answered() is false). Anything that is not a reset still fails.
+            String message = String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            if (!message.contains("reset")) {
+                throw new AssertionError("the connect itself must succeed (a refusal is a close at accept): " + e, e);
+            }
         } catch (IOException e) {
             throw new AssertionError("the connect itself must succeed (a refusal is a close at accept): " + e, e);
         }
