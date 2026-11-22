@@ -29,10 +29,10 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D2-01 refuse connect | W | `ConnectionRule(Refuse)` (`fault.connection.refuse`): the next N accepted connections are reset at accept before any byte is read, `ConnectionClosed(REFUSED)`; contract on the real sidecar with a raw socket | Verified as close-at-accept (not ECONNREFUSED); broker-scoped selector refused; not projected on the remote host |
 | D2-02 close at an event | W | exists for Produce/OffsetCommit | Exists |
 | D2-03 reset versus close | W | `fault.<phase>.reset.api-0` (before-apply, after-apply) on Produce; `ResetConnection`; proven by the generic fault contracts and a client-socket test (RST, never a clean end of stream) | Verified for Produce; other APIs and `before-send` refused |
-| D2-04 stop reading | W | S4 | NotStarted |
+| D2-04 stop reading | W | `ConnectionRule(StopReading(releaseAfter))` (`fault.connection.stop-reading`): the broker reads nothing from the connection from accept, which stays open; released by the bound or the session close; raw-client contract on the real sidecar | Verified (bound or close release; no release on signal; no stall event; not projected on the remote host) |
 | D2-05 suppress writes | W | exists (withhold) | Exists |
-| D2-06 blackhole | W | S4 | NotStarted |
-| D2-07 / D2-08 stalls | W | S4 | NotStarted |
+| D2-06 blackhole | W | `Blackhole(inputAfter, outputAfter, releaseAfter)` (`fault.connection.blackhole`): both directions stop at their boundaries | Verified on accepted connections only (a blackhole at 0,0 equals stop-reading); same limits as D2-04 |
+| D2-07 / D2-08 stalls | W | `StallInput(afterBytes)` and `StallOutput(afterBytes)` (`fault.connection.stall-input`, `.stall-output`): bytes up to a declared byte boundary (mid-frame allowed), then held | Verified at byte boundaries (frame boundaries are the caller's arithmetic); same limits as D2-04 |
 | D2-09 latency | W | `WithholdResponse(releaseAfter)` (`fault.before-send.withhold.api-N.bound`, Produce and OffsetCommit): the genuine response is delayed by at least the bound, the effect already applied; `HoldRequest(releaseAfter)` delays processing; `HoldContract` on the real sidecar asserts bounds, not order | Verified for Produce and OffsetCommit; per-connection or random latency, jitter and other APIs not built; not projected on the remote host |
 | D2-10 timed release | W | `releaseAfter` on `HoldRequest`/`WithholdResponse`, cause `BOUND_EXPIRED`; an earlier explicit release or lost connection wins and the bound then changes nothing | Verified for Produce and OffsetCommit; not projected on the remote host (`ArmFault` has no bound) |
 | D2-11 per-connection target | W | exists (#120) | Exists |
