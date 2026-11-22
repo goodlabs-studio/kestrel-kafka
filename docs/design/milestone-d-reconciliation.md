@@ -68,6 +68,6 @@ Each slice is red first, across Java, wire, sidecar and contract, and lands in a
 | S7 security options (ACL, SASL), TLS only after the frame-visibility proof | D6-07/08, D6-09/10/11, D6-12 | S7a TLS verified locally (D6-07; D6-08 Partial): the transport terminates TLS below the frame view; S7b SASL (D6-09), authentication failures (D6-10) and ACL authorisation (D6-11) verified locally, D6-12 Partial |
 | S8 recovery and negative-interval oracles | D7-10/11/12 (earlier), D7-13, D7-15, D7-18 | D7-10/11/12 verified earlier; S8b (state invariants, group recovery against scripted witnesses, counts, evidence summary and export) Verified locally; D7-16 unblocked by S6b, oracle not yet built |
 | S9 parallel, conditional, repeat, barrier, fragments | D8-05..14, D9-19 | S9a (Java engine: parallel, conditional, repeat, barrier, external signal, fragments, parameters, per-step results) Verified locally; the remote projection (S9b, Proposed: `scenario.composition.v1`, rows C84 to C89) Verified locally |
-| S10 cross-client and real-Kafka matrix | D10a | Blocked on #26 hosting and a pinned Kafka |
+| S10 cross-client and real-Kafka matrix | D10a | S10a (cross-client matrix of what two clients exercise, `cross-client-matrix.md`) Partial; the real-Kafka comparison (D10a-06/07) Blocked on #26 hosting and a pinned Kafka |
 
 The full capability-to-scenario-to-test-to-status matrix lives in `milestone-d-traceability.md` and is updated by each slice.

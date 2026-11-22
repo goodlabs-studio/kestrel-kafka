@@ -107,7 +107,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 |---|---|---|---|
 | D6-01 ApiVersions range | N | exists (ADR-0007) | Exists |
 | D6-02 / 03 per-version applicability | N | S2 | NotStarted |
-| D6-04 / 05 / 06 flexible headers, families, client matrix | N | S10 | NotStarted |
+| D6-04 / 05 / 06 flexible headers, families, client matrix | N | S10a | D6-06 Partial: two clients (Java and franz-go) have client-driven tests per behaviour family, recorded in `cross-client-matrix.md` as parallel evidence, not one contract run twice; D6-04 and D6-05 (older and newer protocol versions, flexible headers across client families) are NotStarted |
 | D6-07 TLS endpoint (caller-supplied certificate) | N | S7a | Verified locally: `TlsContract` against the real sidecar with an unmodified Kafka client, frames observed and attributed under TLS (`docs/spikes/kfake-tls-frame-visibility.md`) |
 | D6-08 certificate, trust, hostname and handshake failures | N | S7a | Partial: untrusted authority, wrong host, expired certificate and plaintext on a TLS endpoint are real client failures and never a pass; mutual TLS, protocol-version and cipher refusals and a server-side handshake fault rule are not provided |
 | D6-09 SASL mechanisms | N | S7b | Verified locally: PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512 (`cluster.security.sasl.<mechanism>`) through `SecurityContract` with an unmodified Kafka client; no re-authentication, OAUTHBEARER or GSSAPI |
@@ -176,7 +176,7 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 
 | ID | Slice | Status |
 |---|---|---|
-| D10a-01..05 client matrix | S10 | NotStarted |
+| D10a-01..05 client matrix | S10a | Partial: `docs/design/cross-client-matrix.md` records which behaviours are driven by the Java client and by franz-go; no third client library is available to the build, and no contract body is executed with both clients |
 | D10a-06 / 07 real-Kafka comparison and report | S10, depends on #26 | Blocked |
 | D10a-09 ORKA regression | exists (G5) | Exists |
 | D10b-01..03 manifest, shared contracts, refusal | exists (ADR-0004) | Exists |
