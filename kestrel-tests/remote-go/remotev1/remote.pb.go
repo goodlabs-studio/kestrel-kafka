@@ -6064,6 +6064,7 @@ type FaultAction struct {
 	//	*FaultAction_Observe
 	//	*FaultAction_HoldRequest
 	//	*FaultAction_WithholdResponse
+	//	*FaultAction_ResetConnection
 	Kind          isFaultAction_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6151,6 +6152,15 @@ func (x *FaultAction) GetWithholdResponse() *WithholdResponseAction {
 	return nil
 }
 
+func (x *FaultAction) GetResetConnection() *ResetConnectionAction {
+	if x != nil {
+		if x, ok := x.Kind.(*FaultAction_ResetConnection); ok {
+			return x.ResetConnection
+		}
+	}
+	return nil
+}
+
 type isFaultAction_Kind interface {
 	isFaultAction_Kind()
 }
@@ -6180,6 +6190,12 @@ type FaultAction_WithholdResponse struct {
 	WithholdResponse *WithholdResponseAction `protobuf:"bytes,5,opt,name=withhold_response,json=withholdResponse,proto3,oneof"`
 }
 
+type FaultAction_ResetConnection struct {
+	// Proposed (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
+	// at the phase the rule states (as disconnect_connection).
+	ResetConnection *ResetConnectionAction `protobuf:"bytes,6,opt,name=reset_connection,json=resetConnection,proto3,oneof"`
+}
+
 func (*FaultAction_ReturnError) isFaultAction_Kind() {}
 
 func (*FaultAction_DisconnectConnection) isFaultAction_Kind() {}
@@ -6189,6 +6205,8 @@ func (*FaultAction_Observe) isFaultAction_Kind() {}
 func (*FaultAction_HoldRequest) isFaultAction_Kind() {}
 
 func (*FaultAction_WithholdResponse) isFaultAction_Kind() {}
+
+func (*FaultAction_ResetConnection) isFaultAction_Kind() {}
 
 type ReturnErrorAction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -6307,15 +6325,54 @@ func (*ObserveAction) Descriptor() ([]byte, []int) {
 	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{61}
 }
 
-type HoldRequestAction struct {
+type ResetConnectionAction struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
+func (x *ResetConnectionAction) Reset() {
+	*x = ResetConnectionAction{}
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResetConnectionAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResetConnectionAction) ProtoMessage() {}
+
+func (x *ResetConnectionAction) ProtoReflect() protoreflect.Message {
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResetConnectionAction.ProtoReflect.Descriptor instead.
+func (*ResetConnectionAction) Descriptor() ([]byte, []int) {
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{62}
+}
+
+// Proposed (feature fault.hold.timed.v1). Not set: released on signal only. Set: also released by itself that many milliseconds after
+// it started holding (cause BOUND_EXPIRED); 1 to 600000, anything else is INVALID_ARGUMENT and 0 is not "no bound".
+type HoldRequestAction struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ReleaseAfterMillis *uint32                `protobuf:"varint,1,opt,name=release_after_millis,json=releaseAfterMillis,proto3,oneof" json:"release_after_millis,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
 func (x *HoldRequestAction) Reset() {
 	*x = HoldRequestAction{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[62]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6327,7 +6384,7 @@ func (x *HoldRequestAction) String() string {
 func (*HoldRequestAction) ProtoMessage() {}
 
 func (x *HoldRequestAction) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[62]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6340,18 +6397,26 @@ func (x *HoldRequestAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldRequestAction.ProtoReflect.Descriptor instead.
 func (*HoldRequestAction) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{62}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *HoldRequestAction) GetReleaseAfterMillis() uint32 {
+	if x != nil && x.ReleaseAfterMillis != nil {
+		return *x.ReleaseAfterMillis
+	}
+	return 0
 }
 
 type WithholdResponseAction struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ReleaseAfterMillis *uint32                `protobuf:"varint,1,opt,name=release_after_millis,json=releaseAfterMillis,proto3,oneof" json:"release_after_millis,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *WithholdResponseAction) Reset() {
 	*x = WithholdResponseAction{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[63]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6363,7 +6428,7 @@ func (x *WithholdResponseAction) String() string {
 func (*WithholdResponseAction) ProtoMessage() {}
 
 func (x *WithholdResponseAction) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[63]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6376,7 +6441,14 @@ func (x *WithholdResponseAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithholdResponseAction.ProtoReflect.Descriptor instead.
 func (*WithholdResponseAction) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{63}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *WithholdResponseAction) GetReleaseAfterMillis() uint32 {
+	if x != nil && x.ReleaseAfterMillis != nil {
+		return *x.ReleaseAfterMillis
+	}
+	return 0
 }
 
 type FaultRuleSpec struct {
@@ -6393,7 +6465,7 @@ type FaultRuleSpec struct {
 
 func (x *FaultRuleSpec) Reset() {
 	*x = FaultRuleSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[64]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6405,7 +6477,7 @@ func (x *FaultRuleSpec) String() string {
 func (*FaultRuleSpec) ProtoMessage() {}
 
 func (x *FaultRuleSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[64]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6418,7 +6490,7 @@ func (x *FaultRuleSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultRuleSpec.ProtoReflect.Descriptor instead.
 func (*FaultRuleSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{64}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *FaultRuleSpec) GetRuleId() string {
@@ -6462,7 +6534,7 @@ type ArmFaultRequest struct {
 
 func (x *ArmFaultRequest) Reset() {
 	*x = ArmFaultRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[65]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6474,7 +6546,7 @@ func (x *ArmFaultRequest) String() string {
 func (*ArmFaultRequest) ProtoMessage() {}
 
 func (x *ArmFaultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[65]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6487,7 +6559,7 @@ func (x *ArmFaultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArmFaultRequest.ProtoReflect.Descriptor instead.
 func (*ArmFaultRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{65}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ArmFaultRequest) GetSessionId() string {
@@ -6539,7 +6611,7 @@ type ArmFaultResult struct {
 
 func (x *ArmFaultResult) Reset() {
 	*x = ArmFaultResult{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[66]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6551,7 +6623,7 @@ func (x *ArmFaultResult) String() string {
 func (*ArmFaultResult) ProtoMessage() {}
 
 func (x *ArmFaultResult) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[66]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6564,7 +6636,7 @@ func (x *ArmFaultResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArmFaultResult.ProtoReflect.Descriptor instead.
 func (*ArmFaultResult) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{66}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ArmFaultResult) GetRuleId() string {
@@ -6594,7 +6666,7 @@ type DisarmFaultRequest struct {
 
 func (x *DisarmFaultRequest) Reset() {
 	*x = DisarmFaultRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[67]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6606,7 +6678,7 @@ func (x *DisarmFaultRequest) String() string {
 func (*DisarmFaultRequest) ProtoMessage() {}
 
 func (x *DisarmFaultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[67]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6619,7 +6691,7 @@ func (x *DisarmFaultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisarmFaultRequest.ProtoReflect.Descriptor instead.
 func (*DisarmFaultRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{67}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *DisarmFaultRequest) GetSessionId() string {
@@ -6666,7 +6738,7 @@ type DisarmFaultResult struct {
 
 func (x *DisarmFaultResult) Reset() {
 	*x = DisarmFaultResult{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[68]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6678,7 +6750,7 @@ func (x *DisarmFaultResult) String() string {
 func (*DisarmFaultResult) ProtoMessage() {}
 
 func (x *DisarmFaultResult) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[68]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6691,7 +6763,7 @@ func (x *DisarmFaultResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisarmFaultResult.ProtoReflect.Descriptor instead.
 func (*DisarmFaultResult) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{68}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *DisarmFaultResult) GetRuleId() string {
@@ -6713,7 +6785,7 @@ type DisarmAllFaultsRequest struct {
 
 func (x *DisarmAllFaultsRequest) Reset() {
 	*x = DisarmAllFaultsRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[69]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6725,7 +6797,7 @@ func (x *DisarmAllFaultsRequest) String() string {
 func (*DisarmAllFaultsRequest) ProtoMessage() {}
 
 func (x *DisarmAllFaultsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[69]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6738,7 +6810,7 @@ func (x *DisarmAllFaultsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisarmAllFaultsRequest.ProtoReflect.Descriptor instead.
 func (*DisarmAllFaultsRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{69}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *DisarmAllFaultsRequest) GetSessionId() string {
@@ -6782,7 +6854,7 @@ type DisarmAllFaultsResult struct {
 
 func (x *DisarmAllFaultsResult) Reset() {
 	*x = DisarmAllFaultsResult{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[70]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6794,7 +6866,7 @@ func (x *DisarmAllFaultsResult) String() string {
 func (*DisarmAllFaultsResult) ProtoMessage() {}
 
 func (x *DisarmAllFaultsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[70]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6807,7 +6879,7 @@ func (x *DisarmAllFaultsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisarmAllFaultsResult.ProtoReflect.Descriptor instead.
 func (*DisarmAllFaultsResult) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{70}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DisarmAllFaultsResult) GetDisarmed() []string {
@@ -6835,7 +6907,7 @@ type ResidualFault struct {
 
 func (x *ResidualFault) Reset() {
 	*x = ResidualFault{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[71]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6847,7 +6919,7 @@ func (x *ResidualFault) String() string {
 func (*ResidualFault) ProtoMessage() {}
 
 func (x *ResidualFault) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[71]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6860,7 +6932,7 @@ func (x *ResidualFault) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResidualFault.ProtoReflect.Descriptor instead.
 func (*ResidualFault) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{71}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ResidualFault) GetRuleId() string {
@@ -6892,7 +6964,7 @@ type WaitFaultRequest struct {
 
 func (x *WaitFaultRequest) Reset() {
 	*x = WaitFaultRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[72]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6904,7 +6976,7 @@ func (x *WaitFaultRequest) String() string {
 func (*WaitFaultRequest) ProtoMessage() {}
 
 func (x *WaitFaultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[72]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6917,7 +6989,7 @@ func (x *WaitFaultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitFaultRequest.ProtoReflect.Descriptor instead.
 func (*WaitFaultRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{72}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *WaitFaultRequest) GetSessionId() string {
@@ -6979,7 +7051,7 @@ type WaitFaultResponse struct {
 
 func (x *WaitFaultResponse) Reset() {
 	*x = WaitFaultResponse{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[73]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6991,7 +7063,7 @@ func (x *WaitFaultResponse) String() string {
 func (*WaitFaultResponse) ProtoMessage() {}
 
 func (x *WaitFaultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[73]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7004,7 +7076,7 @@ func (x *WaitFaultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitFaultResponse.ProtoReflect.Descriptor instead.
 func (*WaitFaultResponse) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{73}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *WaitFaultResponse) GetResult() isWaitFaultResponse_Result {
@@ -7093,7 +7165,7 @@ type FaultWaitTimedOut struct {
 
 func (x *FaultWaitTimedOut) Reset() {
 	*x = FaultWaitTimedOut{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[74]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7105,7 +7177,7 @@ func (x *FaultWaitTimedOut) String() string {
 func (*FaultWaitTimedOut) ProtoMessage() {}
 
 func (x *FaultWaitTimedOut) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[74]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7118,7 +7190,7 @@ func (x *FaultWaitTimedOut) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultWaitTimedOut.ProtoReflect.Descriptor instead.
 func (*FaultWaitTimedOut) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{74}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *FaultWaitTimedOut) GetHits() uint32 {
@@ -7140,7 +7212,7 @@ type FaultObservationFailed struct {
 
 func (x *FaultObservationFailed) Reset() {
 	*x = FaultObservationFailed{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[75]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7152,7 +7224,7 @@ func (x *FaultObservationFailed) String() string {
 func (*FaultObservationFailed) ProtoMessage() {}
 
 func (x *FaultObservationFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[75]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7165,7 +7237,7 @@ func (x *FaultObservationFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultObservationFailed.ProtoReflect.Descriptor instead.
 func (*FaultObservationFailed) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{75}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *FaultObservationFailed) GetRequestedCursor() []byte {
@@ -7197,7 +7269,7 @@ type FaultWaitReleased struct {
 
 func (x *FaultWaitReleased) Reset() {
 	*x = FaultWaitReleased{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[76]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7209,7 +7281,7 @@ func (x *FaultWaitReleased) String() string {
 func (*FaultWaitReleased) ProtoMessage() {}
 
 func (x *FaultWaitReleased) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[76]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7222,7 +7294,7 @@ func (x *FaultWaitReleased) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultWaitReleased.ProtoReflect.Descriptor instead.
 func (*FaultWaitReleased) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{76}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{77}
 }
 
 type GetFaultRequest struct {
@@ -7237,7 +7309,7 @@ type GetFaultRequest struct {
 
 func (x *GetFaultRequest) Reset() {
 	*x = GetFaultRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[77]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7249,7 +7321,7 @@ func (x *GetFaultRequest) String() string {
 func (*GetFaultRequest) ProtoMessage() {}
 
 func (x *GetFaultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[77]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7262,7 +7334,7 @@ func (x *GetFaultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFaultRequest.ProtoReflect.Descriptor instead.
 func (*GetFaultRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{77}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetFaultRequest) GetSessionId() string {
@@ -7308,7 +7380,7 @@ type FaultStatus struct {
 
 func (x *FaultStatus) Reset() {
 	*x = FaultStatus{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[78]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7320,7 +7392,7 @@ func (x *FaultStatus) String() string {
 func (*FaultStatus) ProtoMessage() {}
 
 func (x *FaultStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[78]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7333,7 +7405,7 @@ func (x *FaultStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultStatus.ProtoReflect.Descriptor instead.
 func (*FaultStatus) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{78}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *FaultStatus) GetRuleId() string {
@@ -7384,7 +7456,7 @@ type ReleaseHoldRequest struct {
 
 func (x *ReleaseHoldRequest) Reset() {
 	*x = ReleaseHoldRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[79]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7396,7 +7468,7 @@ func (x *ReleaseHoldRequest) String() string {
 func (*ReleaseHoldRequest) ProtoMessage() {}
 
 func (x *ReleaseHoldRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[79]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7409,7 +7481,7 @@ func (x *ReleaseHoldRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseHoldRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseHoldRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{79}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *ReleaseHoldRequest) GetSessionId() string {
@@ -7460,7 +7532,7 @@ type ReleaseHoldResult struct {
 
 func (x *ReleaseHoldResult) Reset() {
 	*x = ReleaseHoldResult{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[80]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7472,7 +7544,7 @@ func (x *ReleaseHoldResult) String() string {
 func (*ReleaseHoldResult) ProtoMessage() {}
 
 func (x *ReleaseHoldResult) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[80]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7485,7 +7557,7 @@ func (x *ReleaseHoldResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseHoldResult.ProtoReflect.Descriptor instead.
 func (*ReleaseHoldResult) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{80}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *ReleaseHoldResult) GetRuleId() string {
@@ -7515,7 +7587,7 @@ type HoldOutcome struct {
 
 func (x *HoldOutcome) Reset() {
 	*x = HoldOutcome{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[81]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7527,7 +7599,7 @@ func (x *HoldOutcome) String() string {
 func (*HoldOutcome) ProtoMessage() {}
 
 func (x *HoldOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[81]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7540,7 +7612,7 @@ func (x *HoldOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldOutcome.ProtoReflect.Descriptor instead.
 func (*HoldOutcome) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{81}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *HoldOutcome) GetHoldId() string {
@@ -7582,7 +7654,7 @@ type ListFaultsRequest struct {
 
 func (x *ListFaultsRequest) Reset() {
 	*x = ListFaultsRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[82]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7594,7 +7666,7 @@ func (x *ListFaultsRequest) String() string {
 func (*ListFaultsRequest) ProtoMessage() {}
 
 func (x *ListFaultsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[82]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7607,7 +7679,7 @@ func (x *ListFaultsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListFaultsRequest.ProtoReflect.Descriptor instead.
 func (*ListFaultsRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{82}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ListFaultsRequest) GetSessionId() string {
@@ -7641,7 +7713,7 @@ type ListFaultsResponse struct {
 
 func (x *ListFaultsResponse) Reset() {
 	*x = ListFaultsResponse{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[83]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7653,7 +7725,7 @@ func (x *ListFaultsResponse) String() string {
 func (*ListFaultsResponse) ProtoMessage() {}
 
 func (x *ListFaultsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[83]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7666,7 +7738,7 @@ func (x *ListFaultsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListFaultsResponse.ProtoReflect.Descriptor instead.
 func (*ListFaultsResponse) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{83}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListFaultsResponse) GetArmedRuleIds() []string {
@@ -7687,7 +7759,7 @@ type ExportRunEvidenceRequest struct {
 
 func (x *ExportRunEvidenceRequest) Reset() {
 	*x = ExportRunEvidenceRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[84]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7699,7 +7771,7 @@ func (x *ExportRunEvidenceRequest) String() string {
 func (*ExportRunEvidenceRequest) ProtoMessage() {}
 
 func (x *ExportRunEvidenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[84]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7712,7 +7784,7 @@ func (x *ExportRunEvidenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportRunEvidenceRequest.ProtoReflect.Descriptor instead.
 func (*ExportRunEvidenceRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{84}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *ExportRunEvidenceRequest) GetRunId() string {
@@ -7748,7 +7820,7 @@ type RunEvidenceExport struct {
 
 func (x *RunEvidenceExport) Reset() {
 	*x = RunEvidenceExport{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[85]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7760,7 +7832,7 @@ func (x *RunEvidenceExport) String() string {
 func (*RunEvidenceExport) ProtoMessage() {}
 
 func (x *RunEvidenceExport) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[85]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7773,7 +7845,7 @@ func (x *RunEvidenceExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunEvidenceExport.ProtoReflect.Descriptor instead.
 func (*RunEvidenceExport) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{85}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *RunEvidenceExport) GetSchema() string {
@@ -7803,7 +7875,7 @@ type StreamRunEventsRequest struct {
 
 func (x *StreamRunEventsRequest) Reset() {
 	*x = StreamRunEventsRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[86]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7815,7 +7887,7 @@ func (x *StreamRunEventsRequest) String() string {
 func (*StreamRunEventsRequest) ProtoMessage() {}
 
 func (x *StreamRunEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[86]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7828,7 +7900,7 @@ func (x *StreamRunEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamRunEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamRunEventsRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{86}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *StreamRunEventsRequest) GetRunId() string {
@@ -7877,7 +7949,7 @@ type RunEvent struct {
 
 func (x *RunEvent) Reset() {
 	*x = RunEvent{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[87]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7889,7 +7961,7 @@ func (x *RunEvent) String() string {
 func (*RunEvent) ProtoMessage() {}
 
 func (x *RunEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[87]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7902,7 +7974,7 @@ func (x *RunEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunEvent.ProtoReflect.Descriptor instead.
 func (*RunEvent) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{87}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *RunEvent) GetSequence() uint64 {
@@ -7992,7 +8064,7 @@ type RunStateChanged struct {
 
 func (x *RunStateChanged) Reset() {
 	*x = RunStateChanged{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[88]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8004,7 +8076,7 @@ func (x *RunStateChanged) String() string {
 func (*RunStateChanged) ProtoMessage() {}
 
 func (x *RunStateChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[88]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8017,7 +8089,7 @@ func (x *RunStateChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunStateChanged.ProtoReflect.Descriptor instead.
 func (*RunStateChanged) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{88}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *RunStateChanged) GetState() RunState {
@@ -8036,7 +8108,7 @@ type BarrierSignalled struct {
 
 func (x *BarrierSignalled) Reset() {
 	*x = BarrierSignalled{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[89]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8048,7 +8120,7 @@ func (x *BarrierSignalled) String() string {
 func (*BarrierSignalled) ProtoMessage() {}
 
 func (x *BarrierSignalled) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[89]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8061,7 +8133,7 @@ func (x *BarrierSignalled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierSignalled.ProtoReflect.Descriptor instead.
 func (*BarrierSignalled) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{89}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *BarrierSignalled) GetName() string {
@@ -8084,7 +8156,7 @@ type RunTerminal struct {
 
 func (x *RunTerminal) Reset() {
 	*x = RunTerminal{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[90]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8096,7 +8168,7 @@ func (x *RunTerminal) String() string {
 func (*RunTerminal) ProtoMessage() {}
 
 func (x *RunTerminal) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[90]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8109,7 +8181,7 @@ func (x *RunTerminal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunTerminal.ProtoReflect.Descriptor instead.
 func (*RunTerminal) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{90}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *RunTerminal) GetOutcome() *RunOutcome {
@@ -8147,7 +8219,7 @@ type RunVariantSelection struct {
 
 func (x *RunVariantSelection) Reset() {
 	*x = RunVariantSelection{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[91]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8159,7 +8231,7 @@ func (x *RunVariantSelection) String() string {
 func (*RunVariantSelection) ProtoMessage() {}
 
 func (x *RunVariantSelection) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[91]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8172,7 +8244,7 @@ func (x *RunVariantSelection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunVariantSelection.ProtoReflect.Descriptor instead.
 func (*RunVariantSelection) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{91}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *RunVariantSelection) GetVariant() string {
@@ -8217,7 +8289,7 @@ type DefinitionProvenance struct {
 
 func (x *DefinitionProvenance) Reset() {
 	*x = DefinitionProvenance{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[92]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8229,7 +8301,7 @@ func (x *DefinitionProvenance) String() string {
 func (*DefinitionProvenance) ProtoMessage() {}
 
 func (x *DefinitionProvenance) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[92]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8242,7 +8314,7 @@ func (x *DefinitionProvenance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DefinitionProvenance.ProtoReflect.Descriptor instead.
 func (*DefinitionProvenance) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{92}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *DefinitionProvenance) GetDigest() string {
@@ -8298,7 +8370,7 @@ type EvidenceReference struct {
 
 func (x *EvidenceReference) Reset() {
 	*x = EvidenceReference{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[93]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8310,7 +8382,7 @@ func (x *EvidenceReference) String() string {
 func (*EvidenceReference) ProtoMessage() {}
 
 func (x *EvidenceReference) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[93]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8323,7 +8395,7 @@ func (x *EvidenceReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EvidenceReference.ProtoReflect.Descriptor instead.
 func (*EvidenceReference) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{93}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *EvidenceReference) GetTrace() *TraceReference {
@@ -8354,7 +8426,7 @@ type TraceReference struct {
 
 func (x *TraceReference) Reset() {
 	*x = TraceReference{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[94]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8366,7 +8438,7 @@ func (x *TraceReference) String() string {
 func (*TraceReference) ProtoMessage() {}
 
 func (x *TraceReference) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[94]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8379,7 +8451,7 @@ func (x *TraceReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TraceReference.ProtoReflect.Descriptor instead.
 func (*TraceReference) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{94}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *TraceReference) GetComplete() bool {
@@ -8433,7 +8505,7 @@ type WitnessReference struct {
 
 func (x *WitnessReference) Reset() {
 	*x = WitnessReference{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[95]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8445,7 +8517,7 @@ func (x *WitnessReference) String() string {
 func (*WitnessReference) ProtoMessage() {}
 
 func (x *WitnessReference) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[95]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8458,7 +8530,7 @@ func (x *WitnessReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WitnessReference.ProtoReflect.Descriptor instead.
 func (*WitnessReference) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{95}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *WitnessReference) GetName() string {
@@ -8544,7 +8616,7 @@ type ScenarioDefinition struct {
 
 func (x *ScenarioDefinition) Reset() {
 	*x = ScenarioDefinition{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[96]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8556,7 +8628,7 @@ func (x *ScenarioDefinition) String() string {
 func (*ScenarioDefinition) ProtoMessage() {}
 
 func (x *ScenarioDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[96]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8569,7 +8641,7 @@ func (x *ScenarioDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScenarioDefinition.ProtoReflect.Descriptor instead.
 func (*ScenarioDefinition) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{96}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *ScenarioDefinition) GetSchemaVersion() uint32 {
@@ -8698,7 +8770,7 @@ type VariantSpec struct {
 
 func (x *VariantSpec) Reset() {
 	*x = VariantSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[97]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8710,7 +8782,7 @@ func (x *VariantSpec) String() string {
 func (*VariantSpec) ProtoMessage() {}
 
 func (x *VariantSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[97]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8723,7 +8795,7 @@ func (x *VariantSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VariantSpec.ProtoReflect.Descriptor instead.
 func (*VariantSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{97}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *VariantSpec) GetName() string {
@@ -8764,7 +8836,7 @@ type ClientProfileSpec struct {
 
 func (x *ClientProfileSpec) Reset() {
 	*x = ClientProfileSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[98]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8776,7 +8848,7 @@ func (x *ClientProfileSpec) String() string {
 func (*ClientProfileSpec) ProtoMessage() {}
 
 func (x *ClientProfileSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[98]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8789,7 +8861,7 @@ func (x *ClientProfileSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientProfileSpec.ProtoReflect.Descriptor instead.
 func (*ClientProfileSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{98}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *ClientProfileSpec) GetLibrary() string {
@@ -8821,7 +8893,7 @@ type CompatibilityRequirementSpec struct {
 
 func (x *CompatibilityRequirementSpec) Reset() {
 	*x = CompatibilityRequirementSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[99]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8833,7 +8905,7 @@ func (x *CompatibilityRequirementSpec) String() string {
 func (*CompatibilityRequirementSpec) ProtoMessage() {}
 
 func (x *CompatibilityRequirementSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[99]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8846,7 +8918,7 @@ func (x *CompatibilityRequirementSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompatibilityRequirementSpec.ProtoReflect.Descriptor instead.
 func (*CompatibilityRequirementSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{99}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *CompatibilityRequirementSpec) GetKind() isCompatibilityRequirementSpec_Kind {
@@ -8918,7 +8990,7 @@ type ApiVersionsRequirement struct {
 
 func (x *ApiVersionsRequirement) Reset() {
 	*x = ApiVersionsRequirement{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[100]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8930,7 +9002,7 @@ func (x *ApiVersionsRequirement) String() string {
 func (*ApiVersionsRequirement) ProtoMessage() {}
 
 func (x *ApiVersionsRequirement) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[100]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8943,7 +9015,7 @@ func (x *ApiVersionsRequirement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApiVersionsRequirement.ProtoReflect.Descriptor instead.
 func (*ApiVersionsRequirement) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{100}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *ApiVersionsRequirement) GetApiKey() int32 {
@@ -8979,7 +9051,7 @@ type FeatureRequirement struct {
 
 func (x *FeatureRequirement) Reset() {
 	*x = FeatureRequirement{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[101]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8991,7 +9063,7 @@ func (x *FeatureRequirement) String() string {
 func (*FeatureRequirement) ProtoMessage() {}
 
 func (x *FeatureRequirement) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[101]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9004,7 +9076,7 @@ func (x *FeatureRequirement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FeatureRequirement.ProtoReflect.Descriptor instead.
 func (*FeatureRequirement) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{101}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *FeatureRequirement) GetFeature() string {
@@ -9037,7 +9109,7 @@ type ClientModeRequirement struct {
 
 func (x *ClientModeRequirement) Reset() {
 	*x = ClientModeRequirement{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[102]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9049,7 +9121,7 @@ func (x *ClientModeRequirement) String() string {
 func (*ClientModeRequirement) ProtoMessage() {}
 
 func (x *ClientModeRequirement) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[102]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9062,7 +9134,7 @@ func (x *ClientModeRequirement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientModeRequirement.ProtoReflect.Descriptor instead.
 func (*ClientModeRequirement) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{102}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *ClientModeRequirement) GetMode() string {
@@ -9085,7 +9157,7 @@ type PremiseSpec struct {
 
 func (x *PremiseSpec) Reset() {
 	*x = PremiseSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[103]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9097,7 +9169,7 @@ func (x *PremiseSpec) String() string {
 func (*PremiseSpec) ProtoMessage() {}
 
 func (x *PremiseSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[103]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9110,7 +9182,7 @@ func (x *PremiseSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PremiseSpec.ProtoReflect.Descriptor instead.
 func (*PremiseSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{103}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *PremiseSpec) GetKind() isPremiseSpec_Kind {
@@ -9151,7 +9223,7 @@ type ApiVersionObservedPremise struct {
 
 func (x *ApiVersionObservedPremise) Reset() {
 	*x = ApiVersionObservedPremise{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[104]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9163,7 +9235,7 @@ func (x *ApiVersionObservedPremise) String() string {
 func (*ApiVersionObservedPremise) ProtoMessage() {}
 
 func (x *ApiVersionObservedPremise) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[104]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9176,7 +9248,7 @@ func (x *ApiVersionObservedPremise) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApiVersionObservedPremise.ProtoReflect.Descriptor instead.
 func (*ApiVersionObservedPremise) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{104}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *ApiVersionObservedPremise) GetApiKey() int32 {
@@ -9214,7 +9286,7 @@ type ParameterDecl struct {
 
 func (x *ParameterDecl) Reset() {
 	*x = ParameterDecl{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[105]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9226,7 +9298,7 @@ func (x *ParameterDecl) String() string {
 func (*ParameterDecl) ProtoMessage() {}
 
 func (x *ParameterDecl) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[105]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9239,7 +9311,7 @@ func (x *ParameterDecl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParameterDecl.ProtoReflect.Descriptor instead.
 func (*ParameterDecl) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{105}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *ParameterDecl) GetName() string {
@@ -9296,7 +9368,7 @@ type FragmentDecl struct {
 
 func (x *FragmentDecl) Reset() {
 	*x = FragmentDecl{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[106]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9308,7 +9380,7 @@ func (x *FragmentDecl) String() string {
 func (*FragmentDecl) ProtoMessage() {}
 
 func (x *FragmentDecl) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[106]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9321,7 +9393,7 @@ func (x *FragmentDecl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FragmentDecl.ProtoReflect.Descriptor instead.
 func (*FragmentDecl) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{106}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *FragmentDecl) GetName() string {
@@ -9368,7 +9440,7 @@ type ScenarioStep struct {
 
 func (x *ScenarioStep) Reset() {
 	*x = ScenarioStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[107]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9380,7 +9452,7 @@ func (x *ScenarioStep) String() string {
 func (*ScenarioStep) ProtoMessage() {}
 
 func (x *ScenarioStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[107]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9393,7 +9465,7 @@ func (x *ScenarioStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScenarioStep.ProtoReflect.Descriptor instead.
 func (*ScenarioStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{107}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *ScenarioStep) GetKind() isScenarioStep_Kind {
@@ -9592,7 +9664,7 @@ type ParallelStep struct {
 
 func (x *ParallelStep) Reset() {
 	*x = ParallelStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[108]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9604,7 +9676,7 @@ func (x *ParallelStep) String() string {
 func (*ParallelStep) ProtoMessage() {}
 
 func (x *ParallelStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[108]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9617,7 +9689,7 @@ func (x *ParallelStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParallelStep.ProtoReflect.Descriptor instead.
 func (*ParallelStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{108}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *ParallelStep) GetName() string {
@@ -9651,7 +9723,7 @@ type BranchSpec struct {
 
 func (x *BranchSpec) Reset() {
 	*x = BranchSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[109]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9663,7 +9735,7 @@ func (x *BranchSpec) String() string {
 func (*BranchSpec) ProtoMessage() {}
 
 func (x *BranchSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[109]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9676,7 +9748,7 @@ func (x *BranchSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BranchSpec.ProtoReflect.Descriptor instead.
 func (*BranchSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{109}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *BranchSpec) GetName() string {
@@ -9707,7 +9779,7 @@ type ConditionalStep struct {
 
 func (x *ConditionalStep) Reset() {
 	*x = ConditionalStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[110]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9719,7 +9791,7 @@ func (x *ConditionalStep) String() string {
 func (*ConditionalStep) ProtoMessage() {}
 
 func (x *ConditionalStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[110]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9732,7 +9804,7 @@ func (x *ConditionalStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConditionalStep.ProtoReflect.Descriptor instead.
 func (*ConditionalStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{110}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *ConditionalStep) GetName() string {
@@ -9777,7 +9849,7 @@ type RepeatStep struct {
 
 func (x *RepeatStep) Reset() {
 	*x = RepeatStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[111]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9789,7 +9861,7 @@ func (x *RepeatStep) String() string {
 func (*RepeatStep) ProtoMessage() {}
 
 func (x *RepeatStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[111]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9802,7 +9874,7 @@ func (x *RepeatStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepeatStep.ProtoReflect.Descriptor instead.
 func (*RepeatStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{111}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *RepeatStep) GetName() string {
@@ -9843,7 +9915,7 @@ type BarrierStep struct {
 
 func (x *BarrierStep) Reset() {
 	*x = BarrierStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[112]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9855,7 +9927,7 @@ func (x *BarrierStep) String() string {
 func (*BarrierStep) ProtoMessage() {}
 
 func (x *BarrierStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[112]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9868,7 +9940,7 @@ func (x *BarrierStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierStep.ProtoReflect.Descriptor instead.
 func (*BarrierStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{112}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *BarrierStep) GetName() string {
@@ -9889,7 +9961,7 @@ type AwaitSignalStep struct {
 
 func (x *AwaitSignalStep) Reset() {
 	*x = AwaitSignalStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[113]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9901,7 +9973,7 @@ func (x *AwaitSignalStep) String() string {
 func (*AwaitSignalStep) ProtoMessage() {}
 
 func (x *AwaitSignalStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[113]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9914,7 +9986,7 @@ func (x *AwaitSignalStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AwaitSignalStep.ProtoReflect.Descriptor instead.
 func (*AwaitSignalStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{113}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *AwaitSignalStep) GetName() string {
@@ -9934,7 +10006,7 @@ type InvokeFragmentStep struct {
 
 func (x *InvokeFragmentStep) Reset() {
 	*x = InvokeFragmentStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[114]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9946,7 +10018,7 @@ func (x *InvokeFragmentStep) String() string {
 func (*InvokeFragmentStep) ProtoMessage() {}
 
 func (x *InvokeFragmentStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[114]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9959,7 +10031,7 @@ func (x *InvokeFragmentStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeFragmentStep.ProtoReflect.Descriptor instead.
 func (*InvokeFragmentStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{114}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *InvokeFragmentStep) GetFragment() string {
@@ -9992,7 +10064,7 @@ type WitnessStep struct {
 
 func (x *WitnessStep) Reset() {
 	*x = WitnessStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[115]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10004,7 +10076,7 @@ func (x *WitnessStep) String() string {
 func (*WitnessStep) ProtoMessage() {}
 
 func (x *WitnessStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[115]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10017,7 +10089,7 @@ func (x *WitnessStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WitnessStep.ProtoReflect.Descriptor instead.
 func (*WitnessStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{115}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *WitnessStep) GetName() string {
@@ -10076,7 +10148,7 @@ type MutateStep struct {
 
 func (x *MutateStep) Reset() {
 	*x = MutateStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[116]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10088,7 +10160,7 @@ func (x *MutateStep) String() string {
 func (*MutateStep) ProtoMessage() {}
 
 func (x *MutateStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[116]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10101,7 +10173,7 @@ func (x *MutateStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MutateStep.ProtoReflect.Descriptor instead.
 func (*MutateStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{116}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *MutateStep) GetMutation() isMutateStep_Mutation {
@@ -10244,7 +10316,7 @@ type CreateTopicMutation struct {
 
 func (x *CreateTopicMutation) Reset() {
 	*x = CreateTopicMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[117]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10256,7 +10328,7 @@ func (x *CreateTopicMutation) String() string {
 func (*CreateTopicMutation) ProtoMessage() {}
 
 func (x *CreateTopicMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[117]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10269,7 +10341,7 @@ func (x *CreateTopicMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTopicMutation.ProtoReflect.Descriptor instead.
 func (*CreateTopicMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{117}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *CreateTopicMutation) GetTopic() *TopicSpec {
@@ -10288,7 +10360,7 @@ type DeleteTopicMutation struct {
 
 func (x *DeleteTopicMutation) Reset() {
 	*x = DeleteTopicMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[118]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10300,7 +10372,7 @@ func (x *DeleteTopicMutation) String() string {
 func (*DeleteTopicMutation) ProtoMessage() {}
 
 func (x *DeleteTopicMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[118]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10313,7 +10385,7 @@ func (x *DeleteTopicMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTopicMutation.ProtoReflect.Descriptor instead.
 func (*DeleteTopicMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{118}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *DeleteTopicMutation) GetTopic() string {
@@ -10334,7 +10406,7 @@ type ExpandPartitionsMutation struct {
 
 func (x *ExpandPartitionsMutation) Reset() {
 	*x = ExpandPartitionsMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[119]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10346,7 +10418,7 @@ func (x *ExpandPartitionsMutation) String() string {
 func (*ExpandPartitionsMutation) ProtoMessage() {}
 
 func (x *ExpandPartitionsMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[119]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10359,7 +10431,7 @@ func (x *ExpandPartitionsMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpandPartitionsMutation.ProtoReflect.Descriptor instead.
 func (*ExpandPartitionsMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{119}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *ExpandPartitionsMutation) GetTopic() string {
@@ -10386,7 +10458,7 @@ type AddBrokerMutation struct {
 
 func (x *AddBrokerMutation) Reset() {
 	*x = AddBrokerMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[120]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10398,7 +10470,7 @@ func (x *AddBrokerMutation) String() string {
 func (*AddBrokerMutation) ProtoMessage() {}
 
 func (x *AddBrokerMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[120]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10411,7 +10483,7 @@ func (x *AddBrokerMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddBrokerMutation.ProtoReflect.Descriptor instead.
 func (*AddBrokerMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{120}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *AddBrokerMutation) GetBrokerId() int32 {
@@ -10430,7 +10502,7 @@ type RemoveBrokerMutation struct {
 
 func (x *RemoveBrokerMutation) Reset() {
 	*x = RemoveBrokerMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[121]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10442,7 +10514,7 @@ func (x *RemoveBrokerMutation) String() string {
 func (*RemoveBrokerMutation) ProtoMessage() {}
 
 func (x *RemoveBrokerMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[121]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10455,7 +10527,7 @@ func (x *RemoveBrokerMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveBrokerMutation.ProtoReflect.Descriptor instead.
 func (*RemoveBrokerMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{121}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *RemoveBrokerMutation) GetBrokerId() int32 {
@@ -10475,7 +10547,7 @@ type MoveLeaderMutation struct {
 
 func (x *MoveLeaderMutation) Reset() {
 	*x = MoveLeaderMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[122]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10487,7 +10559,7 @@ func (x *MoveLeaderMutation) String() string {
 func (*MoveLeaderMutation) ProtoMessage() {}
 
 func (x *MoveLeaderMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[122]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10500,7 +10572,7 @@ func (x *MoveLeaderMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveLeaderMutation.ProtoReflect.Descriptor instead.
 func (*MoveLeaderMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{122}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *MoveLeaderMutation) GetPartition() *TopicPartitionRef {
@@ -10527,7 +10599,7 @@ type AdvanceLogStartMutation struct {
 
 func (x *AdvanceLogStartMutation) Reset() {
 	*x = AdvanceLogStartMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[123]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10539,7 +10611,7 @@ func (x *AdvanceLogStartMutation) String() string {
 func (*AdvanceLogStartMutation) ProtoMessage() {}
 
 func (x *AdvanceLogStartMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[123]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10552,7 +10624,7 @@ func (x *AdvanceLogStartMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdvanceLogStartMutation.ProtoReflect.Descriptor instead.
 func (*AdvanceLogStartMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{123}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *AdvanceLogStartMutation) GetPartition() *TopicPartitionRef {
@@ -10577,7 +10649,7 @@ type RehashCoordinatorsMutation struct {
 
 func (x *RehashCoordinatorsMutation) Reset() {
 	*x = RehashCoordinatorsMutation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[124]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10589,7 +10661,7 @@ func (x *RehashCoordinatorsMutation) String() string {
 func (*RehashCoordinatorsMutation) ProtoMessage() {}
 
 func (x *RehashCoordinatorsMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[124]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10602,7 +10674,7 @@ func (x *RehashCoordinatorsMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RehashCoordinatorsMutation.ProtoReflect.Descriptor instead.
 func (*RehashCoordinatorsMutation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{124}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{125}
 }
 
 // A closed condition over the named result of an earlier witness step. An unset condition is refused.
@@ -10619,7 +10691,7 @@ type ScenarioCondition struct {
 
 func (x *ScenarioCondition) Reset() {
 	*x = ScenarioCondition{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[125]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10631,7 +10703,7 @@ func (x *ScenarioCondition) String() string {
 func (*ScenarioCondition) ProtoMessage() {}
 
 func (x *ScenarioCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[125]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10644,7 +10716,7 @@ func (x *ScenarioCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScenarioCondition.ProtoReflect.Descriptor instead.
 func (*ScenarioCondition) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{125}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *ScenarioCondition) GetKind() isScenarioCondition_Kind {
@@ -10698,7 +10770,7 @@ type WitnessAnsweredCondition struct {
 
 func (x *WitnessAnsweredCondition) Reset() {
 	*x = WitnessAnsweredCondition{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[126]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10710,7 +10782,7 @@ func (x *WitnessAnsweredCondition) String() string {
 func (*WitnessAnsweredCondition) ProtoMessage() {}
 
 func (x *WitnessAnsweredCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[126]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10723,7 +10795,7 @@ func (x *WitnessAnsweredCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WitnessAnsweredCondition.ProtoReflect.Descriptor instead.
 func (*WitnessAnsweredCondition) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{126}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *WitnessAnsweredCondition) GetWitness() string {
@@ -10746,7 +10818,7 @@ type PartitionEndAtLeastCondition struct {
 
 func (x *PartitionEndAtLeastCondition) Reset() {
 	*x = PartitionEndAtLeastCondition{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[127]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10758,7 +10830,7 @@ func (x *PartitionEndAtLeastCondition) String() string {
 func (*PartitionEndAtLeastCondition) ProtoMessage() {}
 
 func (x *PartitionEndAtLeastCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[127]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10771,7 +10843,7 @@ func (x *PartitionEndAtLeastCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionEndAtLeastCondition.ProtoReflect.Descriptor instead.
 func (*PartitionEndAtLeastCondition) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{127}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *PartitionEndAtLeastCondition) GetWitness() string {
@@ -10804,7 +10876,7 @@ type WaitForStep struct {
 
 func (x *WaitForStep) Reset() {
 	*x = WaitForStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[128]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10816,7 +10888,7 @@ func (x *WaitForStep) String() string {
 func (*WaitForStep) ProtoMessage() {}
 
 func (x *WaitForStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[128]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10829,7 +10901,7 @@ func (x *WaitForStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitForStep.ProtoReflect.Descriptor instead.
 func (*WaitForStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{128}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *WaitForStep) GetSelector() *FaultSelector {
@@ -10848,7 +10920,7 @@ type ArmStep struct {
 
 func (x *ArmStep) Reset() {
 	*x = ArmStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[129]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10860,7 +10932,7 @@ func (x *ArmStep) String() string {
 func (*ArmStep) ProtoMessage() {}
 
 func (x *ArmStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[129]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10873,7 +10945,7 @@ func (x *ArmStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArmStep.ProtoReflect.Descriptor instead.
 func (*ArmStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{129}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *ArmStep) GetRule() *FaultRuleSpec {
@@ -10892,7 +10964,7 @@ type ReleaseHoldStep struct {
 
 func (x *ReleaseHoldStep) Reset() {
 	*x = ReleaseHoldStep{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[130]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10904,7 +10976,7 @@ func (x *ReleaseHoldStep) String() string {
 func (*ReleaseHoldStep) ProtoMessage() {}
 
 func (x *ReleaseHoldStep) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[130]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10917,7 +10989,7 @@ func (x *ReleaseHoldStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseHoldStep.ProtoReflect.Descriptor instead.
 func (*ReleaseHoldStep) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{130}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *ReleaseHoldStep) GetRuleId() string {
@@ -10951,7 +11023,7 @@ type ScenarioAssertion struct {
 
 func (x *ScenarioAssertion) Reset() {
 	*x = ScenarioAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[131]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10963,7 +11035,7 @@ func (x *ScenarioAssertion) String() string {
 func (*ScenarioAssertion) ProtoMessage() {}
 
 func (x *ScenarioAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[131]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10976,7 +11048,7 @@ func (x *ScenarioAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScenarioAssertion.ProtoReflect.Descriptor instead.
 func (*ScenarioAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{131}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *ScenarioAssertion) GetKind() isScenarioAssertion_Kind {
@@ -11192,7 +11264,7 @@ type GroupRecoveryAssertion struct {
 
 func (x *GroupRecoveryAssertion) Reset() {
 	*x = GroupRecoveryAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[132]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11204,7 +11276,7 @@ func (x *GroupRecoveryAssertion) String() string {
 func (*GroupRecoveryAssertion) ProtoMessage() {}
 
 func (x *GroupRecoveryAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[132]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11217,7 +11289,7 @@ func (x *GroupRecoveryAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GroupRecoveryAssertion.ProtoReflect.Descriptor instead.
 func (*GroupRecoveryAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{132}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *GroupRecoveryAssertion) GetAfter() string {
@@ -11262,7 +11334,7 @@ type TransactionVisibilityAssertion struct {
 
 func (x *TransactionVisibilityAssertion) Reset() {
 	*x = TransactionVisibilityAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[133]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11274,7 +11346,7 @@ func (x *TransactionVisibilityAssertion) String() string {
 func (*TransactionVisibilityAssertion) ProtoMessage() {}
 
 func (x *TransactionVisibilityAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[133]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11287,7 +11359,7 @@ func (x *TransactionVisibilityAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransactionVisibilityAssertion.ProtoReflect.Descriptor instead.
 func (*TransactionVisibilityAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{133}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *TransactionVisibilityAssertion) GetDuring() string {
@@ -11324,7 +11396,7 @@ type CountAssertion struct {
 
 func (x *CountAssertion) Reset() {
 	*x = CountAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[134]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11336,7 +11408,7 @@ func (x *CountAssertion) String() string {
 func (*CountAssertion) ProtoMessage() {}
 
 func (x *CountAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[134]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11349,7 +11421,7 @@ func (x *CountAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CountAssertion.ProtoReflect.Descriptor instead.
 func (*CountAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{134}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *CountAssertion) GetApiKey() int32 {
@@ -11392,7 +11464,7 @@ type NeverObservedAssertion struct {
 
 func (x *NeverObservedAssertion) Reset() {
 	*x = NeverObservedAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[135]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11404,7 +11476,7 @@ func (x *NeverObservedAssertion) String() string {
 func (*NeverObservedAssertion) ProtoMessage() {}
 
 func (x *NeverObservedAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[135]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11417,7 +11489,7 @@ func (x *NeverObservedAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NeverObservedAssertion.ProtoReflect.Descriptor instead.
 func (*NeverObservedAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{135}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *NeverObservedAssertion) GetApiKey() int32 {
@@ -11444,7 +11516,7 @@ type ObservedOrderAssertion struct {
 
 func (x *ObservedOrderAssertion) Reset() {
 	*x = ObservedOrderAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[136]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11456,7 +11528,7 @@ func (x *ObservedOrderAssertion) String() string {
 func (*ObservedOrderAssertion) ProtoMessage() {}
 
 func (x *ObservedOrderAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[136]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11469,7 +11541,7 @@ func (x *ObservedOrderAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObservedOrderAssertion.ProtoReflect.Descriptor instead.
 func (*ObservedOrderAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{136}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *ObservedOrderAssertion) GetApiKeys() []int32 {
@@ -11491,7 +11563,7 @@ type RecoveryAssertion struct {
 
 func (x *RecoveryAssertion) Reset() {
 	*x = RecoveryAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[137]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11503,7 +11575,7 @@ func (x *RecoveryAssertion) String() string {
 func (*RecoveryAssertion) ProtoMessage() {}
 
 func (x *RecoveryAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[137]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11516,7 +11588,7 @@ func (x *RecoveryAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoveryAssertion.ProtoReflect.Descriptor instead.
 func (*RecoveryAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{137}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *RecoveryAssertion) GetRuleId() string {
@@ -11551,7 +11623,7 @@ type StateInvariantAssertion struct {
 
 func (x *StateInvariantAssertion) Reset() {
 	*x = StateInvariantAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[138]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11563,7 +11635,7 @@ func (x *StateInvariantAssertion) String() string {
 func (*StateInvariantAssertion) ProtoMessage() {}
 
 func (x *StateInvariantAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[138]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11576,7 +11648,7 @@ func (x *StateInvariantAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateInvariantAssertion.ProtoReflect.Descriptor instead.
 func (*StateInvariantAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{138}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *StateInvariantAssertion) GetName() string {
@@ -11610,7 +11682,7 @@ type StateInvariantSpec struct {
 
 func (x *StateInvariantSpec) Reset() {
 	*x = StateInvariantSpec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[139]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11622,7 +11694,7 @@ func (x *StateInvariantSpec) String() string {
 func (*StateInvariantSpec) ProtoMessage() {}
 
 func (x *StateInvariantSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[139]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11635,7 +11707,7 @@ func (x *StateInvariantSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateInvariantSpec.ProtoReflect.Descriptor instead.
 func (*StateInvariantSpec) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{139}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *StateInvariantSpec) GetKind() isStateInvariantSpec_Kind {
@@ -11736,7 +11808,7 @@ type EndOffsetInvariant struct {
 
 func (x *EndOffsetInvariant) Reset() {
 	*x = EndOffsetInvariant{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[140]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11748,7 +11820,7 @@ func (x *EndOffsetInvariant) String() string {
 func (*EndOffsetInvariant) ProtoMessage() {}
 
 func (x *EndOffsetInvariant) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[140]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11761,7 +11833,7 @@ func (x *EndOffsetInvariant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndOffsetInvariant.ProtoReflect.Descriptor instead.
 func (*EndOffsetInvariant) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{140}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *EndOffsetInvariant) GetWitness() string {
@@ -11804,7 +11876,7 @@ type CommittedOffsetInvariant struct {
 
 func (x *CommittedOffsetInvariant) Reset() {
 	*x = CommittedOffsetInvariant{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[141]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11816,7 +11888,7 @@ func (x *CommittedOffsetInvariant) String() string {
 func (*CommittedOffsetInvariant) ProtoMessage() {}
 
 func (x *CommittedOffsetInvariant) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[141]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11829,7 +11901,7 @@ func (x *CommittedOffsetInvariant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommittedOffsetInvariant.ProtoReflect.Descriptor instead.
 func (*CommittedOffsetInvariant) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{141}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *CommittedOffsetInvariant) GetWitness() string {
@@ -11870,7 +11942,7 @@ type CommittedAbsentInvariant struct {
 
 func (x *CommittedAbsentInvariant) Reset() {
 	*x = CommittedAbsentInvariant{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[142]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11882,7 +11954,7 @@ func (x *CommittedAbsentInvariant) String() string {
 func (*CommittedAbsentInvariant) ProtoMessage() {}
 
 func (x *CommittedAbsentInvariant) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[142]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11895,7 +11967,7 @@ func (x *CommittedAbsentInvariant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommittedAbsentInvariant.ProtoReflect.Descriptor instead.
 func (*CommittedAbsentInvariant) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{142}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *CommittedAbsentInvariant) GetWitness() string {
@@ -11923,7 +11995,7 @@ type CommittedNotBeyondEndInvariant struct {
 
 func (x *CommittedNotBeyondEndInvariant) Reset() {
 	*x = CommittedNotBeyondEndInvariant{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[143]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11935,7 +12007,7 @@ func (x *CommittedNotBeyondEndInvariant) String() string {
 func (*CommittedNotBeyondEndInvariant) ProtoMessage() {}
 
 func (x *CommittedNotBeyondEndInvariant) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[143]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11948,7 +12020,7 @@ func (x *CommittedNotBeyondEndInvariant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommittedNotBeyondEndInvariant.ProtoReflect.Descriptor instead.
 func (*CommittedNotBeyondEndInvariant) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{143}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *CommittedNotBeyondEndInvariant) GetCommittedWitness() string {
@@ -11984,7 +12056,7 @@ type OffsetsNeverRegressedInvariant struct {
 
 func (x *OffsetsNeverRegressedInvariant) Reset() {
 	*x = OffsetsNeverRegressedInvariant{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[144]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11996,7 +12068,7 @@ func (x *OffsetsNeverRegressedInvariant) String() string {
 func (*OffsetsNeverRegressedInvariant) ProtoMessage() {}
 
 func (x *OffsetsNeverRegressedInvariant) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[144]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12009,7 +12081,7 @@ func (x *OffsetsNeverRegressedInvariant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OffsetsNeverRegressedInvariant.ProtoReflect.Descriptor instead.
 func (*OffsetsNeverRegressedInvariant) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{144}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *OffsetsNeverRegressedInvariant) GetBefore() string {
@@ -12044,7 +12116,7 @@ type NoLossAssertion struct {
 
 func (x *NoLossAssertion) Reset() {
 	*x = NoLossAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[145]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12056,7 +12128,7 @@ func (x *NoLossAssertion) String() string {
 func (*NoLossAssertion) ProtoMessage() {}
 
 func (x *NoLossAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[145]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12069,7 +12141,7 @@ func (x *NoLossAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoLossAssertion.ProtoReflect.Descriptor instead.
 func (*NoLossAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{145}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *NoLossAssertion) GetLogWitnesses() []string {
@@ -12088,7 +12160,7 @@ type NoUnjustifiedDuplicatesAssertion struct {
 
 func (x *NoUnjustifiedDuplicatesAssertion) Reset() {
 	*x = NoUnjustifiedDuplicatesAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[146]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12100,7 +12172,7 @@ func (x *NoUnjustifiedDuplicatesAssertion) String() string {
 func (*NoUnjustifiedDuplicatesAssertion) ProtoMessage() {}
 
 func (x *NoUnjustifiedDuplicatesAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[146]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12113,7 +12185,7 @@ func (x *NoUnjustifiedDuplicatesAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoUnjustifiedDuplicatesAssertion.ProtoReflect.Descriptor instead.
 func (*NoUnjustifiedDuplicatesAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{146}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *NoUnjustifiedDuplicatesAssertion) GetLogWitnesses() []string {
@@ -12133,7 +12205,7 @@ type FaultEffectivenessAssertion struct {
 
 func (x *FaultEffectivenessAssertion) Reset() {
 	*x = FaultEffectivenessAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[147]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12145,7 +12217,7 @@ func (x *FaultEffectivenessAssertion) String() string {
 func (*FaultEffectivenessAssertion) ProtoMessage() {}
 
 func (x *FaultEffectivenessAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[147]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12158,7 +12230,7 @@ func (x *FaultEffectivenessAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultEffectivenessAssertion.ProtoReflect.Descriptor instead.
 func (*FaultEffectivenessAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{147}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *FaultEffectivenessAssertion) GetRules() []string {
@@ -12180,7 +12252,7 @@ type WorkloadReport struct {
 
 func (x *WorkloadReport) Reset() {
 	*x = WorkloadReport{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[148]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12192,7 +12264,7 @@ func (x *WorkloadReport) String() string {
 func (*WorkloadReport) ProtoMessage() {}
 
 func (x *WorkloadReport) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[148]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12205,7 +12277,7 @@ func (x *WorkloadReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadReport.ProtoReflect.Descriptor instead.
 func (*WorkloadReport) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{148}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *WorkloadReport) GetSemantics() DeliverySemantics {
@@ -12235,7 +12307,7 @@ type ReportedRecord struct {
 
 func (x *ReportedRecord) Reset() {
 	*x = ReportedRecord{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[149]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12247,7 +12319,7 @@ func (x *ReportedRecord) String() string {
 func (*ReportedRecord) ProtoMessage() {}
 
 func (x *ReportedRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[149]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12260,7 +12332,7 @@ func (x *ReportedRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportedRecord.ProtoReflect.Descriptor instead.
 func (*ReportedRecord) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{149}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *ReportedRecord) GetIdentity() string {
@@ -12303,7 +12375,7 @@ type FaultAppliedAssertion struct {
 
 func (x *FaultAppliedAssertion) Reset() {
 	*x = FaultAppliedAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[150]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12315,7 +12387,7 @@ func (x *FaultAppliedAssertion) String() string {
 func (*FaultAppliedAssertion) ProtoMessage() {}
 
 func (x *FaultAppliedAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[150]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12328,7 +12400,7 @@ func (x *FaultAppliedAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultAppliedAssertion.ProtoReflect.Descriptor instead.
 func (*FaultAppliedAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{150}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *FaultAppliedAssertion) GetRuleId() string {
@@ -12357,7 +12429,7 @@ type RequestObservedAssertion struct {
 
 func (x *RequestObservedAssertion) Reset() {
 	*x = RequestObservedAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[151]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12369,7 +12441,7 @@ func (x *RequestObservedAssertion) String() string {
 func (*RequestObservedAssertion) ProtoMessage() {}
 
 func (x *RequestObservedAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[151]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12382,7 +12454,7 @@ func (x *RequestObservedAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestObservedAssertion.ProtoReflect.Descriptor instead.
 func (*RequestObservedAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{151}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *RequestObservedAssertion) GetApiKey() int32 {
@@ -12410,7 +12482,7 @@ type ValidateScenarioRequest struct {
 
 func (x *ValidateScenarioRequest) Reset() {
 	*x = ValidateScenarioRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[152]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12422,7 +12494,7 @@ func (x *ValidateScenarioRequest) String() string {
 func (*ValidateScenarioRequest) ProtoMessage() {}
 
 func (x *ValidateScenarioRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[152]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12435,7 +12507,7 @@ func (x *ValidateScenarioRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateScenarioRequest.ProtoReflect.Descriptor instead.
 func (*ValidateScenarioRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{152}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *ValidateScenarioRequest) GetDefinition() *ScenarioDefinition {
@@ -12472,7 +12544,7 @@ type ValidateScenarioResponse struct {
 
 func (x *ValidateScenarioResponse) Reset() {
 	*x = ValidateScenarioResponse{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[153]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12484,7 +12556,7 @@ func (x *ValidateScenarioResponse) String() string {
 func (*ValidateScenarioResponse) ProtoMessage() {}
 
 func (x *ValidateScenarioResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[153]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12497,7 +12569,7 @@ func (x *ValidateScenarioResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateScenarioResponse.ProtoReflect.Descriptor instead.
 func (*ValidateScenarioResponse) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{153}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *ValidateScenarioResponse) GetRequiredCapabilityIds() []string {
@@ -12524,7 +12596,7 @@ type VariantCapabilities struct {
 
 func (x *VariantCapabilities) Reset() {
 	*x = VariantCapabilities{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[154]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12536,7 +12608,7 @@ func (x *VariantCapabilities) String() string {
 func (*VariantCapabilities) ProtoMessage() {}
 
 func (x *VariantCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[154]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12549,7 +12621,7 @@ func (x *VariantCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VariantCapabilities.ProtoReflect.Descriptor instead.
 func (*VariantCapabilities) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{154}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *VariantCapabilities) GetVariant() string {
@@ -12578,7 +12650,7 @@ type CreateRunRequest struct {
 
 func (x *CreateRunRequest) Reset() {
 	*x = CreateRunRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[155]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12590,7 +12662,7 @@ func (x *CreateRunRequest) String() string {
 func (*CreateRunRequest) ProtoMessage() {}
 
 func (x *CreateRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[155]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12603,7 +12675,7 @@ func (x *CreateRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRunRequest.ProtoReflect.Descriptor instead.
 func (*CreateRunRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{155}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *CreateRunRequest) GetIdempotencyKey() string {
@@ -12644,7 +12716,7 @@ type CreateRunResult struct {
 
 func (x *CreateRunResult) Reset() {
 	*x = CreateRunResult{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[156]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12656,7 +12728,7 @@ func (x *CreateRunResult) String() string {
 func (*CreateRunResult) ProtoMessage() {}
 
 func (x *CreateRunResult) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[156]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12669,7 +12741,7 @@ func (x *CreateRunResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRunResult.ProtoReflect.Descriptor instead.
 func (*CreateRunResult) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{156}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *CreateRunResult) GetRunId() string {
@@ -12690,7 +12762,7 @@ type GetRunRequest struct {
 
 func (x *GetRunRequest) Reset() {
 	*x = GetRunRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[157]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12702,7 +12774,7 @@ func (x *GetRunRequest) String() string {
 func (*GetRunRequest) ProtoMessage() {}
 
 func (x *GetRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[157]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12715,7 +12787,7 @@ func (x *GetRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunRequest.ProtoReflect.Descriptor instead.
 func (*GetRunRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{157}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *GetRunRequest) GetRunId() string {
@@ -12757,7 +12829,7 @@ type SignalWorkloadRequest struct {
 
 func (x *SignalWorkloadRequest) Reset() {
 	*x = SignalWorkloadRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[158]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12769,7 +12841,7 @@ func (x *SignalWorkloadRequest) String() string {
 func (*SignalWorkloadRequest) ProtoMessage() {}
 
 func (x *SignalWorkloadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[158]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12782,7 +12854,7 @@ func (x *SignalWorkloadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalWorkloadRequest.ProtoReflect.Descriptor instead.
 func (*SignalWorkloadRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{158}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *SignalWorkloadRequest) GetRunId() string {
@@ -12831,7 +12903,7 @@ type CancelRunRequest struct {
 
 func (x *CancelRunRequest) Reset() {
 	*x = CancelRunRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[159]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12843,7 +12915,7 @@ func (x *CancelRunRequest) String() string {
 func (*CancelRunRequest) ProtoMessage() {}
 
 func (x *CancelRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[159]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12856,7 +12928,7 @@ func (x *CancelRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRunRequest.ProtoReflect.Descriptor instead.
 func (*CancelRunRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{159}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *CancelRunRequest) GetRunId() string {
@@ -12908,7 +12980,7 @@ type Run struct {
 
 func (x *Run) Reset() {
 	*x = Run{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[160]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12920,7 +12992,7 @@ func (x *Run) String() string {
 func (*Run) ProtoMessage() {}
 
 func (x *Run) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[160]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12933,7 +13005,7 @@ func (x *Run) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Run.ProtoReflect.Descriptor instead.
 func (*Run) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{160}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *Run) GetRunId() string {
@@ -13020,7 +13092,7 @@ type StepStatus struct {
 
 func (x *StepStatus) Reset() {
 	*x = StepStatus{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[161]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13032,7 +13104,7 @@ func (x *StepStatus) String() string {
 func (*StepStatus) ProtoMessage() {}
 
 func (x *StepStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[161]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13045,7 +13117,7 @@ func (x *StepStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepStatus.ProtoReflect.Descriptor instead.
 func (*StepStatus) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{161}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *StepStatus) GetPath() string {
@@ -13093,7 +13165,7 @@ type RunOutcome struct {
 
 func (x *RunOutcome) Reset() {
 	*x = RunOutcome{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[162]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13105,7 +13177,7 @@ func (x *RunOutcome) String() string {
 func (*RunOutcome) ProtoMessage() {}
 
 func (x *RunOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[162]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13118,7 +13190,7 @@ func (x *RunOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunOutcome.ProtoReflect.Descriptor instead.
 func (*RunOutcome) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{162}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{163}
 }
 
 func (x *RunOutcome) GetKind() RunOutcomeKind {
@@ -13160,7 +13232,7 @@ type AssertionOutcome struct {
 
 func (x *AssertionOutcome) Reset() {
 	*x = AssertionOutcome{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[163]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13172,7 +13244,7 @@ func (x *AssertionOutcome) String() string {
 func (*AssertionOutcome) ProtoMessage() {}
 
 func (x *AssertionOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[163]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13185,7 +13257,7 @@ func (x *AssertionOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssertionOutcome.ProtoReflect.Descriptor instead.
 func (*AssertionOutcome) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{163}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{164}
 }
 
 func (x *AssertionOutcome) GetName() string {
@@ -13236,7 +13308,7 @@ type ErrorDetail struct {
 
 func (x *ErrorDetail) Reset() {
 	*x = ErrorDetail{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[164]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13248,7 +13320,7 @@ func (x *ErrorDetail) String() string {
 func (*ErrorDetail) ProtoMessage() {}
 
 func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[164]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13261,7 +13333,7 @@ func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorDetail.ProtoReflect.Descriptor instead.
 func (*ErrorDetail) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{164}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{165}
 }
 
 func (x *ErrorDetail) GetKind() ErrorKind {
@@ -13340,7 +13412,7 @@ type ObservedEvent_RuleArmed struct {
 
 func (x *ObservedEvent_RuleArmed) Reset() {
 	*x = ObservedEvent_RuleArmed{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[168]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[169]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13352,7 +13424,7 @@ func (x *ObservedEvent_RuleArmed) String() string {
 func (*ObservedEvent_RuleArmed) ProtoMessage() {}
 
 func (x *ObservedEvent_RuleArmed) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[168]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[169]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13402,7 +13474,7 @@ type ObservedEvent_RequestObserved struct {
 
 func (x *ObservedEvent_RequestObserved) Reset() {
 	*x = ObservedEvent_RequestObserved{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[169]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[170]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13414,7 +13486,7 @@ func (x *ObservedEvent_RequestObserved) String() string {
 func (*ObservedEvent_RequestObserved) ProtoMessage() {}
 
 func (x *ObservedEvent_RequestObserved) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[169]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[170]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13529,7 +13601,7 @@ type ObservedEvent_RuleMatched struct {
 
 func (x *ObservedEvent_RuleMatched) Reset() {
 	*x = ObservedEvent_RuleMatched{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[170]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[171]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13541,7 +13613,7 @@ func (x *ObservedEvent_RuleMatched) String() string {
 func (*ObservedEvent_RuleMatched) ProtoMessage() {}
 
 func (x *ObservedEvent_RuleMatched) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[170]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[171]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13601,7 +13673,7 @@ type ObservedEvent_FaultApplied struct {
 
 func (x *ObservedEvent_FaultApplied) Reset() {
 	*x = ObservedEvent_FaultApplied{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[171]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[172]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13613,7 +13685,7 @@ func (x *ObservedEvent_FaultApplied) String() string {
 func (*ObservedEvent_FaultApplied) ProtoMessage() {}
 
 func (x *ObservedEvent_FaultApplied) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[171]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[172]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13677,7 +13749,7 @@ type ObservedEvent_ResponseWritten struct {
 
 func (x *ObservedEvent_ResponseWritten) Reset() {
 	*x = ObservedEvent_ResponseWritten{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[172]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[173]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13689,7 +13761,7 @@ func (x *ObservedEvent_ResponseWritten) String() string {
 func (*ObservedEvent_ResponseWritten) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseWritten) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[172]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[173]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13751,7 +13823,7 @@ type ObservedEvent_ConnectionClosed struct {
 
 func (x *ObservedEvent_ConnectionClosed) Reset() {
 	*x = ObservedEvent_ConnectionClosed{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[173]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[174]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13763,7 +13835,7 @@ func (x *ObservedEvent_ConnectionClosed) String() string {
 func (*ObservedEvent_ConnectionClosed) ProtoMessage() {}
 
 func (x *ObservedEvent_ConnectionClosed) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[173]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[174]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13822,7 +13894,7 @@ type ObservedEvent_RequestHoldResolved struct {
 
 func (x *ObservedEvent_RequestHoldResolved) Reset() {
 	*x = ObservedEvent_RequestHoldResolved{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[174]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[175]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13834,7 +13906,7 @@ func (x *ObservedEvent_RequestHoldResolved) String() string {
 func (*ObservedEvent_RequestHoldResolved) ProtoMessage() {}
 
 func (x *ObservedEvent_RequestHoldResolved) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[174]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[175]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13916,7 +13988,7 @@ type ObservedEvent_ResponseWithheld struct {
 
 func (x *ObservedEvent_ResponseWithheld) Reset() {
 	*x = ObservedEvent_ResponseWithheld{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[175]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[176]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13928,7 +14000,7 @@ func (x *ObservedEvent_ResponseWithheld) String() string {
 func (*ObservedEvent_ResponseWithheld) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseWithheld) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[175]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[176]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13986,7 +14058,7 @@ type ObservedEvent_ResponseReleased struct {
 
 func (x *ObservedEvent_ResponseReleased) Reset() {
 	*x = ObservedEvent_ResponseReleased{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[176]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[177]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13998,7 +14070,7 @@ func (x *ObservedEvent_ResponseReleased) String() string {
 func (*ObservedEvent_ResponseReleased) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseReleased) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[176]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[177]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14052,7 +14124,7 @@ type ProducerIdentity_ProducedBatch struct {
 
 func (x *ProducerIdentity_ProducedBatch) Reset() {
 	*x = ProducerIdentity_ProducedBatch{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[177]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[178]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14064,7 +14136,7 @@ func (x *ProducerIdentity_ProducedBatch) String() string {
 func (*ProducerIdentity_ProducedBatch) ProtoMessage() {}
 
 func (x *ProducerIdentity_ProducedBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[177]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[178]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14111,7 +14183,7 @@ type ResponseErrors_EntityError struct {
 
 func (x *ResponseErrors_EntityError) Reset() {
 	*x = ResponseErrors_EntityError{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[178]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14123,7 +14195,7 @@ func (x *ResponseErrors_EntityError) String() string {
 func (*ResponseErrors_EntityError) ProtoMessage() {}
 
 func (x *ResponseErrors_EntityError) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[178]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14237,7 +14309,7 @@ type ResponseErrors_TopicEntity struct {
 
 func (x *ResponseErrors_TopicEntity) Reset() {
 	*x = ResponseErrors_TopicEntity{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[179]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14249,7 +14321,7 @@ func (x *ResponseErrors_TopicEntity) String() string {
 func (*ResponseErrors_TopicEntity) ProtoMessage() {}
 
 func (x *ResponseErrors_TopicEntity) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[179]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14316,7 +14388,7 @@ type GroupStateValue_TopicAssignment struct {
 
 func (x *GroupStateValue_TopicAssignment) Reset() {
 	*x = GroupStateValue_TopicAssignment{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[180]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14328,7 +14400,7 @@ func (x *GroupStateValue_TopicAssignment) String() string {
 func (*GroupStateValue_TopicAssignment) ProtoMessage() {}
 
 func (x *GroupStateValue_TopicAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[180]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14369,7 +14441,7 @@ type GroupStateValue_Member struct {
 
 func (x *GroupStateValue_Member) Reset() {
 	*x = GroupStateValue_Member{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[181]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14381,7 +14453,7 @@ func (x *GroupStateValue_Member) String() string {
 func (*GroupStateValue_Member) ProtoMessage() {}
 
 func (x *GroupStateValue_Member) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[181]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14430,7 +14502,7 @@ type TopologyValue_PartitionLeader struct {
 
 func (x *TopologyValue_PartitionLeader) Reset() {
 	*x = TopologyValue_PartitionLeader{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[182]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14442,7 +14514,7 @@ func (x *TopologyValue_PartitionLeader) String() string {
 func (*TopologyValue_PartitionLeader) ProtoMessage() {}
 
 func (x *TopologyValue_PartitionLeader) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[182]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14493,7 +14565,7 @@ type TopologyValue_Topic struct {
 
 func (x *TopologyValue_Topic) Reset() {
 	*x = TopologyValue_Topic{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[183]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14505,7 +14577,7 @@ func (x *TopologyValue_Topic) String() string {
 func (*TopologyValue_Topic) ProtoMessage() {}
 
 func (x *TopologyValue_Topic) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[183]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14566,7 +14638,7 @@ type TopologyValue_Coordinator struct {
 
 func (x *TopologyValue_Coordinator) Reset() {
 	*x = TopologyValue_Coordinator{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[184]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14578,7 +14650,7 @@ func (x *TopologyValue_Coordinator) String() string {
 func (*TopologyValue_Coordinator) ProtoMessage() {}
 
 func (x *TopologyValue_Coordinator) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[184]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14618,7 +14690,7 @@ type CommittedOffsetsValue_Entry struct {
 
 func (x *CommittedOffsetsValue_Entry) Reset() {
 	*x = CommittedOffsetsValue_Entry{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[185]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14630,7 +14702,7 @@ func (x *CommittedOffsetsValue_Entry) String() string {
 func (*CommittedOffsetsValue_Entry) ProtoMessage() {}
 
 func (x *CommittedOffsetsValue_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[185]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14673,7 +14745,7 @@ type PartitionOffsetsValue_Entry struct {
 
 func (x *PartitionOffsetsValue_Entry) Reset() {
 	*x = PartitionOffsetsValue_Entry{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[186]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14685,7 +14757,7 @@ func (x *PartitionOffsetsValue_Entry) String() string {
 func (*PartitionOffsetsValue_Entry) ProtoMessage() {}
 
 func (x *PartitionOffsetsValue_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[186]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14741,7 +14813,7 @@ type LogValue_Record struct {
 
 func (x *LogValue_Record) Reset() {
 	*x = LogValue_Record{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[187]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14753,7 +14825,7 @@ func (x *LogValue_Record) String() string {
 func (*LogValue_Record) ProtoMessage() {}
 
 func (x *LogValue_Record) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[187]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15806,7 +15878,7 @@ var file_kestrel_remote_v1_remote_proto_rawDesc = []byte{
 	0x72, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x53, 0x63, 0x6f, 0x70, 0x65, 0x52, 0x05, 0x73, 0x63, 0x6f,
 	0x70, 0x65, 0x42, 0x0a, 0x0a, 0x08, 0x5f, 0x61, 0x70, 0x69, 0x5f, 0x6b, 0x65, 0x79, 0x42, 0x08,
 	0x0a, 0x06, 0x5f, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x42, 0x0c, 0x0a, 0x0a, 0x5f, 0x70, 0x61, 0x72,
-	0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0xa9, 0x03, 0x0a, 0x0b, 0x46, 0x61, 0x75, 0x6c, 0x74,
+	0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0x80, 0x04, 0x0a, 0x0b, 0x46, 0x61, 0x75, 0x6c, 0x74,
 	0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x49, 0x0a, 0x0c, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e,
 	0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b,
 	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
@@ -15832,18 +15904,35 @@ var file_kestrel_remote_v1_remote_proto_rawDesc = []byte{
 	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
 	0x57, 0x69, 0x74, 0x68, 0x68, 0x6f, 0x6c, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
 	0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x48, 0x00, 0x52, 0x10, 0x77, 0x69, 0x74, 0x68, 0x68, 0x6f,
-	0x6c, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x06, 0x0a, 0x04, 0x6b, 0x69,
-	0x6e, 0x64, 0x22, 0x46, 0x0a, 0x11, 0x52, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x45, 0x72, 0x72, 0x6f,
-	0x72, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x22, 0x0a, 0x0a, 0x65, 0x72, 0x72, 0x6f, 0x72,
-	0x5f, 0x63, 0x6f, 0x64, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x09, 0x65,
-	0x72, 0x72, 0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x88, 0x01, 0x01, 0x42, 0x0d, 0x0a, 0x0b, 0x5f,
-	0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x22, 0x1c, 0x0a, 0x1a, 0x44, 0x69,
-	0x73, 0x63, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0x0f, 0x0a, 0x0d, 0x4f, 0x62, 0x73, 0x65,
-	0x72, 0x76, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0x13, 0x0a, 0x11, 0x48, 0x6f, 0x6c,
-	0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0x18,
+	0x6c, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x55, 0x0a, 0x10, 0x72, 0x65,
+	0x73, 0x65, 0x74, 0x5f, 0x63, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x06,
+	0x20, 0x01, 0x28, 0x0b, 0x32, 0x28, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
+	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x65, 0x74, 0x43, 0x6f,
+	0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x48, 0x00,
+	0x52, 0x0f, 0x72, 0x65, 0x73, 0x65, 0x74, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x42, 0x06, 0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x22, 0x46, 0x0a, 0x11, 0x52, 0x65, 0x74,
+	0x75, 0x72, 0x6e, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x22,
+	0x0a, 0x0a, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x18, 0x01, 0x20, 0x01,
+	0x28, 0x05, 0x48, 0x00, 0x52, 0x09, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x88,
+	0x01, 0x01, 0x42, 0x0d, 0x0a, 0x0b, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64,
+	0x65, 0x22, 0x1c, 0x0a, 0x1a, 0x44, 0x69, 0x73, 0x63, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x43,
+	0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x22,
+	0x0f, 0x0a, 0x0d, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x22, 0x17, 0x0a, 0x15, 0x52, 0x65, 0x73, 0x65, 0x74, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74,
+	0x69, 0x6f, 0x6e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0x63, 0x0a, 0x11, 0x48, 0x6f, 0x6c,
+	0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x35,
+	0x0a, 0x14, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72, 0x5f,
+	0x6d, 0x69, 0x6c, 0x6c, 0x69, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0d, 0x48, 0x00, 0x52, 0x12,
+	0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65, 0x41, 0x66, 0x74, 0x65, 0x72, 0x4d, 0x69, 0x6c, 0x6c,
+	0x69, 0x73, 0x88, 0x01, 0x01, 0x42, 0x17, 0x0a, 0x15, 0x5f, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73,
+	0x65, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72, 0x5f, 0x6d, 0x69, 0x6c, 0x6c, 0x69, 0x73, 0x22, 0x68,
 	0x0a, 0x16, 0x57, 0x69, 0x74, 0x68, 0x68, 0x6f, 0x6c, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
-	0x73, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x22, 0xd5, 0x01, 0x0a, 0x0d, 0x46, 0x61, 0x75,
+	0x73, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x35, 0x0a, 0x14, 0x72, 0x65, 0x6c, 0x65,
+	0x61, 0x73, 0x65, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72, 0x5f, 0x6d, 0x69, 0x6c, 0x6c, 0x69, 0x73,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x0d, 0x48, 0x00, 0x52, 0x12, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73,
+	0x65, 0x41, 0x66, 0x74, 0x65, 0x72, 0x4d, 0x69, 0x6c, 0x6c, 0x69, 0x73, 0x88, 0x01, 0x01, 0x42,
+	0x17, 0x0a, 0x15, 0x5f, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x66, 0x74, 0x65,
+	0x72, 0x5f, 0x6d, 0x69, 0x6c, 0x6c, 0x69, 0x73, 0x22, 0xd5, 0x01, 0x0a, 0x0d, 0x46, 0x61, 0x75,
 	0x6c, 0x74, 0x52, 0x75, 0x6c, 0x65, 0x53, 0x70, 0x65, 0x63, 0x12, 0x17, 0x0a, 0x07, 0x72, 0x75,
 	0x6c, 0x65, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x72, 0x75, 0x6c,
 	0x65, 0x49, 0x64, 0x12, 0x3c, 0x0a, 0x08, 0x73, 0x65, 0x6c, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x18,
@@ -17451,7 +17540,7 @@ func file_kestrel_remote_v1_remote_proto_rawDescGZIP() []byte {
 }
 
 var file_kestrel_remote_v1_remote_proto_enumTypes = make([]protoimpl.EnumInfo, 28)
-var file_kestrel_remote_v1_remote_proto_msgTypes = make([]protoimpl.MessageInfo, 193)
+var file_kestrel_remote_v1_remote_proto_msgTypes = make([]protoimpl.MessageInfo, 194)
 var file_kestrel_remote_v1_remote_proto_goTypes = []any{
 	(OperationState)(0),                       // 0: kestrel.remote.v1.OperationState
 	(UnsupportedStage)(0),                     // 1: kestrel.remote.v1.UnsupportedStage
@@ -17543,138 +17632,139 @@ var file_kestrel_remote_v1_remote_proto_goTypes = []any{
 	(*ReturnErrorAction)(nil),                 // 87: kestrel.remote.v1.ReturnErrorAction
 	(*DisconnectConnectionAction)(nil),        // 88: kestrel.remote.v1.DisconnectConnectionAction
 	(*ObserveAction)(nil),                     // 89: kestrel.remote.v1.ObserveAction
-	(*HoldRequestAction)(nil),                 // 90: kestrel.remote.v1.HoldRequestAction
-	(*WithholdResponseAction)(nil),            // 91: kestrel.remote.v1.WithholdResponseAction
-	(*FaultRuleSpec)(nil),                     // 92: kestrel.remote.v1.FaultRuleSpec
-	(*ArmFaultRequest)(nil),                   // 93: kestrel.remote.v1.ArmFaultRequest
-	(*ArmFaultResult)(nil),                    // 94: kestrel.remote.v1.ArmFaultResult
-	(*DisarmFaultRequest)(nil),                // 95: kestrel.remote.v1.DisarmFaultRequest
-	(*DisarmFaultResult)(nil),                 // 96: kestrel.remote.v1.DisarmFaultResult
-	(*DisarmAllFaultsRequest)(nil),            // 97: kestrel.remote.v1.DisarmAllFaultsRequest
-	(*DisarmAllFaultsResult)(nil),             // 98: kestrel.remote.v1.DisarmAllFaultsResult
-	(*ResidualFault)(nil),                     // 99: kestrel.remote.v1.ResidualFault
-	(*WaitFaultRequest)(nil),                  // 100: kestrel.remote.v1.WaitFaultRequest
-	(*WaitFaultResponse)(nil),                 // 101: kestrel.remote.v1.WaitFaultResponse
-	(*FaultWaitTimedOut)(nil),                 // 102: kestrel.remote.v1.FaultWaitTimedOut
-	(*FaultObservationFailed)(nil),            // 103: kestrel.remote.v1.FaultObservationFailed
-	(*FaultWaitReleased)(nil),                 // 104: kestrel.remote.v1.FaultWaitReleased
-	(*GetFaultRequest)(nil),                   // 105: kestrel.remote.v1.GetFaultRequest
-	(*FaultStatus)(nil),                       // 106: kestrel.remote.v1.FaultStatus
-	(*ReleaseHoldRequest)(nil),                // 107: kestrel.remote.v1.ReleaseHoldRequest
-	(*ReleaseHoldResult)(nil),                 // 108: kestrel.remote.v1.ReleaseHoldResult
-	(*HoldOutcome)(nil),                       // 109: kestrel.remote.v1.HoldOutcome
-	(*ListFaultsRequest)(nil),                 // 110: kestrel.remote.v1.ListFaultsRequest
-	(*ListFaultsResponse)(nil),                // 111: kestrel.remote.v1.ListFaultsResponse
-	(*ExportRunEvidenceRequest)(nil),          // 112: kestrel.remote.v1.ExportRunEvidenceRequest
-	(*RunEvidenceExport)(nil),                 // 113: kestrel.remote.v1.RunEvidenceExport
-	(*StreamRunEventsRequest)(nil),            // 114: kestrel.remote.v1.StreamRunEventsRequest
-	(*RunEvent)(nil),                          // 115: kestrel.remote.v1.RunEvent
-	(*RunStateChanged)(nil),                   // 116: kestrel.remote.v1.RunStateChanged
-	(*BarrierSignalled)(nil),                  // 117: kestrel.remote.v1.BarrierSignalled
-	(*RunTerminal)(nil),                       // 118: kestrel.remote.v1.RunTerminal
-	(*RunVariantSelection)(nil),               // 119: kestrel.remote.v1.RunVariantSelection
-	(*DefinitionProvenance)(nil),              // 120: kestrel.remote.v1.DefinitionProvenance
-	(*EvidenceReference)(nil),                 // 121: kestrel.remote.v1.EvidenceReference
-	(*TraceReference)(nil),                    // 122: kestrel.remote.v1.TraceReference
-	(*WitnessReference)(nil),                  // 123: kestrel.remote.v1.WitnessReference
-	(*ScenarioDefinition)(nil),                // 124: kestrel.remote.v1.ScenarioDefinition
-	(*VariantSpec)(nil),                       // 125: kestrel.remote.v1.VariantSpec
-	(*ClientProfileSpec)(nil),                 // 126: kestrel.remote.v1.ClientProfileSpec
-	(*CompatibilityRequirementSpec)(nil),      // 127: kestrel.remote.v1.CompatibilityRequirementSpec
-	(*ApiVersionsRequirement)(nil),            // 128: kestrel.remote.v1.ApiVersionsRequirement
-	(*FeatureRequirement)(nil),                // 129: kestrel.remote.v1.FeatureRequirement
-	(*ClientModeRequirement)(nil),             // 130: kestrel.remote.v1.ClientModeRequirement
-	(*PremiseSpec)(nil),                       // 131: kestrel.remote.v1.PremiseSpec
-	(*ApiVersionObservedPremise)(nil),         // 132: kestrel.remote.v1.ApiVersionObservedPremise
-	(*ParameterDecl)(nil),                     // 133: kestrel.remote.v1.ParameterDecl
-	(*FragmentDecl)(nil),                      // 134: kestrel.remote.v1.FragmentDecl
-	(*ScenarioStep)(nil),                      // 135: kestrel.remote.v1.ScenarioStep
-	(*ParallelStep)(nil),                      // 136: kestrel.remote.v1.ParallelStep
-	(*BranchSpec)(nil),                        // 137: kestrel.remote.v1.BranchSpec
-	(*ConditionalStep)(nil),                   // 138: kestrel.remote.v1.ConditionalStep
-	(*RepeatStep)(nil),                        // 139: kestrel.remote.v1.RepeatStep
-	(*BarrierStep)(nil),                       // 140: kestrel.remote.v1.BarrierStep
-	(*AwaitSignalStep)(nil),                   // 141: kestrel.remote.v1.AwaitSignalStep
-	(*InvokeFragmentStep)(nil),                // 142: kestrel.remote.v1.InvokeFragmentStep
-	(*WitnessStep)(nil),                       // 143: kestrel.remote.v1.WitnessStep
-	(*MutateStep)(nil),                        // 144: kestrel.remote.v1.MutateStep
-	(*CreateTopicMutation)(nil),               // 145: kestrel.remote.v1.CreateTopicMutation
-	(*DeleteTopicMutation)(nil),               // 146: kestrel.remote.v1.DeleteTopicMutation
-	(*ExpandPartitionsMutation)(nil),          // 147: kestrel.remote.v1.ExpandPartitionsMutation
-	(*AddBrokerMutation)(nil),                 // 148: kestrel.remote.v1.AddBrokerMutation
-	(*RemoveBrokerMutation)(nil),              // 149: kestrel.remote.v1.RemoveBrokerMutation
-	(*MoveLeaderMutation)(nil),                // 150: kestrel.remote.v1.MoveLeaderMutation
-	(*AdvanceLogStartMutation)(nil),           // 151: kestrel.remote.v1.AdvanceLogStartMutation
-	(*RehashCoordinatorsMutation)(nil),        // 152: kestrel.remote.v1.RehashCoordinatorsMutation
-	(*ScenarioCondition)(nil),                 // 153: kestrel.remote.v1.ScenarioCondition
-	(*WitnessAnsweredCondition)(nil),          // 154: kestrel.remote.v1.WitnessAnsweredCondition
-	(*PartitionEndAtLeastCondition)(nil),      // 155: kestrel.remote.v1.PartitionEndAtLeastCondition
-	(*WaitForStep)(nil),                       // 156: kestrel.remote.v1.WaitForStep
-	(*ArmStep)(nil),                           // 157: kestrel.remote.v1.ArmStep
-	(*ReleaseHoldStep)(nil),                   // 158: kestrel.remote.v1.ReleaseHoldStep
-	(*ScenarioAssertion)(nil),                 // 159: kestrel.remote.v1.ScenarioAssertion
-	(*GroupRecoveryAssertion)(nil),            // 160: kestrel.remote.v1.GroupRecoveryAssertion
-	(*TransactionVisibilityAssertion)(nil),    // 161: kestrel.remote.v1.TransactionVisibilityAssertion
-	(*CountAssertion)(nil),                    // 162: kestrel.remote.v1.CountAssertion
-	(*NeverObservedAssertion)(nil),            // 163: kestrel.remote.v1.NeverObservedAssertion
-	(*ObservedOrderAssertion)(nil),            // 164: kestrel.remote.v1.ObservedOrderAssertion
-	(*RecoveryAssertion)(nil),                 // 165: kestrel.remote.v1.RecoveryAssertion
-	(*StateInvariantAssertion)(nil),           // 166: kestrel.remote.v1.StateInvariantAssertion
-	(*StateInvariantSpec)(nil),                // 167: kestrel.remote.v1.StateInvariantSpec
-	(*EndOffsetInvariant)(nil),                // 168: kestrel.remote.v1.EndOffsetInvariant
-	(*CommittedOffsetInvariant)(nil),          // 169: kestrel.remote.v1.CommittedOffsetInvariant
-	(*CommittedAbsentInvariant)(nil),          // 170: kestrel.remote.v1.CommittedAbsentInvariant
-	(*CommittedNotBeyondEndInvariant)(nil),    // 171: kestrel.remote.v1.CommittedNotBeyondEndInvariant
-	(*OffsetsNeverRegressedInvariant)(nil),    // 172: kestrel.remote.v1.OffsetsNeverRegressedInvariant
-	(*NoLossAssertion)(nil),                   // 173: kestrel.remote.v1.NoLossAssertion
-	(*NoUnjustifiedDuplicatesAssertion)(nil),  // 174: kestrel.remote.v1.NoUnjustifiedDuplicatesAssertion
-	(*FaultEffectivenessAssertion)(nil),       // 175: kestrel.remote.v1.FaultEffectivenessAssertion
-	(*WorkloadReport)(nil),                    // 176: kestrel.remote.v1.WorkloadReport
-	(*ReportedRecord)(nil),                    // 177: kestrel.remote.v1.ReportedRecord
-	(*FaultAppliedAssertion)(nil),             // 178: kestrel.remote.v1.FaultAppliedAssertion
-	(*RequestObservedAssertion)(nil),          // 179: kestrel.remote.v1.RequestObservedAssertion
-	(*ValidateScenarioRequest)(nil),           // 180: kestrel.remote.v1.ValidateScenarioRequest
-	(*ValidateScenarioResponse)(nil),          // 181: kestrel.remote.v1.ValidateScenarioResponse
-	(*VariantCapabilities)(nil),               // 182: kestrel.remote.v1.VariantCapabilities
-	(*CreateRunRequest)(nil),                  // 183: kestrel.remote.v1.CreateRunRequest
-	(*CreateRunResult)(nil),                   // 184: kestrel.remote.v1.CreateRunResult
-	(*GetRunRequest)(nil),                     // 185: kestrel.remote.v1.GetRunRequest
-	(*SignalWorkloadRequest)(nil),             // 186: kestrel.remote.v1.SignalWorkloadRequest
-	(*CancelRunRequest)(nil),                  // 187: kestrel.remote.v1.CancelRunRequest
-	(*Run)(nil),                               // 188: kestrel.remote.v1.Run
-	(*StepStatus)(nil),                        // 189: kestrel.remote.v1.StepStatus
-	(*RunOutcome)(nil),                        // 190: kestrel.remote.v1.RunOutcome
-	(*AssertionOutcome)(nil),                  // 191: kestrel.remote.v1.AssertionOutcome
-	(*ErrorDetail)(nil),                       // 192: kestrel.remote.v1.ErrorDetail
-	nil,                                       // 193: kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
-	nil,                                       // 194: kestrel.remote.v1.TopicSpec.ConfigsEntry
-	nil,                                       // 195: kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
-	(*ObservedEvent_RuleArmed)(nil),           // 196: kestrel.remote.v1.ObservedEvent.RuleArmed
-	(*ObservedEvent_RequestObserved)(nil),     // 197: kestrel.remote.v1.ObservedEvent.RequestObserved
-	(*ObservedEvent_RuleMatched)(nil),         // 198: kestrel.remote.v1.ObservedEvent.RuleMatched
-	(*ObservedEvent_FaultApplied)(nil),        // 199: kestrel.remote.v1.ObservedEvent.FaultApplied
-	(*ObservedEvent_ResponseWritten)(nil),     // 200: kestrel.remote.v1.ObservedEvent.ResponseWritten
-	(*ObservedEvent_ConnectionClosed)(nil),    // 201: kestrel.remote.v1.ObservedEvent.ConnectionClosed
-	(*ObservedEvent_RequestHoldResolved)(nil), // 202: kestrel.remote.v1.ObservedEvent.RequestHoldResolved
-	(*ObservedEvent_ResponseWithheld)(nil),    // 203: kestrel.remote.v1.ObservedEvent.ResponseWithheld
-	(*ObservedEvent_ResponseReleased)(nil),    // 204: kestrel.remote.v1.ObservedEvent.ResponseReleased
-	(*ProducerIdentity_ProducedBatch)(nil),    // 205: kestrel.remote.v1.ProducerIdentity.ProducedBatch
-	(*ResponseErrors_EntityError)(nil),        // 206: kestrel.remote.v1.ResponseErrors.EntityError
-	(*ResponseErrors_TopicEntity)(nil),        // 207: kestrel.remote.v1.ResponseErrors.TopicEntity
-	(*GroupStateValue_TopicAssignment)(nil),   // 208: kestrel.remote.v1.GroupStateValue.TopicAssignment
-	(*GroupStateValue_Member)(nil),            // 209: kestrel.remote.v1.GroupStateValue.Member
-	(*TopologyValue_PartitionLeader)(nil),     // 210: kestrel.remote.v1.TopologyValue.PartitionLeader
-	(*TopologyValue_Topic)(nil),               // 211: kestrel.remote.v1.TopologyValue.Topic
-	(*TopologyValue_Coordinator)(nil),         // 212: kestrel.remote.v1.TopologyValue.Coordinator
-	(*CommittedOffsetsValue_Entry)(nil),       // 213: kestrel.remote.v1.CommittedOffsetsValue.Entry
-	(*PartitionOffsetsValue_Entry)(nil),       // 214: kestrel.remote.v1.PartitionOffsetsValue.Entry
-	(*LogValue_Record)(nil),                   // 215: kestrel.remote.v1.LogValue.Record
-	nil,                                       // 216: kestrel.remote.v1.DefinitionProvenance.ParametersEntry
-	nil,                                       // 217: kestrel.remote.v1.TraceReference.EventsByTypeEntry
-	nil,                                       // 218: kestrel.remote.v1.ScenarioDefinition.BackendOptionsEntry
-	nil,                                       // 219: kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
-	nil,                                       // 220: kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
-	(*timestamppb.Timestamp)(nil),             // 221: google.protobuf.Timestamp
+	(*ResetConnectionAction)(nil),             // 90: kestrel.remote.v1.ResetConnectionAction
+	(*HoldRequestAction)(nil),                 // 91: kestrel.remote.v1.HoldRequestAction
+	(*WithholdResponseAction)(nil),            // 92: kestrel.remote.v1.WithholdResponseAction
+	(*FaultRuleSpec)(nil),                     // 93: kestrel.remote.v1.FaultRuleSpec
+	(*ArmFaultRequest)(nil),                   // 94: kestrel.remote.v1.ArmFaultRequest
+	(*ArmFaultResult)(nil),                    // 95: kestrel.remote.v1.ArmFaultResult
+	(*DisarmFaultRequest)(nil),                // 96: kestrel.remote.v1.DisarmFaultRequest
+	(*DisarmFaultResult)(nil),                 // 97: kestrel.remote.v1.DisarmFaultResult
+	(*DisarmAllFaultsRequest)(nil),            // 98: kestrel.remote.v1.DisarmAllFaultsRequest
+	(*DisarmAllFaultsResult)(nil),             // 99: kestrel.remote.v1.DisarmAllFaultsResult
+	(*ResidualFault)(nil),                     // 100: kestrel.remote.v1.ResidualFault
+	(*WaitFaultRequest)(nil),                  // 101: kestrel.remote.v1.WaitFaultRequest
+	(*WaitFaultResponse)(nil),                 // 102: kestrel.remote.v1.WaitFaultResponse
+	(*FaultWaitTimedOut)(nil),                 // 103: kestrel.remote.v1.FaultWaitTimedOut
+	(*FaultObservationFailed)(nil),            // 104: kestrel.remote.v1.FaultObservationFailed
+	(*FaultWaitReleased)(nil),                 // 105: kestrel.remote.v1.FaultWaitReleased
+	(*GetFaultRequest)(nil),                   // 106: kestrel.remote.v1.GetFaultRequest
+	(*FaultStatus)(nil),                       // 107: kestrel.remote.v1.FaultStatus
+	(*ReleaseHoldRequest)(nil),                // 108: kestrel.remote.v1.ReleaseHoldRequest
+	(*ReleaseHoldResult)(nil),                 // 109: kestrel.remote.v1.ReleaseHoldResult
+	(*HoldOutcome)(nil),                       // 110: kestrel.remote.v1.HoldOutcome
+	(*ListFaultsRequest)(nil),                 // 111: kestrel.remote.v1.ListFaultsRequest
+	(*ListFaultsResponse)(nil),                // 112: kestrel.remote.v1.ListFaultsResponse
+	(*ExportRunEvidenceRequest)(nil),          // 113: kestrel.remote.v1.ExportRunEvidenceRequest
+	(*RunEvidenceExport)(nil),                 // 114: kestrel.remote.v1.RunEvidenceExport
+	(*StreamRunEventsRequest)(nil),            // 115: kestrel.remote.v1.StreamRunEventsRequest
+	(*RunEvent)(nil),                          // 116: kestrel.remote.v1.RunEvent
+	(*RunStateChanged)(nil),                   // 117: kestrel.remote.v1.RunStateChanged
+	(*BarrierSignalled)(nil),                  // 118: kestrel.remote.v1.BarrierSignalled
+	(*RunTerminal)(nil),                       // 119: kestrel.remote.v1.RunTerminal
+	(*RunVariantSelection)(nil),               // 120: kestrel.remote.v1.RunVariantSelection
+	(*DefinitionProvenance)(nil),              // 121: kestrel.remote.v1.DefinitionProvenance
+	(*EvidenceReference)(nil),                 // 122: kestrel.remote.v1.EvidenceReference
+	(*TraceReference)(nil),                    // 123: kestrel.remote.v1.TraceReference
+	(*WitnessReference)(nil),                  // 124: kestrel.remote.v1.WitnessReference
+	(*ScenarioDefinition)(nil),                // 125: kestrel.remote.v1.ScenarioDefinition
+	(*VariantSpec)(nil),                       // 126: kestrel.remote.v1.VariantSpec
+	(*ClientProfileSpec)(nil),                 // 127: kestrel.remote.v1.ClientProfileSpec
+	(*CompatibilityRequirementSpec)(nil),      // 128: kestrel.remote.v1.CompatibilityRequirementSpec
+	(*ApiVersionsRequirement)(nil),            // 129: kestrel.remote.v1.ApiVersionsRequirement
+	(*FeatureRequirement)(nil),                // 130: kestrel.remote.v1.FeatureRequirement
+	(*ClientModeRequirement)(nil),             // 131: kestrel.remote.v1.ClientModeRequirement
+	(*PremiseSpec)(nil),                       // 132: kestrel.remote.v1.PremiseSpec
+	(*ApiVersionObservedPremise)(nil),         // 133: kestrel.remote.v1.ApiVersionObservedPremise
+	(*ParameterDecl)(nil),                     // 134: kestrel.remote.v1.ParameterDecl
+	(*FragmentDecl)(nil),                      // 135: kestrel.remote.v1.FragmentDecl
+	(*ScenarioStep)(nil),                      // 136: kestrel.remote.v1.ScenarioStep
+	(*ParallelStep)(nil),                      // 137: kestrel.remote.v1.ParallelStep
+	(*BranchSpec)(nil),                        // 138: kestrel.remote.v1.BranchSpec
+	(*ConditionalStep)(nil),                   // 139: kestrel.remote.v1.ConditionalStep
+	(*RepeatStep)(nil),                        // 140: kestrel.remote.v1.RepeatStep
+	(*BarrierStep)(nil),                       // 141: kestrel.remote.v1.BarrierStep
+	(*AwaitSignalStep)(nil),                   // 142: kestrel.remote.v1.AwaitSignalStep
+	(*InvokeFragmentStep)(nil),                // 143: kestrel.remote.v1.InvokeFragmentStep
+	(*WitnessStep)(nil),                       // 144: kestrel.remote.v1.WitnessStep
+	(*MutateStep)(nil),                        // 145: kestrel.remote.v1.MutateStep
+	(*CreateTopicMutation)(nil),               // 146: kestrel.remote.v1.CreateTopicMutation
+	(*DeleteTopicMutation)(nil),               // 147: kestrel.remote.v1.DeleteTopicMutation
+	(*ExpandPartitionsMutation)(nil),          // 148: kestrel.remote.v1.ExpandPartitionsMutation
+	(*AddBrokerMutation)(nil),                 // 149: kestrel.remote.v1.AddBrokerMutation
+	(*RemoveBrokerMutation)(nil),              // 150: kestrel.remote.v1.RemoveBrokerMutation
+	(*MoveLeaderMutation)(nil),                // 151: kestrel.remote.v1.MoveLeaderMutation
+	(*AdvanceLogStartMutation)(nil),           // 152: kestrel.remote.v1.AdvanceLogStartMutation
+	(*RehashCoordinatorsMutation)(nil),        // 153: kestrel.remote.v1.RehashCoordinatorsMutation
+	(*ScenarioCondition)(nil),                 // 154: kestrel.remote.v1.ScenarioCondition
+	(*WitnessAnsweredCondition)(nil),          // 155: kestrel.remote.v1.WitnessAnsweredCondition
+	(*PartitionEndAtLeastCondition)(nil),      // 156: kestrel.remote.v1.PartitionEndAtLeastCondition
+	(*WaitForStep)(nil),                       // 157: kestrel.remote.v1.WaitForStep
+	(*ArmStep)(nil),                           // 158: kestrel.remote.v1.ArmStep
+	(*ReleaseHoldStep)(nil),                   // 159: kestrel.remote.v1.ReleaseHoldStep
+	(*ScenarioAssertion)(nil),                 // 160: kestrel.remote.v1.ScenarioAssertion
+	(*GroupRecoveryAssertion)(nil),            // 161: kestrel.remote.v1.GroupRecoveryAssertion
+	(*TransactionVisibilityAssertion)(nil),    // 162: kestrel.remote.v1.TransactionVisibilityAssertion
+	(*CountAssertion)(nil),                    // 163: kestrel.remote.v1.CountAssertion
+	(*NeverObservedAssertion)(nil),            // 164: kestrel.remote.v1.NeverObservedAssertion
+	(*ObservedOrderAssertion)(nil),            // 165: kestrel.remote.v1.ObservedOrderAssertion
+	(*RecoveryAssertion)(nil),                 // 166: kestrel.remote.v1.RecoveryAssertion
+	(*StateInvariantAssertion)(nil),           // 167: kestrel.remote.v1.StateInvariantAssertion
+	(*StateInvariantSpec)(nil),                // 168: kestrel.remote.v1.StateInvariantSpec
+	(*EndOffsetInvariant)(nil),                // 169: kestrel.remote.v1.EndOffsetInvariant
+	(*CommittedOffsetInvariant)(nil),          // 170: kestrel.remote.v1.CommittedOffsetInvariant
+	(*CommittedAbsentInvariant)(nil),          // 171: kestrel.remote.v1.CommittedAbsentInvariant
+	(*CommittedNotBeyondEndInvariant)(nil),    // 172: kestrel.remote.v1.CommittedNotBeyondEndInvariant
+	(*OffsetsNeverRegressedInvariant)(nil),    // 173: kestrel.remote.v1.OffsetsNeverRegressedInvariant
+	(*NoLossAssertion)(nil),                   // 174: kestrel.remote.v1.NoLossAssertion
+	(*NoUnjustifiedDuplicatesAssertion)(nil),  // 175: kestrel.remote.v1.NoUnjustifiedDuplicatesAssertion
+	(*FaultEffectivenessAssertion)(nil),       // 176: kestrel.remote.v1.FaultEffectivenessAssertion
+	(*WorkloadReport)(nil),                    // 177: kestrel.remote.v1.WorkloadReport
+	(*ReportedRecord)(nil),                    // 178: kestrel.remote.v1.ReportedRecord
+	(*FaultAppliedAssertion)(nil),             // 179: kestrel.remote.v1.FaultAppliedAssertion
+	(*RequestObservedAssertion)(nil),          // 180: kestrel.remote.v1.RequestObservedAssertion
+	(*ValidateScenarioRequest)(nil),           // 181: kestrel.remote.v1.ValidateScenarioRequest
+	(*ValidateScenarioResponse)(nil),          // 182: kestrel.remote.v1.ValidateScenarioResponse
+	(*VariantCapabilities)(nil),               // 183: kestrel.remote.v1.VariantCapabilities
+	(*CreateRunRequest)(nil),                  // 184: kestrel.remote.v1.CreateRunRequest
+	(*CreateRunResult)(nil),                   // 185: kestrel.remote.v1.CreateRunResult
+	(*GetRunRequest)(nil),                     // 186: kestrel.remote.v1.GetRunRequest
+	(*SignalWorkloadRequest)(nil),             // 187: kestrel.remote.v1.SignalWorkloadRequest
+	(*CancelRunRequest)(nil),                  // 188: kestrel.remote.v1.CancelRunRequest
+	(*Run)(nil),                               // 189: kestrel.remote.v1.Run
+	(*StepStatus)(nil),                        // 190: kestrel.remote.v1.StepStatus
+	(*RunOutcome)(nil),                        // 191: kestrel.remote.v1.RunOutcome
+	(*AssertionOutcome)(nil),                  // 192: kestrel.remote.v1.AssertionOutcome
+	(*ErrorDetail)(nil),                       // 193: kestrel.remote.v1.ErrorDetail
+	nil,                                       // 194: kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
+	nil,                                       // 195: kestrel.remote.v1.TopicSpec.ConfigsEntry
+	nil,                                       // 196: kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
+	(*ObservedEvent_RuleArmed)(nil),           // 197: kestrel.remote.v1.ObservedEvent.RuleArmed
+	(*ObservedEvent_RequestObserved)(nil),     // 198: kestrel.remote.v1.ObservedEvent.RequestObserved
+	(*ObservedEvent_RuleMatched)(nil),         // 199: kestrel.remote.v1.ObservedEvent.RuleMatched
+	(*ObservedEvent_FaultApplied)(nil),        // 200: kestrel.remote.v1.ObservedEvent.FaultApplied
+	(*ObservedEvent_ResponseWritten)(nil),     // 201: kestrel.remote.v1.ObservedEvent.ResponseWritten
+	(*ObservedEvent_ConnectionClosed)(nil),    // 202: kestrel.remote.v1.ObservedEvent.ConnectionClosed
+	(*ObservedEvent_RequestHoldResolved)(nil), // 203: kestrel.remote.v1.ObservedEvent.RequestHoldResolved
+	(*ObservedEvent_ResponseWithheld)(nil),    // 204: kestrel.remote.v1.ObservedEvent.ResponseWithheld
+	(*ObservedEvent_ResponseReleased)(nil),    // 205: kestrel.remote.v1.ObservedEvent.ResponseReleased
+	(*ProducerIdentity_ProducedBatch)(nil),    // 206: kestrel.remote.v1.ProducerIdentity.ProducedBatch
+	(*ResponseErrors_EntityError)(nil),        // 207: kestrel.remote.v1.ResponseErrors.EntityError
+	(*ResponseErrors_TopicEntity)(nil),        // 208: kestrel.remote.v1.ResponseErrors.TopicEntity
+	(*GroupStateValue_TopicAssignment)(nil),   // 209: kestrel.remote.v1.GroupStateValue.TopicAssignment
+	(*GroupStateValue_Member)(nil),            // 210: kestrel.remote.v1.GroupStateValue.Member
+	(*TopologyValue_PartitionLeader)(nil),     // 211: kestrel.remote.v1.TopologyValue.PartitionLeader
+	(*TopologyValue_Topic)(nil),               // 212: kestrel.remote.v1.TopologyValue.Topic
+	(*TopologyValue_Coordinator)(nil),         // 213: kestrel.remote.v1.TopologyValue.Coordinator
+	(*CommittedOffsetsValue_Entry)(nil),       // 214: kestrel.remote.v1.CommittedOffsetsValue.Entry
+	(*PartitionOffsetsValue_Entry)(nil),       // 215: kestrel.remote.v1.PartitionOffsetsValue.Entry
+	(*LogValue_Record)(nil),                   // 216: kestrel.remote.v1.LogValue.Record
+	nil,                                       // 217: kestrel.remote.v1.DefinitionProvenance.ParametersEntry
+	nil,                                       // 218: kestrel.remote.v1.TraceReference.EventsByTypeEntry
+	nil,                                       // 219: kestrel.remote.v1.ScenarioDefinition.BackendOptionsEntry
+	nil,                                       // 220: kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
+	nil,                                       // 221: kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
+	(*timestamppb.Timestamp)(nil),             // 222: google.protobuf.Timestamp
 }
 var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	30,  // 0: kestrel.remote.v1.GetCapabilitiesResponse.limits:type_name -> kestrel.remote.v1.Limits
@@ -17682,20 +17772,20 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	40,  // 2: kestrel.remote.v1.Operation.create_session:type_name -> kestrel.remote.v1.CreateSessionResult
 	47,  // 3: kestrel.remote.v1.Operation.close_session:type_name -> kestrel.remote.v1.CloseSessionResult
 	49,  // 4: kestrel.remote.v1.Operation.finish_session:type_name -> kestrel.remote.v1.FinishSessionResult
-	94,  // 5: kestrel.remote.v1.Operation.arm_fault:type_name -> kestrel.remote.v1.ArmFaultResult
-	96,  // 6: kestrel.remote.v1.Operation.disarm_fault:type_name -> kestrel.remote.v1.DisarmFaultResult
-	98,  // 7: kestrel.remote.v1.Operation.disarm_all_faults:type_name -> kestrel.remote.v1.DisarmAllFaultsResult
-	108, // 8: kestrel.remote.v1.Operation.release_hold:type_name -> kestrel.remote.v1.ReleaseHoldResult
-	184, // 9: kestrel.remote.v1.Operation.create_run:type_name -> kestrel.remote.v1.CreateRunResult
-	192, // 10: kestrel.remote.v1.Operation.error:type_name -> kestrel.remote.v1.ErrorDetail
-	193, // 11: kestrel.remote.v1.CreateSessionRequest.backend_options:type_name -> kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
+	95,  // 5: kestrel.remote.v1.Operation.arm_fault:type_name -> kestrel.remote.v1.ArmFaultResult
+	97,  // 6: kestrel.remote.v1.Operation.disarm_fault:type_name -> kestrel.remote.v1.DisarmFaultResult
+	99,  // 7: kestrel.remote.v1.Operation.disarm_all_faults:type_name -> kestrel.remote.v1.DisarmAllFaultsResult
+	109, // 8: kestrel.remote.v1.Operation.release_hold:type_name -> kestrel.remote.v1.ReleaseHoldResult
+	185, // 9: kestrel.remote.v1.Operation.create_run:type_name -> kestrel.remote.v1.CreateRunResult
+	193, // 10: kestrel.remote.v1.Operation.error:type_name -> kestrel.remote.v1.ErrorDetail
+	194, // 11: kestrel.remote.v1.CreateSessionRequest.backend_options:type_name -> kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
 	39,  // 12: kestrel.remote.v1.CreateSessionRequest.specification:type_name -> kestrel.remote.v1.ClusterSpec
 	33,  // 13: kestrel.remote.v1.CreateSessionRequest.session_credential_verifier:type_name -> kestrel.remote.v1.CredentialVerifier
 	33,  // 14: kestrel.remote.v1.CreateSessionRequest.recovery_verifier:type_name -> kestrel.remote.v1.CredentialVerifier
-	194, // 15: kestrel.remote.v1.TopicSpec.configs:type_name -> kestrel.remote.v1.TopicSpec.ConfigsEntry
+	195, // 15: kestrel.remote.v1.TopicSpec.configs:type_name -> kestrel.remote.v1.TopicSpec.ConfigsEntry
 	36,  // 16: kestrel.remote.v1.ClusterSpec.topics:type_name -> kestrel.remote.v1.TopicSpec
 	35,  // 17: kestrel.remote.v1.ClusterSpec.kafka_release:type_name -> kestrel.remote.v1.KafkaRelease
-	195, // 18: kestrel.remote.v1.ClusterSpec.broker_settings:type_name -> kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
+	196, // 18: kestrel.remote.v1.ClusterSpec.broker_settings:type_name -> kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
 	38,  // 19: kestrel.remote.v1.ClusterSpec.endpoints:type_name -> kestrel.remote.v1.EndpointSpec
 	37,  // 20: kestrel.remote.v1.ClusterSpec.topic_auto_creation:type_name -> kestrel.remote.v1.TopicAutoCreation
 	41,  // 21: kestrel.remote.v1.CreateSessionResult.opened:type_name -> kestrel.remote.v1.Opened
@@ -17722,18 +17812,18 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	61,  // 42: kestrel.remote.v1.AwaitResponse.timed_out:type_name -> kestrel.remote.v1.TimedOut
 	56,  // 43: kestrel.remote.v1.AwaitResponse.lost:type_name -> kestrel.remote.v1.Lost
 	62,  // 44: kestrel.remote.v1.AwaitResponse.closed:type_name -> kestrel.remote.v1.ClosedDuringWait
-	221, // 45: kestrel.remote.v1.ObservedEvent.timestamp:type_name -> google.protobuf.Timestamp
-	196, // 46: kestrel.remote.v1.ObservedEvent.rule_armed:type_name -> kestrel.remote.v1.ObservedEvent.RuleArmed
-	197, // 47: kestrel.remote.v1.ObservedEvent.request_observed:type_name -> kestrel.remote.v1.ObservedEvent.RequestObserved
-	198, // 48: kestrel.remote.v1.ObservedEvent.rule_matched:type_name -> kestrel.remote.v1.ObservedEvent.RuleMatched
-	199, // 49: kestrel.remote.v1.ObservedEvent.fault_applied:type_name -> kestrel.remote.v1.ObservedEvent.FaultApplied
-	200, // 50: kestrel.remote.v1.ObservedEvent.response_written:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWritten
-	201, // 51: kestrel.remote.v1.ObservedEvent.connection_closed:type_name -> kestrel.remote.v1.ObservedEvent.ConnectionClosed
-	202, // 52: kestrel.remote.v1.ObservedEvent.request_hold_resolved:type_name -> kestrel.remote.v1.ObservedEvent.RequestHoldResolved
-	203, // 53: kestrel.remote.v1.ObservedEvent.response_withheld:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWithheld
-	204, // 54: kestrel.remote.v1.ObservedEvent.response_released:type_name -> kestrel.remote.v1.ObservedEvent.ResponseReleased
-	205, // 55: kestrel.remote.v1.ProducerIdentity.batches:type_name -> kestrel.remote.v1.ProducerIdentity.ProducedBatch
-	206, // 56: kestrel.remote.v1.ResponseErrors.entities:type_name -> kestrel.remote.v1.ResponseErrors.EntityError
+	222, // 45: kestrel.remote.v1.ObservedEvent.timestamp:type_name -> google.protobuf.Timestamp
+	197, // 46: kestrel.remote.v1.ObservedEvent.rule_armed:type_name -> kestrel.remote.v1.ObservedEvent.RuleArmed
+	198, // 47: kestrel.remote.v1.ObservedEvent.request_observed:type_name -> kestrel.remote.v1.ObservedEvent.RequestObserved
+	199, // 48: kestrel.remote.v1.ObservedEvent.rule_matched:type_name -> kestrel.remote.v1.ObservedEvent.RuleMatched
+	200, // 49: kestrel.remote.v1.ObservedEvent.fault_applied:type_name -> kestrel.remote.v1.ObservedEvent.FaultApplied
+	201, // 50: kestrel.remote.v1.ObservedEvent.response_written:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWritten
+	202, // 51: kestrel.remote.v1.ObservedEvent.connection_closed:type_name -> kestrel.remote.v1.ObservedEvent.ConnectionClosed
+	203, // 52: kestrel.remote.v1.ObservedEvent.request_hold_resolved:type_name -> kestrel.remote.v1.ObservedEvent.RequestHoldResolved
+	204, // 53: kestrel.remote.v1.ObservedEvent.response_withheld:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWithheld
+	205, // 54: kestrel.remote.v1.ObservedEvent.response_released:type_name -> kestrel.remote.v1.ObservedEvent.ResponseReleased
+	206, // 55: kestrel.remote.v1.ProducerIdentity.batches:type_name -> kestrel.remote.v1.ProducerIdentity.ProducedBatch
+	207, // 56: kestrel.remote.v1.ResponseErrors.entities:type_name -> kestrel.remote.v1.ResponseErrors.EntityError
 	73,  // 57: kestrel.remote.v1.StateQuery.committed_offsets:type_name -> kestrel.remote.v1.CommittedOffsetsQuery
 	74,  // 58: kestrel.remote.v1.StateQuery.partition_offsets:type_name -> kestrel.remote.v1.PartitionOffsetsQuery
 	75,  // 59: kestrel.remote.v1.StateQuery.log:type_name -> kestrel.remote.v1.LogReadQuery
@@ -17755,221 +17845,222 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	84,  // 75: kestrel.remote.v1.StateValue.log:type_name -> kestrel.remote.v1.LogValue
 	80,  // 76: kestrel.remote.v1.StateValue.group_state:type_name -> kestrel.remote.v1.GroupStateValue
 	81,  // 77: kestrel.remote.v1.StateValue.topology:type_name -> kestrel.remote.v1.TopologyValue
-	209, // 78: kestrel.remote.v1.GroupStateValue.members:type_name -> kestrel.remote.v1.GroupStateValue.Member
-	211, // 79: kestrel.remote.v1.TopologyValue.topics:type_name -> kestrel.remote.v1.TopologyValue.Topic
-	212, // 80: kestrel.remote.v1.TopologyValue.coordinators:type_name -> kestrel.remote.v1.TopologyValue.Coordinator
-	213, // 81: kestrel.remote.v1.CommittedOffsetsValue.offsets:type_name -> kestrel.remote.v1.CommittedOffsetsValue.Entry
-	214, // 82: kestrel.remote.v1.PartitionOffsetsValue.offsets:type_name -> kestrel.remote.v1.PartitionOffsetsValue.Entry
-	215, // 83: kestrel.remote.v1.LogValue.records:type_name -> kestrel.remote.v1.LogValue.Record
+	210, // 78: kestrel.remote.v1.GroupStateValue.members:type_name -> kestrel.remote.v1.GroupStateValue.Member
+	212, // 79: kestrel.remote.v1.TopologyValue.topics:type_name -> kestrel.remote.v1.TopologyValue.Topic
+	213, // 80: kestrel.remote.v1.TopologyValue.coordinators:type_name -> kestrel.remote.v1.TopologyValue.Coordinator
+	214, // 81: kestrel.remote.v1.CommittedOffsetsValue.offsets:type_name -> kestrel.remote.v1.CommittedOffsetsValue.Entry
+	215, // 82: kestrel.remote.v1.PartitionOffsetsValue.offsets:type_name -> kestrel.remote.v1.PartitionOffsetsValue.Entry
+	216, // 83: kestrel.remote.v1.LogValue.records:type_name -> kestrel.remote.v1.LogValue.Record
 	11,  // 84: kestrel.remote.v1.FaultSelector.scope:type_name -> kestrel.remote.v1.OccurrenceScope
 	87,  // 85: kestrel.remote.v1.FaultAction.return_error:type_name -> kestrel.remote.v1.ReturnErrorAction
 	88,  // 86: kestrel.remote.v1.FaultAction.disconnect_connection:type_name -> kestrel.remote.v1.DisconnectConnectionAction
 	89,  // 87: kestrel.remote.v1.FaultAction.observe:type_name -> kestrel.remote.v1.ObserveAction
-	90,  // 88: kestrel.remote.v1.FaultAction.hold_request:type_name -> kestrel.remote.v1.HoldRequestAction
-	91,  // 89: kestrel.remote.v1.FaultAction.withhold_response:type_name -> kestrel.remote.v1.WithholdResponseAction
-	85,  // 90: kestrel.remote.v1.FaultRuleSpec.selector:type_name -> kestrel.remote.v1.FaultSelector
-	7,   // 91: kestrel.remote.v1.FaultRuleSpec.phase:type_name -> kestrel.remote.v1.RequestPhase
-	86,  // 92: kestrel.remote.v1.FaultRuleSpec.action:type_name -> kestrel.remote.v1.FaultAction
-	92,  // 93: kestrel.remote.v1.ArmFaultRequest.rule:type_name -> kestrel.remote.v1.FaultRuleSpec
-	99,  // 94: kestrel.remote.v1.DisarmAllFaultsResult.residual:type_name -> kestrel.remote.v1.ResidualFault
-	12,  // 95: kestrel.remote.v1.WaitFaultRequest.kind:type_name -> kestrel.remote.v1.FaultWaitKind
-	63,  // 96: kestrel.remote.v1.WaitFaultResponse.fired:type_name -> kestrel.remote.v1.ObservedEvent
-	102, // 97: kestrel.remote.v1.WaitFaultResponse.timed_out:type_name -> kestrel.remote.v1.FaultWaitTimedOut
-	103, // 98: kestrel.remote.v1.WaitFaultResponse.observation_failed:type_name -> kestrel.remote.v1.FaultObservationFailed
-	104, // 99: kestrel.remote.v1.WaitFaultResponse.released:type_name -> kestrel.remote.v1.FaultWaitReleased
-	13,  // 100: kestrel.remote.v1.FaultStatus.state:type_name -> kestrel.remote.v1.FaultState
-	109, // 101: kestrel.remote.v1.ReleaseHoldResult.holds:type_name -> kestrel.remote.v1.HoldOutcome
-	5,   // 102: kestrel.remote.v1.HoldOutcome.state:type_name -> kestrel.remote.v1.HoldState
-	6,   // 103: kestrel.remote.v1.HoldOutcome.cause:type_name -> kestrel.remote.v1.HoldCause
-	116, // 104: kestrel.remote.v1.RunEvent.state_changed:type_name -> kestrel.remote.v1.RunStateChanged
-	189, // 105: kestrel.remote.v1.RunEvent.step_changed:type_name -> kestrel.remote.v1.StepStatus
-	117, // 106: kestrel.remote.v1.RunEvent.barrier_signalled:type_name -> kestrel.remote.v1.BarrierSignalled
-	118, // 107: kestrel.remote.v1.RunEvent.terminal:type_name -> kestrel.remote.v1.RunTerminal
-	23,  // 108: kestrel.remote.v1.RunStateChanged.state:type_name -> kestrel.remote.v1.RunState
-	190, // 109: kestrel.remote.v1.RunTerminal.outcome:type_name -> kestrel.remote.v1.RunOutcome
-	121, // 110: kestrel.remote.v1.RunTerminal.evidence:type_name -> kestrel.remote.v1.EvidenceReference
-	119, // 111: kestrel.remote.v1.RunTerminal.selection:type_name -> kestrel.remote.v1.RunVariantSelection
-	216, // 112: kestrel.remote.v1.DefinitionProvenance.parameters:type_name -> kestrel.remote.v1.DefinitionProvenance.ParametersEntry
-	122, // 113: kestrel.remote.v1.EvidenceReference.trace:type_name -> kestrel.remote.v1.TraceReference
-	123, // 114: kestrel.remote.v1.EvidenceReference.witnesses:type_name -> kestrel.remote.v1.WitnessReference
-	217, // 115: kestrel.remote.v1.TraceReference.events_by_type:type_name -> kestrel.remote.v1.TraceReference.EventsByTypeEntry
-	14,  // 116: kestrel.remote.v1.WitnessReference.answer:type_name -> kestrel.remote.v1.WitnessAnswerKind
-	9,   // 117: kestrel.remote.v1.WitnessReference.guarantee:type_name -> kestrel.remote.v1.StateGuarantee
-	218, // 118: kestrel.remote.v1.ScenarioDefinition.backend_options:type_name -> kestrel.remote.v1.ScenarioDefinition.BackendOptionsEntry
-	39,  // 119: kestrel.remote.v1.ScenarioDefinition.cluster:type_name -> kestrel.remote.v1.ClusterSpec
-	135, // 120: kestrel.remote.v1.ScenarioDefinition.steps:type_name -> kestrel.remote.v1.ScenarioStep
-	159, // 121: kestrel.remote.v1.ScenarioDefinition.assertions:type_name -> kestrel.remote.v1.ScenarioAssertion
-	133, // 122: kestrel.remote.v1.ScenarioDefinition.parameters:type_name -> kestrel.remote.v1.ParameterDecl
-	219, // 123: kestrel.remote.v1.ScenarioDefinition.arguments:type_name -> kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
-	134, // 124: kestrel.remote.v1.ScenarioDefinition.fragments:type_name -> kestrel.remote.v1.FragmentDecl
-	125, // 125: kestrel.remote.v1.ScenarioDefinition.variants:type_name -> kestrel.remote.v1.VariantSpec
-	127, // 126: kestrel.remote.v1.ScenarioDefinition.requirements:type_name -> kestrel.remote.v1.CompatibilityRequirementSpec
-	126, // 127: kestrel.remote.v1.ScenarioDefinition.client:type_name -> kestrel.remote.v1.ClientProfileSpec
-	127, // 128: kestrel.remote.v1.VariantSpec.applicability:type_name -> kestrel.remote.v1.CompatibilityRequirementSpec
-	135, // 129: kestrel.remote.v1.VariantSpec.steps:type_name -> kestrel.remote.v1.ScenarioStep
-	131, // 130: kestrel.remote.v1.VariantSpec.premises:type_name -> kestrel.remote.v1.PremiseSpec
-	128, // 131: kestrel.remote.v1.CompatibilityRequirementSpec.api_versions:type_name -> kestrel.remote.v1.ApiVersionsRequirement
-	129, // 132: kestrel.remote.v1.CompatibilityRequirementSpec.feature:type_name -> kestrel.remote.v1.FeatureRequirement
-	130, // 133: kestrel.remote.v1.CompatibilityRequirementSpec.client_mode:type_name -> kestrel.remote.v1.ClientModeRequirement
-	15,  // 134: kestrel.remote.v1.FeatureRequirement.state:type_name -> kestrel.remote.v1.FeatureRequirementState
-	132, // 135: kestrel.remote.v1.PremiseSpec.api_version_observed:type_name -> kestrel.remote.v1.ApiVersionObservedPremise
-	16,  // 136: kestrel.remote.v1.ParameterDecl.type:type_name -> kestrel.remote.v1.ParameterType
-	133, // 137: kestrel.remote.v1.FragmentDecl.parameters:type_name -> kestrel.remote.v1.ParameterDecl
-	135, // 138: kestrel.remote.v1.FragmentDecl.steps:type_name -> kestrel.remote.v1.ScenarioStep
-	156, // 139: kestrel.remote.v1.ScenarioStep.wait_for:type_name -> kestrel.remote.v1.WaitForStep
-	157, // 140: kestrel.remote.v1.ScenarioStep.arm:type_name -> kestrel.remote.v1.ArmStep
-	158, // 141: kestrel.remote.v1.ScenarioStep.release_hold:type_name -> kestrel.remote.v1.ReleaseHoldStep
-	136, // 142: kestrel.remote.v1.ScenarioStep.parallel:type_name -> kestrel.remote.v1.ParallelStep
-	138, // 143: kestrel.remote.v1.ScenarioStep.conditional:type_name -> kestrel.remote.v1.ConditionalStep
-	139, // 144: kestrel.remote.v1.ScenarioStep.repeat:type_name -> kestrel.remote.v1.RepeatStep
-	140, // 145: kestrel.remote.v1.ScenarioStep.barrier:type_name -> kestrel.remote.v1.BarrierStep
-	141, // 146: kestrel.remote.v1.ScenarioStep.await_signal:type_name -> kestrel.remote.v1.AwaitSignalStep
-	142, // 147: kestrel.remote.v1.ScenarioStep.invoke:type_name -> kestrel.remote.v1.InvokeFragmentStep
-	143, // 148: kestrel.remote.v1.ScenarioStep.witness:type_name -> kestrel.remote.v1.WitnessStep
-	144, // 149: kestrel.remote.v1.ScenarioStep.mutate:type_name -> kestrel.remote.v1.MutateStep
-	137, // 150: kestrel.remote.v1.ParallelStep.branches:type_name -> kestrel.remote.v1.BranchSpec
-	17,  // 151: kestrel.remote.v1.ParallelStep.join:type_name -> kestrel.remote.v1.JoinPolicy
-	135, // 152: kestrel.remote.v1.BranchSpec.steps:type_name -> kestrel.remote.v1.ScenarioStep
-	153, // 153: kestrel.remote.v1.ConditionalStep.condition:type_name -> kestrel.remote.v1.ScenarioCondition
-	135, // 154: kestrel.remote.v1.ConditionalStep.then:type_name -> kestrel.remote.v1.ScenarioStep
-	135, // 155: kestrel.remote.v1.ConditionalStep.otherwise:type_name -> kestrel.remote.v1.ScenarioStep
-	135, // 156: kestrel.remote.v1.RepeatStep.body:type_name -> kestrel.remote.v1.ScenarioStep
-	153, // 157: kestrel.remote.v1.RepeatStep.until:type_name -> kestrel.remote.v1.ScenarioCondition
-	220, // 158: kestrel.remote.v1.InvokeFragmentStep.arguments:type_name -> kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
-	69,  // 159: kestrel.remote.v1.WitnessStep.partitions:type_name -> kestrel.remote.v1.TopicPartitionRef
-	18,  // 160: kestrel.remote.v1.WitnessStep.timing:type_name -> kestrel.remote.v1.WitnessTiming
-	70,  // 161: kestrel.remote.v1.WitnessStep.query:type_name -> kestrel.remote.v1.StateQuery
-	9,   // 162: kestrel.remote.v1.WitnessStep.minimum:type_name -> kestrel.remote.v1.StateGuarantee
-	145, // 163: kestrel.remote.v1.MutateStep.create_topic:type_name -> kestrel.remote.v1.CreateTopicMutation
-	146, // 164: kestrel.remote.v1.MutateStep.delete_topic:type_name -> kestrel.remote.v1.DeleteTopicMutation
-	147, // 165: kestrel.remote.v1.MutateStep.expand_partitions:type_name -> kestrel.remote.v1.ExpandPartitionsMutation
-	148, // 166: kestrel.remote.v1.MutateStep.add_broker:type_name -> kestrel.remote.v1.AddBrokerMutation
-	149, // 167: kestrel.remote.v1.MutateStep.remove_broker:type_name -> kestrel.remote.v1.RemoveBrokerMutation
-	150, // 168: kestrel.remote.v1.MutateStep.move_leader:type_name -> kestrel.remote.v1.MoveLeaderMutation
-	151, // 169: kestrel.remote.v1.MutateStep.advance_log_start:type_name -> kestrel.remote.v1.AdvanceLogStartMutation
-	152, // 170: kestrel.remote.v1.MutateStep.rehash_coordinators:type_name -> kestrel.remote.v1.RehashCoordinatorsMutation
-	36,  // 171: kestrel.remote.v1.CreateTopicMutation.topic:type_name -> kestrel.remote.v1.TopicSpec
-	69,  // 172: kestrel.remote.v1.MoveLeaderMutation.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	69,  // 173: kestrel.remote.v1.AdvanceLogStartMutation.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	154, // 174: kestrel.remote.v1.ScenarioCondition.witness_answered:type_name -> kestrel.remote.v1.WitnessAnsweredCondition
-	155, // 175: kestrel.remote.v1.ScenarioCondition.partition_end_at_least:type_name -> kestrel.remote.v1.PartitionEndAtLeastCondition
-	69,  // 176: kestrel.remote.v1.PartitionEndAtLeastCondition.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	85,  // 177: kestrel.remote.v1.WaitForStep.selector:type_name -> kestrel.remote.v1.FaultSelector
-	92,  // 178: kestrel.remote.v1.ArmStep.rule:type_name -> kestrel.remote.v1.FaultRuleSpec
-	178, // 179: kestrel.remote.v1.ScenarioAssertion.fault_applied:type_name -> kestrel.remote.v1.FaultAppliedAssertion
-	179, // 180: kestrel.remote.v1.ScenarioAssertion.request_observed:type_name -> kestrel.remote.v1.RequestObservedAssertion
-	162, // 181: kestrel.remote.v1.ScenarioAssertion.count:type_name -> kestrel.remote.v1.CountAssertion
-	163, // 182: kestrel.remote.v1.ScenarioAssertion.never_observed:type_name -> kestrel.remote.v1.NeverObservedAssertion
-	164, // 183: kestrel.remote.v1.ScenarioAssertion.observed_order:type_name -> kestrel.remote.v1.ObservedOrderAssertion
-	165, // 184: kestrel.remote.v1.ScenarioAssertion.recovery:type_name -> kestrel.remote.v1.RecoveryAssertion
-	166, // 185: kestrel.remote.v1.ScenarioAssertion.state_invariant:type_name -> kestrel.remote.v1.StateInvariantAssertion
-	173, // 186: kestrel.remote.v1.ScenarioAssertion.no_loss:type_name -> kestrel.remote.v1.NoLossAssertion
-	174, // 187: kestrel.remote.v1.ScenarioAssertion.no_unjustified_duplicates:type_name -> kestrel.remote.v1.NoUnjustifiedDuplicatesAssertion
-	175, // 188: kestrel.remote.v1.ScenarioAssertion.fault_effectiveness:type_name -> kestrel.remote.v1.FaultEffectivenessAssertion
-	160, // 189: kestrel.remote.v1.ScenarioAssertion.group_recovery:type_name -> kestrel.remote.v1.GroupRecoveryAssertion
-	161, // 190: kestrel.remote.v1.ScenarioAssertion.transaction_visibility:type_name -> kestrel.remote.v1.TransactionVisibilityAssertion
-	69,  // 191: kestrel.remote.v1.GroupRecoveryAssertion.assigned:type_name -> kestrel.remote.v1.TopicPartitionRef
-	69,  // 192: kestrel.remote.v1.TransactionVisibilityAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	19,  // 193: kestrel.remote.v1.CountAssertion.target:type_name -> kestrel.remote.v1.CountTarget
-	20,  // 194: kestrel.remote.v1.CountAssertion.comparison:type_name -> kestrel.remote.v1.CountComparison
-	167, // 195: kestrel.remote.v1.StateInvariantAssertion.invariants:type_name -> kestrel.remote.v1.StateInvariantSpec
-	168, // 196: kestrel.remote.v1.StateInvariantSpec.end_offset:type_name -> kestrel.remote.v1.EndOffsetInvariant
-	169, // 197: kestrel.remote.v1.StateInvariantSpec.committed_offset:type_name -> kestrel.remote.v1.CommittedOffsetInvariant
-	170, // 198: kestrel.remote.v1.StateInvariantSpec.committed_absent:type_name -> kestrel.remote.v1.CommittedAbsentInvariant
-	171, // 199: kestrel.remote.v1.StateInvariantSpec.committed_not_beyond_end:type_name -> kestrel.remote.v1.CommittedNotBeyondEndInvariant
-	172, // 200: kestrel.remote.v1.StateInvariantSpec.offsets_never_regressed:type_name -> kestrel.remote.v1.OffsetsNeverRegressedInvariant
-	69,  // 201: kestrel.remote.v1.EndOffsetInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	21,  // 202: kestrel.remote.v1.EndOffsetInvariant.comparison:type_name -> kestrel.remote.v1.StateComparison
-	69,  // 203: kestrel.remote.v1.CommittedOffsetInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	21,  // 204: kestrel.remote.v1.CommittedOffsetInvariant.comparison:type_name -> kestrel.remote.v1.StateComparison
-	69,  // 205: kestrel.remote.v1.CommittedAbsentInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	69,  // 206: kestrel.remote.v1.CommittedNotBeyondEndInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	69,  // 207: kestrel.remote.v1.OffsetsNeverRegressedInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	22,  // 208: kestrel.remote.v1.WorkloadReport.semantics:type_name -> kestrel.remote.v1.DeliverySemantics
-	177, // 209: kestrel.remote.v1.WorkloadReport.records:type_name -> kestrel.remote.v1.ReportedRecord
-	69,  // 210: kestrel.remote.v1.ReportedRecord.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	124, // 211: kestrel.remote.v1.ValidateScenarioRequest.definition:type_name -> kestrel.remote.v1.ScenarioDefinition
-	182, // 212: kestrel.remote.v1.ValidateScenarioResponse.variants:type_name -> kestrel.remote.v1.VariantCapabilities
-	124, // 213: kestrel.remote.v1.CreateRunRequest.definition:type_name -> kestrel.remote.v1.ScenarioDefinition
-	176, // 214: kestrel.remote.v1.SignalWorkloadRequest.report:type_name -> kestrel.remote.v1.WorkloadReport
-	23,  // 215: kestrel.remote.v1.Run.state:type_name -> kestrel.remote.v1.RunState
-	190, // 216: kestrel.remote.v1.Run.outcome:type_name -> kestrel.remote.v1.RunOutcome
-	189, // 217: kestrel.remote.v1.Run.steps:type_name -> kestrel.remote.v1.StepStatus
-	121, // 218: kestrel.remote.v1.Run.evidence:type_name -> kestrel.remote.v1.EvidenceReference
-	120, // 219: kestrel.remote.v1.Run.provenance:type_name -> kestrel.remote.v1.DefinitionProvenance
-	119, // 220: kestrel.remote.v1.Run.selection:type_name -> kestrel.remote.v1.RunVariantSelection
-	24,  // 221: kestrel.remote.v1.StepStatus.state:type_name -> kestrel.remote.v1.StepState
-	25,  // 222: kestrel.remote.v1.RunOutcome.kind:type_name -> kestrel.remote.v1.RunOutcomeKind
-	191, // 223: kestrel.remote.v1.RunOutcome.assertions:type_name -> kestrel.remote.v1.AssertionOutcome
-	26,  // 224: kestrel.remote.v1.ErrorDetail.kind:type_name -> kestrel.remote.v1.ErrorKind
-	27,  // 225: kestrel.remote.v1.ErrorDetail.unresolved_cause:type_name -> kestrel.remote.v1.UnresolvedCause
-	64,  // 226: kestrel.remote.v1.ObservedEvent.RequestObserved.partitions:type_name -> kestrel.remote.v1.PartitionReference
-	65,  // 227: kestrel.remote.v1.ObservedEvent.RequestObserved.producer:type_name -> kestrel.remote.v1.ProducerIdentity
-	67,  // 228: kestrel.remote.v1.ObservedEvent.RequestObserved.fetch_session:type_name -> kestrel.remote.v1.FetchSession
-	68,  // 229: kestrel.remote.v1.ObservedEvent.RequestObserved.group_member:type_name -> kestrel.remote.v1.GroupMember
-	7,   // 230: kestrel.remote.v1.ObservedEvent.FaultApplied.phase:type_name -> kestrel.remote.v1.RequestPhase
-	66,  // 231: kestrel.remote.v1.ObservedEvent.ResponseWritten.errors:type_name -> kestrel.remote.v1.ResponseErrors
-	8,   // 232: kestrel.remote.v1.ObservedEvent.ConnectionClosed.reason:type_name -> kestrel.remote.v1.ConnectionCloseReason
-	5,   // 233: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.state:type_name -> kestrel.remote.v1.HoldState
-	6,   // 234: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.cause:type_name -> kestrel.remote.v1.HoldCause
-	5,   // 235: kestrel.remote.v1.ObservedEvent.ResponseReleased.state:type_name -> kestrel.remote.v1.HoldState
-	6,   // 236: kestrel.remote.v1.ObservedEvent.ResponseReleased.cause:type_name -> kestrel.remote.v1.HoldCause
-	64,  // 237: kestrel.remote.v1.ProducerIdentity.ProducedBatch.partition:type_name -> kestrel.remote.v1.PartitionReference
-	64,  // 238: kestrel.remote.v1.ResponseErrors.EntityError.partition:type_name -> kestrel.remote.v1.PartitionReference
-	207, // 239: kestrel.remote.v1.ResponseErrors.EntityError.topic:type_name -> kestrel.remote.v1.ResponseErrors.TopicEntity
-	208, // 240: kestrel.remote.v1.GroupStateValue.Member.assignment:type_name -> kestrel.remote.v1.GroupStateValue.TopicAssignment
-	210, // 241: kestrel.remote.v1.TopologyValue.Topic.partitions:type_name -> kestrel.remote.v1.TopologyValue.PartitionLeader
-	69,  // 242: kestrel.remote.v1.CommittedOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	69,  // 243: kestrel.remote.v1.PartitionOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	28,  // 244: kestrel.remote.v1.Host.GetCapabilities:input_type -> kestrel.remote.v1.GetCapabilitiesRequest
-	32,  // 245: kestrel.remote.v1.Operations.Get:input_type -> kestrel.remote.v1.GetOperationRequest
-	34,  // 246: kestrel.remote.v1.Sessions.CreateSession:input_type -> kestrel.remote.v1.CreateSessionRequest
-	46,  // 247: kestrel.remote.v1.Sessions.CloseSession:input_type -> kestrel.remote.v1.CloseSessionRequest
-	48,  // 248: kestrel.remote.v1.Sessions.FinishSession:input_type -> kestrel.remote.v1.FinishSessionRequest
-	52,  // 249: kestrel.remote.v1.Events.Subscribe:input_type -> kestrel.remote.v1.SubscribeRequest
-	58,  // 250: kestrel.remote.v1.Events.Await:input_type -> kestrel.remote.v1.AwaitRequest
-	76,  // 251: kestrel.remote.v1.State.ReadState:input_type -> kestrel.remote.v1.ReadStateRequest
-	93,  // 252: kestrel.remote.v1.Faults.ArmFault:input_type -> kestrel.remote.v1.ArmFaultRequest
-	95,  // 253: kestrel.remote.v1.Faults.DisarmFault:input_type -> kestrel.remote.v1.DisarmFaultRequest
-	97,  // 254: kestrel.remote.v1.Faults.DisarmAllFaults:input_type -> kestrel.remote.v1.DisarmAllFaultsRequest
-	100, // 255: kestrel.remote.v1.Faults.WaitFault:input_type -> kestrel.remote.v1.WaitFaultRequest
-	105, // 256: kestrel.remote.v1.Faults.GetFault:input_type -> kestrel.remote.v1.GetFaultRequest
-	110, // 257: kestrel.remote.v1.Faults.ListFaults:input_type -> kestrel.remote.v1.ListFaultsRequest
-	107, // 258: kestrel.remote.v1.Faults.ReleaseHold:input_type -> kestrel.remote.v1.ReleaseHoldRequest
-	180, // 259: kestrel.remote.v1.Scenarios.ValidateScenario:input_type -> kestrel.remote.v1.ValidateScenarioRequest
-	183, // 260: kestrel.remote.v1.Scenarios.CreateRun:input_type -> kestrel.remote.v1.CreateRunRequest
-	185, // 261: kestrel.remote.v1.Scenarios.GetRun:input_type -> kestrel.remote.v1.GetRunRequest
-	186, // 262: kestrel.remote.v1.Scenarios.SignalWorkload:input_type -> kestrel.remote.v1.SignalWorkloadRequest
-	187, // 263: kestrel.remote.v1.Scenarios.CancelRun:input_type -> kestrel.remote.v1.CancelRunRequest
-	114, // 264: kestrel.remote.v1.Scenarios.StreamRunEvents:input_type -> kestrel.remote.v1.StreamRunEventsRequest
-	112, // 265: kestrel.remote.v1.Scenarios.ExportRunEvidence:input_type -> kestrel.remote.v1.ExportRunEvidenceRequest
-	29,  // 266: kestrel.remote.v1.Host.GetCapabilities:output_type -> kestrel.remote.v1.GetCapabilitiesResponse
-	31,  // 267: kestrel.remote.v1.Operations.Get:output_type -> kestrel.remote.v1.Operation
-	31,  // 268: kestrel.remote.v1.Sessions.CreateSession:output_type -> kestrel.remote.v1.Operation
-	31,  // 269: kestrel.remote.v1.Sessions.CloseSession:output_type -> kestrel.remote.v1.Operation
-	31,  // 270: kestrel.remote.v1.Sessions.FinishSession:output_type -> kestrel.remote.v1.Operation
-	53,  // 271: kestrel.remote.v1.Events.Subscribe:output_type -> kestrel.remote.v1.SubscribeResponse
-	60,  // 272: kestrel.remote.v1.Events.Await:output_type -> kestrel.remote.v1.AwaitResponse
-	77,  // 273: kestrel.remote.v1.State.ReadState:output_type -> kestrel.remote.v1.StateWitness
-	31,  // 274: kestrel.remote.v1.Faults.ArmFault:output_type -> kestrel.remote.v1.Operation
-	31,  // 275: kestrel.remote.v1.Faults.DisarmFault:output_type -> kestrel.remote.v1.Operation
-	31,  // 276: kestrel.remote.v1.Faults.DisarmAllFaults:output_type -> kestrel.remote.v1.Operation
-	101, // 277: kestrel.remote.v1.Faults.WaitFault:output_type -> kestrel.remote.v1.WaitFaultResponse
-	106, // 278: kestrel.remote.v1.Faults.GetFault:output_type -> kestrel.remote.v1.FaultStatus
-	111, // 279: kestrel.remote.v1.Faults.ListFaults:output_type -> kestrel.remote.v1.ListFaultsResponse
-	31,  // 280: kestrel.remote.v1.Faults.ReleaseHold:output_type -> kestrel.remote.v1.Operation
-	181, // 281: kestrel.remote.v1.Scenarios.ValidateScenario:output_type -> kestrel.remote.v1.ValidateScenarioResponse
-	31,  // 282: kestrel.remote.v1.Scenarios.CreateRun:output_type -> kestrel.remote.v1.Operation
-	188, // 283: kestrel.remote.v1.Scenarios.GetRun:output_type -> kestrel.remote.v1.Run
-	188, // 284: kestrel.remote.v1.Scenarios.SignalWorkload:output_type -> kestrel.remote.v1.Run
-	188, // 285: kestrel.remote.v1.Scenarios.CancelRun:output_type -> kestrel.remote.v1.Run
-	115, // 286: kestrel.remote.v1.Scenarios.StreamRunEvents:output_type -> kestrel.remote.v1.RunEvent
-	113, // 287: kestrel.remote.v1.Scenarios.ExportRunEvidence:output_type -> kestrel.remote.v1.RunEvidenceExport
-	266, // [266:288] is the sub-list for method output_type
-	244, // [244:266] is the sub-list for method input_type
-	244, // [244:244] is the sub-list for extension type_name
-	244, // [244:244] is the sub-list for extension extendee
-	0,   // [0:244] is the sub-list for field type_name
+	91,  // 88: kestrel.remote.v1.FaultAction.hold_request:type_name -> kestrel.remote.v1.HoldRequestAction
+	92,  // 89: kestrel.remote.v1.FaultAction.withhold_response:type_name -> kestrel.remote.v1.WithholdResponseAction
+	90,  // 90: kestrel.remote.v1.FaultAction.reset_connection:type_name -> kestrel.remote.v1.ResetConnectionAction
+	85,  // 91: kestrel.remote.v1.FaultRuleSpec.selector:type_name -> kestrel.remote.v1.FaultSelector
+	7,   // 92: kestrel.remote.v1.FaultRuleSpec.phase:type_name -> kestrel.remote.v1.RequestPhase
+	86,  // 93: kestrel.remote.v1.FaultRuleSpec.action:type_name -> kestrel.remote.v1.FaultAction
+	93,  // 94: kestrel.remote.v1.ArmFaultRequest.rule:type_name -> kestrel.remote.v1.FaultRuleSpec
+	100, // 95: kestrel.remote.v1.DisarmAllFaultsResult.residual:type_name -> kestrel.remote.v1.ResidualFault
+	12,  // 96: kestrel.remote.v1.WaitFaultRequest.kind:type_name -> kestrel.remote.v1.FaultWaitKind
+	63,  // 97: kestrel.remote.v1.WaitFaultResponse.fired:type_name -> kestrel.remote.v1.ObservedEvent
+	103, // 98: kestrel.remote.v1.WaitFaultResponse.timed_out:type_name -> kestrel.remote.v1.FaultWaitTimedOut
+	104, // 99: kestrel.remote.v1.WaitFaultResponse.observation_failed:type_name -> kestrel.remote.v1.FaultObservationFailed
+	105, // 100: kestrel.remote.v1.WaitFaultResponse.released:type_name -> kestrel.remote.v1.FaultWaitReleased
+	13,  // 101: kestrel.remote.v1.FaultStatus.state:type_name -> kestrel.remote.v1.FaultState
+	110, // 102: kestrel.remote.v1.ReleaseHoldResult.holds:type_name -> kestrel.remote.v1.HoldOutcome
+	5,   // 103: kestrel.remote.v1.HoldOutcome.state:type_name -> kestrel.remote.v1.HoldState
+	6,   // 104: kestrel.remote.v1.HoldOutcome.cause:type_name -> kestrel.remote.v1.HoldCause
+	117, // 105: kestrel.remote.v1.RunEvent.state_changed:type_name -> kestrel.remote.v1.RunStateChanged
+	190, // 106: kestrel.remote.v1.RunEvent.step_changed:type_name -> kestrel.remote.v1.StepStatus
+	118, // 107: kestrel.remote.v1.RunEvent.barrier_signalled:type_name -> kestrel.remote.v1.BarrierSignalled
+	119, // 108: kestrel.remote.v1.RunEvent.terminal:type_name -> kestrel.remote.v1.RunTerminal
+	23,  // 109: kestrel.remote.v1.RunStateChanged.state:type_name -> kestrel.remote.v1.RunState
+	191, // 110: kestrel.remote.v1.RunTerminal.outcome:type_name -> kestrel.remote.v1.RunOutcome
+	122, // 111: kestrel.remote.v1.RunTerminal.evidence:type_name -> kestrel.remote.v1.EvidenceReference
+	120, // 112: kestrel.remote.v1.RunTerminal.selection:type_name -> kestrel.remote.v1.RunVariantSelection
+	217, // 113: kestrel.remote.v1.DefinitionProvenance.parameters:type_name -> kestrel.remote.v1.DefinitionProvenance.ParametersEntry
+	123, // 114: kestrel.remote.v1.EvidenceReference.trace:type_name -> kestrel.remote.v1.TraceReference
+	124, // 115: kestrel.remote.v1.EvidenceReference.witnesses:type_name -> kestrel.remote.v1.WitnessReference
+	218, // 116: kestrel.remote.v1.TraceReference.events_by_type:type_name -> kestrel.remote.v1.TraceReference.EventsByTypeEntry
+	14,  // 117: kestrel.remote.v1.WitnessReference.answer:type_name -> kestrel.remote.v1.WitnessAnswerKind
+	9,   // 118: kestrel.remote.v1.WitnessReference.guarantee:type_name -> kestrel.remote.v1.StateGuarantee
+	219, // 119: kestrel.remote.v1.ScenarioDefinition.backend_options:type_name -> kestrel.remote.v1.ScenarioDefinition.BackendOptionsEntry
+	39,  // 120: kestrel.remote.v1.ScenarioDefinition.cluster:type_name -> kestrel.remote.v1.ClusterSpec
+	136, // 121: kestrel.remote.v1.ScenarioDefinition.steps:type_name -> kestrel.remote.v1.ScenarioStep
+	160, // 122: kestrel.remote.v1.ScenarioDefinition.assertions:type_name -> kestrel.remote.v1.ScenarioAssertion
+	134, // 123: kestrel.remote.v1.ScenarioDefinition.parameters:type_name -> kestrel.remote.v1.ParameterDecl
+	220, // 124: kestrel.remote.v1.ScenarioDefinition.arguments:type_name -> kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
+	135, // 125: kestrel.remote.v1.ScenarioDefinition.fragments:type_name -> kestrel.remote.v1.FragmentDecl
+	126, // 126: kestrel.remote.v1.ScenarioDefinition.variants:type_name -> kestrel.remote.v1.VariantSpec
+	128, // 127: kestrel.remote.v1.ScenarioDefinition.requirements:type_name -> kestrel.remote.v1.CompatibilityRequirementSpec
+	127, // 128: kestrel.remote.v1.ScenarioDefinition.client:type_name -> kestrel.remote.v1.ClientProfileSpec
+	128, // 129: kestrel.remote.v1.VariantSpec.applicability:type_name -> kestrel.remote.v1.CompatibilityRequirementSpec
+	136, // 130: kestrel.remote.v1.VariantSpec.steps:type_name -> kestrel.remote.v1.ScenarioStep
+	132, // 131: kestrel.remote.v1.VariantSpec.premises:type_name -> kestrel.remote.v1.PremiseSpec
+	129, // 132: kestrel.remote.v1.CompatibilityRequirementSpec.api_versions:type_name -> kestrel.remote.v1.ApiVersionsRequirement
+	130, // 133: kestrel.remote.v1.CompatibilityRequirementSpec.feature:type_name -> kestrel.remote.v1.FeatureRequirement
+	131, // 134: kestrel.remote.v1.CompatibilityRequirementSpec.client_mode:type_name -> kestrel.remote.v1.ClientModeRequirement
+	15,  // 135: kestrel.remote.v1.FeatureRequirement.state:type_name -> kestrel.remote.v1.FeatureRequirementState
+	133, // 136: kestrel.remote.v1.PremiseSpec.api_version_observed:type_name -> kestrel.remote.v1.ApiVersionObservedPremise
+	16,  // 137: kestrel.remote.v1.ParameterDecl.type:type_name -> kestrel.remote.v1.ParameterType
+	134, // 138: kestrel.remote.v1.FragmentDecl.parameters:type_name -> kestrel.remote.v1.ParameterDecl
+	136, // 139: kestrel.remote.v1.FragmentDecl.steps:type_name -> kestrel.remote.v1.ScenarioStep
+	157, // 140: kestrel.remote.v1.ScenarioStep.wait_for:type_name -> kestrel.remote.v1.WaitForStep
+	158, // 141: kestrel.remote.v1.ScenarioStep.arm:type_name -> kestrel.remote.v1.ArmStep
+	159, // 142: kestrel.remote.v1.ScenarioStep.release_hold:type_name -> kestrel.remote.v1.ReleaseHoldStep
+	137, // 143: kestrel.remote.v1.ScenarioStep.parallel:type_name -> kestrel.remote.v1.ParallelStep
+	139, // 144: kestrel.remote.v1.ScenarioStep.conditional:type_name -> kestrel.remote.v1.ConditionalStep
+	140, // 145: kestrel.remote.v1.ScenarioStep.repeat:type_name -> kestrel.remote.v1.RepeatStep
+	141, // 146: kestrel.remote.v1.ScenarioStep.barrier:type_name -> kestrel.remote.v1.BarrierStep
+	142, // 147: kestrel.remote.v1.ScenarioStep.await_signal:type_name -> kestrel.remote.v1.AwaitSignalStep
+	143, // 148: kestrel.remote.v1.ScenarioStep.invoke:type_name -> kestrel.remote.v1.InvokeFragmentStep
+	144, // 149: kestrel.remote.v1.ScenarioStep.witness:type_name -> kestrel.remote.v1.WitnessStep
+	145, // 150: kestrel.remote.v1.ScenarioStep.mutate:type_name -> kestrel.remote.v1.MutateStep
+	138, // 151: kestrel.remote.v1.ParallelStep.branches:type_name -> kestrel.remote.v1.BranchSpec
+	17,  // 152: kestrel.remote.v1.ParallelStep.join:type_name -> kestrel.remote.v1.JoinPolicy
+	136, // 153: kestrel.remote.v1.BranchSpec.steps:type_name -> kestrel.remote.v1.ScenarioStep
+	154, // 154: kestrel.remote.v1.ConditionalStep.condition:type_name -> kestrel.remote.v1.ScenarioCondition
+	136, // 155: kestrel.remote.v1.ConditionalStep.then:type_name -> kestrel.remote.v1.ScenarioStep
+	136, // 156: kestrel.remote.v1.ConditionalStep.otherwise:type_name -> kestrel.remote.v1.ScenarioStep
+	136, // 157: kestrel.remote.v1.RepeatStep.body:type_name -> kestrel.remote.v1.ScenarioStep
+	154, // 158: kestrel.remote.v1.RepeatStep.until:type_name -> kestrel.remote.v1.ScenarioCondition
+	221, // 159: kestrel.remote.v1.InvokeFragmentStep.arguments:type_name -> kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
+	69,  // 160: kestrel.remote.v1.WitnessStep.partitions:type_name -> kestrel.remote.v1.TopicPartitionRef
+	18,  // 161: kestrel.remote.v1.WitnessStep.timing:type_name -> kestrel.remote.v1.WitnessTiming
+	70,  // 162: kestrel.remote.v1.WitnessStep.query:type_name -> kestrel.remote.v1.StateQuery
+	9,   // 163: kestrel.remote.v1.WitnessStep.minimum:type_name -> kestrel.remote.v1.StateGuarantee
+	146, // 164: kestrel.remote.v1.MutateStep.create_topic:type_name -> kestrel.remote.v1.CreateTopicMutation
+	147, // 165: kestrel.remote.v1.MutateStep.delete_topic:type_name -> kestrel.remote.v1.DeleteTopicMutation
+	148, // 166: kestrel.remote.v1.MutateStep.expand_partitions:type_name -> kestrel.remote.v1.ExpandPartitionsMutation
+	149, // 167: kestrel.remote.v1.MutateStep.add_broker:type_name -> kestrel.remote.v1.AddBrokerMutation
+	150, // 168: kestrel.remote.v1.MutateStep.remove_broker:type_name -> kestrel.remote.v1.RemoveBrokerMutation
+	151, // 169: kestrel.remote.v1.MutateStep.move_leader:type_name -> kestrel.remote.v1.MoveLeaderMutation
+	152, // 170: kestrel.remote.v1.MutateStep.advance_log_start:type_name -> kestrel.remote.v1.AdvanceLogStartMutation
+	153, // 171: kestrel.remote.v1.MutateStep.rehash_coordinators:type_name -> kestrel.remote.v1.RehashCoordinatorsMutation
+	36,  // 172: kestrel.remote.v1.CreateTopicMutation.topic:type_name -> kestrel.remote.v1.TopicSpec
+	69,  // 173: kestrel.remote.v1.MoveLeaderMutation.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	69,  // 174: kestrel.remote.v1.AdvanceLogStartMutation.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	155, // 175: kestrel.remote.v1.ScenarioCondition.witness_answered:type_name -> kestrel.remote.v1.WitnessAnsweredCondition
+	156, // 176: kestrel.remote.v1.ScenarioCondition.partition_end_at_least:type_name -> kestrel.remote.v1.PartitionEndAtLeastCondition
+	69,  // 177: kestrel.remote.v1.PartitionEndAtLeastCondition.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	85,  // 178: kestrel.remote.v1.WaitForStep.selector:type_name -> kestrel.remote.v1.FaultSelector
+	93,  // 179: kestrel.remote.v1.ArmStep.rule:type_name -> kestrel.remote.v1.FaultRuleSpec
+	179, // 180: kestrel.remote.v1.ScenarioAssertion.fault_applied:type_name -> kestrel.remote.v1.FaultAppliedAssertion
+	180, // 181: kestrel.remote.v1.ScenarioAssertion.request_observed:type_name -> kestrel.remote.v1.RequestObservedAssertion
+	163, // 182: kestrel.remote.v1.ScenarioAssertion.count:type_name -> kestrel.remote.v1.CountAssertion
+	164, // 183: kestrel.remote.v1.ScenarioAssertion.never_observed:type_name -> kestrel.remote.v1.NeverObservedAssertion
+	165, // 184: kestrel.remote.v1.ScenarioAssertion.observed_order:type_name -> kestrel.remote.v1.ObservedOrderAssertion
+	166, // 185: kestrel.remote.v1.ScenarioAssertion.recovery:type_name -> kestrel.remote.v1.RecoveryAssertion
+	167, // 186: kestrel.remote.v1.ScenarioAssertion.state_invariant:type_name -> kestrel.remote.v1.StateInvariantAssertion
+	174, // 187: kestrel.remote.v1.ScenarioAssertion.no_loss:type_name -> kestrel.remote.v1.NoLossAssertion
+	175, // 188: kestrel.remote.v1.ScenarioAssertion.no_unjustified_duplicates:type_name -> kestrel.remote.v1.NoUnjustifiedDuplicatesAssertion
+	176, // 189: kestrel.remote.v1.ScenarioAssertion.fault_effectiveness:type_name -> kestrel.remote.v1.FaultEffectivenessAssertion
+	161, // 190: kestrel.remote.v1.ScenarioAssertion.group_recovery:type_name -> kestrel.remote.v1.GroupRecoveryAssertion
+	162, // 191: kestrel.remote.v1.ScenarioAssertion.transaction_visibility:type_name -> kestrel.remote.v1.TransactionVisibilityAssertion
+	69,  // 192: kestrel.remote.v1.GroupRecoveryAssertion.assigned:type_name -> kestrel.remote.v1.TopicPartitionRef
+	69,  // 193: kestrel.remote.v1.TransactionVisibilityAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	19,  // 194: kestrel.remote.v1.CountAssertion.target:type_name -> kestrel.remote.v1.CountTarget
+	20,  // 195: kestrel.remote.v1.CountAssertion.comparison:type_name -> kestrel.remote.v1.CountComparison
+	168, // 196: kestrel.remote.v1.StateInvariantAssertion.invariants:type_name -> kestrel.remote.v1.StateInvariantSpec
+	169, // 197: kestrel.remote.v1.StateInvariantSpec.end_offset:type_name -> kestrel.remote.v1.EndOffsetInvariant
+	170, // 198: kestrel.remote.v1.StateInvariantSpec.committed_offset:type_name -> kestrel.remote.v1.CommittedOffsetInvariant
+	171, // 199: kestrel.remote.v1.StateInvariantSpec.committed_absent:type_name -> kestrel.remote.v1.CommittedAbsentInvariant
+	172, // 200: kestrel.remote.v1.StateInvariantSpec.committed_not_beyond_end:type_name -> kestrel.remote.v1.CommittedNotBeyondEndInvariant
+	173, // 201: kestrel.remote.v1.StateInvariantSpec.offsets_never_regressed:type_name -> kestrel.remote.v1.OffsetsNeverRegressedInvariant
+	69,  // 202: kestrel.remote.v1.EndOffsetInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	21,  // 203: kestrel.remote.v1.EndOffsetInvariant.comparison:type_name -> kestrel.remote.v1.StateComparison
+	69,  // 204: kestrel.remote.v1.CommittedOffsetInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	21,  // 205: kestrel.remote.v1.CommittedOffsetInvariant.comparison:type_name -> kestrel.remote.v1.StateComparison
+	69,  // 206: kestrel.remote.v1.CommittedAbsentInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	69,  // 207: kestrel.remote.v1.CommittedNotBeyondEndInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	69,  // 208: kestrel.remote.v1.OffsetsNeverRegressedInvariant.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	22,  // 209: kestrel.remote.v1.WorkloadReport.semantics:type_name -> kestrel.remote.v1.DeliverySemantics
+	178, // 210: kestrel.remote.v1.WorkloadReport.records:type_name -> kestrel.remote.v1.ReportedRecord
+	69,  // 211: kestrel.remote.v1.ReportedRecord.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	125, // 212: kestrel.remote.v1.ValidateScenarioRequest.definition:type_name -> kestrel.remote.v1.ScenarioDefinition
+	183, // 213: kestrel.remote.v1.ValidateScenarioResponse.variants:type_name -> kestrel.remote.v1.VariantCapabilities
+	125, // 214: kestrel.remote.v1.CreateRunRequest.definition:type_name -> kestrel.remote.v1.ScenarioDefinition
+	177, // 215: kestrel.remote.v1.SignalWorkloadRequest.report:type_name -> kestrel.remote.v1.WorkloadReport
+	23,  // 216: kestrel.remote.v1.Run.state:type_name -> kestrel.remote.v1.RunState
+	191, // 217: kestrel.remote.v1.Run.outcome:type_name -> kestrel.remote.v1.RunOutcome
+	190, // 218: kestrel.remote.v1.Run.steps:type_name -> kestrel.remote.v1.StepStatus
+	122, // 219: kestrel.remote.v1.Run.evidence:type_name -> kestrel.remote.v1.EvidenceReference
+	121, // 220: kestrel.remote.v1.Run.provenance:type_name -> kestrel.remote.v1.DefinitionProvenance
+	120, // 221: kestrel.remote.v1.Run.selection:type_name -> kestrel.remote.v1.RunVariantSelection
+	24,  // 222: kestrel.remote.v1.StepStatus.state:type_name -> kestrel.remote.v1.StepState
+	25,  // 223: kestrel.remote.v1.RunOutcome.kind:type_name -> kestrel.remote.v1.RunOutcomeKind
+	192, // 224: kestrel.remote.v1.RunOutcome.assertions:type_name -> kestrel.remote.v1.AssertionOutcome
+	26,  // 225: kestrel.remote.v1.ErrorDetail.kind:type_name -> kestrel.remote.v1.ErrorKind
+	27,  // 226: kestrel.remote.v1.ErrorDetail.unresolved_cause:type_name -> kestrel.remote.v1.UnresolvedCause
+	64,  // 227: kestrel.remote.v1.ObservedEvent.RequestObserved.partitions:type_name -> kestrel.remote.v1.PartitionReference
+	65,  // 228: kestrel.remote.v1.ObservedEvent.RequestObserved.producer:type_name -> kestrel.remote.v1.ProducerIdentity
+	67,  // 229: kestrel.remote.v1.ObservedEvent.RequestObserved.fetch_session:type_name -> kestrel.remote.v1.FetchSession
+	68,  // 230: kestrel.remote.v1.ObservedEvent.RequestObserved.group_member:type_name -> kestrel.remote.v1.GroupMember
+	7,   // 231: kestrel.remote.v1.ObservedEvent.FaultApplied.phase:type_name -> kestrel.remote.v1.RequestPhase
+	66,  // 232: kestrel.remote.v1.ObservedEvent.ResponseWritten.errors:type_name -> kestrel.remote.v1.ResponseErrors
+	8,   // 233: kestrel.remote.v1.ObservedEvent.ConnectionClosed.reason:type_name -> kestrel.remote.v1.ConnectionCloseReason
+	5,   // 234: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.state:type_name -> kestrel.remote.v1.HoldState
+	6,   // 235: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.cause:type_name -> kestrel.remote.v1.HoldCause
+	5,   // 236: kestrel.remote.v1.ObservedEvent.ResponseReleased.state:type_name -> kestrel.remote.v1.HoldState
+	6,   // 237: kestrel.remote.v1.ObservedEvent.ResponseReleased.cause:type_name -> kestrel.remote.v1.HoldCause
+	64,  // 238: kestrel.remote.v1.ProducerIdentity.ProducedBatch.partition:type_name -> kestrel.remote.v1.PartitionReference
+	64,  // 239: kestrel.remote.v1.ResponseErrors.EntityError.partition:type_name -> kestrel.remote.v1.PartitionReference
+	208, // 240: kestrel.remote.v1.ResponseErrors.EntityError.topic:type_name -> kestrel.remote.v1.ResponseErrors.TopicEntity
+	209, // 241: kestrel.remote.v1.GroupStateValue.Member.assignment:type_name -> kestrel.remote.v1.GroupStateValue.TopicAssignment
+	211, // 242: kestrel.remote.v1.TopologyValue.Topic.partitions:type_name -> kestrel.remote.v1.TopologyValue.PartitionLeader
+	69,  // 243: kestrel.remote.v1.CommittedOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	69,  // 244: kestrel.remote.v1.PartitionOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	28,  // 245: kestrel.remote.v1.Host.GetCapabilities:input_type -> kestrel.remote.v1.GetCapabilitiesRequest
+	32,  // 246: kestrel.remote.v1.Operations.Get:input_type -> kestrel.remote.v1.GetOperationRequest
+	34,  // 247: kestrel.remote.v1.Sessions.CreateSession:input_type -> kestrel.remote.v1.CreateSessionRequest
+	46,  // 248: kestrel.remote.v1.Sessions.CloseSession:input_type -> kestrel.remote.v1.CloseSessionRequest
+	48,  // 249: kestrel.remote.v1.Sessions.FinishSession:input_type -> kestrel.remote.v1.FinishSessionRequest
+	52,  // 250: kestrel.remote.v1.Events.Subscribe:input_type -> kestrel.remote.v1.SubscribeRequest
+	58,  // 251: kestrel.remote.v1.Events.Await:input_type -> kestrel.remote.v1.AwaitRequest
+	76,  // 252: kestrel.remote.v1.State.ReadState:input_type -> kestrel.remote.v1.ReadStateRequest
+	94,  // 253: kestrel.remote.v1.Faults.ArmFault:input_type -> kestrel.remote.v1.ArmFaultRequest
+	96,  // 254: kestrel.remote.v1.Faults.DisarmFault:input_type -> kestrel.remote.v1.DisarmFaultRequest
+	98,  // 255: kestrel.remote.v1.Faults.DisarmAllFaults:input_type -> kestrel.remote.v1.DisarmAllFaultsRequest
+	101, // 256: kestrel.remote.v1.Faults.WaitFault:input_type -> kestrel.remote.v1.WaitFaultRequest
+	106, // 257: kestrel.remote.v1.Faults.GetFault:input_type -> kestrel.remote.v1.GetFaultRequest
+	111, // 258: kestrel.remote.v1.Faults.ListFaults:input_type -> kestrel.remote.v1.ListFaultsRequest
+	108, // 259: kestrel.remote.v1.Faults.ReleaseHold:input_type -> kestrel.remote.v1.ReleaseHoldRequest
+	181, // 260: kestrel.remote.v1.Scenarios.ValidateScenario:input_type -> kestrel.remote.v1.ValidateScenarioRequest
+	184, // 261: kestrel.remote.v1.Scenarios.CreateRun:input_type -> kestrel.remote.v1.CreateRunRequest
+	186, // 262: kestrel.remote.v1.Scenarios.GetRun:input_type -> kestrel.remote.v1.GetRunRequest
+	187, // 263: kestrel.remote.v1.Scenarios.SignalWorkload:input_type -> kestrel.remote.v1.SignalWorkloadRequest
+	188, // 264: kestrel.remote.v1.Scenarios.CancelRun:input_type -> kestrel.remote.v1.CancelRunRequest
+	115, // 265: kestrel.remote.v1.Scenarios.StreamRunEvents:input_type -> kestrel.remote.v1.StreamRunEventsRequest
+	113, // 266: kestrel.remote.v1.Scenarios.ExportRunEvidence:input_type -> kestrel.remote.v1.ExportRunEvidenceRequest
+	29,  // 267: kestrel.remote.v1.Host.GetCapabilities:output_type -> kestrel.remote.v1.GetCapabilitiesResponse
+	31,  // 268: kestrel.remote.v1.Operations.Get:output_type -> kestrel.remote.v1.Operation
+	31,  // 269: kestrel.remote.v1.Sessions.CreateSession:output_type -> kestrel.remote.v1.Operation
+	31,  // 270: kestrel.remote.v1.Sessions.CloseSession:output_type -> kestrel.remote.v1.Operation
+	31,  // 271: kestrel.remote.v1.Sessions.FinishSession:output_type -> kestrel.remote.v1.Operation
+	53,  // 272: kestrel.remote.v1.Events.Subscribe:output_type -> kestrel.remote.v1.SubscribeResponse
+	60,  // 273: kestrel.remote.v1.Events.Await:output_type -> kestrel.remote.v1.AwaitResponse
+	77,  // 274: kestrel.remote.v1.State.ReadState:output_type -> kestrel.remote.v1.StateWitness
+	31,  // 275: kestrel.remote.v1.Faults.ArmFault:output_type -> kestrel.remote.v1.Operation
+	31,  // 276: kestrel.remote.v1.Faults.DisarmFault:output_type -> kestrel.remote.v1.Operation
+	31,  // 277: kestrel.remote.v1.Faults.DisarmAllFaults:output_type -> kestrel.remote.v1.Operation
+	102, // 278: kestrel.remote.v1.Faults.WaitFault:output_type -> kestrel.remote.v1.WaitFaultResponse
+	107, // 279: kestrel.remote.v1.Faults.GetFault:output_type -> kestrel.remote.v1.FaultStatus
+	112, // 280: kestrel.remote.v1.Faults.ListFaults:output_type -> kestrel.remote.v1.ListFaultsResponse
+	31,  // 281: kestrel.remote.v1.Faults.ReleaseHold:output_type -> kestrel.remote.v1.Operation
+	182, // 282: kestrel.remote.v1.Scenarios.ValidateScenario:output_type -> kestrel.remote.v1.ValidateScenarioResponse
+	31,  // 283: kestrel.remote.v1.Scenarios.CreateRun:output_type -> kestrel.remote.v1.Operation
+	189, // 284: kestrel.remote.v1.Scenarios.GetRun:output_type -> kestrel.remote.v1.Run
+	189, // 285: kestrel.remote.v1.Scenarios.SignalWorkload:output_type -> kestrel.remote.v1.Run
+	189, // 286: kestrel.remote.v1.Scenarios.CancelRun:output_type -> kestrel.remote.v1.Run
+	116, // 287: kestrel.remote.v1.Scenarios.StreamRunEvents:output_type -> kestrel.remote.v1.RunEvent
+	114, // 288: kestrel.remote.v1.Scenarios.ExportRunEvidence:output_type -> kestrel.remote.v1.RunEvidenceExport
+	267, // [267:289] is the sub-list for method output_type
+	245, // [245:267] is the sub-list for method input_type
+	245, // [245:245] is the sub-list for extension type_name
+	245, // [245:245] is the sub-list for extension extendee
+	0,   // [0:245] is the sub-list for field type_name
 }
 
 func init() { file_kestrel_remote_v1_remote_proto_init() }
@@ -18061,35 +18152,38 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*FaultAction_Observe)(nil),
 		(*FaultAction_HoldRequest)(nil),
 		(*FaultAction_WithholdResponse)(nil),
+		(*FaultAction_ResetConnection)(nil),
 	}
 	file_kestrel_remote_v1_remote_proto_msgTypes[59].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[73].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[63].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[64].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[74].OneofWrappers = []any{
 		(*WaitFaultResponse_Fired)(nil),
 		(*WaitFaultResponse_TimedOut)(nil),
 		(*WaitFaultResponse_ObservationFailed)(nil),
 		(*WaitFaultResponse_Released)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[86].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[87].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[87].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[88].OneofWrappers = []any{
 		(*RunEvent_StateChanged)(nil),
 		(*RunEvent_StepChanged)(nil),
 		(*RunEvent_BarrierSignalled)(nil),
 		(*RunEvent_Terminal)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[95].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[99].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[96].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[100].OneofWrappers = []any{
 		(*CompatibilityRequirementSpec_ApiVersions)(nil),
 		(*CompatibilityRequirementSpec_Feature)(nil),
 		(*CompatibilityRequirementSpec_ClientMode)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[100].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[101].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[103].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[102].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[104].OneofWrappers = []any{
 		(*PremiseSpec_ApiVersionObserved)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[104].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[105].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[107].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[106].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[108].OneofWrappers = []any{
 		(*ScenarioStep_WaitFor)(nil),
 		(*ScenarioStep_Arm)(nil),
 		(*ScenarioStep_ReleaseHold)(nil),
@@ -18102,7 +18196,7 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*ScenarioStep_Witness)(nil),
 		(*ScenarioStep_Mutate)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[116].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[117].OneofWrappers = []any{
 		(*MutateStep_CreateTopic)(nil),
 		(*MutateStep_DeleteTopic)(nil),
 		(*MutateStep_ExpandPartitions)(nil),
@@ -18112,17 +18206,17 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*MutateStep_AdvanceLogStart)(nil),
 		(*MutateStep_RehashCoordinators)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[119].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[120].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[121].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[122].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[123].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[125].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[124].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[126].OneofWrappers = []any{
 		(*ScenarioCondition_WitnessAnswered)(nil),
 		(*ScenarioCondition_PartitionEndAtLeast)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[127].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[131].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[128].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[132].OneofWrappers = []any{
 		(*ScenarioAssertion_FaultApplied)(nil),
 		(*ScenarioAssertion_RequestObserved)(nil),
 		(*ScenarioAssertion_Count)(nil),
@@ -18136,23 +18230,22 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*ScenarioAssertion_GroupRecovery)(nil),
 		(*ScenarioAssertion_TransactionVisibility)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[132].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[134].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[133].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[135].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[137].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[139].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[136].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[138].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[140].OneofWrappers = []any{
 		(*StateInvariantSpec_EndOffset)(nil),
 		(*StateInvariantSpec_CommittedOffset)(nil),
 		(*StateInvariantSpec_CommittedAbsent)(nil),
 		(*StateInvariantSpec_CommittedNotBeyondEnd)(nil),
 		(*StateInvariantSpec_OffsetsNeverRegressed)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[140].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[141].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[150].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[142].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[151].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[158].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[168].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[152].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[159].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[169].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[170].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[171].OneofWrappers = []any{}
@@ -18160,28 +18253,29 @@ func file_kestrel_remote_v1_remote_proto_init() {
 	file_kestrel_remote_v1_remote_proto_msgTypes[173].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[174].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[175].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[178].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[176].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[179].OneofWrappers = []any{
 		(*ResponseErrors_EntityError_Partition)(nil),
 		(*ResponseErrors_EntityError_Topic)(nil),
 		(*ResponseErrors_EntityError_GroupId)(nil),
 		(*ResponseErrors_EntityError_CoordinatorKey)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[179].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[180].OneofWrappers = []any{
 		(*ResponseErrors_TopicEntity_TopicName)(nil),
 		(*ResponseErrors_TopicEntity_TopicId)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[181].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[182].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[183].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[186].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[184].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[187].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[188].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_kestrel_remote_v1_remote_proto_rawDesc,
 			NumEnums:      28,
-			NumMessages:   193,
+			NumMessages:   194,
 			NumExtensions: 0,
 			NumServices:   7,
 		},

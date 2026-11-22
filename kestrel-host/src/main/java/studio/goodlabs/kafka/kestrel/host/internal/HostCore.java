@@ -75,12 +75,13 @@ public final class HostCore {
             "witness.query.group-state.v1", "witness.query.topology.v1");
     /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
-            "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1");
+            "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
+            "fault.action.reset-connection.v1");
     static final String FEATURE_HOLD = "fault.hold.v1";
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
     /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
-    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE);
+    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1");
     /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
     /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */

@@ -4507,6 +4507,86 @@ class HostContractTest {
                 .as("no rule").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
     }
 
+    // ---- C113, C114: timed release of a hold and ResetConnection on the wire (D2-09, D2-10, D2-03; Proposed) ----
+
+    private static RemoteProto.FaultRuleSpec timedHold(String ruleId, boolean response, Integer millis) {
+        RemoteProto.FaultRuleSpec base = response ? withholdsResponse(ruleId) : holdsRequest(ruleId);
+        RemoteProto.FaultAction.Builder action = RemoteProto.FaultAction.newBuilder();
+        if (response) {
+            RemoteProto.WithholdResponseAction.Builder b = RemoteProto.WithholdResponseAction.newBuilder();
+            if (millis != null) {
+                b.setReleaseAfterMillis(millis);
+            }
+            action.setWithholdResponse(b);
+        } else {
+            RemoteProto.HoldRequestAction.Builder b = RemoteProto.HoldRequestAction.newBuilder();
+            if (millis != null) {
+                b.setReleaseAfterMillis(millis);
+            }
+            action.setHoldRequest(b);
+        }
+        return base.toBuilder().setAction(action).build();
+    }
+
+    @Test
+    void c113_aHoldCanCarryABoundThatReleasesItByItselfAndABoundOutOfRangeIsRefusedAndABoundTheBackendLacksIsUnsupportedNamingTheCell() {
+        String id = openWithHolds("k1");
+
+        assertThat(stateOf(arm(id, "a1", timedHold("h1", false, 1500)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "a2", timedHold("w1", true, 600000)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("h1").action()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest.after(java.time.Duration.ofMillis(1500)));
+        assertThat(backend.last().ruleOf("w1").action()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse.after(java.time.Duration.ofMinutes(10)));
+        assertThat(arm(id, "a1", timedHold("h1", false, 1500))).as("a retried arm returns the record").isNotNull();
+        assertThat(refusedWith(() -> arm(id, "a1", timedHold("h1", false, 2500)))).as("the bound is part of the request")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        for (int bad : new int[] {0, 600001, -1}) {
+            assertThat(refusedWith(() -> arm(id, "b" + bad, timedHold("h9", false, bad)))).as("bound " + bad + " ms")
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, "b" + bad);
+        }
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.hold.timed.v1");
+
+        backend.notAdvertised = Set.of("fault.before-apply.hold.api-0.bound");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", timedHold("h2", false, 1000));
+            throw new AssertionError("a bound the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.before-apply.hold.api-0.bound");
+        }
+        assertNoRecord(lacking, "a1");
+        assertThat(stateOf(arm(lacking, "a2", holdsRequest("h3")))).as("signal-only is still honoured").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c114_aConnectionResetIsArmedLikeADisconnectOnlyWhereTheSessionAdvertisesItAndIsRefusedUnsupportedNamingTheCellOtherwise() {
+        backend.faultsAdvertised = true;
+        String id = open("k1").getSessionId();
+        RemoteProto.FaultRuleSpec reset = RemoteProto.FaultRuleSpec.newBuilder().setRuleId("r1").setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setResetConnection(RemoteProto.ResetConnectionAction.getDefaultInstance())).build();
+
+        assertThat(stateOf(arm(id, "a1", reset))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("r1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ResetConnection());
+        assertThat(refusedWith(() -> arm(id, "a1", reset.toBuilder().setRuleId("r2").build()))).as("a reset is not a disconnect, nor another rule")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.action.reset-connection.v1");
+
+        backend.notAdvertised = Set.of("fault.before-apply.reset.api-0");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", reset);
+            throw new AssertionError("a reset the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.before-apply.reset.api-0");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
     @Test
     void theHostRefusesAnUnknownFeatureOnEveryCallThatCarriesTheField() {
         // A guard for the schema review: a request message of the slice without required_features would let an unknown

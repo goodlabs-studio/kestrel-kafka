@@ -86,9 +86,13 @@ final class Fingerprint {
             case OBSERVE:
                 return "observe";
             case HOLD_REQUEST:
-                return "hold-request";
+                return "hold-request:" + (action.getHoldRequest().hasReleaseAfterMillis()
+                        ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal");
             case WITHHOLD_RESPONSE:
-                return "withhold-response";
+                return "withhold-response:" + (action.getWithholdResponse().hasReleaseAfterMillis()
+                        ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal");
+            case RESET_CONNECTION:
+                return "reset-connection";
             default:
                 return "unset";
         }

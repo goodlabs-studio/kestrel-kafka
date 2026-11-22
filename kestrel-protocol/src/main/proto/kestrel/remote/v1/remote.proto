@@ -931,6 +931,9 @@ message FaultAction {
     // C2b, Proposed (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
     // it is released. Its phase is BEFORE_SEND. The effect is applied and never undone.
     WithholdResponseAction withhold_response = 5;
+    // Proposed (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
+    // at the phase the rule states (as disconnect_connection).
+    ResetConnectionAction reset_connection = 6;
   }
 }
 
@@ -940,8 +943,15 @@ message ReturnErrorAction {
 }
 message DisconnectConnectionAction {}
 message ObserveAction {}
-message HoldRequestAction {}
-message WithholdResponseAction {}
+message ResetConnectionAction {}
+// Proposed (feature fault.hold.timed.v1). Not set: released on signal only. Set: also released by itself that many milliseconds after
+// it started holding (cause BOUND_EXPIRED); 1 to 600000, anything else is INVALID_ARGUMENT and 0 is not "no bound".
+message HoldRequestAction {
+  optional uint32 release_after_millis = 1;
+}
+message WithholdResponseAction {
+  optional uint32 release_after_millis = 1;
+}
 
 message FaultRuleSpec {
   // Chosen by the client and unique among the rules armed in the session.

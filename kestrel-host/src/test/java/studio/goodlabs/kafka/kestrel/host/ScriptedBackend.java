@@ -63,12 +63,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             ObservationCapabilities.RULE_ARMING,
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
+            new CapabilityId("fault.before-apply.reset.api-0"),
             new CapabilityId("fault.observe.api-0"));
 
     /** What a backend that honours holds advertises on top of the faults (C2b): Produce's request hold and response hold, and their events. */
     static final Set<CapabilityId> HOLDS = Set.of(
             new CapabilityId("fault.before-apply.hold.api-0.signal"),
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
+            new CapabilityId("fault.before-apply.hold.api-0.bound"),
+            new CapabilityId("fault.before-send.withhold.api-0.bound"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
