@@ -2,6 +2,12 @@ package studio.goodlabs.kafka.kestrel.application.service;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -9,7 +15,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
@@ -30,9 +38,12 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Condition;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PremiseEvaluator;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
 import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
@@ -102,6 +113,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
     private final WorkloadDriver workload;
     private final Duration drainTimeout;
     private final Duration cleanupTimeout;
+    private final ExternalSignals signals;
 
     /** A runner for scenarios that need no workload of their own: faults, mutations and protocol assertions only. */
     public static StepScenarioRunner withoutWorkload() {
@@ -119,6 +131,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     /** {@code workload} may be null. */
     public StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout) {
+        this(workload, drainTimeout, cleanupTimeout, null);
+    }
+
+    /** {@code workload} and {@code signals} may be null. */
+    private StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout, ExternalSignals signals) {
+        this.signals = signals;
         this.workload = workload;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
         this.cleanupTimeout = Objects.requireNonNull(cleanupTimeout, "cleanupTimeout");
@@ -130,6 +148,14 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
     }
 
+    /**
+     * This runner with a source of external signals (D8-09, D9-19): without one, a scenario with an {@code AwaitSignal}
+     * step is {@code Invalid}, because nothing could ever give the signal.
+     */
+    public StepScenarioRunner withSignals(ExternalSignals source) {
+        return new StepScenarioRunner(workload, drainTimeout, cleanupTimeout, Objects.requireNonNull(source, "source"));
+    }
+
     @Override
     public boolean verifiesPremises() {
         return true;
@@ -137,13 +163,19 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     @Override
     public ScenarioOutcome run(Scenario scenario, ClusterSession session) {
+        return run(scenario, session, StepProgress.create());
+    }
+
+    @Override
+    public ScenarioOutcome run(Scenario scenario, ClusterSession session, StepProgress progress) {
         Objects.requireNonNull(scenario, "scenario");
         Objects.requireNonNull(session, "session");
+        Objects.requireNonNull(progress, "progress");
         Optional<ScenarioOutcome> invalid = invalidity(scenario, session);
         if (invalid.isPresent()) {
             return invalid.get();
         }
-        return new Run(scenario, session).execute();
+        return new Run(scenario, session, progress).execute();
     }
 
     /** Why the scenario cannot be run as described on this session, found before anything is touched. */
@@ -174,7 +206,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return invalid("scenario " + scenario.name() + " has no assertions: a run that asserts nothing "
                     + "proves nothing, so it cannot pass");
         }
-        for (Step step : scenario.steps()) {
+        for (Step step : Steps.flatten(scenario.steps())) {
             if (step instanceof Step.Inject inject && inject.rule().id().value().startsWith(WAIT_RULE_PREFIX)) {
                 return invalid("rule id " + inject.rule().id() + " uses the prefix " + WAIT_RULE_PREFIX
                         + ", which the runner reserves for its own WaitFor rules: a match of one must never "
@@ -190,10 +222,22 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return late;
         }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
-        for (Step step : scenario.steps()) {
+        for (Step step : Steps.flatten(scenario.steps())) {
             if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
                 return invalid("witness " + witness.name() + " is taken twice: the later record would hide the "
                         + "earlier one, so an assertion could not say which state it read");
+            }
+        }
+        Optional<String> composition = Steps.problem(scenario.steps());
+        if (composition.isPresent()) {
+            return invalid("scenario " + scenario.name() + ": " + composition.get());
+        }
+        if (signals == null) {
+            for (Step step : Steps.flatten(scenario.steps())) {
+                if (step instanceof Step.AwaitSignal await) {
+                    return invalid("step AwaitSignal " + await.name() + " waits for an external signal and the run has no source "
+                            + "of signals, so it could never be satisfied");
+                }
             }
         }
         if (workload == null) {
@@ -204,7 +248,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                             + "no workload to observe (no workload)");
                 }
             }
-            for (Step step : scenario.steps()) {
+            for (Step step : Steps.flatten(scenario.steps())) {
                 if (step instanceof Step.WaitFor) {
                     return invalid("a WaitFor awaits traffic and the run has no workload to produce it, so it "
                             + "could never be satisfied");
@@ -261,7 +305,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
             for (int earlier = 0; earlier < i; earlier++) {
                 if (steps.get(earlier) instanceof Step.WaitFor waitFor
-                        && canSelectSameRequest(waitFor.selector(), inject.rule().selector())) {
+                        && Steps.canSelectSameRequest(waitFor.selector(), inject.rule().selector())) {
                     return invalid("rule " + inject.rule().id() + " (step " + (i + 1) + ") is armed after step "
                             + (earlier + 1) + " already awaited a request it can select: the request may have "
                             + "completed before the rule is acknowledged, and the workload keeps running, so which "
@@ -273,19 +317,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
         return Optional.empty();
     }
 
-    /** Whether one request could satisfy both selectors: the same API, and topics and partitions that are not disjoint. */
-    private static boolean canSelectSameRequest(RequestSelector awaited, RequestSelector rule) {
-        if (!awaited.api().equals(rule.api())) {
-            return false;
-        }
-        if (awaited.topic().isPresent() && rule.topic().isPresent() && !awaited.topic().equals(rule.topic())) {
-            return false;
-        }
-        return awaited.partition().isEmpty()
-                || rule.partition().isEmpty()
-                || awaited.partition().equals(rule.partition());
-    }
-
     private static Optional<ScenarioOutcome> invalid(String detail) {
         return Optional.of(new ScenarioOutcome.Invalid(detail));
     }
@@ -295,10 +326,78 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private static final long serialVersionUID = 1L;
 
         private final transient ScenarioOutcome outcome;
+        /** Ended by a sibling branch's failure or a barrier that sibling left broken, not by anything of this branch's own. */
+        private final boolean induced;
 
         Abort(ScenarioOutcome outcome) {
+            this(outcome, false);
+        }
+
+        Abort(ScenarioOutcome outcome, boolean induced) {
             super(null, null, false, false);
             this.outcome = outcome;
+            this.induced = induced;
+        }
+    }
+
+    /** The place a step runs: the parallel step it is a branch of, if any, and the iteration of the repetition it is in (0: none). */
+    private record Scope(BarrierGroup group, int branch, int iteration) {
+        static final Scope TOP = new Scope(null, -1, 0);
+
+        Scope inIteration(int k) {
+            return new Scope(group, branch, k);
+        }
+    }
+
+    /**
+     * The barriers of one parallel step: a barrier releases when every branch that names it has arrived, and is broken when
+     * a branch that names it ended without arriving, which releases the others with an induced cancellation.
+     */
+    private static final class BarrierGroup {
+        private final Object lock = new Object();
+        private final Map<String, Integer> parties = new HashMap<>();
+        private final Map<String, java.util.Set<Integer>> arrived = new HashMap<>();
+        private final java.util.Set<String> broken = new java.util.HashSet<>();
+
+        BarrierGroup(Step.Parallel parallel) {
+            for (Step.Branch branch : parallel.branches()) {
+                for (Step step : branch.steps()) {
+                    if (step instanceof Step.Barrier barrier) {
+                        parties.merge(barrier.name(), 1, Integer::sum);
+                    }
+                }
+            }
+        }
+
+        /** Waits until all the branches that name {@code name} have arrived. False if the barrier was broken. */
+        void arrive(String name, int branch, long deadlineNanos) throws InterruptedException, TimeoutException {
+            synchronized (lock) {
+                arrived.computeIfAbsent(name, key -> new java.util.HashSet<>()).add(branch);
+                lock.notifyAll();
+                while (arrived.get(name).size() < parties.get(name)) {
+                    if (broken.contains(name)) {
+                        throw new IllegalStateException(name);
+                    }
+                    long left = deadlineNanos - System.nanoTime();
+                    if (left <= 0) {
+                        throw new TimeoutException(name);
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(lock, left);
+                }
+            }
+        }
+
+        /** A branch ended: every barrier it names and never reached can no longer be released. */
+        void ended(int branch, Step.Branch own) {
+            synchronized (lock) {
+                for (Step step : own.steps()) {
+                    if (step instanceof Step.Barrier barrier
+                            && !arrived.getOrDefault(barrier.name(), java.util.Set.of()).contains(branch)) {
+                        broken.add(barrier.name());
+                    }
+                }
+                lock.notifyAll();
+            }
         }
     }
 
@@ -310,17 +409,21 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private ObservedTrace trace;
         private Thread workloadThread;
         private CompletableFuture<WorkloadObservations> workloadResult;
-        private int waits;
-        private final List<RuleId> armed = new ArrayList<>();
-        private final List<FaultRule> injected = new ArrayList<>();
+        private final AtomicInteger waits = new AtomicInteger();
+        private final StepProgress progress;
+        // Branches of a parallel step run these from their own threads.
+        private final List<RuleId> armed = java.util.Collections.synchronizedList(new ArrayList<>());
+        private final List<FaultRule> injected = java.util.Collections.synchronizedList(new ArrayList<>());
         /** The state witnesses taken so far, by step name, in the order taken. */
-        private final java.util.Map<String, StateSnapshot> witnesses = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String, StateSnapshot> witnesses =
+                java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
         /** Witness steps that wait for the workload to finish. */
-        private final List<Step.Witness> afterWorkload = new ArrayList<>();
+        private final List<Step.Witness> afterWorkload = java.util.Collections.synchronizedList(new ArrayList<>());
 
-        Run(Scenario scenario, ClusterSession session) {
+        Run(Scenario scenario, ClusterSession session, StepProgress progress) {
             this.scenario = scenario;
             this.session = session;
+            this.progress = progress;
             this.deadline = deadlineFrom(System.nanoTime(), scenario.deadline());
         }
 
@@ -351,18 +454,14 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         private ScenarioOutcome body() {
             trace = ObservedTrace.subscribe(session, signal);
-            List<Step> steps = scenario.steps();
-            for (int i = 0; i < steps.size(); i++) {
-                step(i + 1, steps.get(i));
-                failIfUnreliable();
-                requireRunning("step " + (i + 1));
-            }
+            declare("", scenario.steps());
+            sequence("", scenario.steps(), Scope.TOP);
             startWorkload();
             WorkloadObservations observations = awaitWorkload();
             // State is read while the session is still open, now that the workload has finished: the
             // session is never read after it closes (ADR-0012, #133).
-            for (Step.Witness deferred : afterWorkload) {
-                takeWitness(deferred);
+            for (Step.Witness deferred : List.copyOf(afterWorkload)) {
+                takeWitness(deferred, 0);
                 requireRunning("witness " + deferred.name());
             }
             // The faults are over: restore the cluster while it is still open, so a rule that cannot be
@@ -652,29 +751,315 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
         }
 
-        private void step(int number, Step step) {
+        private static String child(String prefix, int index) {
+            return prefix.isEmpty() ? Integer.toString(index) : prefix + "." + index;
+        }
+
+        /** Declares the steps a run will certainly consider, so a step that is never reached is reported as such. */
+        private void declare(String prefix, List<Step> steps) {
+            for (int i = 0; i < steps.size(); i++) {
+                String path = child(prefix, i + 1);
+                Step step = steps.get(i);
+                progress.declare(path, Steps.kind(step));
+                if (step instanceof Step.Parallel parallel) {
+                    for (Step.Branch branch : parallel.branches()) {
+                        declare(path + "." + branch.name(), branch.steps());
+                    }
+                } else if (step instanceof Step.Conditional conditional) {
+                    declare(path + ".then", conditional.then());
+                    declare(path + ".else", conditional.otherwise());
+                }
+            }
+        }
+
+        /** Runs {@code steps} in order. The deadline and cancellation are checked after every one. */
+        private void sequence(String prefix, List<Step> steps, Scope scope) {
+            for (int i = 0; i < steps.size(); i++) {
+                String path = child(prefix, i + 1);
+                execute(path, steps.get(i), scope);
+                failIfUnreliable();
+                requireRunning("step " + path);
+            }
+        }
+
+        private void execute(String path, Step step, Scope scope) {
+            progress.start(path);
+            try {
+                dispatch(path, step, scope);
+                progress.end(path, StepStatus.COMPLETED, "");
+            } catch (Abort abort) {
+                progress.end(path, abort.outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
+                        describe(abort.outcome));
+                throw abort;
+            } catch (RuntimeException | Error failure) {
+                progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
+                throw failure;
+            }
+        }
+
+        private String describe(ScenarioOutcome outcome) {
+            if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
+                return cancelled.detail();
+            } else if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
+                return error.detail();
+            } else if (outcome instanceof ScenarioOutcome.Invalid invalid) {
+                return invalid.detail();
+            } else if (outcome instanceof ScenarioOutcome.Failed failed) {
+                return failed.detail();
+            }
+            return outcome.getClass().getSimpleName();
+        }
+
+        private void dispatch(String path, Step step, Scope scope) {
             if (step instanceof Step.Inject inject) {
                 // Tracked before the call: an arm that throws is effect-unknown, so restore() disarms it by its id.
                 this.armed.add(inject.rule().id());
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
-                requireArmed(number, inject.rule().id(), acknowledged);
+                requireArmed(path, inject.rule().id(), acknowledged);
             } else if (step instanceof Step.ReleaseHold release) {
-                releaseHold(number, release);
+                releaseHold(path, release);
             } else if (step instanceof Step.Mutate mutate) {
                 session.mutations().execute(mutate.mutation());
             } else if (step instanceof Step.WaitFor waitFor) {
-                waitFor(number, waitFor);
+                waitFor(path, waitFor);
             } else if (step instanceof Step.Witness witness) {
                 if (witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD) {
                     afterWorkload.add(witness);
                 } else {
-                    takeWitness(witness);
+                    takeWitness(witness, scope.iteration());
                 }
+            } else if (step instanceof Step.Parallel parallel) {
+                parallel(path, parallel);
+            } else if (step instanceof Step.Conditional conditional) {
+                conditional(path, conditional, scope);
+            } else if (step instanceof Step.Repeat repeat) {
+                repeat(path, repeat, scope);
+            } else if (step instanceof Step.Barrier barrier) {
+                barrier(path, barrier, scope);
+            } else if (step instanceof Step.AwaitSignal await) {
+                awaitSignal(path, await);
             } else {
-                throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " has a kind the runner "
+                throw new Abort(new ScenarioOutcome.InfrastructureError("step " + path + " has a kind the runner "
                         + "does not know: " + step.getClass().getName()));
             }
+        }
+
+        private Map<String, StateSnapshot> taken() {
+            synchronized (witnesses) {
+                return new java.util.LinkedHashMap<>(witnesses);
+            }
+        }
+
+        /** Decides a condition on the witnesses taken, or ends the run: what cannot be decided never selects a branch. */
+        private boolean decide(String who, Condition condition) {
+            try {
+                return condition.test(taken());
+            } catch (Condition.Undecidable undecidable) {
+                String text = who + " cannot be decided: " + undecidable.getMessage();
+                throw new Abort(undecidable.infrastructure()
+                        ? new ScenarioOutcome.InfrastructureError(text)
+                        : new ScenarioOutcome.Invalid(text));
+            }
+        }
+
+        private void conditional(String path, Step.Conditional conditional, Scope scope) {
+            boolean holds = decide("conditional " + conditional.name(), conditional.condition());
+            progress.skipBelow(path + (holds ? ".else" : ".then"));
+            sequence(path + (holds ? ".then" : ".else"), holds ? conditional.then() : conditional.otherwise(), scope);
+        }
+
+        private void repeat(String path, Step.Repeat repeat, Scope scope) {
+            for (int k = 1; k <= repeat.maxIterations(); k++) {
+                String iteration = path + ".i" + k;
+                declare(iteration, repeat.body());
+                sequence(iteration, repeat.body(), scope.inIteration(k));
+                if (repeat.until().isPresent() && decide("repetition " + repeat.name(), repeat.until().get())) {
+                    return;
+                }
+            }
+            if (repeat.until().isPresent()) {
+                throw new Abort(new ScenarioOutcome.Failed(FailureReason.RETRIES_EXHAUSTED, List.of(), "repetition " + repeat.name()
+                        + " used all " + repeat.maxIterations() + " iterations and its condition never held"));
+            }
+        }
+
+        private void barrier(String path, Step.Barrier barrier, Scope scope) {
+            if (scope.group() == null) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("step " + path + " is a barrier outside a parallel step"));
+            }
+            try {
+                scope.group().arrive(barrier.name(), scope.branch(), deadline);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Abort(new ScenarioOutcome.Cancelled("cancelled while waiting at barrier " + barrier.name()), true);
+            } catch (TimeoutException e) {
+                throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED, List.of(),
+                        "the deadline of " + scenario.deadline() + " passed while waiting at barrier " + barrier.name()));
+            } catch (IllegalStateException broken) {
+                throw new Abort(new ScenarioOutcome.Cancelled("barrier " + barrier.name() + " can no longer be released: a branch "
+                        + "that names it ended without reaching it"), true);
+            }
+        }
+
+        private void awaitSignal(String path, Step.AwaitSignal step) {
+            while (true) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) {
+                    throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED, List.of(),
+                            "the deadline of " + scenario.deadline() + " passed while waiting for external signal " + step.name()));
+                }
+                try {
+                    if (signals.await(step.name(), Duration.ofNanos(Math.min(left, 200_000_000L)))) {
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new Abort(new ScenarioOutcome.Cancelled("cancelled while waiting for external signal " + step.name()));
+                }
+                failIfUnreliable();
+            }
+        }
+
+        /** What one branch ended with. */
+        private static final class BranchEnd {
+            Abort abort;
+            Throwable unexpected;
+        }
+
+        /**
+         * Runs the branches on threads of their own and joins every one before the step ends. Under fail-fast the first
+         * branch that ends badly interrupts the rest. The run's own interrupt (a cancellation) interrupts them all and the
+         * join is then bounded by the cleanup timeout. What the step reports is chosen by a fixed precedence among the
+         * branches' own failures (a cancellation, then infrastructure, then a failed scenario, then an invalid one; the
+         * branch listed first among equals), never by which branch happened to end first; a branch ended only by a
+         * sibling's failure is not a failure of its own.
+         */
+        private void parallel(String path, Step.Parallel parallel) {
+            BarrierGroup group = new BarrierGroup(parallel);
+            int n = parallel.branches().size();
+            BranchEnd[] ends = new BranchEnd[n];
+            Thread[] threads = new Thread[n];
+            AtomicBoolean failFast = new AtomicBoolean();
+            for (int i = 0; i < n; i++) {
+                int index = i;
+                Step.Branch branch = parallel.branches().get(i);
+                BranchEnd end = new BranchEnd();
+                ends[i] = end;
+                threads[i] = new Thread(() -> {
+                    try {
+                        sequence(path + "." + branch.name(), branch.steps(), new Scope(group, index, 0));
+                    } catch (Abort abort) {
+                        end.abort = abort;
+                    } catch (RuntimeException | Error failure) {
+                        end.unexpected = failure;
+                    } finally {
+                        group.ended(index, branch);
+                        boolean badly = end.unexpected != null || end.abort != null && !end.abort.induced
+                                && !(end.abort.outcome instanceof ScenarioOutcome.Cancelled);
+                        if (badly && parallel.policy() == Step.JoinPolicy.FAIL_FAST && failFast.compareAndSet(false, true)) {
+                            for (int other = 0; other < n; other++) {
+                                if (other != index) {
+                                    threads[other].interrupt();
+                                }
+                            }
+                        }
+                    }
+                }, "kestrel-branch-" + path + "." + branch.name());
+                threads[i].setDaemon(true);
+            }
+            for (Thread thread : threads) {
+                thread.start();
+            }
+            boolean cancelled = false;
+            long stopBy = 0;
+            for (Thread thread : threads) {
+                while (thread.isAlive()) {
+                    try {
+                        if (cancelled) {
+                            long left = stopBy - System.nanoTime();
+                            if (left <= 0) {
+                                break;
+                            }
+                            TimeUnit.NANOSECONDS.timedJoin(thread, left);
+                        } else {
+                            thread.join();
+                        }
+                    } catch (InterruptedException e) {
+                        if (!cancelled) {
+                            cancelled = true;
+                            stopBy = deadlineFrom(System.nanoTime(), cleanupTimeout);
+                            for (Thread each : threads) {
+                                each.interrupt();
+                            }
+                        }
+                    }
+                }
+            }
+            boolean stuck = java.util.Arrays.stream(threads).anyMatch(Thread::isAlive);
+            if (cancelled) {
+                Thread.currentThread().interrupt();
+                throw new Abort(stuck
+                        ? new ScenarioOutcome.InfrastructureError("cancelled, and a branch of " + parallel.name()
+                                + " did not stop within " + cleanupTimeout)
+                        : new ScenarioOutcome.Cancelled("cancelled while the branches of " + parallel.name() + " ran"));
+            }
+            decisive(parallel, ends, failFast.get());
+        }
+
+        /** Throws what ends the parallel step, if any branch ended badly; returns when every branch completed. */
+        private void decisive(Step.Parallel parallel, BranchEnd[] ends, boolean failedFast) {
+            int bestRank = Integer.MAX_VALUE;
+            Abort best = null;
+            Throwable unexpected = null;
+            Abort inducedOnly = null;
+            for (BranchEnd end : ends) {
+                if (end.unexpected != null) {
+                    if (unexpected == null) {
+                        unexpected = end.unexpected;
+                    }
+                } else if (end.abort != null) {
+                    boolean induced = end.abort.induced
+                            || failedFast && end.abort.outcome instanceof ScenarioOutcome.Cancelled;
+                    if (induced) {
+                        if (inducedOnly == null) {
+                            inducedOnly = end.abort;
+                        }
+                        continue;
+                    }
+                    int rank = rank(end.abort.outcome);
+                    if (rank < bestRank) {
+                        bestRank = rank;
+                        best = end.abort;
+                    }
+                }
+            }
+            if (unexpected != null && (best == null || rank(null) < bestRank)) {
+                if (unexpected instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw (Error) unexpected;
+            }
+            if (best != null) {
+                throw new Abort(best.outcome);
+            }
+            if (inducedOnly != null) {
+                throw new Abort(inducedOnly.outcome);
+            }
+        }
+
+        /** Lower is more decisive: cancelled, then infrastructure (and an unexpected failure), failed, invalid. */
+        private int rank(ScenarioOutcome outcome) {
+            if (outcome == null || outcome instanceof ScenarioOutcome.InfrastructureError) {
+                return 1;
+            } else if (outcome instanceof ScenarioOutcome.Cancelled) {
+                return 0;
+            } else if (outcome instanceof ScenarioOutcome.Failed) {
+                return 2;
+            } else if (outcome instanceof ScenarioOutcome.Invalid) {
+                return 3;
+            }
+            return 4;
         }
 
         /**
@@ -683,7 +1068,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * asked (another kind of query, or a weaker guarantee than the step required) is a backend defect, and
          * a refusal propagates as the typed error it is.
          */
-        private void takeWitness(Step.Witness step) {
+        private void takeWitness(Step.Witness step, int iteration) {
             StateSnapshot snapshot = session.state().snapshot(step.request());
             if (snapshot == null) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError(
@@ -699,6 +1084,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         + step.request().minimum() + "); a backend refuses what it cannot substantiate and does not weaken it"));
             }
             witnesses.put(step.name(), snapshot);
+            if (iteration > 0) {
+                witnesses.put(step.name() + "#" + iteration, snapshot);
+            }
         }
 
         /**
@@ -738,7 +1126,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return invalid;
         }
 
-        private void requireArmed(int number, RuleId expected, ArmedRule armed) {
+        private void requireArmed(String number, RuleId expected, ArmedRule armed) {
             if (armed == null || !expected.equals(armed.id())) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " armed rule " + expected
                         + " and the backend acknowledged " + (armed == null ? "nothing" : armed.id())));
@@ -750,13 +1138,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * then releases it. The outcome is not judged here: a hold the connection already took (a discard) is what the
          * trace and the assertions say, and a release is never retried.
          */
-        private void releaseHold(int number, Step.ReleaseHold release) {
+        private void releaseHold(String number, Step.ReleaseHold release) {
             await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
             session.faults().release(release.rule());
         }
 
-        private void waitFor(int number, Step.WaitFor waitFor) {
-            RuleId id = new RuleId(WAIT_RULE_PREFIX + (++waits));
+        private void waitFor(String number, Step.WaitFor waitFor) {
+            RuleId id = new RuleId(WAIT_RULE_PREFIX + waits.incrementAndGet());
             FaultRule observe =
                     new FaultRule(id, waitFor.selector(), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
             this.armed.add(id);
@@ -790,7 +1178,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
         }
 
-        private void startWorkload() {
+        private synchronized void startWorkload() {
             if (workload == null || workloadThread != null) {
                 return;
             }

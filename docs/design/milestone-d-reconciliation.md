@@ -67,7 +67,7 @@ Each slice is red first, across Java, wire, sidecar and contract, and lands in a
 | S6 EndTxn hold and the transaction witness | D3-12/13/14 | NotStarted |
 | S7 security options (ACL, SASL), TLS only after the frame-visibility proof | D6-09/10/11 | NotStarted |
 | S8 recovery and negative-interval oracles | D7-11/12 | NotStarted |
-| S9 parallel, conditional, repeat, barrier, fragments | D8-05..14, D9-19 | NotStarted |
+| S9 parallel, conditional, repeat, barrier, fragments | D8-05..14, D9-19 | S9a (Java engine: parallel, conditional, repeat, barrier, external signal, fragments, parameters, per-step results) Verified locally; the remote projection (S9b) NotStarted |
 | S10 cross-client and real-Kafka matrix | D10a | Blocked on #26 hosting and a pinned Kafka |
 
 The full capability-to-scenario-to-test-to-status matrix lives in `milestone-d-traceability.md` and is updated by each slice.

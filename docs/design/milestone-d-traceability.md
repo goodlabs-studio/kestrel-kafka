@@ -140,9 +140,15 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | ID | Slice | Status |
 |---|---|---|
 | D8-01..04 definition, validation, ordered steps | S5 | Partial: a closed, schema-versioned definition with ordered steps `WaitFor`, `Arm`, `ReleaseHold`, validated without effect; typed parameters (D8-03) not built |
-| D8-05..14 parallel, conditional, repeat, barrier, fragment, binding | S9 | NotStarted |
+| D8-05 parallel branches, join and cancel policy | S9a | Partial: Verified in the Java engine (`CompositionRunnerTest`, `CompositionTest`); not on the wire |
+| D8-06 conditional by typed evidence | S9a | Partial: Verified in the Java engine (conditions over witnesses: `WitnessAnswered`, `PartitionEndAtLeast`) |
+| D8-07 bounded repetition | S9a | Partial: Verified in the Java engine (iterations and `until`; `RETRIES_EXHAUSTED`); a repetition bounded by deadline alone is the run's deadline |
+| D8-08 event-driven waits | exists (`WaitFor`) | Exists |
+| D8-09 barriers | S9a | Partial: Verified in the Java engine for branch barriers and external signals (`AwaitSignal`, `ExternalSignals`) |
+| D8-13 fragments with typed interfaces | S9a | Partial: Verified in the Java engine (`Fragment`: typed, constrained, defaulted string and integer parameters substituted into text slots) |
+| D8-14 typed runtime bindings | S9a | Partial: the named results of witness steps are the only runtime values, no global variable; not on the wire |
 | D8-15 variants | exists (ADR-0007), not on the wire | Partial |
-| D8-16 / 17 per-step results, composition | S9 | NotStarted |
+| D8-16 / 17 per-step results, composition | S9a | Partial: Verified in the Java engine (`StepProgress`, `ScenarioResult.steps`, deterministic precedence among branch failures); not on the wire |
 | D8-18 cleanup on all terminal paths | exists (runner restore) | Exists |
 | D8-19 definition provenance | S5 | NotStarted |
 | D9-01 versioned portable typed schema | S5 | Verified (Proposed; C74, C83) |

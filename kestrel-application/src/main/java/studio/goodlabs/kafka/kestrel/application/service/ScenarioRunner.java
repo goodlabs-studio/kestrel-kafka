@@ -23,6 +23,11 @@ public interface ScenarioRunner {
 
     ScenarioOutcome run(Scenario scenario, ClusterSession session);
 
+    /** Like {@link #run(Scenario, ClusterSession)}, recording what becomes of each step into {@code progress} when the runner has steps to report. */
+    default ScenarioOutcome run(Scenario scenario, ClusterSession session, studio.goodlabs.kafka.kestrel.application.port.in.StepProgress progress) {
+        return run(scenario, session);
+    }
+
     /**
      * Whether the definition of the scenario (already resolved to its variant, if it had any) can be run as described
      * at all: an {@code Invalid} outcome if it cannot. Asked by the service before any backend is, so that a

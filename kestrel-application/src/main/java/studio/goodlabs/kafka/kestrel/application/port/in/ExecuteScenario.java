@@ -14,6 +14,15 @@ public interface ExecuteScenario {
      */
     ScenarioResult run(Scenario scenario);
 
+    /**
+     * Like {@link #run(Scenario)}, and records what becomes of each step into {@code progress} as the run goes, so a caller
+     * can read it while the run is in flight (the returned result carries the final one). An implementation that does not
+     * report steps ignores {@code progress}.
+     */
+    default ScenarioResult run(Scenario scenario, StepProgress progress) {
+        return run(scenario);
+    }
+
     /** The outcome alone, for callers that do not report how the scenario was resolved. */
     default ScenarioOutcome execute(Scenario scenario) {
         return run(scenario).outcome();

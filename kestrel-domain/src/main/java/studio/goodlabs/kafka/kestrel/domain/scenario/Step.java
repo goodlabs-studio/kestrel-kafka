@@ -4,7 +4,9 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
@@ -123,6 +125,136 @@ public sealed interface Step {
         @Override
         public Set<CapabilityId> requiredCapabilities() {
             return request.requiredCapabilities();
+        }
+    }
+
+    // ---- composition (D8-05 to D8-14, S9). Composition is the engine's own: it adds nothing a backend must provide. ----
+
+    /** How a {@link Parallel} ends when a branch ends badly. */
+    enum JoinPolicy {
+        /** The first branch that fails cancels the branches still running; the decisive failure is reported. */
+        FAIL_FAST,
+        /** Every branch runs to its own end, and the run ends with the most decisive failure among them. */
+        WAIT_ALL
+    }
+
+    /** One branch of a {@link Parallel}: a named, ordered list of steps. Its name is a segment of the path of its steps. */
+    record Branch(String name, List<Step> steps) {
+        public Branch {
+            Steps.segment("a branch", name);
+            steps = List.copyOf(steps);
+            if (steps.isEmpty()) {
+                throw new IllegalArgumentException("branch " + name + " has no steps");
+            }
+        }
+    }
+
+    /**
+     * Bounded structured parallelism: the branches start together and the step ends when every branch has ended. A
+     * branch is a thread of the run, owns nothing beyond the run's own rules, and is joined before the next step; the
+     * run's deadline and cancellation reach every branch.
+     */
+    record Parallel(String name, List<Branch> branches, JoinPolicy policy) implements Step {
+        public static final int MAX_BRANCHES = 16;
+
+        public Parallel {
+            Steps.segment("a parallel step", name);
+            branches = List.copyOf(branches);
+            Objects.requireNonNull(policy, "policy");
+            if (branches.size() < 2) {
+                throw new IllegalArgumentException("parallel " + name + " needs at least two branches: one branch is not parallel");
+            }
+            if (branches.size() > MAX_BRANCHES) {
+                throw new IllegalArgumentException("parallel " + name + " has " + branches.size() + " branches, more than " + MAX_BRANCHES);
+            }
+            Set<String> names = new java.util.HashSet<>();
+            for (Branch branch : branches) {
+                if (!names.add(branch.name())) {
+                    throw new IllegalArgumentException("parallel " + name + " has two branches named " + branch.name());
+                }
+            }
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return Steps.requiredBy(branches.stream().flatMap(branch -> branch.steps().stream()).toList());
+        }
+    }
+
+    /**
+     * Runs {@code then} when the {@code condition} holds on the witnesses taken so far, {@code otherwise} when it does not.
+     * A condition that cannot be decided from the evidence (a witness missing, unavailable or of another kind) never
+     * selects an arm: the run ends.
+     */
+    record Conditional(String name, Condition condition, List<Step> then, List<Step> otherwise) implements Step {
+        public Conditional {
+            Steps.segment("a conditional step", name);
+            Objects.requireNonNull(condition, "condition");
+            then = List.copyOf(then);
+            otherwise = List.copyOf(otherwise);
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            List<Step> both = new java.util.ArrayList<>(then);
+            both.addAll(otherwise);
+            return Steps.requiredBy(both);
+        }
+    }
+
+    /**
+     * Runs {@code body} up to {@code maxIterations} times. With {@code until}, it stops after the first iteration at the end of
+     * which the condition holds, and a repetition that used every iteration without it ending is a failed scenario
+     * ({@code RETRIES_EXHAUSTED}); without it, it runs exactly {@code maxIterations} times. A body may not arm a rule, release a
+     * hold or defer a witness (those are done once), and a witness it takes is kept as {@code name#k} for iteration k and as
+     * {@code name} for the latest.
+     */
+    record Repeat(String name, int maxIterations, List<Step> body, Optional<Condition> until) implements Step {
+        public static final int MAX_ITERATIONS = 100;
+
+        public Repeat {
+            Steps.segment("a repetition", name);
+            body = List.copyOf(body);
+            Objects.requireNonNull(until, "until");
+            if (maxIterations < 1 || maxIterations > MAX_ITERATIONS) {
+                throw new IllegalArgumentException("repetition " + name + " must run between 1 and " + MAX_ITERATIONS
+                        + " times, not " + maxIterations);
+            }
+            if (body.isEmpty()) {
+                throw new IllegalArgumentException("repetition " + name + " has no steps");
+            }
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return Steps.requiredBy(body);
+        }
+    }
+
+    /** The branches of the enclosing {@link Parallel} that name it wait here until all of them have arrived. */
+    record Barrier(String name) implements Step {
+        public Barrier {
+            Steps.segment("a barrier", name);
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return Set.of();
+        }
+    }
+
+    /**
+     * Wait for an external workload to say it has reached {@code name}. The signal is a claim of the caller about its own
+     * traffic, never evidence of what the backend did, and a run without a source of signals refuses the scenario.
+     */
+    record AwaitSignal(String name) implements Step {
+        public AwaitSignal {
+            Steps.segment("an external barrier", name);
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return Set.of();
         }
     }
 }

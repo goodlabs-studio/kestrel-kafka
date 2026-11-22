@@ -16,6 +16,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- Milestone D, slice S9a (#93, #33): scenario composition in the Java engine (ADR-0012, "Composition"): `Step.Parallel` (fail-fast or wait-all, bounded, joined), `Conditional`, `Repeat`, `Barrier`, `AwaitSignal` (`ExternalSignals`), typed `Condition`s over witnesses, `Fragment` with typed parameters, composition rules checked before any backend is asked (`Steps.problem`), and a result for every step (`StepProgress`, `StepResult`, `ScenarioResult.steps`, `ExecuteScenario.run(scenario, progress)`); `FailureReason.RETRIES_EXHAUSTED`. Additive Java API; not on the wire yet.
+
 - Milestone D, M-D3 (#93, #33; DEC-D16): a definition-stage `Invalid` is now decided before any backend is asked (`ScenarioRunner.validate`; it takes precedence over `Unsupported` and `Inapplicable`); `ScenarioOutcome.Cancelled` and `InfrastructureError` gain an additive `assertions` diagnostic (the 1-argument constructors remain); a run whose cleanup failed completes and judges its trace and keeps the asserted facts; `OutcomeAggregationTest` is the single table over the aggregation matrix; the remote `RunOutcome.assertions` carries the diagnostic for CANCELLED and INFRASTRUCTURE_ERROR.
 
 - Milestone D, slice S2g (#59): Fetch (API 1) faults on kfake: typed errors `1`, `6` and `29` before apply, by topic and partition; `FetchFaultContract` drives an unmodified Java consumer (retried, surfaced as out of range, surfaced as authorization failure).
