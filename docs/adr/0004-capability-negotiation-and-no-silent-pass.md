@@ -27,6 +27,10 @@ Backends declare fine-grained capabilities as open string ids (`CapabilityId`), 
 
 `ScenarioExecutionService` enforces both gates and owns session lifecycle.
 
+### Support is negotiated, not a property of the scenario
+
+A scenario definition states backend-independent behavioural and evidence requirements. Whether it is supported is the result of negotiating those requirements against the selected backend implementation, its version, its configuration and the protocol variant; it is never stored in the definition. So the same immutable definition can be `Unsupported` on one backend, run on another, and run on the first after an upgrade, without being edited. An unsupported requirement is refused explicitly (`Unsupported`, never `Failed`: the behaviour was never tested) and never weakens the scenario. A backend that advertises a capability and then fails to honour it is not `Unsupported`: it is a contract violation, an `InfrastructureError` (below). Some capabilities belong to the KESTREL execution engine (ordered steps, and later parallel steps), not to a backend; their availability does not depend on one, although an individual step may need a backend capability. Verified by `SupportIsNegotiatedTest` (#205).
+
 ### Required capabilities are derived, not trusted
 
 A scenario's required capabilities are `Scenario.requiredCapabilities()`: what its steps and assertions need, derived from them, plus any the author states in `Scenario.requirements` (for example one tied to the cluster configuration). A scenario cannot under-declare, because the derivation is not optional. This matters because whether a fault can be honored depends on its phase, the Kafka API, the action and the error code.

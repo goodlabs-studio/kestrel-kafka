@@ -28,6 +28,7 @@ type connStall struct {
 	timerOnce sync.Once
 	timer     atomic.Pointer[time.Timer]
 	read      atomic.Int64
+	held      []byte // the input byte that arrived at the boundary, kept until the stall is released
 	written   atomic.Int64
 }
 
@@ -59,26 +60,22 @@ func (s *connStall) stop() {
 	}
 }
 
-// readLimit is how many bytes a read of up to want may take now, blocking while the stall holds input back. ok is
-// false when the connection was lost while it waited.
-func (s *connStall) readLimit(want int, lost <-chan struct{}) (limit int, ok bool) {
+// readLimit is how many bytes a read of up to want may take now. atBoundary is true when the input boundary is
+// reached and the stall still holds: the caller must then wait for input to be pending before it engages the bound
+// (holdInput), because the bound is counted from the moment the stall first holds something back, not from the
+// moment the broker first looked for input.
+func (s *connStall) readLimit(want int) (limit int, atBoundary bool) {
 	if s == nil || s.spec.InputAfter < 0 || s.isReleased() {
-		return want, true
+		return want, false
 	}
 	allowed := s.spec.InputAfter - s.read.Load()
 	if allowed <= 0 {
-		s.engage()
-		select {
-		case <-s.released:
-			return want, true
-		case <-lost:
-			return 0, false
-		}
+		return 0, true
 	}
 	if int64(want) > allowed {
-		return int(allowed), true
+		return int(allowed), false
 	}
-	return want, true
+	return want, false
 }
 
 // writeThrough writes p to the socket, stopping at the output boundary of a stall until it is released.
@@ -116,4 +113,35 @@ func (c *tconn) writeThrough(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	s.written.Add(int64(n))
 	return total + n, err
+}
+
+// holdInput is a read at the input boundary. It waits until a byte of input is actually pending (it takes one byte
+// off the socket to know), engages the bound at that moment, and holds the byte until the stall is released or the
+// connection lost; it then hands the byte on first. A stall with nothing to hold back never starts its bound.
+func (c *tconn) holdInput(p []byte) (int, error) {
+	s := c.stall
+	if len(s.held) == 0 {
+		var one [1]byte
+		n, err := c.Conn.Read(one[:])
+		if n > 0 {
+			s.held = append(s.held, one[0])
+			s.engage()
+		}
+		if err != nil {
+			c.noteReadError(err)
+			if len(s.held) == 0 {
+				return 0, err
+			}
+		}
+	}
+	select {
+	case <-s.released:
+	case <-c.lost:
+		return 0, net.ErrClosed
+	}
+	n := copy(p, s.held)
+	s.held = s.held[n:]
+	s.read.Add(int64(n))
+	c.collect(p[:n])
+	return n, nil
 }
