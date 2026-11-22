@@ -857,7 +857,17 @@ final class KafkaTraffic
      */
     @Override
     public PendingRequest start(ClusterSession session, Api api) {
-        HeldClient client = api == Api.PRODUCE ? new HeldProduce(session) : new HeldCommit(session);
+        HeldClient client;
+        switch (api) {
+            case PRODUCE:
+                client = new HeldProduce(session);
+                break;
+            case END_TXN:
+                client = new HeldEndTxn(session);
+                break;
+            default:
+                client = new HeldCommit(session);
+        }
         heldClients.add(client);
         client.begin();
         return client;
@@ -964,6 +974,83 @@ final class KafkaTraffic
         void terminate() {
             // Zero patience: pending sends fail and the connections are closed, which is the client going away.
             producer.close(java.time.Duration.ZERO);
+        }
+    }
+
+    /**
+     * An unmodified transactional producer that begins a transaction, has one record acknowledged and then commits:
+     * the commit is the EndTxn a hold holds (D3-12). Everything before it runs in {@link #begin()}.
+     */
+    private static final class HeldEndTxn extends HeldClient {
+        private static final java.util.concurrent.atomic.AtomicInteger IDS = new java.util.concurrent.atomic.AtomicInteger();
+        private final KafkaProducer<byte[], byte[]> producer;
+        private final java.util.concurrent.CompletableFuture<Void> result = new java.util.concurrent.CompletableFuture<>();
+        private Thread thread;
+
+        HeldEndTxn(ClusterSession session) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "kestrel-hold-" + IDS.incrementAndGet() + "-" + System.nanoTime());
+            config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 120_000);
+            config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 130_000);
+            config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 120_000);
+            config.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, 120_000);
+            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            this.producer = new KafkaProducer<>(config);
+        }
+
+        @Override
+        void begin() {
+            try {
+                producer.initTransactions();
+                producer.beginTransaction();
+                producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(30, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                producer.close(java.time.Duration.ZERO);
+                throw new AssertionError("the transaction could not be begun before its commit", e);
+            }
+            thread = new Thread(() -> {
+                try {
+                    producer.commitTransaction();
+                    result.complete(null);
+                } catch (Throwable t) {
+                    result.completeExceptionally(t);
+                } finally {
+                    producer.close(java.time.Duration.ZERO);
+                }
+            }, "held-end-txn");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        @Override
+        boolean done() {
+            return result.isDone();
+        }
+
+        @Override
+        Throwable result() {
+            try {
+                result.join();
+                return null;
+            } catch (java.util.concurrent.CompletionException e) {
+                return e.getCause();
+            }
+        }
+
+        @Override
+        void terminate() {
+            // Zero patience: the commit fails and the connections are closed, which is the client going away.
+            producer.close(java.time.Duration.ZERO);
+            try {
+                thread.join(15_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (thread.isAlive()) {
+                throw new AssertionError("the committing producer did not give up its connections");
+            }
         }
     }
 

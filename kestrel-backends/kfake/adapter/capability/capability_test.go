@@ -92,7 +92,7 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 	for _, id := range Advertised() {
 		got[id] = true
 	}
-	for _, api := range []int16{ProduceAPI, OffsetCommitAPI} {
+	for _, api := range []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI} {
 		for _, id := range []string{HoldID(api), WithholdID(api)} {
 			if !got[id] {
 				t.Errorf("%s is proven by the hold contract and must be advertised", id)

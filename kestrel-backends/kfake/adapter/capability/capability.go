@@ -92,11 +92,12 @@ const (
 	PhaseBeforeSend  = "before-send"
 )
 
-// HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the two with a
-// witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets), proven by the hold
+// HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the ones with a
+// witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets; EndTxn: the last stable
+// offset, D3-12), proven by the hold
 // contract. ApiVersions and Metadata are not here by design: their connection cannot be attributed, and a request
 // without a binding is never held (ADR-0015 section 3a).
-var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI}
+var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
 // ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
 const (

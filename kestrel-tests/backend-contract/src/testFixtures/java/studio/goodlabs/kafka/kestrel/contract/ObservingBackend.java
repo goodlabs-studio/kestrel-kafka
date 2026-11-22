@@ -262,6 +262,10 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-apply.hold.api-8.bound"),
             new CapabilityId("fault.before-send.withhold.api-0.bound"),
             new CapabilityId("fault.before-send.withhold.api-8.bound"),
+            new CapabilityId("fault.before-apply.hold.api-26.signal"),
+            new CapabilityId("fault.before-send.withhold.api-26.signal"),
+            new CapabilityId("fault.before-apply.hold.api-26.bound"),
+            new CapabilityId("fault.before-send.withhold.api-26.bound"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
@@ -446,6 +450,9 @@ public final class ObservingBackend implements ClusterBackend {
     private static final class StateModel {
         final List<StateValue.LogRecord> log = new ArrayList<>();
         final Map<String, Long> commits = new HashMap<>();
+        /** First offsets of the open transactions, oldest first: the smallest pins the last stable offset. */
+        final List<Integer> open = new ArrayList<>();
+        int lastCommittedStart;
     }
 
     private static final TopicPartition STATE_PARTITION = new TopicPartition("contract-topic", 0);
@@ -900,7 +907,7 @@ public final class ObservingBackend implements ClusterBackend {
                             throw new BackendError.NotFound("no partition " + partition);
                         }
                         long end = model.log.size() + (stateFlaw == StateFlaw.HIGH_WATERMARK_OFF_BY_ONE ? 1 : 0);
-                        offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(end)));
+                        offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(model.open.isEmpty() ? end : model.open.get(0))));
                     }
                     return new StateValue.PartitionOffsetsValue(offsets);
                 }
@@ -1598,6 +1605,12 @@ public final class ObservingBackend implements ClusterBackend {
             synchronized (model) {
                 if (api == HoldTraffic.Api.PRODUCE) {
                     model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                } else if (api == HoldTraffic.Api.END_TXN) {
+                    // The commit of the most recently begun open transaction: its marker ends the log.
+                    model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {2}, new byte[] {2}));
+                    if (!model.open.isEmpty()) {
+                        model.lastCommittedStart = model.open.remove(model.open.size() - 1);
+                    }
                 } else {
                     model.commits.put(OffsetCommitFaultContract.GROUP, HoldTraffic.COMMIT_OFFSET);
                 }
@@ -1610,6 +1623,12 @@ public final class ObservingBackend implements ClusterBackend {
                 if (api == HoldTraffic.Api.PRODUCE) {
                     if (!model.log.isEmpty()) {
                         model.log.remove(model.log.size() - 1);
+                    }
+                } else if (api == HoldTraffic.Api.END_TXN) {
+                    if (!model.log.isEmpty()) {
+                        model.log.remove(model.log.size() - 1);
+                        model.open.add(model.lastCommittedStart);
+                        java.util.Collections.sort(model.open);
                     }
                 } else {
                     model.commits.remove(OffsetCommitFaultContract.GROUP);
@@ -1630,6 +1649,14 @@ public final class ObservingBackend implements ClusterBackend {
         HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
             Pending pending = new Pending();
             synchronized (lock) {
+                if (api == HoldTraffic.Api.END_TXN) {
+                    // The transaction was begun and its record acknowledged before the EndTxn that commits it.
+                    StateModel model = stateModel();
+                    synchronized (model) {
+                        model.open.add(model.log.size());
+                        model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                    }
+                }
                 long connection = ++connections;
                 RequestId request = new RequestId("req-" + (++requests));
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(

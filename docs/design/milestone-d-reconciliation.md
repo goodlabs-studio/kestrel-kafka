@@ -64,7 +64,7 @@ Each slice is red first, across Java, wire, sidecar and contract, and lands in a
 | S3 group state witness and richer partition offsets | D4-02..08, D4-13, D4-16, D5b-02/12 | NotStarted |
 | S4 transport faults: refuse-connect, reset, latency, timer release | D2-01/03/09/10 | S4a-1 reset (D2-03) verified locally; S4b timed release and latency (D2-09/10) verified locally (`releaseAfter`, `BOUND_EXPIRED`); S4c refuse-connect (D2-01, a connection-scoped rule, ADR-0015 amendment) verified locally as a close at accept; S4d connection stalls (D2-04/06/07/08: stop-reading, input and output byte boundaries, blackhole, bound- or close-released, no release on signal, no stall event) verified locally. The host does not project `ResetConnection` (no `fault.action.reset` feature): not projected |
 | S5 remote scenario runs (validate, create, get, cancel, retention, limits) | D8-01..04, D9-01..08, D9-11, D9-14..18 | NotStarted |
-| S6 EndTxn hold and the transaction witness | D3-12/13/14 | NotStarted |
+| S6 EndTxn hold and the transaction witness | D3-12/13/14 | S6a EndTxn hold and withhold (D3-12) verified locally through `HoldContract` (`HoldTraffic.Api.END_TXN`, witness: last stable offset); D3-13 and D3-14 not yet |
 | S7 security options (ACL, SASL), TLS only after the frame-visibility proof | D6-09/10/11 | NotStarted |
 | S8 recovery and negative-interval oracles | D7-11/12 | NotStarted |
 | S9 parallel, conditional, repeat, barrier, fragments | D8-05..14, D9-19 | NotStarted |

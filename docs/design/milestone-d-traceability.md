@@ -49,9 +49,9 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D3-07 applied, ack lost | W | exists (ADR-0013) | Exists |
 | D3-08 InitProducerId faults | N | S2f | Verified for the request fault (15, 51, `InitProducerIdFaultContract`; 31 withdrawn as unstable); epoch transitions are not witnessed | Partial |
 | D3-09 / 10 / 11 txn init, enrolment, offsets | N | S2h | Verified for the request faults on AddPartitionsToTxn (15, 51, 90), AddOffsetsToTxn (15, 51, 90) and TxnOffsetCommit (15, 90) (`TransactionFaultContract`, unmodified transactional Java producer); transaction state and fencing are not witnessed | Partial |
-| D3-12 EndTxn hold, fail, lost response | W | S2h, S6 | Partial: EndTxn typed errors before apply (15, 51, 90) verified; hold and lost response are not done |
+| D3-12 EndTxn hold, fail, lost response | W | S2h, S6a | Partial: EndTxn typed errors before apply (15, 51, 90) verified; S6a: `HoldRequest` and `WithholdResponse` (signal and bound) on EndTxn (`fault.before-apply.hold.api-26.*`, `fault.before-send.withhold.api-26.*`) verified by `HoldContract` with an unmodified transactional Java producer and the last stable offset as the witness of the commit; a lost response is a withheld one whose connection is lost (the effect stays applied). An after-apply disconnect cell for EndTxn and the other transaction APIs are not built |
 | D3-13 txn visibility | N | S6 | NotStarted |
-| D3-14 recovery after ambiguous commit | N | S6 | NotStarted |
+| D3-14 recovery after ambiguous commit | N | S6 | NotStarted: needs an after-apply disconnect of EndTxn with its own contract and what kfake answers to the producer's retry; not provable with the cells above |
 | D3-15 coordinator move in a txn | X targeted | none | Unsupported |
 
 ## D4 groups

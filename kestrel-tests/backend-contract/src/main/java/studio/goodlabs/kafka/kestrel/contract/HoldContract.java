@@ -139,6 +139,11 @@ public interface HoldContract extends ObservationFixture {
     }
 
     private static RequestSelector selector(HoldTraffic.Api api) {
+        if (api == HoldTraffic.Api.END_TXN) {
+            return new RequestSelector(
+                    KafkaApiKey.of(HoldTraffic.Api.END_TXN.key()), Optional.empty(), Optional.empty(), Optional.empty(),
+                    new Occurrence(1, OccurrenceScope.CLUSTER));
+        }
         return api == HoldTraffic.Api.PRODUCE
                 ? RequestSelector.of(
                         KnownKafkaIds.PRODUCE, PARTITION.topic(), PARTITION.partition(),
@@ -180,7 +185,7 @@ public interface HoldContract extends ObservationFixture {
                 response ? ObservationCapabilities.RESPONSE_WITHHELD : ObservationCapabilities.REQUEST_HOLD_RESOLVED,
                 response ? ObservationCapabilities.RESPONSE_RELEASED : ObservationCapabilities.REQUEST_HOLD_RESOLVED,
                 CoreCapabilities.STATE_INSPECTION,
-                api == HoldTraffic.Api.PRODUCE
+                api == HoldTraffic.Api.PRODUCE || api == HoldTraffic.Api.END_TXN
                         ? StateQuery.capabilityOf("partition-offsets")
                         : StateQuery.capabilityOf("committed-offsets")));
         Set<CapabilityId> missing = new HashSet<>(needed);
@@ -193,6 +198,12 @@ public interface HoldContract extends ObservationFixture {
 
     /** How many effects of {@code api} the cluster holds: records in the partition, or the committed offset (-1 for none). */
     private static long effect(ClusterSession session, HoldTraffic.Api api) {
+        if (api == HoldTraffic.Api.END_TXN) {
+            // The effect of an EndTxn that commits is that the last stable offset reaches the end of the log: until
+            // then the open transaction's records are not visible to a read_committed reader (D3-12, D3-13).
+            return partitionOffsets(session).lastStableOffset().orElseThrow(
+                    () -> new AssertionError("a witness of the effect of EndTxn needs the last stable offset"));
+        }
         if (api == HoldTraffic.Api.PRODUCE) {
             StateAnswer answer = session.state()
                     .snapshot(StateRequest.unordered(new StateQuery.PartitionOffsets(Set.of(PARTITION))))
@@ -211,12 +222,46 @@ public interface HoldContract extends ObservationFixture {
         return offsets.getOrDefault(PARTITION, -1L);
     }
 
-    private static long none(HoldTraffic.Api api) {
-        return api == HoldTraffic.Api.PRODUCE ? 0 : -1;
+    private static StateValue.PartitionOffset partitionOffsets(ClusterSession session) {
+        StateAnswer answer = session.state()
+                .snapshot(StateRequest.unordered(new StateQuery.PartitionOffsets(Set.of(PARTITION))))
+                .answer();
+        assertThat(answer).isInstanceOf(StateAnswer.Present.class);
+        return ((StateValue.PartitionOffsetsValue) ((StateAnswer.Present) answer).value()).offsets().get(PARTITION);
     }
 
+    private static long none(HoldTraffic.Api api) {
+        return api == HoldTraffic.Api.OFFSET_COMMIT ? -1 : 0;
+    }
+
+    /** The effect of one request that took effect: a record, a committed offset, or a committed transaction of one record. */
     private static long applied(HoldTraffic.Api api) {
-        return api == HoldTraffic.Api.PRODUCE ? 1 : HoldTraffic.COMMIT_OFFSET;
+        switch (api) {
+            case PRODUCE:
+                return 1;
+            case END_TXN:
+                return 2; // the record and the commit marker: the log ends at 2 and the last stable offset reaches it
+            default:
+                return HoldTraffic.COMMIT_OFFSET;
+        }
+    }
+
+    /**
+     * Asserts that the request of a second, unheld client took effect while another request of the same API is held.
+     * For EndTxn the held transaction is still open and pins the last stable offset at its own first record, so the
+     * other's commit shows as the log ending after three entries (the held record, the other's record and its marker)
+     * with the stable offset still at the held transaction's start.
+     */
+    private static void assertOtherApplied(ClusterSession session, HoldTraffic.Api api, String what) {
+        if (api == HoldTraffic.Api.END_TXN) {
+            StateValue.PartitionOffset offsets = partitionOffsets(session);
+            assertThat(offsets.highWatermark()).as("%s: %s: the other transaction was committed", api, what).isEqualTo(3);
+            assertThat(offsets.lastStableOffset())
+                    .as("%s: %s: an open (held) transaction pins the last stable offset", api, what)
+                    .hasValue(0);
+            return;
+        }
+        assertThat(effect(session, api)).as("%s: %s", api, what).isEqualTo(applied(api));
     }
 
     private ObservationProbe watch(ClusterSession session) {
@@ -421,8 +466,7 @@ public interface HoldContract extends ObservationFixture {
                         .as("%s: a held request does not stop another request, on a connection of its own, from being served", api)
                         .isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
                 assertThat(held.outcome()).as("%s: while the held one still waits", api).isEmpty();
-                assertThat(effect(session, api)).as("%s: only the request that was not held has taken effect", api)
-                        .isEqualTo(applied(api));
+                assertOtherApplied(session, api, "only the request that was not held has taken effect");
                 session.faults().release(rule.id());
                 assertThat(held.awaitOutcome(observationTimeout())).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
             }
@@ -466,9 +510,7 @@ public interface HoldContract extends ObservationFixture {
             assertThat(earlier.outcome())
                     .as("%s: the earlier arming's request is still held, not answered", api)
                     .isEmpty();
-            assertThat(effect(session, api))
-                    .as("%s: only the new arming's request was applied: the earlier one is still not applied", api)
-                    .isEqualTo(applied(api));
+            assertOtherApplied(session, api, "only the new arming's request was applied: the earlier one is still not applied");
             assertThat(probe.events().stream()
                             .filter(e -> e instanceof ScenarioEvent.RequestHoldResolved r && r.requestId().equals(first.requestId())))
                     .as("%s: the earlier hold has no resolution yet", api)
