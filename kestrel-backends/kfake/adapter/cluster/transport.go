@@ -450,10 +450,11 @@ type tconn struct {
 
 func (c *tconn) Read(p []byte) (int, error) {
 	if c.stall != nil {
-		limit, ok := c.stall.readLimit(len(p), c.lost)
-		if !ok {
-			// Lost while input was held back: the connection is closed under the reader, as for a hold.
-			return 0, net.ErrClosed
+		limit, atBoundary := c.stall.readLimit(len(p))
+		if atBoundary {
+			// Input is held back: the bound starts when input is pending, and a loss while it waits closes the
+			// connection under the reader, as for a hold.
+			return c.holdInput(p)
 		}
 		p = p[:limit]
 	}
@@ -465,17 +466,21 @@ func (c *tconn) Read(p []byte) (int, error) {
 		c.collect(p[:n])
 	}
 	if err != nil {
-		c.mu.Lock()
-		c.peerGone = true
-		c.mu.Unlock()
-		var ne net.Error
-		if !(errors.As(err, &ne) && ne.Timeout()) {
-			// A read that failed is a connection that is gone: end of stream is a close, anything else a reset or a
-			// close under the reader. Only a timeout is not definitive, and kfake sets none.
-			c.markLost()
-		}
+		c.noteReadError(err)
 	}
 	return n, err
+}
+
+// noteReadError records a failed read: end of stream is a close, anything else a reset or a close under the reader.
+func (c *tconn) noteReadError(err error) {
+	c.mu.Lock()
+	c.peerGone = true
+	c.mu.Unlock()
+	var ne net.Error
+	if !(errors.As(err, &ne) && ne.Timeout()) {
+		// Only a timeout is not definitive, and kfake sets none.
+		c.markLost()
+	}
 }
 
 // markLost closes the loss signal, once.
