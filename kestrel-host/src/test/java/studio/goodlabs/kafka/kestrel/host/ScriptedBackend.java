@@ -128,6 +128,23 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     /** State reads that reached a session. */
     final AtomicInteger stateReads = new AtomicInteger();
 
+    /** Whether the backend presents the Kafka release it was asked for (ADR-0007), as a backend that reports compatibility does. */
+    volatile boolean compatibilityPresented;
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution resolveCompatibility(
+            ClusterSpecification spec, Set<studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement> brokerRequirements) {
+        if (!compatibilityPresented) {
+            return ClusterBackend.super.resolveCompatibility(spec, brokerRequirements);
+        }
+        return new studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Presents(presented(spec));
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility presented(ClusterSpecification spec) {
+        return studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility.uniform(spec.brokers(),
+                studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile.ofRelease(spec.target().release()));
+    }
+
     @Override
     public String name() {
         return "scripted";
@@ -171,6 +188,9 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             throw new IllegalStateException("the backend broke while starting");
         }
         Session session = new Session("scripted-" + (sessions.size() + 1));
+        if (compatibilityPresented) {
+            session.compatibility = Optional.of(presented(spec));
+        }
         sessions.add(session);
         return session;
     }
@@ -403,6 +423,14 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             synchronized (lock) {
                 return closed;
             }
+        }
+
+        /** What the session reports as its effective compatibility (the promise kept), or nothing. */
+        volatile Optional<studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility> compatibility = Optional.empty();
+
+        @Override
+        public Optional<studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility> effectiveCompatibility() {
+            return compatibility;
         }
 
         @Override

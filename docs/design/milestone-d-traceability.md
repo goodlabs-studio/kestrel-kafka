@@ -147,10 +147,10 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | D8-09 barriers | S9a, S9b | Verified (Proposed on the wire; branch barriers and external signals; C84, C85, C87) |
 | D8-13 fragments with typed interfaces | S9a, S9b | Verified (Proposed on the wire; `Fragment`, typed parameters substituted into text slots; C86); only text is parameterised |
 | D8-14 typed runtime bindings | S9a, S9b | Verified (Proposed on the wire): the named results of witness steps are the only runtime values, no global variable |
-| D8-15 variants | exists (ADR-0007), not on the wire | Partial |
+| D8-15 variants | exists (ADR-0007); S9d on the wire | Verified (Proposed on the wire; `ScenarioDefinition.variants`, requirements on API versions, features and client mode, premises, the declared client profile, selection recorded in `Run.selection`: C95 to C97 in Java and against the real sidecar); no requirement on a Kafka release as such exists in the engine |
 | D8-16 / 17 per-step results, composition | S9a, S9b | Verified (Proposed on the wire: `Run.steps`; deterministic precedence among branch failures in the engine; C85, C88, C89) |
 | D8-18 cleanup on all terminal paths | exists (runner restore) | Exists |
-| D8-19 definition provenance | S5 | NotStarted |
+| D8-19 definition provenance | S9d | Verified (Proposed; `Run.provenance`: digest of the canonical meaning, schema version, name, the caller's revision, bound parameters, required capabilities, and the selected variant in `Run.selection`: C98); the digest is not a signature |
 | D9-01 versioned portable typed schema | S5 | Verified (Proposed; C74, C83) |
 | D9-02 side-effect-free validation | S5 | Verified (Proposed; C74; diagnostics are hints only) |
 | D9-03 preflight against the backend | S5 | Verified (Proposed; C78, a run that ends UNSUPPORTED) |

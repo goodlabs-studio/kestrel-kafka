@@ -15,6 +15,15 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProtocolMode;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureId;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -45,7 +54,19 @@ final class RemoteScenarios {
 
     /** A definition decoded and checked: what to run, where, and its identity for idempotency. */
     record Plan(String backend, Map<String, String> options, Scenario scenario, boolean externalWorkload, String fingerprint,
-            Set<String> barriers) {}
+            Set<String> barriers, RemoteProto.DefinitionProvenance provenance, List<RemoteProto.VariantCapabilities> variantCapabilities) {
+
+        /** What the selected variant required of the backend. */
+        List<String> capabilitiesOf(String variant) {
+            return variantCapabilities.stream().filter(v -> v.getVariant().equals(variant)).findFirst()
+                    .<List<String>>map(RemoteProto.VariantCapabilities::getRequiredCapabilityIdsList).orElse(List.of());
+        }
+
+        /** Everything a backend must provide for any variant (the scenario's own when it has none), sorted. */
+        List<String> requiredCapabilityIds() {
+            return provenance.getRequiredCapabilityIdsList();
+        }
+    }
 
     /**
      * Decodes a definition completely, or refuses it. Nothing here calls a backend: the backend's options are the backend's to
@@ -84,10 +105,18 @@ final class RemoteScenarios {
         }
         List<Step> steps;
         List<Assertion> assertions = new ArrayList<>();
+        List<ScenarioVariant> variants = new ArrayList<>();
+        Map<String, String> bound = new TreeMap<>();
+        ScenarioCompatibility compatibility;
         try {
             // Parameters, fragments and arguments are expanded here, once: the engine runs plain steps and has no variable.
-            UnaryOperator<String> binding = Fragment.binding(parameters(definition.getParametersList()), definition.getArgumentsMap());
+            List<Fragment.Parameter> declared = parameters(definition.getParametersList());
+            UnaryOperator<String> binding = Fragment.binding(declared, definition.getArgumentsMap());
+            declared.forEach(parameter -> bound.put(parameter.name(), binding.apply("${" + parameter.name() + "}")));
             Decoder decoder = new Decoder(definition.getExternalWorkload(), holds, fragments(definition, holds), binding);
+            if (definition.getVariantsCount() > 0 && definition.getStepsCount() > 0) {
+                throw invalid("a definition with variants takes its steps from the selected variant: state no steps of its own");
+            }
             steps = Steps.map(decoder.steps(definition.getStepsList(), "step", 0, true), binding);
             for (int i = 0; i < definition.getAssertionsCount(); i++) {
                 assertions.add(assertion(i + 1, definition.getAssertions(i), binding));
@@ -96,6 +125,27 @@ final class RemoteScenarios {
             if (composition.isPresent()) {
                 throw invalid("the steps are not valid: " + composition.get());
             }
+            for (RemoteProto.VariantSpec variant : definition.getVariantsList()) {
+                String where = "variant '" + variant.getName() + "'";
+                List<Step> variantSteps = Steps.map(decoder.steps(variant.getStepsList(), where + " step", 0, true), binding);
+                Optional<String> problem = Steps.problem(variantSteps);
+                if (problem.isPresent()) {
+                    throw invalid(where + ": the steps are not valid: " + problem.get());
+                }
+                List<RuntimePremise> premises = new ArrayList<>();
+                for (RemoteProto.PremiseSpec premise : variant.getPremisesList()) {
+                    premises.add(premise(where, premise));
+                }
+                variants.add(new ScenarioVariant(variant.getName(), requirements(where, variant.getApplicabilityList()), variantSteps, premises));
+            }
+            if (definition.hasClient() && !definition.getExternalWorkload()) {
+                throw invalid("a client profile describes the external workload's client, and the run has no external workload");
+            }
+            ClientProfile client = definition.hasClient()
+                    ? ClientProfile.declared(definition.getClient().getLibrary(),
+                            definition.getClient().getModesList().stream().map(ClientProtocolMode::new).collect(java.util.stream.Collectors.toSet()))
+                    : ClientProfile.undeclared();
+            compatibility = new ScenarioCompatibility(requirements("the definition", definition.getRequirementsList()), client);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the definition is not valid: " + bad.getMessage());
         }
@@ -103,13 +153,113 @@ final class RemoteScenarios {
         try {
             scenario = new Scenario(
                     definition.getName(), cluster, Set.of(), steps, assertions,
-                    Duration.ofMillis(Integer.toUnsignedLong(definition.getDeadlineMillis())));
+                    Duration.ofMillis(Integer.toUnsignedLong(definition.getDeadlineMillis())), compatibility, variants);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the scenario is not valid: " + bad.getMessage());
         }
+        List<RemoteProto.VariantCapabilities> variantCapabilities = new ArrayList<>();
+        Set<String> union = new java.util.TreeSet<>();
+        if (scenario.hasVariants()) {
+            for (ScenarioVariant variant : scenario.variants()) {
+                List<String> ids = capabilityIds(scenario.resolve(variant));
+                variantCapabilities.add(RemoteProto.VariantCapabilities.newBuilder().setVariant(variant.name()).addAllRequiredCapabilityIds(ids).build());
+                union.addAll(ids);
+            }
+        } else {
+            union.addAll(capabilityIds(scenario));
+        }
+        String fingerprint = Fingerprint.ofRun(definition);
+        RemoteProto.DefinitionProvenance provenance = RemoteProto.DefinitionProvenance.newBuilder()
+                .setDigest("sha-256:" + fingerprint).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
+                .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union).build();
         return new Plan(
                 definition.getBackend(), new TreeMap<>(definition.getBackendOptionsMap()), scenario, definition.getExternalWorkload(),
-                Fingerprint.ofRun(definition), barriers(steps));
+                fingerprint, barriers(allSteps(steps, variants)), provenance, variantCapabilities);
+    }
+
+    private static List<String> capabilityIds(Scenario resolved) {
+        return resolved.requiredCapabilities().stream().map(requirement -> requirement.id().value()).sorted().toList();
+    }
+
+    private static List<Step> allSteps(List<Step> steps, List<ScenarioVariant> variants) {
+        List<Step> all = new ArrayList<>(steps);
+        variants.forEach(variant -> all.addAll(variant.steps()));
+        return all;
+    }
+
+    private static CompatibilityRequirements requirements(String where, List<RemoteProto.CompatibilityRequirementSpec> wire) {
+        List<CompatibilityRequirement> all = new ArrayList<>();
+        for (RemoteProto.CompatibilityRequirementSpec spec : wire) {
+            switch (spec.getKindCase()) {
+                case API_VERSIONS: {
+                    RemoteProto.ApiVersionsRequirement api = spec.getApiVersions();
+                    all.add(new CompatibilityRequirement.ApiVersions(apiKey(where, api.hasApiKey(), api.getApiKey()),
+                            versionRange(where, api.hasMin(), api.getMin(), api.hasMax(), api.getMax())));
+                    break;
+                }
+                case FEATURE: {
+                    RemoteProto.FeatureRequirement feature = spec.getFeature();
+                    if (feature.getFeature().isBlank()) {
+                        throw invalid(where + ": a feature requirement must name the feature");
+                    }
+                    FeatureId id = new FeatureId(feature.getFeature());
+                    switch (feature.getState()) {
+                        case FEATURE_REQUIREMENT_STATE_ENABLED:
+                            all.add(feature.hasMinLevel()
+                                    ? CompatibilityRequirement.Feature.enabledAtLevel(id, feature.getMinLevel())
+                                    : CompatibilityRequirement.Feature.enabled(id));
+                            break;
+                        case FEATURE_REQUIREMENT_STATE_DISABLED:
+                            if (feature.hasMinLevel()) {
+                                throw invalid(where + ": a feature level only applies to an enabled feature");
+                            }
+                            all.add(CompatibilityRequirement.Feature.disabled(id));
+                            break;
+                        case FEATURE_REQUIREMENT_STATE_ABSENT:
+                            if (feature.hasMinLevel()) {
+                                throw invalid(where + ": a feature level only applies to an enabled feature");
+                            }
+                            all.add(CompatibilityRequirement.Feature.absent(id));
+                            break;
+                        default:
+                            throw invalid(where + ": the requirement on feature " + feature.getFeature() + " states no state");
+                    }
+                    break;
+                }
+                case CLIENT_MODE:
+                    all.add(new CompatibilityRequirement.ClientMode(new ClientProtocolMode(spec.getClientMode().getMode())));
+                    break;
+                default:
+                    throw invalid(where + ": a requirement states no kind");
+            }
+        }
+        return new CompatibilityRequirements(all);
+    }
+
+    private static RuntimePremise premise(String where, RemoteProto.PremiseSpec spec) {
+        if (spec.getKindCase() != RemoteProto.PremiseSpec.KindCase.API_VERSION_OBSERVED) {
+            throw invalid(where + ": a premise states no kind");
+        }
+        RemoteProto.ApiVersionObservedPremise observed = spec.getApiVersionObserved();
+        return new RuntimePremise.ApiVersionObserved(apiKey(where, observed.hasApiKey(), observed.getApiKey()),
+                versionRange(where, observed.hasMin(), observed.getMin(), observed.hasMax(), observed.getMax()));
+    }
+
+    private static KafkaApiKey apiKey(String where, boolean set, int value) {
+        if (!set) {
+            throw invalid(where + ": an API must state its key (0 is Produce, so not set is not 0)");
+        }
+        return KafkaApiKey.of(value);
+    }
+
+    private static ApiVersionRange versionRange(String where, boolean hasMin, int min, boolean hasMax, int max) {
+        if (!hasMin || !hasMax) {
+            throw invalid(where + ": a version range must state both bounds");
+        }
+        if (min < 0 || max < 0 || max > Short.MAX_VALUE) {
+            throw invalid(where + ": a version bound is out of range");
+        }
+        return ApiVersionRange.of(min, max);
     }
 
     /** The names of the external barriers the steps wait at. */
@@ -429,6 +579,14 @@ final class RemoteScenarios {
             }
             wire.addWitnesses(witness);
         }
+        return wire.build();
+    }
+
+    /** The selection a run recorded, as the wire states it: the variant, the verdicts of its requirements and what it required. */
+    static RemoteProto.RunVariantSelection selectionToWire(studio.goodlabs.kafka.kestrel.domain.outcome.VariantSelection selection, Plan plan) {
+        RemoteProto.RunVariantSelection.Builder wire = RemoteProto.RunVariantSelection.newBuilder().setVariant(selection.variant())
+                .addAllRequiredCapabilityIds(plan.capabilitiesOf(selection.variant()));
+        selection.evidence().forEach(verdict -> wire.addEvidence(verdict.toString()));
         return wire.build();
     }
 

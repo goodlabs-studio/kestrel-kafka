@@ -101,7 +101,7 @@ final class Fingerprint {
      * and carry unknown fields. Versioned, so two versions never compare equal by accident.
      */
     static String ofRun(RemoteProto.ScenarioDefinition definition) {
-        StringBuilder canonical = new StringBuilder("run/v2\n");
+        StringBuilder canonical = new StringBuilder("run/v3\n");
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
         field(canonical, "name", definition.getName());
         field(canonical, "backend", definition.getBackend());
@@ -152,7 +152,63 @@ final class Fingerprint {
             fragments.merge(fragment.getName(), one.toString(), (a, b) -> a + "|duplicate|" + b);
         }
         field(canonical, "fragments", sorted(fragments));
+        field(canonical, "revision", definition.getRevision());
+        // Variants are a set by name (a selection never depends on their order); a requirement or a premise is a set as well.
+        java.util.TreeMap<String, String> variants = new java.util.TreeMap<>();
+        for (RemoteProto.VariantSpec variant : definition.getVariantsList()) {
+            StringBuilder one = new StringBuilder();
+            field(one, "applicability", framedAll(sortedRequirements(variant.getApplicabilityList())));
+            field(one, "steps", canonicalSteps(variant.getStepsList()));
+            java.util.TreeSet<String> premises = new java.util.TreeSet<>();
+            variant.getPremisesList().forEach(premise -> premises.add(canonicalPremise(premise)));
+            field(one, "premises", framedAll(premises));
+            variants.merge(variant.getName(), one.toString(), (a, b) -> a + "|duplicate|" + b);
+        }
+        field(canonical, "variants", sorted(variants));
+        field(canonical, "requirements", framedAll(sortedRequirements(definition.getRequirementsList())));
+        if (definition.hasClient()) {
+            java.util.TreeSet<String> modes = new java.util.TreeSet<>(definition.getClient().getModesList());
+            field(canonical, "client", framed(definition.getClient().getLibrary()) + framedAll(modes));
+        } else {
+            field(canonical, "client", "undeclared");
+        }
         return sha256(canonical.toString());
+    }
+
+    private static java.util.TreeSet<String> sortedRequirements(List<RemoteProto.CompatibilityRequirementSpec> requirements) {
+        java.util.TreeSet<String> all = new java.util.TreeSet<>();
+        requirements.forEach(requirement -> all.add(canonicalRequirement(requirement)));
+        return all;
+    }
+
+    private static String range(boolean hasApi, int api, boolean hasMin, int min, boolean hasMax, int max) {
+        return (hasApi ? Integer.toString(api) : "unset") + ":" + (hasMin ? Integer.toUnsignedString(min) : "unset") + ":"
+                + (hasMax ? Integer.toUnsignedString(max) : "unset");
+    }
+
+    private static String canonicalRequirement(RemoteProto.CompatibilityRequirementSpec requirement) {
+        switch (requirement.getKindCase()) {
+            case API_VERSIONS:
+                RemoteProto.ApiVersionsRequirement api = requirement.getApiVersions();
+                return "api-versions:" + range(api.hasApiKey(), api.getApiKey(), api.hasMin(), api.getMin(), api.hasMax(), api.getMax());
+            case FEATURE:
+                RemoteProto.FeatureRequirement feature = requirement.getFeature();
+                return "feature:" + framed(feature.getFeature()) + feature.getStateValue() + ":"
+                        + (feature.hasMinLevel() ? Integer.toUnsignedString(feature.getMinLevel()) : "-");
+            case CLIENT_MODE:
+                return "client-mode:" + framed(requirement.getClientMode().getMode());
+            default:
+                return "unset";
+        }
+    }
+
+    private static String canonicalPremise(RemoteProto.PremiseSpec premise) {
+        if (premise.getKindCase() == RemoteProto.PremiseSpec.KindCase.API_VERSION_OBSERVED) {
+            RemoteProto.ApiVersionObservedPremise observed = premise.getApiVersionObserved();
+            return "api-version-observed:" + range(observed.hasApiKey(), observed.getApiKey(), observed.hasMin(), observed.getMin(),
+                    observed.hasMax(), observed.getMax());
+        }
+        return "unset";
     }
 
     private static String canonicalParameter(RemoteProto.ParameterDecl parameter) {

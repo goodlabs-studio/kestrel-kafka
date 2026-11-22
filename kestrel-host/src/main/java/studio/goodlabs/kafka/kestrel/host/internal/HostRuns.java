@@ -242,17 +242,29 @@ final class HostRuns {
             return;
         }
         RemoteProto.RunOutcome outcome;
+        RemoteProto.RunVariantSelection selection = null;
         try {
-            WorkloadDriver driver = endpoints -> {
-                run.publish(endpoints.addresses());
-                run.awaitSignal();
-                return new ExternalWorkloadDone();
+            WorkloadDriver driver = new WorkloadDriver() {
+                @Override
+                public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() {
+                    // The client the caller declared: a claim, which a client requirement is evaluated against and never evidence.
+                    return run.plan.scenario().compatibility().client();
+                }
+
+                @Override
+                public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
+                    run.publish(endpoints.addresses());
+                    run.awaitSignal();
+                    return new ExternalWorkloadDone();
+                }
             };
             ExternalSignals signals = (name, max) -> run.awaitBarrier(name, max);
             ExecuteScenario executing = run.plan.externalWorkload()
                     ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver, signals)
                     : KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options());
-            outcome = RemoteScenarios.toWire(executing.run(run.plan.scenario(), run.progress).outcome());
+            studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult result = executing.run(run.plan.scenario(), run.progress);
+            outcome = RemoteScenarios.toWire(result.outcome());
+            selection = result.selection().map(chosen -> RemoteScenarios.selectionToWire(chosen, run.plan)).orElse(null);
         } catch (IllegalArgumentException refused) {
             // The registry or the backend refused its name or options: nothing ran, and the definition is what is wrong.
             outcome = RemoteScenarios.toWire(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()));
@@ -261,7 +273,7 @@ final class HostRuns {
         } catch (RuntimeException | Error failure) {
             outcome = RemoteScenarios.infrastructure("the run failed unexpectedly (" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + ")");
         }
-        run.finish(outcome);
+        run.finish(outcome, selection);
         Thread.interrupted();
     }
 
@@ -300,6 +312,7 @@ final class HostRuns {
         private long lastSequence;
         private int streams;
         private RemoteProto.EvidenceReference finalEvidence;
+        private RemoteProto.RunVariantSelection finalSelection;
         /** What becomes of each step; the engine writes it while the run goes. */
         final StepProgress progress = StepProgress.create();
         private List<StepResult> finalSteps = List.of();
@@ -385,6 +398,7 @@ final class HostRuns {
 
         synchronized RemoteProto.Run snapshot() {
             RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
+                    .setProvenance(plan.provenance())
                     .addAllSignalledBarriers(barriers)
                     .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
@@ -394,6 +408,9 @@ final class HostRuns {
                 run.setOutcome(outcome);
                 if (finalEvidence != null) {
                     run.setEvidence(finalEvidence);
+                }
+                if (finalSelection != null) {
+                    run.setSelection(finalSelection);
                 }
             }
             return run.build();
@@ -454,24 +471,30 @@ final class HostRuns {
 
         /** Ends the run once, with its outcome; a second call changes nothing. */
         void finish(RemoteProto.RunOutcome result) {
+            finish(result, null);
+        }
+
+        /** Ends the run once, with its outcome and the variant it took (null: it took none); a second call changes nothing. */
+        void finish(RemoteProto.RunOutcome result, RemoteProto.RunVariantSelection selection) {
             // The slot is released in the same critical section that makes the run terminal, so a reader that sees the run
             // as terminal can never find its slot still taken. The host's lock is taken first and the run's monitor second,
             // the order shutdown() already uses, so the two can never wait for each other.
             synchronized (lock) {
                 synchronized (this) {
-                    if (finishLocked(result)) {
+                    if (finishLocked(result, selection)) {
                         active--;
                     }
                 }
             }
         }
 
-        private boolean finishLocked(RemoteProto.RunOutcome result) {
+        private boolean finishLocked(RemoteProto.RunOutcome result, RemoteProto.RunVariantSelection selection) {
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 return false;
             }
             state = RemoteProto.RunState.RUN_STATE_TERMINAL;
             outcome = result;
+            finalSelection = selection;
             // What the steps came to is as final as the outcome: a step still pending was never reached.
             progress.finish();
             finalSteps = progress.snapshot();
@@ -481,6 +504,9 @@ final class HostRuns {
             RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(result);
             if (finalEvidence != null) {
                 terminal.setEvidence(finalEvidence);
+            }
+            if (finalSelection != null) {
+                terminal.setSelection(finalSelection);
             }
             append(RemoteProto.RunEvent.newBuilder().setTerminal(terminal));
             notifyAll();
@@ -501,7 +527,7 @@ final class HostRuns {
                         if (finishLocked(RemoteProto.RunOutcome.newBuilder()
                                 .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED)
                                 .setDetail("cancelled before the run started")
-                                .build())) {
+                                .build(), null)) {
                             active--;
                         }
                     }

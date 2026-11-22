@@ -3719,6 +3719,206 @@ class HostContractTest {
                 .isEqualTo(RemoteReader.WitnessReading.UNAVAILABLE);
     }
 
+    // ---- C95 .. C98: variants and definition provenance (D8-15, D8-19, Proposed) -----------------------------------------------------
+
+    private static RemoteProto.CompatibilityRequirementSpec clientMode(String mode) {
+        return RemoteProto.CompatibilityRequirementSpec.newBuilder().setClientMode(RemoteProto.ClientModeRequirement.newBuilder().setMode(mode)).build();
+    }
+
+    private static RemoteProto.CompatibilityRequirementSpec apiVersions(Integer api, Integer min, Integer max) {
+        RemoteProto.ApiVersionsRequirement.Builder b = RemoteProto.ApiVersionsRequirement.newBuilder();
+        if (api != null) {
+            b.setApiKey(api);
+        }
+        if (min != null) {
+            b.setMin(min);
+        }
+        if (max != null) {
+            b.setMax(max);
+        }
+        return RemoteProto.CompatibilityRequirementSpec.newBuilder().setApiVersions(b).build();
+    }
+
+    private static RemoteProto.CompatibilityRequirementSpec feature(String name, RemoteProto.FeatureRequirementState state) {
+        return RemoteProto.CompatibilityRequirementSpec.newBuilder()
+                .setFeature(RemoteProto.FeatureRequirement.newBuilder().setFeature(name).setState(state)).build();
+    }
+
+    private static RemoteProto.PremiseSpec observedVersion(int api, int min, int max) {
+        return RemoteProto.PremiseSpec.newBuilder().setApiVersionObserved(
+                RemoteProto.ApiVersionObservedPremise.newBuilder().setApiKey(api).setMin(min).setMax(max)).build();
+    }
+
+    private static RemoteProto.VariantSpec variant(String name, List<RemoteProto.CompatibilityRequirementSpec> applicability,
+            RemoteProto.ScenarioStep... steps) {
+        return RemoteProto.VariantSpec.newBuilder().setName(name).addAllApplicability(applicability).addAllSteps(List.of(steps)).build();
+    }
+
+    private static RemoteProto.ClientProfileSpec clientProfile(String... modes) {
+        return RemoteProto.ClientProfileSpec.newBuilder().setLibrary("test").addAllModes(List.of(modes)).build();
+    }
+
+    /** A definition whose variant is chosen by the declared client mode: "classic" takes one witness step, "consumer" two. */
+    private static RemoteProto.ScenarioDefinition.Builder byClientMode(String name, String declared) {
+        RemoteProto.ScenarioDefinition.Builder d = definition(name)
+                .addVariants(variant("classic", List.of(clientMode("classic")), witnessStep("c", "t", 0)))
+                .addVariants(variant("consumer", List.of(clientMode("consumer")), witnessStep("g", "t", 0), witnessStep("g2", "t", 0)));
+        return declared == null ? d : d.setClient(clientProfile(declared));
+    }
+
+    @Test
+    void c95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClusterAndAValidOneAnswersWhatEachVariantNeeds() {
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioStep w = witnessStep("w", "t", 0);
+        RemoteProto.VariantSpec classic = variant("classic", List.of(clientMode("classic")), w);
+        Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("shared steps next to variants", definition("n").addSteps(w).addVariants(classic).build());
+        invalid.put("a repeated variant name", definition("n").addVariants(classic).addVariants(classic).build());
+        invalid.put("an unnamed variant", definition("n").addVariants(variant("", List.of(clientMode("classic")), w)).build());
+        invalid.put("an unset requirement", definition("n").addVariants(variant("v", List.of(RemoteProto.CompatibilityRequirementSpec.getDefaultInstance()), w)).build());
+        invalid.put("an unset shared requirement", definition("n").addRequirements(RemoteProto.CompatibilityRequirementSpec.getDefaultInstance()).addVariants(classic).build());
+        invalid.put("an API range with no key (0 is Produce)", definition("n").addVariants(variant("v", List.of(apiVersions(null, 1, 2)), w)).build());
+        invalid.put("an API range with no lower bound", definition("n").addVariants(variant("v", List.of(apiVersions(0, null, 2)), w)).build());
+        invalid.put("an inverted API range", definition("n").addVariants(variant("v", List.of(apiVersions(0, 5, 2)), w)).build());
+        invalid.put("an unspecified feature state", definition("n").addVariants(variant("v",
+                List.of(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_UNSPECIFIED)), w)).build());
+        invalid.put("a feature required both enabled and disabled", definition("n").addVariants(variant("v", List.of(
+                feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ENABLED),
+                feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED)), w)).build());
+        invalid.put("a variant contradicting the shared requirements", definition("n")
+                .addRequirements(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ENABLED))
+                .addVariants(variant("v", List.of(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED)), w)).build());
+        invalid.put("an unset premise", definition("n").addVariants(
+                classic.toBuilder().addPremises(RemoteProto.PremiseSpec.getDefaultInstance())).build());
+        invalid.put("a premise with an inverted range", definition("n").addVariants(classic.toBuilder().addPremises(observedVersion(0, 9, 3))).build());
+        invalid.put("a variant step the engine refuses", definition("n").addVariants(variant("v", List.of(clientMode("classic")), barrierStep("go"))).build());
+        invalid.put("a client profile with a blank mode", definition("n").setClient(clientProfile("")).addVariants(classic).build());
+        invalid.put("a client profile with no external workload to be the client of",
+                definition("n").setExternalWorkload(false).setClient(clientProfile("classic")).addVariants(classic).build());
+        for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
+                    .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(refusedWith(() -> createRun("bad", entry.getValue())))
+                    .as("creating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+
+        RemoteProto.ScenarioDefinition valid = byClientMode("c95", "classic")
+                .addVariants(variant("plain", List.of(clientMode("plain"))))
+                .build();
+        RemoteProto.ValidateScenarioResponse answer = principal.scenarios.validateScenario(validating(valid));
+        assertThat(answer.getVariantsList()).extracting(RemoteProto.VariantCapabilities::getVariant).containsExactly("classic", "consumer", "plain");
+        assertThat(answer.getVariants(0).getRequiredCapabilityIdsList()).contains("state.inspection", "state.read.partition-offsets");
+        assertThat(answer.getVariants(2).getRequiredCapabilityIdsList()).as("a variant with no steps needs only what the assertions need")
+                .doesNotContain("state.read.partition-offsets");
+        assertThat(answer.getRequiredCapabilityIdsList()).as("the union over every variant").contains("state.read.partition-offsets", "observation.events");
+        assertThat(backend.sessions).as("no cluster was provisioned for any of them").isEmpty();
+    }
+
+    @Test
+    void c96_aRunOfADefinitionWithVariantsRunsExactlyTheVariantTheCompatibilityEstablishesAndRecordsTheSelection() throws Exception {
+        backend.compatibilityPresented = true;
+        scriptPartitionEnd(1);
+        String runId = runIdOf(createRun("k1", byClientMode("c96", "classic").build()));
+        awaitPublished(runId);
+        java.util.concurrent.CompletableFuture<List<RemoteProto.RunEvent>> live = java.util.concurrent.CompletableFuture.supplyAsync(() -> streamAll(runId, null));
+        backend.last().request();
+        signal(runId);
+        RemoteProto.Run done = awaitTerminal(runId);
+
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(stepStates(done).keySet()).as("only the selected variant's steps are the run's steps").containsExactly("1");
+        assertThat(backend.stateReads.get()).as("the other variant's two witnesses were never read").isEqualTo(1);
+        assertThat(done.getSelection().getVariant()).isEqualTo("classic");
+        assertThat(done.getSelection().getEvidenceList()).anyMatch(line -> line.contains("client mode classic"));
+        assertThat(done.getSelection().getRequiredCapabilityIdsList()).contains("state.read.partition-offsets");
+        assertThat(getRun(runId).getSelection()).as("as immutable as the outcome").isEqualTo(done.getSelection());
+        List<RemoteProto.RunEvent> events = live.get(60, TimeUnit.SECONDS);
+        assertThat(events.get(events.size() - 1).getTerminal().getSelection()).as("on the terminal event as well").isEqualTo(done.getSelection());
+
+        // The other mode takes the other variant.
+        String other = runIdOf(createRun("k2", byClientMode("c96b", "consumer").build()));
+        awaitPublished(other);
+        backend.last().request();
+        signal(other);
+        RemoteProto.Run consumer = awaitTerminal(other);
+        assertThat(consumer.getSelection().getVariant()).isEqualTo("consumer");
+        assertThat(stepStates(consumer).keySet()).containsExactly("1", "2");
+
+        // No variant applying, two applying and an undecided selection are runs that end so, never a run of some variant.
+        RemoteProto.Run none = awaitTerminal(runIdOf(createRun("k3", byClientMode("c96c", "streams").build())));
+        RemoteProto.Run two = awaitTerminal(runIdOf(createRun("k4", definition("c96d")
+                .addVariants(variant("a", List.of())).addVariants(variant("b", List.of())).build())));
+        RemoteProto.Run undecided = awaitTerminal(runIdOf(createRun("k5", byClientMode("c96e", null).build())));
+        assertThat(none.getOutcome().getKind()).as("none applies").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INAPPLICABLE);
+        assertThat(two.getOutcome().getKind()).as("two apply").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(undecided.getOutcome().getKind()).as("undecided").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        for (RemoteProto.Run run : List.of(none, two, undecided)) {
+            assertThat(run.hasSelection()).as("selected nothing: " + run.getOutcome().getDetail()).isFalse();
+        }
+    }
+
+    @Test
+    void c97_aVariantsRuntimePremiseIsJudgedOnTheCompleteTraceAndAViolatedOneEndsTheRunInvalid() {
+        backend.compatibilityPresented = true;
+        RemoteProto.ScenarioDefinition holds = definition("c97").addVariants(
+                variant("v", List.of()).toBuilder().addPremises(observedVersion(0, 9, 9))).build();
+        String ok = runIdOf(createRun("k1", holds));
+        awaitPublished(ok);
+        backend.last().request();
+        signal(ok);
+        assertThat(RUNS.isRunPass(awaitTerminal(ok))).as("the traffic satisfies the premise").isTrue();
+
+        RemoteProto.ScenarioDefinition broken = definition("c97b").addVariants(
+                variant("v", List.of()).toBuilder().addPremises(observedVersion(0, 100, 100))).build();
+        String bad = runIdOf(createRun("k2", broken));
+        awaitPublished(bad);
+        backend.last().request();
+        signal(bad);
+        RemoteProto.Run done = awaitTerminal(bad);
+        assertThat(done.getOutcome().getKind()).as(done.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(RUNS.isRunPass(done)).isFalse();
+        assertThat(done.getSelection().getVariant()).as("the selection is still recorded: the variant ran").isEqualTo("v");
+    }
+
+    @Test
+    void c98_everyRunStatesWhatItIsARunOfAndTheRevisionIsPartOfTheIdentityForIdempotency() {
+        scriptPartitionEnd(1);
+        RemoteProto.FragmentDecl observe = RemoteProto.FragmentDecl.newBuilder().setName("observe")
+                .addParameters(stringParameter("tag", "[a-z0-9]+", null)).addSteps(witnessStep("seen-${tag}", "t", 0)).build();
+        RemoteProto.FragmentDecl unused = RemoteProto.FragmentDecl.newBuilder().setName("unused").addSteps(witnessStep("never", "t", 0)).build();
+        RemoteProto.ScenarioDefinition.Builder d = definition("c98").setRevision("rev-7")
+                .addParameters(stringParameter("topic", "[a-z]+", "t")).addParameters(integerParameter("n", 1, 9))
+                .putArguments("n", "4")
+                .addFragments(observe).addFragments(unused)
+                .addSteps(witnessStep("top-${topic}", "${topic}", 0)).addSteps(invoke("observe", Map.of("tag", "a${n}")));
+        String runId = runIdOf(createRun("k1", d.build()));
+        RemoteProto.DefinitionProvenance created = getRun(runId).getProvenance();
+
+        assertThat(created.getDigest()).matches("sha-256:[0-9a-f]{64}");
+        assertThat(created.getSchemaVersion()).isEqualTo(1);
+        assertThat(created.getName()).isEqualTo("c98");
+        assertThat(created.getRevision()).isEqualTo("rev-7");
+        assertThat(created.getParametersMap()).as("what every parameter was bound to, defaults included").containsExactlyInAnyOrderEntriesOf(Map.of("topic", "t", "n", "4"));
+        assertThat(created.getRequiredCapabilityIdsList()).contains("state.read.partition-offsets", "observation.events");
+
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        assertThat(awaitTerminal(runId).getProvenance()).as("fixed when the run is created, as immutable as its id").isEqualTo(created);
+
+        RemoteProto.ScenarioDefinition reordered = d.clone().clearFragments().addFragments(unused).addFragments(observe).build();
+        String same = runIdOf(createRun("k1", reordered));
+        assertThat(same).as("the same meaning is the same run").isEqualTo(runId);
+        String again = runIdOf(createRun("k2", reordered));
+        assertThat(getRun(again).getProvenance().getDigest()).as("equal meanings have equal digests").isEqualTo(created.getDigest());
+        String different = runIdOf(createRun("k3", d.clone().clearAssertions().addAssertions(produceAtLeast(2)).build()));
+        assertThat(getRun(different).getProvenance().getDigest()).as("a different meaning has a different one").isNotEqualTo(created.getDigest());
+        assertThat(refusedWith(() -> createRun("k1", d.clone().setRevision("rev-8").build())))
+                .as("the revision is part of the identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        String revised = runIdOf(createRun("k4", d.clone().setRevision("rev-8").build()));
+        assertThat(getRun(revised).getProvenance().getDigest()).as("and of the digest").isNotEqualTo(created.getDigest());
+    }
+
     @Test
     void theHostRefusesAnUnknownFeatureOnEveryCallThatCarriesTheField() {
         // A guard for the schema review: a request message of the slice without required_features would let an unknown

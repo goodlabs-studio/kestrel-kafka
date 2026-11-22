@@ -1110,6 +1110,33 @@ message BarrierSignalled {
 message RunTerminal {
   RunOutcome outcome = 1;
   EvidenceReference evidence = 2;
+  // Set when the definition had variants and one was selected (D8-15).
+  RunVariantSelection selection = 3;
+}
+
+// The variant a run took and why (D8-15), as immutable as the outcome. Never a claim about a run that was not selected.
+message RunVariantSelection {
+  string variant = 1;
+  // The requirements of the selected variant with their verdicts and reasons: human text, never a contract.
+  repeated string evidence = 2;
+  // What the selected variant required of the backend (the derived capability ids).
+  repeated string required_capability_ids = 3;
+}
+
+// What the run was a run of (D8-19): fixed when the run is created and as immutable as its id.
+message DefinitionProvenance {
+  // `sha-256:<hex>` of the definition's canonical meaning (the host's idempotency fingerprint): equal meanings have equal digests
+  // whatever order a set was written in, and any difference of meaning has a different one.
+  string digest = 1;
+  uint32 schema_version = 2;
+  string name = 3;
+  // The caller's own `revision`, as stated.
+  string revision = 4;
+  // The value every declared parameter was bound to (an argument or its default).
+  map<string, string> parameters = 5;
+  // What the definition requires of a backend; for a definition with variants the union over all of them (the selected
+  // variant's own is in the run's `selection`).
+  repeated string required_capability_ids = 6;
 }
 
 // What a run's evidence was (D9-08, D7-18): a reference, never the evidence (no event bodies, no witness values).
@@ -1167,6 +1194,81 @@ message ScenarioDefinition {
   repeated ParameterDecl parameters = 10;
   map<string, string> arguments = 11;
   repeated FragmentDecl fragments = 12;
+  // Variants (D8-15, Proposed; feature `scenario.variants.v1`, ADR-0007). A definition with variants states no `steps` of its own
+  // (each variant has its steps; the assertions stay shared). The host selects exactly one variant on the compatibility it
+  // establishes (never by order, never a fallback); a selection that cannot be established is a run that ends UNSUPPORTED,
+  // INAPPLICABLE or INVALID, never a run of some other variant. `requirements` are shared by every variant.
+  repeated VariantSpec variants = 13;
+  repeated CompatibilityRequirementSpec requirements = 14;
+  // What the workload's client selects, declared by the caller (a claim; a client requirement is evaluated against it, and
+  // with none stated every client requirement is undecided). Not set: undeclared.
+  ClientProfileSpec client = 15;
+  // Provenance (D8-19, Proposed; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
+  // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
+  string revision = 16;
+}
+
+message VariantSpec {
+  string name = 1;
+  // What must hold for this variant to be the one that runs, together with the shared `requirements`.
+  repeated CompatibilityRequirementSpec applicability = 2;
+  repeated ScenarioStep steps = 3;
+  // What the variant assumes about the traffic, judged on the complete trace after the run: a violated one is INVALID.
+  repeated PremiseSpec premises = 4;
+}
+
+message ClientProfileSpec {
+  string library = 1;
+  repeated string modes = 2;
+}
+
+// A closed set. An unset requirement is refused.
+message CompatibilityRequirementSpec {
+  oneof kind {
+    ApiVersionsRequirement api_versions = 1;
+    FeatureRequirement feature = 2;
+    ClientModeRequirement client_mode = 3;
+  }
+}
+
+// The broker supports some version of the API in the inclusive range. All three are required (api key 0 is Produce, so a
+// missing one is never 0).
+message ApiVersionsRequirement {
+  optional int32 api_key = 1;
+  optional uint32 min = 2;
+  optional uint32 max = 3;
+}
+
+enum FeatureRequirementState {
+  FEATURE_REQUIREMENT_STATE_UNSPECIFIED = 0;  // never valid
+  FEATURE_REQUIREMENT_STATE_ENABLED = 1;
+  FEATURE_REQUIREMENT_STATE_DISABLED = 2;
+  FEATURE_REQUIREMENT_STATE_ABSENT = 3;
+}
+
+message FeatureRequirement {
+  string feature = 1;
+  FeatureRequirementState state = 2;
+  // Only for an enabled feature.
+  optional uint32 min_level = 3;
+}
+
+message ClientModeRequirement {
+  string mode = 1;
+}
+
+// A closed set. An unset premise is refused.
+message PremiseSpec {
+  oneof kind {
+    ApiVersionObservedPremise api_version_observed = 1;
+  }
+}
+
+// At least one request of the API was observed at a version in the inclusive range. All three are required.
+message ApiVersionObservedPremise {
+  optional int32 api_key = 1;
+  optional uint32 min = 2;
+  optional uint32 max = 3;
 }
 
 enum ParameterType {
@@ -1341,6 +1443,14 @@ message ValidateScenarioRequest {
 message ValidateScenarioResponse {
   // What a backend must provide for the definition to run: derived from its steps and assertions, never trusted from the caller.
   repeated string required_capability_ids = 1;
+  // For a definition with variants (D8-15): `required_capability_ids` is the union over all of them, and each variant's own is
+  // here by name, in declaration order. Only a variant's own ids are what a run that selects it requires.
+  repeated VariantCapabilities variants = 2;
+}
+
+message VariantCapabilities {
+  string variant = 1;
+  repeated string required_capability_ids = 2;
 }
 
 message CreateRunRequest {
@@ -1400,6 +1510,10 @@ message Run {
   repeated StepStatus steps = 7;
   // Set when the run is TERMINAL and judged a complete trace (D9-08). Not set is not "no events": it says nothing about the trace.
   EvidenceReference evidence = 8;
+  // What the run is a run of (D8-19). Always set on a run this host created.
+  DefinitionProvenance provenance = 9;
+  // Set when the run is TERMINAL and a variant was selected (D8-15). Not set says nothing about variants.
+  RunVariantSelection selection = 10;
 }
 
 enum StepState {

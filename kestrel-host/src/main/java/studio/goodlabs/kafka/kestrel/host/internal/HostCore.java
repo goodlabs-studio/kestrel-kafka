@@ -86,6 +86,10 @@ public final class HostCore {
     static final String FEATURE_COMPOSITION = "scenario.composition.v1";
     /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10; Proposed). */
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
+    /** Variants selected on compatibility, runtime premises and the client profile (D8-15; Proposed). */
+    static final String FEATURE_VARIANTS = "scenario.variants.v1";
+    /** The provenance every run states of its definition (D8-19; Proposed). */
+    static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -145,6 +149,8 @@ public final class HostCore {
             all.add(FEATURE_SCENARIO);
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
+            all.add(FEATURE_VARIANTS);
+            all.add(FEATURE_PROVENANCE);
         }
         return List.copyOf(all);
     }
@@ -1061,8 +1067,7 @@ public final class HostCore {
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
-        plan.scenario().requiredCapabilities().stream().map(requirement -> requirement.id().value()).sorted()
-                .forEach(response::addRequiredCapabilityIds);
+        response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities());
         return response.build();
     }
 
