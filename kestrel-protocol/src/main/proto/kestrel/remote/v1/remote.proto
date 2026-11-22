@@ -1076,6 +1076,24 @@ service Scenarios {
   // retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
   // event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
   rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
+  // A read of a TERMINAL run's evidence as one deterministic document (D7-18; Proposed, feature `scenario.export.v1`): the outcome and
+  // the reasoning of every assertion, what became of each step, the variant that ran and a summary of the evidence with its
+  // provenance. A summary, never evidence: no event bodies and no witness values. The same run exports the same bytes every time. A
+  // run that is not terminal is BUSY (retryable) and exports nothing; an unknown run is NOT_FOUND.
+  rpc ExportRunEvidence(ExportRunEvidenceRequest) returns (RunEvidenceExport);
+}
+
+message ExportRunEvidenceRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+message RunEvidenceExport {
+  // The schema of `document`, `kestrel.evidence.v1`. A reader that does not know the schema keeps the bytes and decides nothing from them.
+  string schema = 1;
+  // UTF-8 JSON. Bounded by construction (a count per event type, the steps of the definition, the witnesses it took), never shortened.
+  bytes document = 2;
 }
 
 message StreamRunEventsRequest {

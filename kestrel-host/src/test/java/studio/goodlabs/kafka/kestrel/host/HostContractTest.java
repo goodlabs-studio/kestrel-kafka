@@ -4179,6 +4179,64 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(noLog)).isFalse();
     }
 
+    // ---- C103, C104: the evidence export of a run (D7-18, Proposed) ---------------------------------------------------------------------
+
+    private RemoteProto.RunEvidenceExport export(String runId) {
+        return principal.scenarios.exportRunEvidence(RemoteProto.ExportRunEvidenceRequest.newBuilder().setRunId(runId).build());
+    }
+
+    @Test
+    void c103_aTerminalRunExportsItsEvidenceAsOneDeterministicDocumentThatAgreesWithTheRunAndStatesWhatItDidNotKnow() {
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioDefinition passing = definition("c103").addSteps(witnessAfter("ends", "t", 0))
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+        RemoteProto.Run done = runToEnd("k1", passing);
+        RemoteProto.RunEvidenceExport first = export(runIdOf(createRun("k1", passing)));
+        String json = first.getDocument().toStringUtf8();
+
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(first.getSchema()).isEqualTo("kestrel.evidence.v1");
+        assertThat(json).contains("\"schema\":\"kestrel.evidence.v1\"").contains("\"kind\":\"PASSED\"")
+                .contains("\"name\":\"end of t-0\",\"passed\":true").contains("\"path\":\"1\",\"kind\":\"witness\",\"status\":\"COMPLETED\"")
+                .contains("\"witnesses\":[{\"name\":\"ends\",\"kind\":\"partition-offsets\",\"answer\":\"present\"")
+                .contains("\"complete\":true");
+        assertThat(json).as("a summary, never event bodies or witness values").doesNotContain("highWatermark").doesNotContain("high_watermark")
+                .doesNotContain("logStart");
+        assertThat(export(runIdOf(createRun("k1", passing))).getDocument()).as("the same bytes on every read").isEqualTo(first.getDocument());
+
+        RemoteProto.Run failed = runToEnd("k2", definition("c103b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build());
+        String failedJson = export(runIdOf(createRun("k2", definition("c103b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build()))).getDocument().toStringUtf8();
+        assertThat(failed.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(failedJson).contains("\"kind\":\"FAILED\"").contains("\"passed\":false");
+
+        String waiting = runIdOf(createRun("k3", definition("c103c").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(waiting);
+        RemoteProto.Run cancelled = cancel(waiting);
+        String cancelledJson = export(waiting).getDocument().toStringUtf8();
+        assertThat(cancelled.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(cancelledJson).contains("\"kind\":\"CANCELLED\"").contains("\"evidence\":null").contains("\"assertions\":[]")
+                .contains("\"status\":\"CANCELLED\"");
+    }
+
+    @Test
+    void c104_aRunThatIsNotTerminalExportsNothingAndSaysToRetryAnUnknownRunIsNotFoundAndAnUnknownFeatureIsRefusedBeforeAnythingIsRead() {
+        String waiting = runIdOf(createRun("k1", definition("c104").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(waiting);
+
+        try {
+            export(waiting);
+            throw new AssertionError("a run that is still going exported its evidence");
+        } catch (StatusRuntimeException busy) {
+            assertThat(RemoteClient.kindOf(busy)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+            assertThat(RemoteClient.detailOf(busy).getRetryable()).as("retry once the run has ended").isTrue();
+        }
+        assertThat(refusedWith(() -> export("run-nobody"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> principal.scenarios.exportRunEvidence(RemoteProto.ExportRunEvidenceRequest.newBuilder()
+                .setRunId(waiting).addRequiredFeatures("scenario.export.v99").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        cancel(waiting);
+        assertThat(export(waiting).getSchema()).as("once it has ended it can be exported").isEqualTo("kestrel.evidence.v1");
+    }
+
     @Test
     void theHostRefusesAnUnknownFeatureOnEveryCallThatCarriesTheField() {
         // A guard for the schema review: a request message of the slice without required_features would let an unknown

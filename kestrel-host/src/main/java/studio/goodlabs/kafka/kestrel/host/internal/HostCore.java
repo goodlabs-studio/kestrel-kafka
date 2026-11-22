@@ -96,6 +96,8 @@ public final class HostCore {
     static final String FEATURE_WITNESS_V2 = "scenario.witness.v2";
     /** The evidence assertions and the workload report (D8-12, D7-10 to D7-14; Proposed). */
     static final String FEATURE_ASSERT_V2 = "scenario.assert.v2";
+    /** The evidence export of a terminal run (D7-18; Proposed). */
+    static final String FEATURE_EXPORT = "scenario.export.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -160,6 +162,7 @@ public final class HostCore {
             all.add(FEATURE_MUTATE);
             all.add(FEATURE_WITNESS_V2);
             all.add(FEATURE_ASSERT_V2);
+            all.add(FEATURE_EXPORT);
         }
         return List.copyOf(all);
     }
@@ -1089,6 +1092,10 @@ public final class HostCore {
 
     public RemoteProto.Run getRun(String runId) {
         return runs.get(runId);
+    }
+
+    public RemoteProto.RunEvidenceExport exportRunEvidence(String runId) {
+        return runs.export(runId);
     }
 
     public void streamRunEvents(RemoteProto.StreamRunEventsRequest request, io.grpc.stub.ServerCallStreamObserver<RemoteProto.RunEvent> call) {

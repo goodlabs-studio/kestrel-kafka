@@ -303,6 +303,14 @@ public final class RemoteServices {
         }
 
         @Override
+        public void exportRunEvidence(RemoteProto.ExportRunEvidenceRequest request, StreamObserver<RemoteProto.RunEvidenceExport> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.exportRunEvidence(request.getRunId());
+            });
+        }
+
+        @Override
         public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());

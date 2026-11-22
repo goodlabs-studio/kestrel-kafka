@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.host.internal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -20,7 +21,9 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -121,7 +124,7 @@ final class HostRuns {
         try {
             executor.execute(() -> execute(started));
         } catch (RejectedExecutionException closed) {
-            started.finish(RemoteScenarios.infrastructure("the host stopped before the run could start"));
+            started.finish(new ScenarioResult(new ScenarioOutcome.InfrastructureError("the host stopped before the run could start"), Optional.empty()));
         }
         return operation;
     }
@@ -130,6 +133,21 @@ final class HostRuns {
 
     RemoteProto.Run get(String runId) {
         return find(runId).snapshot();
+    }
+
+    /**
+     * The evidence of a terminal run as one document (D7-18). A run still going exports nothing and says to retry: the document
+     * is made when the run ends and never changes, so it can never be a view of something half done.
+     */
+    RemoteProto.RunEvidenceExport export(String runId) {
+        byte[] document = find(runId).exportDocument();
+        if (document == null) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY).setRetryable(true)
+                    .setHint("the run is not terminal; its evidence is exported once it has ended").build());
+        }
+        return RemoteProto.RunEvidenceExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
+                .setDocument(com.google.protobuf.ByteString.copyFrom(document)).build();
     }
 
     /**
@@ -254,8 +272,7 @@ final class HostRuns {
         if (!run.beginRunning(Thread.currentThread())) {
             return;
         }
-        RemoteProto.RunOutcome outcome;
-        RemoteProto.RunVariantSelection selection = null;
+        ScenarioResult result;
         try {
             WorkloadDriver driver = new WorkloadDriver() {
                 @Override
@@ -277,18 +294,17 @@ final class HostRuns {
             ExecuteScenario executing = run.plan.externalWorkload()
                     ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver, signals)
                     : KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options());
-            studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult result = executing.run(run.plan.scenario(), run.progress);
-            outcome = RemoteScenarios.toWire(result.outcome());
-            selection = result.selection().map(chosen -> RemoteScenarios.selectionToWire(chosen, run.plan)).orElse(null);
+            result = executing.run(run.plan.scenario(), run.progress);
         } catch (IllegalArgumentException refused) {
             // The registry or the backend refused its name or options: nothing ran, and the definition is what is wrong.
-            outcome = RemoteScenarios.toWire(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()));
+            result = new ScenarioResult(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()), Optional.empty());
         } catch (BackendError.Closed closed) {
-            outcome = RemoteScenarios.toWire(new ScenarioOutcome.Cancelled("the host's registry closed: " + closed.getMessage()));
+            result = new ScenarioResult(new ScenarioOutcome.Cancelled("the host's registry closed: " + closed.getMessage()), Optional.empty());
         } catch (RuntimeException | Error failure) {
-            outcome = RemoteScenarios.infrastructure("the run failed unexpectedly (" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + ")");
+            result = new ScenarioResult(new ScenarioOutcome.InfrastructureError(
+                    "the run failed unexpectedly (" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + ")"), Optional.empty());
         }
-        run.finish(outcome, selection);
+        run.finish(result);
         Thread.interrupted();
     }
 
@@ -331,6 +347,7 @@ final class HostRuns {
         private int streams;
         private RemoteProto.EvidenceReference finalEvidence;
         private RemoteProto.RunVariantSelection finalSelection;
+        private byte[] exportDocument;
         /** What becomes of each step; the engine writes it while the run goes. */
         final StepProgress progress = StepProgress.create();
         private List<StepResult> finalSteps = List.of();
@@ -412,6 +429,11 @@ final class HostRuns {
                 throw lost(next - 1, oldest);
             }
             return events.get((int) (next - oldest));
+        }
+
+        /** The export of the finished run, or null while it goes. */
+        synchronized byte[] exportDocument() {
+            return exportDocument;
         }
 
         synchronized RemoteProto.Run snapshot() {
@@ -510,39 +532,38 @@ final class HostRuns {
             }
         }
 
-        /** Ends the run once, with its outcome; a second call changes nothing. */
-        void finish(RemoteProto.RunOutcome result) {
-            finish(result, null);
-        }
-
-        /** Ends the run once, with its outcome and the variant it took (null: it took none); a second call changes nothing. */
-        void finish(RemoteProto.RunOutcome result, RemoteProto.RunVariantSelection selection) {
+        /** Ends the run once, with its result (the outcome and the variant it took, if any); a second call changes nothing. */
+        void finish(ScenarioResult result) {
             // The slot is released in the same critical section that makes the run terminal, so a reader that sees the run
             // as terminal can never find its slot still taken. The host's lock is taken first and the run's monitor second,
             // the order shutdown() already uses, so the two can never wait for each other.
             synchronized (lock) {
                 synchronized (this) {
-                    if (finishLocked(result, selection)) {
+                    if (finishLocked(result)) {
                         active--;
                     }
                 }
             }
         }
 
-        private boolean finishLocked(RemoteProto.RunOutcome result, RemoteProto.RunVariantSelection selection) {
+        private boolean finishLocked(ScenarioResult result) {
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 return false;
             }
             state = RemoteProto.RunState.RUN_STATE_TERMINAL;
-            outcome = result;
-            finalSelection = selection;
+            RemoteProto.RunOutcome wire = RemoteScenarios.toWire(result.outcome());
+            outcome = wire;
+            finalSelection = result.selection().map(chosen -> RemoteScenarios.selectionToWire(chosen, plan)).orElse(null);
             // What the steps came to is as final as the outcome: a step still pending was never reached.
             progress.finish();
             finalSteps = progress.snapshot();
             finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
+            // The export is made once, here, from the same things the run now states: it can never disagree with them or change.
+            exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()))
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             endpoints = List.of();
             thread = null;
-            RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(result);
+            RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(wire);
             if (finalEvidence != null) {
                 terminal.setEvidence(finalEvidence);
             }
@@ -565,10 +586,7 @@ final class HostRuns {
                         thread.interrupt();
                     } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {
                         // Decided under the same monitor that starts a run, so a run is either cancelled or started, never both.
-                        if (finishLocked(RemoteProto.RunOutcome.newBuilder()
-                                .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED)
-                                .setDetail("cancelled before the run started")
-                                .build(), null)) {
+                        if (finishLocked(new ScenarioResult(new ScenarioOutcome.Cancelled("cancelled before the run started"), Optional.empty()))) {
                             active--;
                         }
                     }
