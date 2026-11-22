@@ -129,6 +129,7 @@ final class RemoteReader {
         switch (witness.getAnswerCase()) {
             case PRESENT:
                 return witness.getPresent().getValueCase() == RemoteProto.StateValue.ValueCase.VALUE_NOT_SET
+                        || !consistent(witness.getPresent())
                         ? WitnessReading.UNRECOGNISED
                         : WitnessReading.PRESENT;
             case UNSUPPORTED:
@@ -138,6 +139,30 @@ final class RemoteReader {
             default:
                 return WitnessReading.UNRECOGNISED;
         }
+    }
+
+    /**
+     * Tier 2 for the group and topology values: a group that exists states its state, one that does not has nothing else; a topic
+     * that exists has an id and partitions, one that does not has nothing else. A contradiction is never an empty group or topic.
+     */
+    private static boolean consistent(RemoteProto.StateValue value) {
+        if (value.getValueCase() == RemoteProto.StateValue.ValueCase.GROUP_STATE) {
+            RemoteProto.GroupStateValue group = value.getGroupState();
+            return group.getExists()
+                    ? group.hasState()
+                    : !group.hasState() && !group.hasEpoch() && !group.hasProtocol() && group.getMembersCount() == 0;
+        }
+        if (value.getValueCase() == RemoteProto.StateValue.ValueCase.TOPOLOGY) {
+            for (RemoteProto.TopologyValue.Topic topic : value.getTopology().getTopicsList()) {
+                boolean ok = topic.getExists()
+                        ? topic.hasTopicId() && topic.getPartitionsCount() > 0
+                        : !topic.hasTopicId() && !topic.hasReplicationFactor() && topic.getPartitionsCount() == 0;
+                if (!ok) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static boolean knownGuarantee(RemoteProto.StateGuarantee guarantee) {

@@ -128,6 +128,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new java.util.concurrent.CopyOnWriteArrayList<>();
     /** Whether the backend advertises state inspection and the partition-offsets witness, which a scenario's witness step needs. */
     volatile boolean statesAdvertised;
+    /** Capability ids to leave out of what the backend advertises, to show a backend that lacks them. */
+    volatile Set<String> notAdvertised = Set.of();
     /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
     volatile Function<StateRequest, StateSnapshot> stateScript;
     /** State reads that reached a session. */
@@ -186,6 +188,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (holdsAdvertised) {
             all.addAll(HOLDS);
         }
+        all.removeIf(id -> notAdvertised.contains(id.value()));
         return new BackendCapabilities(all);
     }
 

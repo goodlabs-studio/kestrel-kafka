@@ -34,6 +34,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -4235,6 +4236,275 @@ class HostContractTest {
                 .setRunId(waiting).addRequiredFeatures("scenario.export.v99").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         cancel(waiting);
         assertThat(export(waiting).getSchema()).as("once it has ended it can be exported").isEqualTo("kestrel.evidence.v1");
+    }
+
+    // ---- C105 .. C111: group and topology witnesses, the group recovery and transaction visibility oracles (D4-02, D1-11, D7-15, D7-16; Proposed) ----
+
+    private static RemoteProto.StateQuery groupStateQuery(String group) {
+        return RemoteProto.StateQuery.newBuilder().setGroupState(RemoteProto.GroupStateQuery.newBuilder().setGroup(group)).build();
+    }
+
+    private static RemoteProto.StateQuery topologyQuery(List<String> topics, List<String> groups) {
+        return RemoteProto.StateQuery.newBuilder().setTopology(
+                RemoteProto.TopologyQuery.newBuilder().addAllTopics(topics).addAllGroups(groups)).build();
+    }
+
+    private static StateValue.GroupMemberState member(String id, TopicPartition... assigned) {
+        Map<String, Set<Integer>> assignment = new java.util.HashMap<>();
+        for (TopicPartition tp : assigned) {
+            assignment.computeIfAbsent(tp.topic(), k -> new java.util.HashSet<>()).add(tp.partition());
+        }
+        return new StateValue.GroupMemberState(id, java.util.Optional.empty(), assignment);
+    }
+
+    private static StateSnapshot groupSnapshot(StateRequest request, String group, boolean exists, String state, long epoch,
+                                               List<StateValue.GroupMemberState> members, OptionalLong frontier) {
+        return snapshot(request.query(), new StateValue.GroupStateValue(group, exists, exists ? state : "", exists ? epoch : 0, exists ? members : List.of()),
+                frontier, frontier.isPresent() ? ConsistencyGuarantee.AT_LEAST_FRONTIER : ConsistencyGuarantee.UNORDERED);
+    }
+
+    @Test
+    void c105_aGroupStateWitnessListsTheMembersAndTheirAssignmentAndAGroupTheBackendNeverHeardOfIsAbsentNotEmpty() {
+        backend.stateScript = request -> {
+            String group = ((StateQuery.GroupState) request.query()).group();
+            return group.equals("g")
+                    ? groupSnapshot(request, "g", true, "Stable", 4, List.of(member("m1", T0), member("m2", T1)), OptionalLong.of(7))
+                    : groupSnapshot(request, group, false, "", 0, List.of(), OptionalLong.of(7));
+        };
+        String id = open("k1").getSessionId();
+        RemoteReader reader = new RemoteReader();
+
+        RemoteProto.StateWitness known = session.state.readState(read(id, groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.StateWitness unknown = session.state.readState(read(id, groupStateQuery("nobody"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+
+        assertThat(reader.witness(known)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        RemoteProto.GroupStateValue value = known.getPresent().getGroupState();
+        assertThat(value.getExists()).isTrue();
+        assertThat(value.getState()).isEqualTo("Stable");
+        assertThat(value.getEpoch()).isEqualTo(4);
+        assertThat(value.hasProtocol()).as("a protocol the backend did not report is not stated, never a default").isFalse();
+        assertThat(value.getMembersList()).extracting(RemoteProto.GroupStateValue.Member::getMemberId).containsExactly("m1", "m2");
+        assertThat(value.getMembers(0).hasInstanceId()).isFalse();
+        assertThat(value.getMembers(0).getAssignment(0).getTopic()).isEqualTo("t");
+        assertThat(value.getMembers(0).getAssignment(0).getPartitionsList()).containsExactly(0);
+        assertThat(known.getQuery().getGroupState().getGroup()).as("a witness is self describing").isEqualTo("g");
+        assertThat(reader.frontier(known)).hasValue(7);
+        assertThat(reader.witness(unknown)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(unknown.getPresent().getGroupState().getExists()).as("a group that does not exist is not an empty one").isFalse();
+        assertThat(unknown.getPresent().getGroupState().hasState() || unknown.getPresent().getGroupState().hasEpoch()
+                || unknown.getPresent().getGroupState().getMembersCount() > 0).isFalse();
+    }
+
+    @Test
+    void c106_aTopologyWitnessStatesTheBrokersEachNamedTopicAndGroupCoordinatorAndALeaderEpochNotReportedIsNotZero() {
+        backend.stateScript = request -> snapshot(request.query(), new StateValue.TopologyValue(
+                List.of(0, 1),
+                List.of(new StateValue.TopicTopology("t", true, "id-t", 1, List.of(
+                                new StateValue.PartitionLeader(1, 1, java.util.OptionalInt.empty()),
+                                new StateValue.PartitionLeader(0, 0, java.util.OptionalInt.of(2)))),
+                        new StateValue.TopicTopology("gone", false, "", 0, List.of())),
+                List.of(new StateValue.GroupCoordinator("g", 1))), OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+        String id = open("k1").getSessionId();
+
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, topologyQuery(List.of("gone", "t"), List.of("g")), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED));
+
+        RemoteProto.TopologyValue value = witness.getPresent().getTopology();
+        assertThat(value.getBrokersList()).containsExactly(0, 1);
+        assertThat(value.getTopicsList()).extracting(RemoteProto.TopologyValue.Topic::getTopic).as("in name order").containsExactly("gone", "t");
+        RemoteProto.TopologyValue.Topic gone = value.getTopics(0);
+        assertThat(gone.getExists()).isFalse();
+        assertThat(gone.hasTopicId() || gone.hasReplicationFactor() || gone.getPartitionsCount() > 0)
+                .as("a topic that does not exist is not one with no partitions").isFalse();
+        RemoteProto.TopologyValue.Topic t = value.getTopics(1);
+        assertThat(t.getTopicId()).isEqualTo("id-t");
+        assertThat(t.getPartitionsList()).extracting(RemoteProto.TopologyValue.PartitionLeader::getPartition).as("in partition order").containsExactly(0, 1);
+        assertThat(t.getPartitions(0).getLeaderEpoch()).isEqualTo(2);
+        assertThat(t.getPartitions(1).hasLeaderEpoch()).as("an epoch the backend does not report is not 0").isFalse();
+        assertThat(value.getCoordinators(0).getCoordinator()).isEqualTo(1);
+        assertThat(witness.hasFrontier()).isFalse();
+    }
+
+    @Test
+    void c107_aGroupOrTopologyQueryThatNamesNothingIsRefusedInvalidAndTheBackendIsNotAsked() {
+        backend.stateScript = request -> {
+            throw new AssertionError("the backend must not be asked");
+        };
+        String id = open("k1").getSessionId();
+
+        for (RemoteProto.StateQuery bad : List.of(groupStateQuery(""), groupStateQuery("   "), topologyQuery(List.of(), List.of()),
+                topologyQuery(List.of(""), List.of()), topologyQuery(List.of(), List.of(" ")))) {
+            assertThat(refusedWith(() -> session.state.readState(read(id, bad, RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))))
+                    .as(bad.toString()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(backend.stateReads.get()).isZero();
+    }
+
+    @Test
+    void c108_aGroupOrTopologyValueThatContradictsItselfIsUnrecognisedAndNeverReadAsAnEmptyGroupOrTopic() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.StateGuarantee unordered = RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED;
+        RemoteProto.StateWitness existsWithoutState = RemoteProto.StateWitness.newBuilder().setGuarantee(unordered).setPresent(
+                RemoteProto.StateValue.newBuilder().setGroupState(RemoteProto.GroupStateValue.newBuilder().setGroup("g").setExists(true))).build();
+        RemoteProto.StateWitness absentWithMembers = RemoteProto.StateWitness.newBuilder().setGuarantee(unordered).setPresent(
+                RemoteProto.StateValue.newBuilder().setGroupState(RemoteProto.GroupStateValue.newBuilder().setGroup("g").setExists(false)
+                        .addMembers(RemoteProto.GroupStateValue.Member.newBuilder().setMemberId("m")))).build();
+        RemoteProto.StateWitness topicExistsWithoutId = RemoteProto.StateWitness.newBuilder().setGuarantee(unordered).setPresent(
+                RemoteProto.StateValue.newBuilder().setTopology(RemoteProto.TopologyValue.newBuilder().addTopics(
+                        RemoteProto.TopologyValue.Topic.newBuilder().setTopic("t").setExists(true)))).build();
+        RemoteProto.StateWitness fine = RemoteProto.StateWitness.newBuilder().setGuarantee(unordered).setPresent(
+                RemoteProto.StateValue.newBuilder().setGroupState(RemoteProto.GroupStateValue.newBuilder().setGroup("g").setExists(false))).build();
+
+        for (RemoteProto.StateWitness bad : List.of(existsWithoutState, absentWithMembers, topicExistsWithoutId)) {
+            assertThat(reader.witness(bad)).as(bad.toString()).isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+        }
+        assertThat(reader.witness(fine)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+    }
+
+    private static RemoteProto.ScenarioAssertion groupRecovery(String after, String before, int minimumMembers, RemoteProto.TopicPartitionRef... assigned) {
+        RemoteProto.GroupRecoveryAssertion.Builder b = RemoteProto.GroupRecoveryAssertion.newBuilder().setAfter(after).addAllAssigned(List.of(assigned));
+        if (before != null) {
+            b.setBefore(before);
+        }
+        if (minimumMembers >= 0) {
+            b.setMinimumMembers(minimumMembers);
+        }
+        return RemoteProto.ScenarioAssertion.newBuilder().setGroupRecovery(b).build();
+    }
+
+    private static RemoteProto.ScenarioAssertion transactionVisibility(String during, String after, RemoteProto.TopicPartitionRef partition) {
+        RemoteProto.TransactionVisibilityAssertion.Builder b = RemoteProto.TransactionVisibilityAssertion.newBuilder().setDuring(during).setAfter(after);
+        if (partition != null) {
+            b.setPartition(partition);
+        }
+        return RemoteProto.ScenarioAssertion.newBuilder().setTransactionVisibility(b).build();
+    }
+
+    @Test
+    void c109_aRunJudgesGroupRecoveryOnTheGroupWitnessesPassesWhenTheGroupRebalancedAndSettledFailsConclusivelyWhenItDidNotAndIsUnsupportedWithoutTheWitness() {
+        backend.statesAdvertised = true;
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        long[] epochs = {3, 4};
+        backend.stateScript = request -> {
+            int n = reads.getAndIncrement() % 2;
+            return groupSnapshot(request, "g", true, "Stable", epochs[n], List.of(member("m1", T0), member("m2", T1)), OptionalLong.of(n == 0 ? 2 : 9));
+        };
+        RemoteProto.ScenarioDefinition.Builder base = definition("c109")
+                .addSteps(witnessQuery("before", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addSteps(witnessQuery("after", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+
+        RemoteProto.Run passed = runToEnd("k1", base.clone().addAssertions(groupRecovery("after", "before", 2, ref("t", 0), ref("t", 1))).build());
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+
+        epochs[1] = 3;
+        reads.set(0);
+        RemoteProto.Run noRebalance = runToEnd("k2", base.clone().addAssertions(groupRecovery("after", "before", 2, ref("t", 0), ref("t", 1))).build());
+        assertThat(noRebalance.getOutcome().getKind()).as(noRebalance.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(noRebalance.getOutcome().getAssertionsList()).anyMatch(a -> !a.getPassed() && a.getDetail().contains("never rebalanced"));
+
+        reads.set(0);
+        RemoteProto.Run tooFew = runToEnd("k3", base.clone().addAssertions(groupRecovery("after", null, 3, ref("t", 0))).build());
+        assertThat(tooFew.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+
+        RemoteProto.Run ghost = runToEnd("k4", base.clone().addAssertions(groupRecovery("never-taken", null, 1, ref("t", 0))).build());
+        assertThat(ghost.getOutcome().getKind()).as("a witness no step took: " + ghost).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        backend.notAdvertised = Set.of("state.read.group-state");
+        RemoteProto.Run unsupported = awaitTerminal(runIdOf(createRun("k5", base.clone().addAssertions(groupRecovery("after", null, 1, ref("t", 0))).build())));
+        assertThat(unsupported.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(unsupported.getOutcome().getMissingCapabilityIdsList()).contains("state.read.group-state");
+        assertThat(RUNS.isRunPass(unsupported)).isFalse();
+    }
+
+    @Test
+    void c110_aRunJudgesTransactionVisibilityOnOffsetsAndCountsOnlyAndAWitnessWithoutALastStableOffsetOrAFieldTheBackendLacksIsNeverAPass() {
+        backend.statesAdvertised = true;
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        long[] closing = {6};
+        boolean[] reportsLso = {true};
+        backend.stateScript = request -> {
+            int n = reads.getAndIncrement() % 2;
+            long hwm = n == 0 ? 5 : 6;
+            long lso = n == 0 ? 2 : closing[0];
+            return snapshot(request.query(), new StateValue.PartitionOffsetsValue(Map.of(T0,
+                    new StateValue.PartitionOffset(0, hwm, reportsLso[0] ? OptionalLong.of(lso) : OptionalLong.empty()))),
+                    OptionalLong.of(n == 0 ? 3 : 9), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        };
+        RemoteProto.StateQuery offsets = offsets(ref("t", 0));
+        RemoteProto.ScenarioDefinition.Builder base = definition("c110")
+                .addSteps(witnessQuery("during", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addSteps(witnessQuery("after", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addAssertions(transactionVisibility("during", "after", ref("t", 0)));
+
+        assertThat(RUNS.isRunPass(runToEnd("k1", base.clone().build()))).isTrue();
+
+        closing[0] = 2;
+        reads.set(0);
+        RemoteProto.Run held = runToEnd("k2", base.clone().build());
+        assertThat(held.getOutcome().getKind()).as(held.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(held.getOutcome().getAssertionsList()).anyMatch(a -> !a.getPassed() && a.getDetail().contains("did not meet"));
+
+        reportsLso[0] = false;
+        reads.set(0);
+        RemoteProto.Run unreported = runToEnd("k3", base.clone().build());
+        assertThat(unreported.getOutcome().getKind()).as("not reported is not the high watermark: " + unreported)
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        backend.notAdvertised = Set.of("state.field.partition-offsets.last-stable-offset");
+        RemoteProto.Run unsupported = awaitTerminal(runIdOf(createRun("k4", base.clone().build())));
+        assertThat(unsupported.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(unsupported.getOutcome().getMissingCapabilityIdsList()).contains("state.field.partition-offsets.last-stable-offset");
+    }
+
+    @Test
+    void c111_aGroupRecoveryOrTransactionVisibilityThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClusterAndAValidOneAnswersWhatItNeeds() {
+        backend.statesAdvertised = true;
+        RemoteProto.StateQuery offsets = offsets(ref("t", 0));
+        RemoteProto.ScenarioDefinition.Builder base = definition("n")
+                .addSteps(witnessQuery("a", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addSteps(witnessQuery("during", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addSteps(witnessQuery("after", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("a group recovery with no minimum", base.clone().addAssertions(groupRecovery("a", null, -1, ref("t", 0))).build());
+        invalid.put("a group recovery with zero members required", base.clone().addAssertions(groupRecovery("a", null, 0, ref("t", 0))).build());
+        invalid.put("a group recovery assigning nothing", base.clone().addAssertions(groupRecovery("a", null, 1)).build());
+        invalid.put("a group recovery with no witness", base.clone().addAssertions(groupRecovery("", null, 1, ref("t", 0))).build());
+        invalid.put("a transaction visibility with no partition", base.clone().addAssertions(transactionVisibility("during", "after", null)).build());
+        invalid.put("a transaction visibility with one witness twice", base.clone().addAssertions(transactionVisibility("after", "after", ref("t", 0))).build());
+        invalid.put("a transaction visibility with no witness", base.clone().addAssertions(transactionVisibility("", "after", ref("t", 0))).build());
+        for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
+                    .as(entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(backend.sessions).as("nothing was provisioned").isEmpty();
+
+        RemoteProto.ScenarioDefinition valid = base.clone()
+                .addAssertions(groupRecovery("a", null, 1, ref("t", 0)))
+                .addAssertions(transactionVisibility("during", "after", ref("t", 0))).build();
+        assertThat(principal.scenarios.validateScenario(validating(valid)).getRequiredCapabilityIdsList())
+                .contains("state.read.group-state", "state.read.partition-offsets", "state.guarantee.at-least-frontier",
+                        "state.field.partition-offsets.last-stable-offset");
+    }
+
+    @Test
+    void c112_aRunJudgesRecoveryOnTheTraceOfARealRetryingClientPassesWhenItGotACleanResponseAfterTheFaultFailsWhenItNeverDidAndIsNeverAPassForAFaultThatNeverApplied() {
+        // The scripted double advertises no response events, so here the run is UNSUPPORTED naming what recovery reads, and a recovery
+        // that states no bound or no rule never starts. The pass, the conclusive failure and the never-applied rule are decided on the
+        // trace of a real retrying client in the Go suite, against the real sidecar.
+        backend.faultsAdvertised = true;
+        RemoteProto.ScenarioDefinition.Builder base = definition("c112").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setRecovery(
+                RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0).setWithinMillis(30000)));
+        RemoteProto.Run unsupported = awaitTerminal(runIdOf(createRun("k1", base.build())));
+
+        assertThat(unsupported.getOutcome().getKind()).as(unsupported.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(unsupported.getOutcome().getMissingCapabilityIdsList()).contains("observation.event.response-written");
+        assertThat(RUNS.isRunPass(unsupported)).isFalse();
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(definition("n").addAssertions(
+                RemoteProto.ScenarioAssertion.newBuilder().setRecovery(RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0))).build()))))
+                .as("no bound").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(definition("n").addAssertions(
+                RemoteProto.ScenarioAssertion.newBuilder().setRecovery(RemoteProto.RecoveryAssertion.newBuilder().setApiKey(0).setWithinMillis(10))).build()))))
+                .as("no rule").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
     }
 
     @Test
