@@ -26,6 +26,10 @@ public final class ContractRegistry {
         contracts.put(CoordinatorRehashContract.REHASH_COORDINATORS, CoordinatorRehashContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(CoreCapabilities.CLUSTER_TLS, TlsContract.class);
+        for (studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism mechanism : studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.values()) {
+            contracts.put(mechanism.capability(), SecurityContract.class);
+        }
+        contracts.put(CoreCapabilities.CLUSTER_AUTHORISATION, SecurityContract.class);
         contracts.put(BrokerLifecycleContract.ADD_BROKER, BrokerLifecycleContract.class);
         contracts.put(BrokerLifecycleContract.REMOVE_BROKER, BrokerLifecycleContract.class);
         contracts.put(CoreCapabilities.TOPIC_CONFIG, TopicsContract.class);

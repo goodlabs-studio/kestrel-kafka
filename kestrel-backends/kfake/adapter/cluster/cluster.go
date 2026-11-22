@@ -63,6 +63,8 @@ type Spec struct {
 	// frame view, so frames stay observable (S7a). kfake's own TLS option is never used: it applies TLS
 	// above the listener the transport wraps and would hide every frame.
 	TLS *tls.Config
+	// SASL, when set, makes the brokers authenticate and, with Authorisation, check ACLs (S7b).
+	SASL *SASL
 }
 
 const loopback = "127.0.0.1"
@@ -150,7 +152,7 @@ type Cluster struct {
 	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
 	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
 	probeTLS *tls.Config
-	closed     bool
+	closed   bool
 }
 
 // node is one broker: what clients are told to connect to, and where the sidecar itself reaches it.
@@ -182,7 +184,9 @@ func Start(spec Spec) (*Cluster, error) {
 	}
 	tr := newTransport()
 	tr.tls = spec.TLS
+	tr.saslOffered = spec.SASL.mechanisms()
 	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn(ep.BindHost, ep.AdvertisedHost))}
+	opts = append(opts, spec.SASL.kfakeOptions()...)
 	if ep.BasePort > 0 {
 		ports := make([]int, spec.Brokers)
 		for i := range ports {

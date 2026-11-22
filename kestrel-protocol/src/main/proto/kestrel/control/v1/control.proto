@@ -167,6 +167,71 @@ message ClusterSpec {
 message SecuritySpec {
   // Absent means the brokers speak plaintext (capability cluster.security.tls when present).
   TlsSpec tls = 1;
+  // Absent means no authentication (capabilities cluster.security.sasl.<mechanism>, one per mechanism used).
+  SaslSpec sasl = 2;
+}
+
+enum SaslMechanism {
+  SASL_MECHANISM_UNSPECIFIED = 0;
+  SASL_MECHANISM_PLAIN = 1;
+  SASL_MECHANISM_SCRAM_SHA_256 = 2;
+  SASL_MECHANISM_SCRAM_SHA_512 = 3;
+}
+
+// Authentication of the data plane, and optionally authorisation (capability cluster.security.authorisation). The
+// users are the whole set of principals: nothing is added to them. Passwords cross the loopback control plane once, at
+// start, and are never echoed in an error, an event, a capability id or a log.
+message SaslSpec {
+  repeated SaslUser users = 1;
+  // ACL checks are on. A user that is not a superuser is then denied everything its entries do not allow.
+  bool authorisation = 2;
+}
+
+message SaslUser {
+  SaslMechanism mechanism = 1;
+  string name = 2;
+  string password = 3;
+  // Bypasses every ACL check.
+  bool superuser = 4;
+  repeated AclEntry acls = 5;
+}
+
+enum AclResource {
+  ACL_RESOURCE_UNSPECIFIED = 0;
+  ACL_RESOURCE_TOPIC = 1;
+  ACL_RESOURCE_GROUP = 2;
+  ACL_RESOURCE_CLUSTER = 3;
+  ACL_RESOURCE_TRANSACTIONAL_ID = 4;
+}
+
+enum AclPattern {
+  ACL_PATTERN_UNSPECIFIED = 0;
+  ACL_PATTERN_LITERAL = 1;
+  ACL_PATTERN_PREFIXED = 2;
+}
+
+enum AclOperation {
+  ACL_OPERATION_UNSPECIFIED = 0;
+  ACL_OPERATION_ALL = 1;
+  ACL_OPERATION_READ = 2;
+  ACL_OPERATION_WRITE = 3;
+  ACL_OPERATION_CREATE = 4;
+  ACL_OPERATION_DELETE = 5;
+  ACL_OPERATION_ALTER = 6;
+  ACL_OPERATION_DESCRIBE = 7;
+  ACL_OPERATION_CLUSTER_ACTION = 8;
+  ACL_OPERATION_DESCRIBE_CONFIGS = 9;
+  ACL_OPERATION_ALTER_CONFIGS = 10;
+  ACL_OPERATION_IDEMPOTENT_WRITE = 11;
+}
+
+message AclEntry {
+  AclResource resource = 1;
+  // The resource name; for the cluster resource empty means the cluster itself.
+  string name = 2;
+  AclPattern pattern = 3;
+  AclOperation operation = 4;
+  bool allow = 5;
 }
 
 // TLS terminated by the backend on every data-plane connection. The caller chooses the certificate, so the caller

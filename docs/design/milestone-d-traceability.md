@@ -110,9 +110,10 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D6-04 / 05 / 06 flexible headers, families, client matrix | N | S10 | NotStarted |
 | D6-07 TLS endpoint (caller-supplied certificate) | N | S7a | Verified locally: `TlsContract` against the real sidecar with an unmodified Kafka client, frames observed and attributed under TLS (`docs/spikes/kfake-tls-frame-visibility.md`) |
 | D6-08 certificate, trust, hostname and handshake failures | N | S7a | Partial: untrusted authority, wrong host, expired certificate and plaintext on a TLS endpoint are real client failures and never a pass; mutual TLS, protocol-version and cipher refusals and a server-side handshake fault rule are not provided |
-| D6-09 / 10 SASL | N | S7 | NotStarted |
-| D6-11 authorisation failures | N | S7 | NotStarted |
-| D6-12 no credential leaks | W | S7 | NotStarted |
+| D6-09 SASL mechanisms | N | S7b | Verified locally: PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512 (`cluster.security.sasl.<mechanism>`) through `SecurityContract` with an unmodified Kafka client; no re-authentication, OAUTHBEARER or GSSAPI |
+| D6-10 authentication failures | N | S7b | Verified locally: a wrong password or unknown user is answered SASL_AUTHENTICATION_FAILED and a mechanism no user has UNSUPPORTED_SASL_MECHANISM (the transport gives the answers kfake does not: it closes without a word and accepts any mechanism at the handshake); a client without SASL is closed and never served |
+| D6-11 authorisation failures | N | S7b | Verified locally: `cluster.security.authorisation`, topic (29), group (30), transactional id (53) and cluster (31) denials, DENY over ALLOW, superuser bypass, through `SecurityContract` |
+| D6-12 no credential leaks | W | S7b | Partial: no password or key in events, capability ids, specification and derived texts, error text or the sidecar output (`SecurityContract`, `TlsContract`, `SidecarSecretsTest`); the remote host does not carry security options yet |
 
 ## D7 evidence and oracles
 

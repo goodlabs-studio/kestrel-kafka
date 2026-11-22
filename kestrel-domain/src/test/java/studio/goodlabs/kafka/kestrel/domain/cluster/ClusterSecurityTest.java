@@ -41,6 +41,34 @@ class ClusterSecurityTest {
     }
 
     @Test
+    void saslDerivesOneCapabilityPerMechanismAndAuthorisationItsOwn() {
+        SaslUser plain = new SaslUser(SaslMechanism.PLAIN, "u", "p");
+        SaslUser scram = new SaslUser(SaslMechanism.SCRAM_SHA_512, "v", "q");
+
+        assertThat(plain().withSecurity(ClusterSecurity.withSasl(SaslSettings.of(plain, scram))).derivedRequirements())
+                .extracting(r -> r.id().value())
+                .containsExactlyInAnyOrder("cluster.security.sasl.plain", "cluster.security.sasl.scram-sha-512");
+        assertThat(plain().withSecurity(ClusterSecurity.withSasl(SaslSettings.withAuthorisation(plain))).derivedRequirements())
+                .extracting(r -> r.id().value())
+                .containsExactlyInAnyOrder("cluster.security.sasl.plain", "cluster.security.authorisation");
+    }
+
+    @Test
+    void aPasswordIsInNoTextAndInertEntriesOrDuplicateUsersAreRefused() {
+        SaslUser alice = new SaslUser(SaslMechanism.PLAIN, "alice", "hunter2-secret");
+
+        assertThat(alice.toString()).doesNotContain("hunter2-secret").contains("alice");
+        assertThat(SaslSettings.of(alice).toString()).doesNotContain("hunter2-secret");
+        assertThatThrownBy(() -> SaslSettings.of(alice, alice)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SaslSettings.of(alice.withAcls(AclEntry.allow(AclEntry.Resource.TOPIC, "t", AclEntry.Operation.READ))))
+                .as("entries with authorisation off would be inert")
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SaslUser(SaslMechanism.PLAIN, "a b", "p")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SaslUser(SaslMechanism.PLAIN, "a", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SaslSettings(List.of(), false)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void materialThatIsNotPemIsRefused() {
         assertThatThrownBy(() -> new TlsSettings("nope", KEY)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new TlsSettings(CERT, "nope")).isInstanceOf(IllegalArgumentException.class);

@@ -482,6 +482,34 @@ class WireMapperTest {
     }
 
     @Test
+    void saslUsersAndEntriesSurviveTheTripAndAnUnspecifiedMechanismIsAProtocolViolation() {
+        studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser user = new studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_512, "alice", "pw")
+                .withAcls(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.allow(
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Resource.TOPIC,
+                                "t",
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Operation.WRITE),
+                        new studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry(
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Resource.GROUP,
+                                "g-",
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Pattern.PREFIXED,
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Operation.READ,
+                                false));
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7))
+                .withSecurity(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity.withSasl(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.SaslSettings.withAuthorisation(user)));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+
+        ControlProto.ClusterSpec unspecified = WireMapper.toWire(spec).toBuilder()
+                .setSecurity(ControlProto.SecuritySpec.newBuilder().setSasl(ControlProto.SaslSpec.newBuilder()
+                        .addUsers(ControlProto.SaslUser.newBuilder().setName("a").setPassword("p"))))
+                .build();
+        assertThatThrownBy(() -> WireMapper.fromWire(unspecified)).isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
     void aLogStartAdvanceWithoutAPartitionIsAProtocolViolationNotADefault() {
         ControlProto.ClusterMutation wire = ControlProto.ClusterMutation.newBuilder()
                 .setAdvanceLogStart(ControlProto.ClusterMutation.AdvanceLogStart.newBuilder().setOffset(3))

@@ -66,6 +66,13 @@ const (
 	// used, because it applies TLS above the listener the transport wraps and hides every frame.
 	TLS = "cluster.security.tls"
 
+	// SASL authenticates the data plane and Authorisation enforces ACLs (S7b, D6-09 to D6-11). Each mechanism is its own
+	// capability, proven by the security contract with an unmodified Kafka client.
+	SASLPlain     = "cluster.security.sasl.plain"
+	SASLScram256  = "cluster.security.sasl.scram-sha-256"
+	SASLScram512  = "cluster.security.sasl.scram-sha-512"
+	Authorisation = "cluster.security.authorisation"
+
 	RuleArmed        = "observation.event.rule-armed"
 	RequestObserved  = "observation.event.request-observed"
 	RuleMatched      = "observation.event.rule-matched"
@@ -243,7 +250,7 @@ var FetchErrorCodes = []int16{1, 6, 29}
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
-		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS,
+		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,

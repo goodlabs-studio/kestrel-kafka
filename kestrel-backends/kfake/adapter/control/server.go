@@ -5,7 +5,9 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -813,6 +815,13 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 		}
 		out.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
+	if sa := s.GetSecurity().GetSasl(); sa != nil {
+		spec, err := saslSpec(sa)
+		if err != nil {
+			return out, err
+		}
+		out.SASL = spec
+	}
 	if out.Brokers < 1 {
 		return out, errors.New("a cluster needs at least one broker")
 	}
@@ -834,13 +843,104 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 	return out, nil
 }
 
-// fingerprint identifies a specification so a repeated start can be told from a conflicting one.
+// saslSpec translates the authentication and authorisation of a specification. Every refusal is worded without
+// the user's secret: an error here reaches the client and the log.
+func saslSpec(s *wire.SaslSpec) (*cluster.SASL, error) {
+	if len(s.GetUsers()) == 0 {
+		return nil, errors.New("SASL needs at least one user")
+	}
+	out := &cluster.SASL{Authorisation: s.GetAuthorisation()}
+	seen := map[string]bool{}
+	for _, u := range s.GetUsers() {
+		if u.GetName() == "" || u.GetPassword() == "" {
+			return nil, errors.New("a SASL user needs a name and a password")
+		}
+		if seen[u.GetName()] {
+			return nil, fmt.Errorf("SASL user %q is listed twice", u.GetName())
+		}
+		seen[u.GetName()] = true
+		var mech string
+		switch u.GetMechanism() {
+		case wire.SaslMechanism_SASL_MECHANISM_PLAIN:
+			mech = "PLAIN"
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_256:
+			mech = "SCRAM-SHA-256"
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_512:
+			mech = "SCRAM-SHA-512"
+		default:
+			return nil, fmt.Errorf("SASL user %q has no known mechanism", u.GetName())
+		}
+		user := cluster.SASLUser{Mechanism: mech, Name: u.GetName(), Password: u.GetPassword(), Superuser: u.GetSuperuser()}
+		if len(u.GetAcls()) > 0 && !s.GetAuthorisation() {
+			return nil, fmt.Errorf("user %q has ACL entries but authorisation is off", u.GetName())
+		}
+		for _, a := range u.GetAcls() {
+			entry, err := aclEntry(a)
+			if err != nil {
+				return nil, fmt.Errorf("user %q: %w", u.GetName(), err)
+			}
+			user.ACLs = append(user.ACLs, entry)
+		}
+		out.Users = append(out.Users, user)
+	}
+	return out, nil
+}
+
+func aclEntry(a *wire.AclEntry) (cluster.ACL, error) {
+	var out cluster.ACL
+	switch a.GetResource() {
+	case wire.AclResource_ACL_RESOURCE_TOPIC:
+		out.Resource = cluster.ACLTopic
+	case wire.AclResource_ACL_RESOURCE_GROUP:
+		out.Resource = cluster.ACLGroup
+	case wire.AclResource_ACL_RESOURCE_CLUSTER:
+		out.Resource = cluster.ACLCluster
+	case wire.AclResource_ACL_RESOURCE_TRANSACTIONAL_ID:
+		out.Resource = cluster.ACLTransactionalID
+	default:
+		return out, errors.New("an ACL entry has no known resource")
+	}
+	switch a.GetPattern() {
+	case wire.AclPattern_ACL_PATTERN_LITERAL:
+		out.Prefixed = false
+	case wire.AclPattern_ACL_PATTERN_PREFIXED:
+		out.Prefixed = true
+	default:
+		return out, errors.New("an ACL entry has no known pattern")
+	}
+	op, ok := aclOperations[a.GetOperation()]
+	if !ok {
+		return out, errors.New("an ACL entry has no known operation")
+	}
+	out.Operation = op
+	out.Name = a.GetName()
+	out.Allow = a.GetAllow()
+	return out, nil
+}
+
+var aclOperations = map[wire.AclOperation]cluster.ACLOperation{
+	wire.AclOperation_ACL_OPERATION_ALL:              cluster.ACLAll,
+	wire.AclOperation_ACL_OPERATION_READ:             cluster.ACLRead,
+	wire.AclOperation_ACL_OPERATION_WRITE:            cluster.ACLWrite,
+	wire.AclOperation_ACL_OPERATION_CREATE:           cluster.ACLCreate,
+	wire.AclOperation_ACL_OPERATION_DELETE:           cluster.ACLDelete,
+	wire.AclOperation_ACL_OPERATION_ALTER:            cluster.ACLAlter,
+	wire.AclOperation_ACL_OPERATION_DESCRIBE:         cluster.ACLDescribe,
+	wire.AclOperation_ACL_OPERATION_CLUSTER_ACTION:   cluster.ACLClusterAction,
+	wire.AclOperation_ACL_OPERATION_DESCRIBE_CONFIGS: cluster.ACLDescribeConfigs,
+	wire.AclOperation_ACL_OPERATION_ALTER_CONFIGS:    cluster.ACLAlterConfigs,
+	wire.AclOperation_ACL_OPERATION_IDEMPOTENT_WRITE: cluster.ACLIdempotentWrite,
+}
+
+// fingerprint identifies a specification so a repeated start can be told from a conflicting one. It is a digest, so the
+// registry never keeps the secrets a specification carries (keys, passwords).
 func fingerprint(s *wire.ClusterSpec) string {
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(s)
 	if err != nil {
 		return "unmarshalable"
 	}
-	return string(raw)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func ruleOf(r *wire.FaultRule) (session.Rule, error) {

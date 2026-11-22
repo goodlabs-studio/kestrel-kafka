@@ -91,6 +91,9 @@ type Transport struct {
 	// tls, when set, is terminated on each accepted connection, so that the frame view reads plaintext (S7a).
 	tls *tls.Config
 
+	// saslOffered are the mechanisms the cluster's users authenticate with, in a fixed order; nil means no SASL (S7b).
+	saslOffered []string
+
 	resolve TopicResolver // names topic ids in responses; set once before traffic
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
@@ -225,6 +228,8 @@ type frame struct {
 	digest     [32]byte
 	noResponse bool
 	size       int // the frame without its 4-byte length prefix, which is its own size field
+	// saslMechanism is the mechanism a SaslHandshake asked for (S7b).
+	saslMechanism string
 
 	// ambiguous marks a frame that several connections held identically when its request was
 	// staged and that was deliberately not claimed. It is answered without being recorded.
@@ -528,6 +533,9 @@ func (c *tconn) parse(raw []byte) *frame {
 		return nil
 	}
 	f := &frame{conn: c, corr: corr, api: key, version: version, digest: digestOf(req), size: len(raw)}
+	if h, ok := req.(*kmsg.SASLHandshakeRequest); ok {
+		f.saslMechanism = h.Mechanism
+	}
 	if p, ok := req.(*kmsg.ProduceRequest); ok && p.Acks == 0 {
 		f.noResponse = true
 	}
@@ -584,8 +592,17 @@ func (c *tconn) Write(p []byte) (int, error) {
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
+	orig := p
+	if answer, ok := c.t.unsupportedMechanismAnswer(f, p); ok {
+		// kfake accepts any of the three mechanisms at the handshake whatever users it has; a broker that does not
+		// offer one answers UNSUPPORTED_SASL_MECHANISM, and so does this one (D6-10).
+		p = answer
+	}
 	n, err := c.writeThrough(p)
-	if err == nil && n == len(p) && c.observed {
+	if err == nil && n == len(p) && len(p) != len(orig) {
+		n = len(orig) // the caller wrote what kfake gave it, whole
+	}
+	if err == nil && n == len(orig) && c.observed {
 		if obs := c.t.observer(); obs != nil {
 			errs, derr := decodeResponse(f.api, f.version, p[4:], c.t.resolve)
 			if derr != nil {
@@ -638,6 +655,10 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	cause = c.cause
 	gone := c.peerGone
+	var refusedAuthentication *frame
+	if cause == nil && !gone {
+		refusedAuthentication = c.authenticationFailure()
+	}
 	var inFlight []*frame
 	for _, f := range c.queue {
 		// A request already bound whose connection closes is kept, in the same step, for a hold that has not asked yet:
@@ -651,6 +672,14 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	// find the connection closed) must still find its frame.
 	c.mu.Unlock()
 
+	if refusedAuthentication != nil {
+		c.t.mu.Lock()
+		releasing := c.t.shutdown
+		c.t.mu.Unlock()
+		if !releasing {
+			c.answerAuthenticationFailure(refusedAuthentication)
+		}
+	}
 	if cause != nil && cause.reset {
 		// SO_LINGER with a zero timeout makes close send RST. If the socket cannot be set, the close would be an
 		// orderly one, which is not the fault asked for: the session fails instead of recording a reset that was not.

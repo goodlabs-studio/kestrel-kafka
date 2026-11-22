@@ -40,5 +40,13 @@ public final class CoreCapabilities {
      */
     public static final CapabilityId CLUSTER_TLS = new CapabilityId("cluster.security.tls");
 
+    /**
+     * ACL checks are enforced and a user that is not a superuser is denied what its entries do not allow (D6-11).
+     * Derived from {@code SaslSettings.authorisation()}. The authentication ids are
+     * {@code cluster.security.sasl.<mechanism>}, one per mechanism a user has
+     * ({@code SaslMechanism.capability()}).
+     */
+    public static final CapabilityId CLUSTER_AUTHORISATION = new CapabilityId("cluster.security.authorisation");
+
     private CoreCapabilities() {}
 }

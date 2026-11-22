@@ -85,6 +85,12 @@ public record ClusterSpecification(
         if (security.tls().isPresent()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_TLS));
         }
+        security.sasl().ifPresent(sasl -> {
+            sasl.mechanisms().forEach(m -> derived.add(new CapabilityRequirement(m.capability())));
+            if (sasl.authorisation()) {
+                derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_AUTHORISATION));
+            }
+        });
         if (autoCreation.enabled()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_AUTO_CREATE));
         }

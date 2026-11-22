@@ -17,6 +17,10 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
+import studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslSettings;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
@@ -147,10 +151,33 @@ public final class WireMapper {
                 .setAdvertisedHost(endpoints.advertisedHost());
         endpoints.basePort().ifPresent(wire::setBasePort);
         builder.setEndpoints(wire);
-        spec.security().tls().ifPresent(tls -> builder.setSecurity(ControlProto.SecuritySpec.newBuilder()
-                .setTls(ControlProto.TlsSpec.newBuilder()
-                        .setCertificateChainPem(tls.certificateChainPem())
-                        .setPrivateKeyPem(tls.privateKeyPem()))));
+        if (!spec.security().isNone()) {
+            ControlProto.SecuritySpec.Builder security = ControlProto.SecuritySpec.newBuilder();
+            spec.security().tls().ifPresent(tls -> security.setTls(ControlProto.TlsSpec.newBuilder()
+                    .setCertificateChainPem(tls.certificateChainPem())
+                    .setPrivateKeyPem(tls.privateKeyPem())));
+            spec.security().sasl().ifPresent(sasl -> {
+                ControlProto.SaslSpec.Builder wireSasl = ControlProto.SaslSpec.newBuilder().setAuthorisation(sasl.authorisation());
+                for (SaslUser user : sasl.users()) {
+                    ControlProto.SaslUser.Builder wireUser = ControlProto.SaslUser.newBuilder()
+                            .setMechanism(toWire(user.mechanism()))
+                            .setName(user.name())
+                            .setPassword(user.password())
+                            .setSuperuser(user.superuser());
+                    for (AclEntry entry : user.acls()) {
+                        wireUser.addAcls(ControlProto.AclEntry.newBuilder()
+                                .setResource(toWire(entry.resource()))
+                                .setName(entry.name())
+                                .setPattern(toWire(entry.pattern()))
+                                .setOperation(toWire(entry.operation()))
+                                .setAllow(entry.allow()));
+                    }
+                    wireSasl.addUsers(wireUser);
+                }
+                security.setSasl(wireSasl);
+            });
+            builder.setSecurity(security);
+        }
         return builder.build();
     }
 
@@ -184,8 +211,163 @@ public final class WireMapper {
                 ControlProto.TlsSpec tls = spec.getSecurity().getTls();
                 security = ClusterSecurity.withTls(new TlsSettings(tls.getCertificateChainPem(), tls.getPrivateKeyPem()));
             }
+            if (spec.hasSecurity() && spec.getSecurity().hasSasl()) {
+                ControlProto.SaslSpec wire = spec.getSecurity().getSasl();
+                List<SaslUser> users = new ArrayList<>();
+                for (ControlProto.SaslUser user : wire.getUsersList()) {
+                    List<AclEntry> acls = new ArrayList<>();
+                    for (ControlProto.AclEntry entry : user.getAclsList()) {
+                        acls.add(new AclEntry(
+                                fromWire(entry.getResource()),
+                                entry.getName(),
+                                fromWire(entry.getPattern()),
+                                fromWire(entry.getOperation()),
+                                entry.getAllow()));
+                    }
+                    users.add(new SaslUser(fromWire(user.getMechanism()), user.getName(), user.getPassword(), user.getSuperuser(), acls));
+                }
+                security = security.andSasl(new SaslSettings(users, wire.getAuthorisation()));
+            }
             return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, autoCreation, security);
         });
+    }
+
+    // --- security enums: every value is explicit, and an unspecified or unknown one is a protocol violation ---
+
+    static ControlProto.SaslMechanism toWire(SaslMechanism mechanism) {
+        switch (mechanism) {
+            case PLAIN:
+                return ControlProto.SaslMechanism.SASL_MECHANISM_PLAIN;
+            case SCRAM_SHA_256:
+                return ControlProto.SaslMechanism.SASL_MECHANISM_SCRAM_SHA_256;
+            case SCRAM_SHA_512:
+                return ControlProto.SaslMechanism.SASL_MECHANISM_SCRAM_SHA_512;
+            default:
+                throw new IllegalArgumentException("unmapped SASL mechanism " + mechanism);
+        }
+    }
+
+    static SaslMechanism fromWire(ControlProto.SaslMechanism mechanism) {
+        switch (mechanism) {
+            case SASL_MECHANISM_PLAIN:
+                return SaslMechanism.PLAIN;
+            case SASL_MECHANISM_SCRAM_SHA_256:
+                return SaslMechanism.SCRAM_SHA_256;
+            case SASL_MECHANISM_SCRAM_SHA_512:
+                return SaslMechanism.SCRAM_SHA_512;
+            default:
+                throw new IllegalArgumentException("unknown SASL mechanism " + mechanism);
+        }
+    }
+
+    static ControlProto.AclResource toWire(AclEntry.Resource resource) {
+        switch (resource) {
+            case TOPIC:
+                return ControlProto.AclResource.ACL_RESOURCE_TOPIC;
+            case GROUP:
+                return ControlProto.AclResource.ACL_RESOURCE_GROUP;
+            case CLUSTER:
+                return ControlProto.AclResource.ACL_RESOURCE_CLUSTER;
+            case TRANSACTIONAL_ID:
+                return ControlProto.AclResource.ACL_RESOURCE_TRANSACTIONAL_ID;
+            default:
+                throw new IllegalArgumentException("unmapped ACL resource " + resource);
+        }
+    }
+
+    static AclEntry.Resource fromWire(ControlProto.AclResource resource) {
+        switch (resource) {
+            case ACL_RESOURCE_TOPIC:
+                return AclEntry.Resource.TOPIC;
+            case ACL_RESOURCE_GROUP:
+                return AclEntry.Resource.GROUP;
+            case ACL_RESOURCE_CLUSTER:
+                return AclEntry.Resource.CLUSTER;
+            case ACL_RESOURCE_TRANSACTIONAL_ID:
+                return AclEntry.Resource.TRANSACTIONAL_ID;
+            default:
+                throw new IllegalArgumentException("unknown ACL resource " + resource);
+        }
+    }
+
+    static ControlProto.AclPattern toWire(AclEntry.Pattern pattern) {
+        switch (pattern) {
+            case LITERAL:
+                return ControlProto.AclPattern.ACL_PATTERN_LITERAL;
+            case PREFIXED:
+                return ControlProto.AclPattern.ACL_PATTERN_PREFIXED;
+            default:
+                throw new IllegalArgumentException("unmapped ACL pattern " + pattern);
+        }
+    }
+
+    static AclEntry.Pattern fromWire(ControlProto.AclPattern pattern) {
+        switch (pattern) {
+            case ACL_PATTERN_LITERAL:
+                return AclEntry.Pattern.LITERAL;
+            case ACL_PATTERN_PREFIXED:
+                return AclEntry.Pattern.PREFIXED;
+            default:
+                throw new IllegalArgumentException("unknown ACL pattern " + pattern);
+        }
+    }
+
+    static ControlProto.AclOperation toWire(AclEntry.Operation operation) {
+        switch (operation) {
+            case ALL:
+                return ControlProto.AclOperation.ACL_OPERATION_ALL;
+            case READ:
+                return ControlProto.AclOperation.ACL_OPERATION_READ;
+            case WRITE:
+                return ControlProto.AclOperation.ACL_OPERATION_WRITE;
+            case CREATE:
+                return ControlProto.AclOperation.ACL_OPERATION_CREATE;
+            case DELETE:
+                return ControlProto.AclOperation.ACL_OPERATION_DELETE;
+            case ALTER:
+                return ControlProto.AclOperation.ACL_OPERATION_ALTER;
+            case DESCRIBE:
+                return ControlProto.AclOperation.ACL_OPERATION_DESCRIBE;
+            case CLUSTER_ACTION:
+                return ControlProto.AclOperation.ACL_OPERATION_CLUSTER_ACTION;
+            case DESCRIBE_CONFIGS:
+                return ControlProto.AclOperation.ACL_OPERATION_DESCRIBE_CONFIGS;
+            case ALTER_CONFIGS:
+                return ControlProto.AclOperation.ACL_OPERATION_ALTER_CONFIGS;
+            case IDEMPOTENT_WRITE:
+                return ControlProto.AclOperation.ACL_OPERATION_IDEMPOTENT_WRITE;
+            default:
+                throw new IllegalArgumentException("unmapped ACL operation " + operation);
+        }
+    }
+
+    static AclEntry.Operation fromWire(ControlProto.AclOperation operation) {
+        switch (operation) {
+            case ACL_OPERATION_ALL:
+                return AclEntry.Operation.ALL;
+            case ACL_OPERATION_READ:
+                return AclEntry.Operation.READ;
+            case ACL_OPERATION_WRITE:
+                return AclEntry.Operation.WRITE;
+            case ACL_OPERATION_CREATE:
+                return AclEntry.Operation.CREATE;
+            case ACL_OPERATION_DELETE:
+                return AclEntry.Operation.DELETE;
+            case ACL_OPERATION_ALTER:
+                return AclEntry.Operation.ALTER;
+            case ACL_OPERATION_DESCRIBE:
+                return AclEntry.Operation.DESCRIBE;
+            case ACL_OPERATION_CLUSTER_ACTION:
+                return AclEntry.Operation.CLUSTER_ACTION;
+            case ACL_OPERATION_DESCRIBE_CONFIGS:
+                return AclEntry.Operation.DESCRIBE_CONFIGS;
+            case ACL_OPERATION_ALTER_CONFIGS:
+                return AclEntry.Operation.ALTER_CONFIGS;
+            case ACL_OPERATION_IDEMPOTENT_WRITE:
+                return AclEntry.Operation.IDEMPOTENT_WRITE;
+            default:
+                throw new IllegalArgumentException("unknown ACL operation " + operation);
+        }
     }
 
     static ControlProto.TopicSpec toWire(TopicSpec topic) {
