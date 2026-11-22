@@ -54,7 +54,12 @@ const (
 	TransactionIsolation  = "transaction.visibility.isolation"
 
 	// StateGroupState is the state of a consumer group: its state, generation or epoch, members and their assignment.
-	StateGroupState       = "state.read.group-state"
+	StateGroupState = "state.read.group-state"
+
+	// StateTopology is the brokers, the named topics (identity, partitions, leaders) and the named group coordinators (D1-11).
+	// StateLeaderEpoch is the leader epoch of each partition in it (D5b-12): how many times kfake moved the partition.
+	StateTopology         = "state.read.topology"
+	StateLeaderEpoch      = "state.field.topology.leader-epoch"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
 
@@ -251,7 +256,7 @@ var FetchErrorCodes = []int16{1, 6, 29}
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateLeaderEpoch, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,

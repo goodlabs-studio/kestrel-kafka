@@ -1446,6 +1446,12 @@ public final class WireMapper {
         if (query instanceof StateQuery.GroupState group) {
             return wire.setGroupState(ControlProto.GroupStateQuery.newBuilder().setGroup(group.group())).build();
         }
+        if (query instanceof StateQuery.Topology topology) {
+            return wire.setTopology(ControlProto.TopologyQuery.newBuilder()
+                            .addAllTopics(new java.util.TreeSet<>(topology.topics()))
+                            .addAllGroups(new java.util.TreeSet<>(topology.groups())))
+                    .build();
+        }
         throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -1455,6 +1461,14 @@ public final class WireMapper {
             switch (query.getQueryCase()) {
                 case GROUP_STATE:
                     return new StateQuery.GroupState(query.getGroupState().getGroup());
+                case TOPOLOGY: {
+                    java.util.Set<String> topics = new java.util.HashSet<>(query.getTopology().getTopicsList());
+                    java.util.Set<String> groups = new java.util.HashSet<>(query.getTopology().getGroupsList());
+                    if (topics.size() != query.getTopology().getTopicsCount() || groups.size() != query.getTopology().getGroupsCount()) {
+                        throw new IllegalArgumentException("a topology query names a topic or group twice");
+                    }
+                    return new StateQuery.Topology(topics, groups);
+                }
                 case COMMITTED_OFFSETS:
                     return new StateQuery.CommittedOffsets(
                             query.getCommittedOffsets().getGroup(),
@@ -1535,6 +1549,30 @@ public final class WireMapper {
                 body.addOffsets(entry);
             });
             return wire.setPartitionOffsets(body).build();
+        }
+        if (value instanceof StateValue.TopologyValue topology) {
+            ControlProto.TopologyValue.Builder body = ControlProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
+            for (StateValue.TopicTopology topic : topology.topics()) {
+                ControlProto.TopicTopologyEntry.Builder entry = ControlProto.TopicTopologyEntry.newBuilder()
+                        .setTopic(topic.topic())
+                        .setExists(topic.exists())
+                        .setTopicId(topic.topicId())
+                        .setReplicationFactor(topic.replicationFactor());
+                for (StateValue.PartitionLeader partition : topic.partitions()) {
+                    ControlProto.PartitionLeaderEntry.Builder leader = ControlProto.PartitionLeaderEntry.newBuilder()
+                            .setPartition(partition.partition())
+                            .setLeader(partition.leader());
+                    partition.leaderEpoch().ifPresent(leader::setLeaderEpoch);
+                    entry.addPartitions(leader);
+                }
+                body.addTopics(entry);
+            }
+            for (StateValue.GroupCoordinator coordinator : topology.coordinators()) {
+                body.addCoordinators(ControlProto.GroupCoordinatorEntry.newBuilder()
+                        .setGroup(coordinator.group())
+                        .setCoordinator(coordinator.coordinator()));
+            }
+            return wire.setTopology(body).build();
         }
         if (value instanceof StateValue.GroupStateValue group) {
             ControlProto.GroupStateValue.Builder body = ControlProto.GroupStateValue.newBuilder()
@@ -1631,6 +1669,38 @@ public final class WireMapper {
                     }
                 }
                 return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case TOPOLOGY: {
+                ControlProto.TopologyValue topology = value.getTopology();
+                List<StateValue.TopicTopology> topics = new java.util.ArrayList<>();
+                java.util.Set<String> seenTopics = new java.util.HashSet<>();
+                for (ControlProto.TopicTopologyEntry entry : topology.getTopicsList()) {
+                    if (!seenTopics.add(entry.getTopic())) {
+                        throw new IllegalArgumentException("a topic is reported twice in one answer");
+                    }
+                    List<StateValue.PartitionLeader> partitions = new java.util.ArrayList<>();
+                    java.util.Set<Integer> seenPartitions = new java.util.HashSet<>();
+                    for (ControlProto.PartitionLeaderEntry leader : entry.getPartitionsList()) {
+                        if (!seenPartitions.add(leader.getPartition())) {
+                            throw new IllegalArgumentException("a partition is reported twice in one answer");
+                        }
+                        partitions.add(new StateValue.PartitionLeader(
+                                leader.getPartition(),
+                                leader.getLeader(),
+                                leader.hasLeaderEpoch() ? java.util.OptionalInt.of(leader.getLeaderEpoch()) : java.util.OptionalInt.empty()));
+                    }
+                    topics.add(new StateValue.TopicTopology(
+                            entry.getTopic(), entry.getExists(), entry.getTopicId(), entry.getReplicationFactor(), partitions));
+                }
+                List<StateValue.GroupCoordinator> coordinators = new java.util.ArrayList<>();
+                java.util.Set<String> seenGroups = new java.util.HashSet<>();
+                for (ControlProto.GroupCoordinatorEntry entry : topology.getCoordinatorsList()) {
+                    if (!seenGroups.add(entry.getGroup())) {
+                        throw new IllegalArgumentException("a group is reported twice in one answer");
+                    }
+                    coordinators.add(new StateValue.GroupCoordinator(entry.getGroup(), entry.getCoordinator()));
+                }
+                return new StateValue.TopologyValue(topology.getBrokersList(), topics, coordinators);
             }
             case GROUP_STATE: {
                 ControlProto.GroupStateValue group = value.getGroupState();

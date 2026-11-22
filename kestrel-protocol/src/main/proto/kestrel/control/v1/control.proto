@@ -903,6 +903,7 @@ message StateQuery {
     PartitionOffsetsQuery partition_offsets = 2;
     LogReadQuery log_read = 3;
     GroupStateQuery group_state = 4;
+    TopologyQuery topology = 5;
   }
 }
 
@@ -910,6 +911,12 @@ message StateQuery {
 message CommittedOffsetsQuery {
   string group = 1;
   repeated PartitionRef partitions = 2;
+}
+
+// The brokers there are, and the named topics and groups (capability state.read.topology).
+message TopologyQuery {
+  repeated string topics = 1;
+  repeated string groups = 2;
 }
 
 message GroupStateQuery {
@@ -968,7 +975,39 @@ message StateValue {
     PartitionOffsetsValue partition_offsets = 2;
     LogValue log = 3;
     GroupStateValue group_state = 4;
+    TopologyValue topology = 5;
   }
+}
+
+message TopologyValue {
+  // Node ids of the brokers there are, ascending.
+  repeated int32 brokers = 1;
+  // One entry per topic asked for, in name order.
+  repeated TopicTopologyEntry topics = 2;
+  // One entry per group asked for, in name order.
+  repeated GroupCoordinatorEntry coordinators = 3;
+}
+
+message TopicTopologyEntry {
+  string topic = 1;
+  // False: the backend does not have the topic. Then topic_id, replication_factor and partitions are unset.
+  bool exists = 2;
+  // The identity of this incarnation of the topic, lower-case hex.
+  string topic_id = 3;
+  int32 replication_factor = 4;
+  repeated PartitionLeaderEntry partitions = 5;
+}
+
+message PartitionLeaderEntry {
+  int32 partition = 1;
+  int32 leader = 2;
+  // Capability state.field.topology.leader-epoch. Not set is not reported, never 0.
+  optional int32 leader_epoch = 3;
+}
+
+message GroupCoordinatorEntry {
+  string group = 1;
+  int32 coordinator = 2;
 }
 
 message GroupStateValue {

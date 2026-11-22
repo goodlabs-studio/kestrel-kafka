@@ -105,6 +105,7 @@ class KfakeBackendContractTest
                 ConnectionFaultContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
                 studio.goodlabs.kafka.kestrel.contract.TlsContract,
+                studio.goodlabs.kafka.kestrel.contract.TopologyContract,
                 studio.goodlabs.kafka.kestrel.contract.SecurityContract,
                 StateWitnessContract {
 
@@ -232,6 +233,16 @@ class KfakeBackendContractTest
     @Override
     public Optional<ConnectionTraffic> connectionTraffic() {
         return Optional.of(new RawConnectionTraffic());
+    }
+
+    @Override
+    public Optional<LeaderView> topologyLeaderView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorView> topologyCoordinatorView() {
+        return Optional.of(traffic());
     }
 
     @Override

@@ -110,6 +110,65 @@ public sealed interface StateValue {
     }
 
     /**
+     * The leader of one partition. {@code leaderEpoch} is how many times the partition changed leader, reported only by a
+     * backend that advertises {@code state.field.topology.leader-epoch}; absent means not reported, never zero.
+     */
+    record PartitionLeader(int partition, int leader, java.util.OptionalInt leaderEpoch) {
+        public PartitionLeader {
+            Objects.requireNonNull(leaderEpoch, "leaderEpoch");
+            if (partition < 0) {
+                throw new IllegalArgumentException("partition must not be negative: " + partition);
+            }
+        }
+    }
+
+    /**
+     * One topic of a topology. {@code exists} is false for a topic the backend does not have, and then there is no id,
+     * no replication factor and no partition; it is not a topic with no partitions. {@code topicId} is the backend's
+     * identity of this incarnation of the topic, so a topic deleted and created again has another.
+     */
+    record TopicTopology(String topic, boolean exists, String topicId, int replicationFactor, List<PartitionLeader> partitions) {
+        public TopicTopology {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(topicId, "topicId");
+            partitions = List.copyOf(partitions);
+            if (!exists && (!topicId.isEmpty() || replicationFactor != 0 || !partitions.isEmpty())) {
+                throw new IllegalArgumentException("a topic that does not exist has no id, replication factor or partitions");
+            }
+            if (exists && (topicId.isEmpty() || partitions.isEmpty())) {
+                throw new IllegalArgumentException("a topic that exists has an id and partitions");
+            }
+        }
+    }
+
+    /** The broker that coordinates a group. */
+    record GroupCoordinator(String group, int coordinator) {
+        public GroupCoordinator {
+            Objects.requireNonNull(group, "group");
+        }
+    }
+
+    /**
+     * The topology the backend holds: the brokers there are, in id order, the topics and the group coordinators that
+     * were asked for.
+     */
+    record TopologyValue(List<Integer> brokers, List<TopicTopology> topics, List<GroupCoordinator> coordinators)
+            implements StateValue {
+        public TopologyValue {
+            brokers = List.copyOf(brokers);
+            topics = List.copyOf(topics);
+            coordinators = List.copyOf(coordinators);
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.Topology asked
+                    && asked.topics().equals(topics.stream().map(TopicTopology::topic).collect(java.util.stream.Collectors.toSet()))
+                    && asked.groups().equals(coordinators.stream().map(GroupCoordinator::group).collect(java.util.stream.Collectors.toSet()));
+        }
+    }
+
+    /**
      * One member of a group: the id the broker gave it, its static instance id if it has one, and the partitions
      * it is assigned, by topic. The assignment is what the broker holds, which is not necessarily what the member
      * has yet acted on.

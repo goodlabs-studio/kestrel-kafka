@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -109,6 +110,75 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		return Group{}, err
 	}
 	return out, nil
+}
+
+// PartitionLeader is the leader of one partition. LeaderEpoch is how many times kfake moved the partition to another
+// leader (its partition epoch).
+type PartitionLeader struct {
+	Partition   int32
+	Leader      int32
+	LeaderEpoch int32
+}
+
+// TopicTopology is one topic. Exists is false for a topic kfake does not have; then nothing else is set.
+type TopicTopology struct {
+	Topic             string
+	Exists            bool
+	TopicID           string
+	ReplicationFactor int32
+	Partitions        []PartitionLeader
+}
+
+// GroupCoordinator is the broker that coordinates a group.
+type GroupCoordinator struct {
+	Group       string
+	Coordinator int32
+}
+
+// Topology is the brokers there are, in id order, and the topics and group coordinators that were asked for, in name
+// order.
+type Topology struct {
+	Brokers      []int32
+	Topics       []TopicTopology
+	Coordinators []GroupCoordinator
+}
+
+// Topology reads the topology: the brokers the cluster has now (from its own bookkeeping, which kfake mirrors), and
+// the named topics and groups from kfake. A topic kfake does not have is Exists == false.
+func (c *Cluster) Topology(topics, groups []string) (Topology, error) {
+	topics = sortedCopy(topics)
+	groups = sortedCopy(groups)
+	var out Topology
+	c.mu.Lock()
+	out.Brokers = append(out.Brokers, c.sortedIDs()...)
+	c.mu.Unlock()
+	if err := c.read(func() {
+		for _, name := range topics {
+			info := c.c.TopicInfo(name)
+			if info == nil {
+				out.Topics = append(out.Topics, TopicTopology{Topic: name})
+				continue
+			}
+			entry := TopicTopology{Topic: name, Exists: true, TopicID: hex.EncodeToString(info.TopicID[:]), ReplicationFactor: int32(info.NumReplicas)}
+			for _, p := range c.c.PartitionInfos(name) {
+				entry.Partitions = append(entry.Partitions, PartitionLeader{Partition: p.Partition, Leader: p.Leader, LeaderEpoch: p.Epoch})
+			}
+			sort.Slice(entry.Partitions, func(i, j int) bool { return entry.Partitions[i].Partition < entry.Partitions[j].Partition })
+			out.Topics = append(out.Topics, entry)
+		}
+		for _, g := range groups {
+			out.Coordinators = append(out.Coordinators, GroupCoordinator{Group: g, Coordinator: c.c.CoordinatorFor(g)})
+		}
+	}); err != nil {
+		return Topology{}, err
+	}
+	return out, nil
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
 }
 
 type groupCommits struct{ commits map[Partition]int64 }

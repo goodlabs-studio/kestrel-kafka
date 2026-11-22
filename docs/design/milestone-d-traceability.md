@@ -18,9 +18,9 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D1-08 topic recreate, new incarnation | N | `TopicIncarnationContract` | Verified for offsets and committed offsets on one partition (new topic id was already verified by `TopicsContract`); live-client recreate under traffic (D1.B07) is not exercised | Partial |
 | D1-09 partition expansion | X | none (#90) | Unsupported |
 | D1-10 atomic mutation or rejection | N | exists (typed refusals) | Exists |
-| D1-11 topology snapshot | N | S3 | NotStarted |
+| D1-11 topology snapshot | N | S3a | Verified locally: `state.read.topology` (brokers, named topics with identity and partition leaders, named group coordinators) through `TopologyContract`, leaders and coordinators agreeing with an unmodified Kafka client; no replica sets or in-sync replicas (kfake keeps none) |
 | D1-12 stale metadata | W (timing only) | after S4 | NotStarted |
-| D1-13 concurrent mutation ordering | N | S1 (documented, tested) | NotStarted |
+| D1-13 concurrent mutation ordering | N | S3a (documented, tested) | Verified locally: mutations are serialised in an order kestrel does not promise and each is accounted for (one of several creations of a topic wins, the rest already-exists; distinct creations all happen; concurrent leader moves all succeed and the epoch counts them), `TopologyContract` |
 
 ## D2 transport
 
@@ -97,7 +97,7 @@ Feasibility: **N** native upstream call, **W** via the existing wrapper or engin
 | D5b-08 log-start advance | N | S1 | Verified (`LogStartContract`, real sidecar) |
 | D5b-09 fetch sessions | N | S2 | NotStarted |
 | D5b-11 min-bytes, max-wait | N | client driven | NotStarted |
-| D5b-12 leader epoch | N | S3 | NotStarted |
+| D5b-12 leader epoch | N | S3a | Verified locally: `state.field.topology.leader-epoch` (kfake's partition epoch: how many times the partition changed leader), a leader move is a larger epoch |
 | D5b-13 storage error injection | W | S2g | Partial: Fetch errors verified; append and storage-edge errors beyond the proven Produce set are not | Partial |
 | D5b-14 snapshot guarantee | W | exists (at-least-frontier) | Exists |
 

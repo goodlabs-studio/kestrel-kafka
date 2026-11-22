@@ -53,6 +53,16 @@ func (s *Session) GroupState(group string) (cluster.Group, StateRead, error) {
 	return g, at, err
 }
 
+// Topology reads the brokers there are and the named topics and group coordinators.
+func (s *Session) Topology(topics, groups []string) (cluster.Topology, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return cluster.Topology{}, at, err
+	}
+	t, err := s.cl.Topology(topics, groups)
+	return t, at, err
+}
+
 // PartitionOffsets reads the log start, high watermark and last stable offset of partitions.
 func (s *Session) PartitionOffsets(partitions []cluster.Partition) (map[cluster.Partition]cluster.PartitionOffsets, StateRead, error) {
 	at, err := s.begin()
