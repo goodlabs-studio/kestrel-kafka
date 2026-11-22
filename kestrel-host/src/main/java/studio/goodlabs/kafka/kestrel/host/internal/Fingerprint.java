@@ -20,7 +20,31 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class Fingerprint {
 
     /** Bump when the canonical form changes, so two versions never compare equal by accident. */
-    private static final String VERSION = "create/v2";
+    private static final String VERSION = "create/v3";
+
+    /**
+     * The key of the digest a secret is reduced to in a request identity: random per process, so a fingerprint (which is
+     * retained) cannot be used to guess a secret offline, and never leaves this class. Two requests of one host process
+     * are compared with it; records are never durable, so it never has to outlive the process.
+     */
+    private static final byte[] SECRET_KEY = secretKey();
+
+    private static byte[] secretKey() {
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        return key;
+    }
+
+    /** A keyed digest (HMAC-SHA-256) of a secret, as a hex text: what the request identity keeps of a write-only value. */
+    private static String secretDigest(String secret) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(SECRET_KEY, "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(secret.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 is a required JDK algorithm", e);
+        }
+    }
 
     private Fingerprint() {}
 
@@ -53,6 +77,82 @@ final class Fingerprint {
                 + endpoints.getBasePort());
         RemoteProto.TopicAutoCreation auto = spec.getTopicAutoCreation();
         field(canonical, "auto", auto.getEnabled() ? "on#" + auto.getPartitions() : "off");
+        field(canonical, "security", security(spec.getSecurity()));
+    }
+
+    /**
+     * The identity of a security specification. Every public value is compared as it is, every WRITE-ONLY one (the private
+     * key, a password) as a keyed digest, so a creation that differs only in a secret is a different request and a retained
+     * fingerprint never holds a secret. Users are ordered by name: the set of principals is the meaning.
+     */
+    private static String security(RemoteProto.SecuritySpec security) {
+        StringBuilder out = new StringBuilder();
+        out.append(security.hasTls()
+                ? "tls:" + framed(security.getTls().getCertificateChainPem()) + secretDigest(security.getTls().getPrivateKeyPem())
+                : "tls:none");
+        if (!security.hasSasl()) {
+            return out.append("|sasl:none").toString();
+        }
+        List<String> users = new ArrayList<>();
+        for (RemoteProto.SaslUserSpec user : security.getSasl().getUsersList()) {
+            List<String> acls = new ArrayList<>();
+            for (RemoteProto.AclEntrySpec acl : user.getAclsList()) {
+                acls.add(acl.getResourceValue() + ":" + framed(acl.getName()) + acl.getPatternValue() + ":" + acl.getOperationValue() + ":" + acl.getAllow());
+            }
+            acls.sort(null);
+            users.add(framed(user.getName()) + user.getMechanismValue() + ":" + secretDigest(user.getPassword()) + ":" + user.getSuperuser()
+                    + framedAll(acls));
+        }
+        users.sort(null);
+        return out.append("|sasl:").append(security.getSasl().getAuthorisation()).append(framedAll(users)).toString();
+    }
+
+    /** The identity of arming a connection rule: the session and the whole rule, compared by meaning. */
+    static String ofArmConnection(String sessionId, RemoteProto.ConnectionRuleSpec rule) {
+        StringBuilder canonical = new StringBuilder("arm-connection/v1\n");
+        field(canonical, "session", sessionId);
+        field(canonical, "rule", rule.getRuleId());
+        RemoteProto.ConnectionSelectorSpec selector = rule.getSelector();
+        field(canonical, "count", Integer.toUnsignedString(selector.getCount()));
+        field(canonical, "broker", selector.hasBrokerId() ? Integer.toString(selector.getBrokerId()) : "any");
+        RemoteProto.ConnectionActionSpec action = rule.getAction();
+        switch (action.getKindCase()) {
+            case REFUSE:
+                field(canonical, "action", "refuse");
+                break;
+            case STOP_READING:
+                field(canonical, "action", "stop-reading:" + optionalUnsigned(action.getStopReading().hasReleaseAfterMillis(), action.getStopReading().getReleaseAfterMillis()));
+                break;
+            case STALL_INPUT:
+                field(canonical, "action", "stall-input:" + optionalLong(action.getStallInput().hasAfterBytes(), action.getStallInput().getAfterBytes())
+                        + ":" + optionalUnsigned(action.getStallInput().hasReleaseAfterMillis(), action.getStallInput().getReleaseAfterMillis()));
+                break;
+            case STALL_OUTPUT:
+                field(canonical, "action", "stall-output:" + optionalLong(action.getStallOutput().hasAfterBytes(), action.getStallOutput().getAfterBytes())
+                        + ":" + optionalUnsigned(action.getStallOutput().hasReleaseAfterMillis(), action.getStallOutput().getReleaseAfterMillis()));
+                break;
+            case BLACKHOLE:
+                RemoteProto.BlackholeAction hole = action.getBlackhole();
+                field(canonical, "action", "blackhole:" + optionalLong(hole.hasInputAfterBytes(), hole.getInputAfterBytes())
+                        + ":" + optionalLong(hole.hasOutputAfterBytes(), hole.getOutputAfterBytes())
+                        + ":" + optionalUnsigned(hole.hasReleaseAfterMillis(), hole.getReleaseAfterMillis()));
+                break;
+            default:
+                field(canonical, "action", "unset");
+        }
+        return sha256(canonical.toString());
+    }
+
+    static String ofDisarmConnection(String sessionId, String ruleId) {
+        return sha256("disarm-connection/v1\n" + framed(sessionId) + framed(ruleId));
+    }
+
+    private static String optionalUnsigned(boolean set, int value) {
+        return set ? Integer.toUnsignedString(value) : "unset";
+    }
+
+    private static String optionalLong(boolean set, long value) {
+        return set ? Long.toUnsignedString(value) : "unset";
     }
 
     /**

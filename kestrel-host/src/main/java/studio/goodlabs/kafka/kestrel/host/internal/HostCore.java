@@ -68,7 +68,7 @@ public final class HostCore {
 
     static final List<String> FEATURES = List.of(
             "sessions.v1", "operations.v1", "idempotency-key.v1", "observation.stream.v1", "await.v1", "finish.v1",
-            "credential.sha-256");
+            "credential.sha-256", "session.security.v1");
     /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
@@ -77,6 +77,11 @@ public final class HostCore {
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
             "fault.action.reset-connection.v1");
+    /** What a host that serves the fault API adds for connection rules (ADR-0017, Proposed): the family and each action kind. */
+    static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
+            java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
+    /** Security options on session creation (ADR-0017, Proposed): TLS, SASL and ACLs, with write-only secrets. */
+    static final String FEATURE_SESSION_SECURITY = "session.security.v1";
     static final String FEATURE_HOLD = "fault.hold.v1";
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
@@ -155,6 +160,9 @@ public final class HostCore {
         }
         if (faults) {
             all.addAll(FAULT_FEATURES);
+        }
+        if (faults) {
+            all.addAll(CONNECTION_FEATURES);
         }
         if (holds) {
             all.addAll(HOLD_FEATURES);
@@ -337,7 +345,9 @@ public final class HostCore {
         if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
             auto = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
         }
-        return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, auto);
+        ClusterSpecification cluster = new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, auto);
+        // WRITE-ONLY secrets are read here, once, into the domain value the backend gets; nothing below keeps the wire message.
+        return spec.hasSecurity() ? cluster.withSecurity(RemoteSecurity.toDomain(spec.getSecurity())) : cluster;
     }
 
     /**
@@ -398,6 +408,10 @@ public final class HostCore {
                 sessions.put(id, session);
             }
             RemoteProto.Opened.Builder wire = RemoteProto.Opened.newBuilder().setSessionId(id);
+            RemoteProto.OpenedSecurity publicSecurity = RemoteSecurity.opened(ask.request().cluster().security());
+            if (publicSecurity != null) {
+                wire.setSecurity(publicSecurity);
+            }
             handle.bootstrapEndpoints().addresses().forEach(wire::addBootstrapServers);
             handle.capabilities().supported().stream().map(CapabilityId::value).sorted().forEach(wire::addCapabilityIds);
             result.setOpened(wire);
@@ -768,7 +782,7 @@ public final class HostCore {
                     } catch (BackendError.Closed closed) {
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
                     }
-                    if (armed.contains(rule.id())) {
+                    if (armed.contains(rule.id()) || connectionRuleArmed(session, id)) {
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS,
                                 "rule '" + id + "' is already armed in this session; nothing was changed");
                     }
@@ -876,6 +890,10 @@ public final class HostCore {
         synchronized (session) {
             FaultHandle handle = session.faults().get(ruleId);
             if (handle == null) {
+                if (session.connectionRules().containsKey(ruleId)) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                            "rule '" + ruleId + "' is a connection rule: it is disarmed, read and waited on through the connection rule calls");
+                }
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no rule '" + ruleId + "' was armed in this session");
             }
             return handle;
@@ -963,6 +981,215 @@ public final class HostCore {
             throw RemoteErrors.refusal(RemoteErrors.detail(e));
         }
         return list.build();
+    }
+
+    // ---- connection rules (ADR-0017, Proposed) ---------------------------------------------------------------------------
+
+    /** Whether the rule id is armed in the connection ledger (armed and not disarmed). */
+    private static boolean connectionRuleArmed(HostSession session, String ruleId) {
+        synchronized (session) {
+            HostSession.ConnectionEntry entry = session.connectionRules().get(ruleId);
+            return entry != null && !entry.disarmed();
+        }
+    }
+
+    private void requireConnectionFaults() {
+        if (!faults) {
+            throw RemoteErrors.unsupportedFeatures(List.of("fault.connection.v1"));
+        }
+    }
+
+    /** A rule the backend cannot honour is refused before any change, naming what the session lacks (never weakened). */
+    private static void requireCapabilities(HostSession session, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+        java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+        for (CapabilityId needed : rule.required()) {
+            if (!session.handle().capabilities().supports(needed)) {
+                missing.add(needed.value());
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                    .setHint("this session does not advertise what the connection rule needs; nothing was armed")
+                    .addAllMissingCapabilityIds(missing)
+                    .build());
+        }
+    }
+
+    /** The connection ledger entry of a rule that is armed, or {@code NOT_FOUND} (never armed, or disarmed). */
+    private static HostSession.ConnectionEntry connectionEntry(HostSession session, String ruleId, boolean armedOnly) {
+        synchronized (session) {
+            HostSession.ConnectionEntry entry = session.connectionRules().get(ruleId);
+            if (entry == null || (armedOnly && entry.disarmed())) {
+                boolean request = session.faults().containsKey(ruleId);
+                throw RemoteErrors.refusal(request ? RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT : RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND,
+                        request
+                                ? "rule '" + ruleId + "' is a request rule: it is disarmed, read and waited on through the fault calls"
+                                : "no connection rule '" + ruleId + "' is armed in this session");
+            }
+            return entry;
+        }
+    }
+
+    public RemoteProto.Operation armConnection(HostSession session, RemoteProto.ArmConnectionRuleRequest request) {
+        requireConnectionFaults();
+        studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule = RemoteConnectionRules.toDomain(request.getRule());
+        String key = request.getIdempotencyKey();
+        String id = rule.id().value();
+        return mutate(session, key, Fingerprint.ofArmConnection(session.id(), request.getRule()), id, true,
+                () -> {
+                    requireCapabilities(session, rule);
+                    List<RuleId> armed;
+                    try {
+                        armed = session.handle().faultLifecycle().armed();
+                    } catch (BackendError.Closed closed) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
+                    }
+                    if (armed.contains(rule.id()) || connectionRuleArmed(session, id)) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS,
+                                "rule '" + id + "' is already armed in this session; nothing was changed");
+                    }
+                },
+                () -> {
+                    studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule armed = session.handle().faults().armConnection(rule);
+                    synchronized (session) {
+                        session.connectionRules().put(id, new HostSession.ConnectionEntry(rule, armed.replayCursor()));
+                    }
+                    RemoteProto.ArmConnectionRuleResult.Builder result = RemoteProto.ArmConnectionRuleResult.newBuilder().setRuleId(id);
+                    if (armed.replayCursor().isPresent()) {
+                        result.setReplayCursor(Cursors.of(armed.replayCursor().getAsLong()));
+                    }
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setArmConnectionRule(result);
+                });
+    }
+
+    public RemoteProto.Operation disarmConnection(HostSession session, RemoteProto.DisarmConnectionRuleRequest request) {
+        requireConnectionFaults();
+        String ruleId = request.getRuleId();
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofDisarmConnection(session.id(), ruleId), ruleId, true,
+                () -> connectionEntry(session, ruleId, true),
+                () -> {
+                    session.handle().faults().disarm(new RuleId(ruleId));
+                    synchronized (session) {
+                        session.connectionRules().get(ruleId).disarmed(true);
+                    }
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED)
+                            .setDisarmConnectionRule(RemoteProto.DisarmConnectionRuleResult.newBuilder().setRuleId(ruleId));
+                });
+    }
+
+    /** A read: what the host's ledger knows of one connection rule. */
+    public RemoteProto.ConnectionRuleStatus connectionRuleStatus(HostSession session, RemoteProto.GetConnectionRuleRequest request) {
+        requireConnectionFaults();
+        requireOpen(session);
+        HostSession.ConnectionEntry entry = connectionEntry(session, request.getRuleId(), false);
+        RemoteProto.ConnectionRuleStatus.Builder status = RemoteProto.ConnectionRuleStatus.newBuilder().setRuleId(request.getRuleId());
+        synchronized (session) {
+            status.setState(entry.disarmed() ? RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_DISARMED
+                    : RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_ARMED);
+        }
+        if (entry.cursor().isPresent()) {
+            status.setReplayCursor(Cursors.of(entry.cursor().getAsLong()));
+        }
+        return status.build();
+    }
+
+    /** A read: the connection rules armed through this family and not disarmed. */
+    public RemoteProto.ListConnectionRulesResponse listConnectionRules(HostSession session) {
+        requireConnectionFaults();
+        requireOpen(session);
+        RemoteProto.ListConnectionRulesResponse.Builder list = RemoteProto.ListConnectionRulesResponse.newBuilder();
+        synchronized (session) {
+            session.connectionRules().forEach((id, entry) -> {
+                if (!entry.disarmed()) {
+                    list.addArmedRuleIds(id);
+                }
+            });
+        }
+        return list.build();
+    }
+
+    /**
+     * A read: a bounded wait for a refused connection of a refuse rule, replayed from the rule's arming. The evidence is a
+     * {@code ConnectionClosed(REFUSED)} caused by the rule's {@code RuleArmed}; it is found in two bounded awaits that share
+     * one deadline. A stall and a blackhole record nothing when they act, so a wait on one is refused (silence would read as
+     * absence). A timeout and a release say nothing about absence.
+     */
+    public RemoteProto.WaitConnectionRuleResponse waitConnectionRule(HostSession session, RemoteProto.WaitConnectionRuleRequest request) {
+        requireConnectionFaults();
+        requireOpen(session);
+        HostSession.ConnectionEntry entry = connectionEntry(session, request.getRuleId(), false);
+        if (request.getKind() != RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a wait states what it waits for (refused), got " + request.getKind());
+        }
+        if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "timeout_millis must be between 1 and " + limits.maxAwaitMillis() + " (the host's limit)");
+        }
+        if (!(entry.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "rule '" + request.getRuleId() + "' is not a refuse rule: nothing is recorded when a stall or a blackhole acts, so there "
+                            + "is no event to wait for and silence would read as absence");
+        }
+        if (entry.cursor().isEmpty()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                    .setHint("observation was not negotiated for this session, so the rule has no arming to replay from")
+                    .addMissingCapabilityIds("observation.replay")
+                    .build());
+        }
+        RuleId rule = new RuleId(request.getRuleId());
+        long deadline = System.nanoTime() + Duration.ofMillis(request.getTimeoutMillis()).toNanos();
+        RemoteProto.WaitConnectionRuleResponse.Builder response = RemoteProto.WaitConnectionRuleResponse.newBuilder();
+        try {
+            ReplayPosition from = ReplayPosition.from(entry.cursor().getAsLong());
+            Awaited armed = session.handle().events().await(
+                    new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.RULE_ARMED).withRule(rule)), remaining(deadline));
+            if (!(armed instanceof Awaited.Matched armedEvent)) {
+                return connectionWaitEnded(response, armed);
+            }
+            Awaited closed = session.handle().events().await(
+                    new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.CONNECTION_CLOSED).withCausedBy(armedEvent.event().eventId())),
+                    remaining(deadline));
+            if (closed instanceof Awaited.Matched matched) {
+                if (!(matched.event() instanceof ScenarioEvent.ConnectionClosed close)
+                        || close.reason() != studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED) {
+                    // An event caused by the arming that is not a refusal is never presented as one.
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                            "an event caused by the arming of rule '" + request.getRuleId() + "' is not a refused connection; nothing is passed on");
+                }
+                return response.setRefused(RemoteEvents.toWire(matched.event())).build();
+            }
+            return connectionWaitEnded(response, closed);
+        } catch (BackendError e) {
+            throw RemoteErrors.refusal(RemoteErrors.detail(e));
+        }
+    }
+
+    private static Duration remaining(long deadlineNanos) {
+        long left = deadlineNanos - System.nanoTime();
+        return left < 1_000_000L ? Duration.ofMillis(1) : Duration.ofNanos(left);
+    }
+
+    private static RemoteProto.WaitConnectionRuleResponse connectionWaitEnded(
+            RemoteProto.WaitConnectionRuleResponse.Builder response, Awaited awaited) {
+        if (awaited instanceof Awaited.TimedOut) {
+            return response.setTimedOut(RemoteProto.ConnectionWaitTimedOut.getDefaultInstance()).build();
+        } else if (awaited instanceof Awaited.Lost lost) {
+            return response.setObservationFailed(RemoteProto.FaultObservationFailed.newBuilder()
+                    .setRequestedCursor(Cursors.of(lost.loss().requested()))
+                    .setOldestRetainedCursor(Cursors.of(lost.loss().oldestRetained()))
+                    .setDetail("the trace was lost before the event could be found")).build();
+        } else if (awaited instanceof Awaited.Closed) {
+            return response.setReleased(RemoteProto.FaultWaitReleased.getDefaultInstance()).build();
+        }
+        // A way of ending a wait this host does not know is never presented as a refusal.
+        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                "a wait ended in " + awaited.getClass().getSimpleName() + ", which this host does not map");
     }
 
     // ---- await --------------------------------------------------------------------------------------------------------

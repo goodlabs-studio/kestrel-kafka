@@ -171,6 +171,8 @@ class ArchitectureRulesTest {
                     "com.google.rpc..",
                     "com.google.common..",
                     "javax.annotation..",
+                    // The JDK's own cryptography: the keyed digest a write-only secret is reduced to in a request identity.
+                    "javax.crypto..",
                     "java..")
             .allowEmptyShould(true);
 

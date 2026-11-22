@@ -696,13 +696,18 @@ var State_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Faults_ArmFault_FullMethodName        = "/kestrel.remote.v1.Faults/ArmFault"
-	Faults_DisarmFault_FullMethodName     = "/kestrel.remote.v1.Faults/DisarmFault"
-	Faults_DisarmAllFaults_FullMethodName = "/kestrel.remote.v1.Faults/DisarmAllFaults"
-	Faults_WaitFault_FullMethodName       = "/kestrel.remote.v1.Faults/WaitFault"
-	Faults_GetFault_FullMethodName        = "/kestrel.remote.v1.Faults/GetFault"
-	Faults_ListFaults_FullMethodName      = "/kestrel.remote.v1.Faults/ListFaults"
-	Faults_ReleaseHold_FullMethodName     = "/kestrel.remote.v1.Faults/ReleaseHold"
+	Faults_ArmFault_FullMethodName             = "/kestrel.remote.v1.Faults/ArmFault"
+	Faults_DisarmFault_FullMethodName          = "/kestrel.remote.v1.Faults/DisarmFault"
+	Faults_DisarmAllFaults_FullMethodName      = "/kestrel.remote.v1.Faults/DisarmAllFaults"
+	Faults_WaitFault_FullMethodName            = "/kestrel.remote.v1.Faults/WaitFault"
+	Faults_GetFault_FullMethodName             = "/kestrel.remote.v1.Faults/GetFault"
+	Faults_ListFaults_FullMethodName           = "/kestrel.remote.v1.Faults/ListFaults"
+	Faults_ReleaseHold_FullMethodName          = "/kestrel.remote.v1.Faults/ReleaseHold"
+	Faults_ArmConnectionRule_FullMethodName    = "/kestrel.remote.v1.Faults/ArmConnectionRule"
+	Faults_DisarmConnectionRule_FullMethodName = "/kestrel.remote.v1.Faults/DisarmConnectionRule"
+	Faults_GetConnectionRule_FullMethodName    = "/kestrel.remote.v1.Faults/GetConnectionRule"
+	Faults_ListConnectionRules_FullMethodName  = "/kestrel.remote.v1.Faults/ListConnectionRules"
+	Faults_WaitConnectionRule_FullMethodName   = "/kestrel.remote.v1.Faults/WaitConnectionRule"
 )
 
 // FaultsClient is the client API for Faults service.
@@ -726,6 +731,22 @@ type FaultsClient interface {
 	// reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
 	// sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
 	ReleaseHold(ctx context.Context, in *ReleaseHoldRequest, opts ...grpc.CallOption) (*Operation, error)
+	// ---- Connection rules (ADR-0017, "Decisions for review (connection rules)", Proposed; feature fault.connection.v1) ----
+	// A connection rule acts on the next N accepted connections, not on a request: it has no API key, no phase, no RuleMatched
+	// and no FaultApplied. Its rule id shares the namespace and the conflict boundary of request rules. DisarmAllFaults and
+	// ListFaults do NOT cover connection rules (the ledger of this family is its own); a session close ends every one.
+	// A mutation: key, retained record, the rule id as conflict boundary, UNRESOLVED when the effect is unknown.
+	ArmConnectionRule(ctx context.Context, in *ArmConnectionRuleRequest, opts ...grpc.CallOption) (*Operation, error)
+	// A mutation. Connections a rule already acted on are unaffected by a disarm.
+	DisarmConnectionRule(ctx context.Context, in *DisarmConnectionRuleRequest, opts ...grpc.CallOption) (*Operation, error)
+	// A read: what the host's ledger knows (armed or disarmed), never a count of connections acted on.
+	GetConnectionRule(ctx context.Context, in *GetConnectionRuleRequest, opts ...grpc.CallOption) (*ConnectionRuleStatus, error)
+	// A read: the connection rules armed through this family and not known to be disarmed.
+	ListConnectionRules(ctx context.Context, in *ListConnectionRulesRequest, opts ...grpc.CallOption) (*ListConnectionRulesResponse, error)
+	// A bounded read of the trace, replayed from the arming cursor. Only a refuse rule leaves evidence of acting
+	// (ConnectionClosed(REFUSED) caused by the arming); a stall or a blackhole records nothing when it acts, so a wait on one is
+	// refused INVALID_ARGUMENT rather than answered with silence that would read as absence.
+	WaitConnectionRule(ctx context.Context, in *WaitConnectionRuleRequest, opts ...grpc.CallOption) (*WaitConnectionRuleResponse, error)
 }
 
 type faultsClient struct {
@@ -806,6 +827,56 @@ func (c *faultsClient) ReleaseHold(ctx context.Context, in *ReleaseHoldRequest, 
 	return out, nil
 }
 
+func (c *faultsClient) ArmConnectionRule(ctx context.Context, in *ArmConnectionRuleRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Faults_ArmConnectionRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) DisarmConnectionRule(ctx context.Context, in *DisarmConnectionRuleRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Faults_DisarmConnectionRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) GetConnectionRule(ctx context.Context, in *GetConnectionRuleRequest, opts ...grpc.CallOption) (*ConnectionRuleStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConnectionRuleStatus)
+	err := c.cc.Invoke(ctx, Faults_GetConnectionRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) ListConnectionRules(ctx context.Context, in *ListConnectionRulesRequest, opts ...grpc.CallOption) (*ListConnectionRulesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListConnectionRulesResponse)
+	err := c.cc.Invoke(ctx, Faults_ListConnectionRules_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *faultsClient) WaitConnectionRule(ctx context.Context, in *WaitConnectionRuleRequest, opts ...grpc.CallOption) (*WaitConnectionRuleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WaitConnectionRuleResponse)
+	err := c.cc.Invoke(ctx, Faults_WaitConnectionRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // FaultsServer is the server API for Faults service.
 // All implementations must embed UnimplementedFaultsServer
 // for forward compatibility.
@@ -827,6 +898,22 @@ type FaultsServer interface {
 	// reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
 	// sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
 	ReleaseHold(context.Context, *ReleaseHoldRequest) (*Operation, error)
+	// ---- Connection rules (ADR-0017, "Decisions for review (connection rules)", Proposed; feature fault.connection.v1) ----
+	// A connection rule acts on the next N accepted connections, not on a request: it has no API key, no phase, no RuleMatched
+	// and no FaultApplied. Its rule id shares the namespace and the conflict boundary of request rules. DisarmAllFaults and
+	// ListFaults do NOT cover connection rules (the ledger of this family is its own); a session close ends every one.
+	// A mutation: key, retained record, the rule id as conflict boundary, UNRESOLVED when the effect is unknown.
+	ArmConnectionRule(context.Context, *ArmConnectionRuleRequest) (*Operation, error)
+	// A mutation. Connections a rule already acted on are unaffected by a disarm.
+	DisarmConnectionRule(context.Context, *DisarmConnectionRuleRequest) (*Operation, error)
+	// A read: what the host's ledger knows (armed or disarmed), never a count of connections acted on.
+	GetConnectionRule(context.Context, *GetConnectionRuleRequest) (*ConnectionRuleStatus, error)
+	// A read: the connection rules armed through this family and not known to be disarmed.
+	ListConnectionRules(context.Context, *ListConnectionRulesRequest) (*ListConnectionRulesResponse, error)
+	// A bounded read of the trace, replayed from the arming cursor. Only a refuse rule leaves evidence of acting
+	// (ConnectionClosed(REFUSED) caused by the arming); a stall or a blackhole records nothing when it acts, so a wait on one is
+	// refused INVALID_ARGUMENT rather than answered with silence that would read as absence.
+	WaitConnectionRule(context.Context, *WaitConnectionRuleRequest) (*WaitConnectionRuleResponse, error)
 	mustEmbedUnimplementedFaultsServer()
 }
 
@@ -857,6 +944,21 @@ func (UnimplementedFaultsServer) ListFaults(context.Context, *ListFaultsRequest)
 }
 func (UnimplementedFaultsServer) ReleaseHold(context.Context, *ReleaseHoldRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReleaseHold not implemented")
+}
+func (UnimplementedFaultsServer) ArmConnectionRule(context.Context, *ArmConnectionRuleRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ArmConnectionRule not implemented")
+}
+func (UnimplementedFaultsServer) DisarmConnectionRule(context.Context, *DisarmConnectionRuleRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DisarmConnectionRule not implemented")
+}
+func (UnimplementedFaultsServer) GetConnectionRule(context.Context, *GetConnectionRuleRequest) (*ConnectionRuleStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetConnectionRule not implemented")
+}
+func (UnimplementedFaultsServer) ListConnectionRules(context.Context, *ListConnectionRulesRequest) (*ListConnectionRulesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListConnectionRules not implemented")
+}
+func (UnimplementedFaultsServer) WaitConnectionRule(context.Context, *WaitConnectionRuleRequest) (*WaitConnectionRuleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WaitConnectionRule not implemented")
 }
 func (UnimplementedFaultsServer) mustEmbedUnimplementedFaultsServer() {}
 func (UnimplementedFaultsServer) testEmbeddedByValue()                {}
@@ -1005,6 +1107,96 @@ func _Faults_ReleaseHold_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Faults_ArmConnectionRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ArmConnectionRuleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).ArmConnectionRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_ArmConnectionRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).ArmConnectionRule(ctx, req.(*ArmConnectionRuleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_DisarmConnectionRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisarmConnectionRuleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).DisarmConnectionRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_DisarmConnectionRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).DisarmConnectionRule(ctx, req.(*DisarmConnectionRuleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_GetConnectionRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetConnectionRuleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).GetConnectionRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_GetConnectionRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).GetConnectionRule(ctx, req.(*GetConnectionRuleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_ListConnectionRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListConnectionRulesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).ListConnectionRules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_ListConnectionRules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).ListConnectionRules(ctx, req.(*ListConnectionRulesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Faults_WaitConnectionRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WaitConnectionRuleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FaultsServer).WaitConnectionRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Faults_WaitConnectionRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FaultsServer).WaitConnectionRule(ctx, req.(*WaitConnectionRuleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Faults_ServiceDesc is the grpc.ServiceDesc for Faults service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1039,6 +1231,26 @@ var Faults_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReleaseHold",
 			Handler:    _Faults_ReleaseHold_Handler,
+		},
+		{
+			MethodName: "ArmConnectionRule",
+			Handler:    _Faults_ArmConnectionRule_Handler,
+		},
+		{
+			MethodName: "DisarmConnectionRule",
+			Handler:    _Faults_DisarmConnectionRule_Handler,
+		},
+		{
+			MethodName: "GetConnectionRule",
+			Handler:    _Faults_GetConnectionRule_Handler,
+		},
+		{
+			MethodName: "ListConnectionRules",
+			Handler:    _Faults_ListConnectionRules_Handler,
+		},
+		{
+			MethodName: "WaitConnectionRule",
+			Handler:    _Faults_WaitConnectionRule_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

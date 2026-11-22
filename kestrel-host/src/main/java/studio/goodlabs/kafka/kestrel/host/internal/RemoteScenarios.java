@@ -119,6 +119,15 @@ final class RemoteScenarios {
             if (!definition.hasCluster()) {
                 throw new IllegalArgumentException("the cluster specification names no Kafka release");
             }
+            if (definition.getCluster().hasSecurity()) {
+                // A definition is retained, exported and echoed; a secret is write-only and must not be (ADR-0017, session security).
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                        .setHint("a scenario definition does not carry security: it is retained, exported and echoed, and a key or a "
+                                + "password is write-only. Create the session with security and drive it directly.")
+                        .addMissingCapabilityIds("scenario.cluster.security")
+                        .build());
+            }
             cluster = HostCore.specification(definition.getCluster());
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the cluster is not valid: " + bad.getMessage());

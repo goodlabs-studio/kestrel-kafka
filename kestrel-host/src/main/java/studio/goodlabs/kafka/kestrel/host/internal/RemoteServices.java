@@ -414,6 +414,57 @@ public final class RemoteServices {
         }
 
         @Override
+        public void armConnectionRule(RemoteProto.ArmConnectionRuleRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.armConnection(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void disarmConnectionRule(RemoteProto.DisarmConnectionRuleRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.disarmConnection(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void getConnectionRule(RemoteProto.GetConnectionRuleRequest request, StreamObserver<RemoteProto.ConnectionRuleStatus> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.connectionRuleStatus(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void listConnectionRules(RemoteProto.ListConnectionRulesRequest request, StreamObserver<RemoteProto.ListConnectionRulesResponse> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.listConnectionRules(core.authorised(request.getSessionId(), secret()));
+            });
+        }
+
+        @Override
+        public void waitConnectionRule(RemoteProto.WaitConnectionRuleRequest request, StreamObserver<RemoteProto.WaitConnectionRuleResponse> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                HostSession session = core.authorised(request.getSessionId(), secret());
+                return cancellable(() -> core.waitConnectionRule(session, request));
+            });
+        }
+
+        @Override
         public void listFaults(RemoteProto.ListFaultsRequest request, StreamObserver<RemoteProto.ListFaultsResponse> out) {
             unary(out, () -> {
                 requireCredential();
