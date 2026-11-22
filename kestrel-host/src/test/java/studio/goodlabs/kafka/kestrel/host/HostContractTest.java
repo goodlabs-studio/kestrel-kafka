@@ -12,6 +12,7 @@ import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -4587,6 +4588,527 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
+    // ---- C115 .. C119: connection rules on the wire (ADR-0017, "Decisions for review (connection rules)"; Proposed) ----
+
+    private static RemoteProto.ConnectionActionSpec refuseAction() {
+        return RemoteProto.ConnectionActionSpec.newBuilder().setRefuse(RemoteProto.RefuseConnectionAction.getDefaultInstance()).build();
+    }
+
+    private static RemoteProto.ConnectionRuleSpec connection(String ruleId, int count, RemoteProto.ConnectionActionSpec action) {
+        RemoteProto.ConnectionRuleSpec.Builder rule = RemoteProto.ConnectionRuleSpec.newBuilder().setRuleId(ruleId)
+                .setSelector(RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(count));
+        if (action != null) {
+            rule.setAction(action);
+        }
+        return rule.build();
+    }
+
+    private static RemoteProto.ConnectionRuleSpec refusing(String ruleId, int count) {
+        return connection(ruleId, count, refuseAction());
+    }
+
+    private static RemoteProto.ConnectionActionSpec stopReading(Integer millis) {
+        RemoteProto.StopReadingAction.Builder b = RemoteProto.StopReadingAction.newBuilder();
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setStopReading(b).build();
+    }
+
+    private static RemoteProto.ConnectionActionSpec stallInput(Long bytes, Integer millis) {
+        RemoteProto.StallInputAction.Builder b = RemoteProto.StallInputAction.newBuilder();
+        if (bytes != null) {
+            b.setAfterBytes(bytes);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setStallInput(b).build();
+    }
+
+    private static RemoteProto.ConnectionActionSpec stallOutput(Long bytes, Integer millis) {
+        RemoteProto.StallOutputAction.Builder b = RemoteProto.StallOutputAction.newBuilder();
+        if (bytes != null) {
+            b.setAfterBytes(bytes);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setStallOutput(b).build();
+    }
+
+    private static RemoteProto.ConnectionActionSpec blackhole(Long input, Long output, Integer millis) {
+        RemoteProto.BlackholeAction.Builder b = RemoteProto.BlackholeAction.newBuilder();
+        if (input != null) {
+            b.setInputAfterBytes(input);
+        }
+        if (output != null) {
+            b.setOutputAfterBytes(output);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setBlackhole(b).build();
+    }
+
+    private RemoteProto.Operation armConnection(String sessionId, String key, RemoteProto.ConnectionRuleSpec rule) {
+        return session.faults.armConnectionRule(RemoteProto.ArmConnectionRuleRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setRule(rule).build());
+    }
+
+    private RemoteProto.Operation disarmConnection(String sessionId, String key, String ruleId) {
+        return session.faults.disarmConnectionRule(RemoteProto.DisarmConnectionRuleRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setRuleId(ruleId).build());
+    }
+
+    private RemoteProto.ConnectionRuleStatus connectionStatus(String sessionId, String ruleId) {
+        return session.faults.getConnectionRule(
+                RemoteProto.GetConnectionRuleRequest.newBuilder().setSessionId(sessionId).setRuleId(ruleId).build());
+    }
+
+    private List<String> connectionRulesIn(String sessionId) {
+        return session.faults.listConnectionRules(RemoteProto.ListConnectionRulesRequest.newBuilder().setSessionId(sessionId).build())
+                .getArmedRuleIdsList();
+    }
+
+    private RemoteProto.WaitConnectionRuleResponse waitConnection(String sessionId, String ruleId, long millis) {
+        return session.faults.waitConnectionRule(RemoteProto.WaitConnectionRuleRequest.newBuilder().setSessionId(sessionId).setRuleId(ruleId)
+                .setKind(RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED).setTimeoutMillis((int) millis).build());
+    }
+
+    private String openWithConnectionFaults(String key) {
+        backend.faultsAdvertised = true;
+        backend.connectionFaultsAdvertised = true;
+        return open(key).getSessionId();
+    }
+
+    @Test
+    void c115_aConnectionRuleIsArmedLikeARequestRuleForAKnownActionAndABoundedCountAndAnythingIncompleteIsRefusedBeforeARecord() {
+        String id = openWithConnectionFaults("k1");
+
+        assertThat(stateOf(armConnection(id, "a1", refusing("c1", 3)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var armed = backend.last().connectionRuleOf("c1");
+        assertThat(armed.selector()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector.next(3));
+        assertThat(armed.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse());
+        assertThat(armConnection(id, "a1", refusing("c1", 3))).as("a retry returns the record").isNotNull();
+        assertThat(backend.arms.get()).as("and never executes twice").isEqualTo(1);
+        assertThat(refusedWith(() -> armConnection(id, "a1", refusing("c1", 4)))).as("the count is part of the request")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> armConnection(id, "a1", connection("c1", 3, stopReading(1000)))))
+                .as("so is the action").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        assertThat(stateOf(armConnection(id, "a2", connection("c2", 1, stallInput(100L, 2000))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("c2").action()).isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallInput(100, java.time.Duration.ofSeconds(2)));
+        assertThat(stateOf(armConnection(id, "a3", connection("c3", 1, stallOutput(0L, 60000))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(armConnection(id, "a4", connection("c4", 1, blackhole(10L, 0L, 1))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(armConnection(id, "a5", connection("c5", 1, stopReading(500))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.ConnectionRuleSpec scoped = refusing("c6", 1).toBuilder()
+                .setSelector(RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setBrokerId(0)).build();
+        assertThat(stateOf(armConnection(id, "a6", scoped))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("c6").selector()).isEqualTo(
+                studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector.nextOn(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0), 1));
+
+        int armsBefore = backend.arms.get();
+        java.util.Map<String, RemoteProto.ConnectionRuleSpec> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("zero", refusing("x1", 0));
+        invalid.put("too many", refusing("x2", 1001));
+        invalid.put("no action", connection("x3", 1, null));
+        invalid.put("no id", refusing("", 1));
+        invalid.put("stop no bound", connection("x4", 1, stopReading(null)));
+        invalid.put("stop zero bound", connection("x5", 1, stopReading(0)));
+        invalid.put("stop long bound", connection("x6", 1, stopReading(60001)));
+        invalid.put("stall in no bytes", connection("x7", 1, stallInput(null, 1000)));
+        invalid.put("stall in zero bytes", connection("x8", 1, stallInput(0L, 1000)));
+        invalid.put("stall out no bytes", connection("x9", 1, stallOutput(null, 1000)));
+        invalid.put("blackhole no output", connection("x10", 1, blackhole(1L, null, 1000)));
+        invalid.put("no selector", RemoteProto.ConnectionRuleSpec.newBuilder().setRuleId("x11").setAction(refuseAction()).build());
+        int n = 0;
+        for (var entry : invalid.entrySet()) {
+            String key = "bad" + (n++);
+            assertThat(refusedWith(() -> armConnection(id, key, entry.getValue()))).as(entry.getKey())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, key);
+        }
+        assertThat(backend.arms.get()).as("nothing invalid reached the backend").isEqualTo(armsBefore);
+
+        List<String> features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        assertThat(features).contains("fault.connection.v1", "fault.connection.refuse.v1", "fault.connection.stop-reading.v1",
+                "fault.connection.stall-input.v1", "fault.connection.stall-output.v1", "fault.connection.blackhole.v1");
+
+        backend.notAdvertised = Set.of("fault.connection.blackhole", "fault.connection.match.broker");
+        String lacking = open("k2").getSessionId();
+        try {
+            armConnection(lacking, "a1", connection("b1", 1, blackhole(1L, 1L, 1000)));
+            throw new AssertionError("a rule the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.connection.blackhole");
+        }
+        assertNoRecord(lacking, "a1");
+        assertThat(refusedWith(() -> armConnection(lacking, "a2", scoped))).as("a broker selector it lacks")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(stateOf(armConnection(lacking, "a3", refusing("b2", 1)))).as("what it has is still honoured")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+
+        backend.notAdvertised = Set.of();
+        backend.connectionFaultsAdvertised = false;
+        String none = open("k3").getSessionId();
+        assertThat(refusedWith(() -> armConnection(none, "a1", refusing("b1", 1)))).as("a backend with faults but no connection rules")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(none, "a1");
+    }
+
+    @Test
+    void c116_aConnectionRuleSharesTheRuleIdNamespaceAndBoundaryWithRequestRulesHasALedgerOfItsOwnAndIsNeverActedOnThroughTheRequestRuleCalls() {
+        String id = openWithConnectionFaults("k1");
+        armConnection(id, "a1", refusing("c1", 1));
+        arm(id, "a2", returnsError("r1"));
+
+        assertThat(refusedWith(() -> arm(id, "a3", returnsError("c1")))).as("a request rule on a connection rule's id")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        assertThat(refusedWith(() -> armConnection(id, "a4", refusing("r1", 1)))).as("a connection rule on a request rule's id")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        assertNoRecord(id, "a3");
+        assertNoRecord(id, "a4");
+        assertThat(refusedWith(() -> armConnection(id, "a5", refusing("c1", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+
+        assertThat(refusedWith(() -> disarm(id, "d1", "c1"))).as("DisarmFault on a connection rule")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> statusOf(id, "c1"))).as("GetFault").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitFor(id, "c1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 100))).as("WaitFault")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "d1");
+        assertThat(refusedWith(() -> disarmConnection(id, "d2", "r1"))).as("DisarmConnectionRule on a request rule")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> connectionStatus(id, "r1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitConnection(id, "r1", 100))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "d2");
+
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        assertThat(cleaned.getDisarmAllFaults().getDisarmedList()).as("only request rules").containsExactly("r1");
+        assertThat(armedIn(id)).as("ListFaults is the request ledger").isEmpty();
+        assertThat(connectionRulesIn(id)).as("and the connection ledger is its own").containsExactly("c1");
+        assertThat(backend.last().connectionRuleOf("c1")).as("disarm-all did not touch it").isNotNull();
+    }
+
+    @Test
+    void c117_aConnectionRuleIsDisarmedOnceReadsBackAsDisarmedAnUnknownOneIsNotFoundAndAnUnknownEffectKeepsItsBoundaryUntilTheSessionEnds() {
+        String id = openWithConnectionFaults("k1");
+        RemoteProto.Operation armed = armConnection(id, "a1", refusing("c1", 1));
+        assertThat(armed.getArmConnectionRule().getReplayCursor()).as("the cursor of RuleArmed").isNotEmpty();
+        assertThat(connectionStatus(id, "c1").getState()).isEqualTo(RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_ARMED);
+
+        RemoteProto.Operation disarmed = disarmConnection(id, "d1", "c1");
+        assertThat(stateOf(disarmed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(disarmed.getDisarmConnectionRule().getRuleId()).isEqualTo("c1");
+        assertThat(connectionStatus(id, "c1").getState()).isEqualTo(RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_DISARMED);
+        assertThat(backend.last().connectionRuleOf("c1")).isNull();
+        assertThat(connectionRulesIn(id)).isEmpty();
+        assertThat(disarmConnection(id, "d1", "c1")).as("a retry returns the record").isEqualTo(disarmed);
+        assertThat(backend.disarms.get()).as("and never executes twice").isEqualTo(1);
+        assertThat(refusedWith(() -> disarmConnection(id, "d2", "c1"))).as("already disarmed").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> disarmConnection(id, "d3", "never"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertNoRecord(id, "d2");
+        assertNoRecord(id, "d3");
+        assertThat(refusedWith(() -> connectionStatus(id, "never"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(stateOf(armConnection(id, "a2", refusing("c1", 2)))).as("a disarmed id can be armed again")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(connectionStatus(id, "c1").getState()).isEqualTo(RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_ARMED);
+
+        backend.armApplies = true;
+        backend.armFailure = () -> new BackendError.Unresolved("arming rule c9", BackendError.Unresolved.Cause.TRANSPORT, "the connection broke", null);
+        RemoteProto.Operation unknown = armConnection(id, "a9", refusing("c9", 1));
+        backend.armFailure = null;
+        assertThat(stateOf(unknown)).isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+        assertThat(unknown.getResultCase()).as("never a success").isEqualTo(RemoteProto.Operation.ResultCase.RESULT_NOT_SET);
+        assertThat(armConnection(id, "a9", refusing("c9", 1))).isEqualTo(unknown);
+        assertThat(refusedWith(() -> armConnection(id, "a10", refusing("c9", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertThat(refusedWith(() -> disarmConnection(id, "d9", "c9"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertThat(refusedWith(() -> arm(id, "a11", returnsError("c9")))).as("the boundary is the rule id for request rules too")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertNoRecord(id, "a10");
+        assertThat(stateOf(armConnection(id, "a12", refusing("c10", 1)))).as("another rule is another boundary")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c118_aWaitOnARefuseRuleFindsTheRefusedConnectionTheTraceRecordedATimeoutAndAReleaseSayNothingAboutAbsenceAndAStallCannotBeWaitedOn() {
+        String id = openWithConnectionFaults("k1");
+        armConnection(id, "a1", refusing("c1", 1));
+        armConnection(id, "a2", connection("c2", 1, stopReading(1000)));
+
+        RemoteProto.WaitConnectionRuleResponse early = waitConnection(id, "c1", 100);
+        assertThat(early.getResultCase()).as("nothing was refused yet: a timeout, not an absence")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.TIMED_OUT);
+
+        backend.last().refused("c1");
+        RemoteProto.WaitConnectionRuleResponse found = waitConnection(id, "c1", 5000);
+        assertThat(found.getResultCase()).isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.REFUSED);
+        assertThat(found.getRefused().getConnectionClosed().getReason()).isEqualTo(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED);
+        assertThat(waitConnection(id, "c1", 100).getResultCase()).as("an event that preceded the call is found again")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.REFUSED);
+
+        assertThat(refusedWith(() -> waitConnection(id, "c2", 100))).as("nothing is recorded when a stall acts")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitConnection(id, "nope", 100))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> session.faults.waitConnectionRule(RemoteProto.WaitConnectionRuleRequest.newBuilder()
+                .setSessionId(id).setRuleId("c1").setTimeoutMillis(100).build()))).as("the kind is stated")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitConnection(id, "c1", 0))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        // A refusal of another rule is not this rule's.
+        armConnection(id, "a3", refusing("c3", 1));
+        backend.last().refused("c3");
+        armConnection(id, "a4", refusing("c4", 1));
+        assertThat(waitConnection(id, "c4", 100).getResultCase()).as("another rule's refusal is not evidence for this one")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.TIMED_OUT);
+    }
+
+    @Test
+    void c119_aReaderNeverTakesAnUnsetOrUnknownConnectionWaitResultAnUnknownRuleStateOrARefusedResultThatIsNoConnectionCloseForARefusalOrForArmed() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ObservedEvent refusedEvent = RemoteProto.ObservedEvent.newBuilder().setConnectionClosed(
+                RemoteProto.ObservedEvent.ConnectionClosed.newBuilder().setReason(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED)).build();
+        java.util.function.Function<RemoteProto.WaitConnectionRuleResponse.Builder, RemoteReader.ConnectionWaitReading> read =
+                b -> reader.connectionWait(b.build());
+
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setRefused(refusedEvent)))
+                .isEqualTo(RemoteReader.ConnectionWaitReading.REFUSED);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setTimedOut(RemoteProto.ConnectionWaitTimedOut.getDefaultInstance())))
+                .isEqualTo(RemoteReader.ConnectionWaitReading.TIMED_OUT);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setReleased(RemoteProto.FaultWaitReleased.getDefaultInstance())))
+                .isEqualTo(RemoteReader.ConnectionWaitReading.RELEASED);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setObservationFailed(RemoteProto.FaultObservationFailed.getDefaultInstance())))
+                .isEqualTo(RemoteReader.ConnectionWaitReading.OBSERVATION_FAILED);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder())).as("no result").isEqualTo(RemoteReader.ConnectionWaitReading.UNRECOGNISED);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setRefused(RemoteProto.ObservedEvent.getDefaultInstance())))
+                .as("a refused result that is no event").isEqualTo(RemoteReader.ConnectionWaitReading.UNRECOGNISED);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setRefused(RemoteProto.ObservedEvent.newBuilder().setConnectionClosed(
+                RemoteProto.ObservedEvent.ConnectionClosed.newBuilder().setReason(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_PEER)))))
+                .as("a close of the peer is no refusal").isEqualTo(RemoteReader.ConnectionWaitReading.UNRECOGNISED);
+        assertThat(read.apply(RemoteProto.WaitConnectionRuleResponse.newBuilder().setRefused(RemoteProto.ObservedEvent.newBuilder().setConnectionClosed(
+                RemoteProto.ObservedEvent.ConnectionClosed.newBuilder().setReasonValue(77)))))
+                .as("a reason of a newer schema").isEqualTo(RemoteReader.ConnectionWaitReading.UNRECOGNISED);
+
+        assertThat(reader.connectionRuleState(RemoteProto.ConnectionRuleStatus.newBuilder().setState(RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_ARMED).build()))
+                .isEqualTo(RemoteReader.ConnectionRuleReading.ARMED);
+        assertThat(reader.connectionRuleState(RemoteProto.ConnectionRuleStatus.newBuilder().setState(RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_DISARMED).build()))
+                .isEqualTo(RemoteReader.ConnectionRuleReading.DISARMED);
+        assertThat(reader.connectionRuleState(RemoteProto.ConnectionRuleStatus.getDefaultInstance())).as("unspecified is never armed")
+                .isEqualTo(RemoteReader.ConnectionRuleReading.UNRECOGNISED);
+        assertThat(reader.connectionRuleState(RemoteProto.ConnectionRuleStatus.newBuilder().setStateValue(77).build()))
+                .isEqualTo(RemoteReader.ConnectionRuleReading.UNRECOGNISED);
+    }
+
+    // ---- C120 .. C123: security options on session creation and the secrets they carry (ADR-0017, "Decisions for review (session security)"; Proposed) ----
+
+    private static final String PRIVATE_KEY_SECRET = "KEYMATERIAL-4f1b9c-DO-NOT-LEAK";
+    private static final String PASSWORD_SECRET = "hunter2-S3CR3T-DO-NOT-LEAK";
+    private static final String CHAIN = "-----BEGIN CERTIFICATE-----\nMIIBPUBLIC-CHAIN-LEAF\n-----END CERTIFICATE-----\n";
+
+    private static RemoteProto.SecuritySpec.Builder secured(String password) {
+        return RemoteProto.SecuritySpec.newBuilder()
+                .setTls(RemoteProto.TlsSpec.newBuilder().setCertificateChainPem(CHAIN)
+                        .setPrivateKeyPem("-----BEGIN PRIVATE KEY-----\n" + PRIVATE_KEY_SECRET + "\n-----END PRIVATE KEY-----\n"))
+                .setSasl(RemoteProto.SaslSpec.newBuilder().setAuthorisation(true)
+                        .addUsers(RemoteProto.SaslUserSpec.newBuilder().setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_PLAIN)
+                                .setName("alice").setPassword(password)
+                                .addAcls(RemoteProto.AclEntrySpec.newBuilder().setResource(RemoteProto.AclResourceSpec.ACL_RESOURCE_SPEC_TOPIC)
+                                        .setName("t").setPattern(RemoteProto.AclPatternSpec.ACL_PATTERN_SPEC_LITERAL)
+                                        .setOperation(RemoteProto.AclOperationSpec.ACL_OPERATION_SPEC_WRITE).setAllow(true)))
+                        .addUsers(RemoteProto.SaslUserSpec.newBuilder().setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_SCRAM_SHA_256)
+                                .setName("root").setPassword(password + "-root").setSuperuser(true)));
+    }
+
+    private RemoteProto.CreateSessionRequest.Builder createSecured(String key, RemoteProto.SecuritySpec.Builder security) {
+        RemoteProto.CreateSessionRequest.Builder request = RemoteClient.create(key, SESSION);
+        request.setSpecification(request.getSpecification().toBuilder().setSecurity(security));
+        return request;
+    }
+
+    @Test
+    void c120_aSessionIsCreatedWithTlsSaslAndAclsTheSecurityDerivesTheCapabilitiesItNeedsAndTheOpenedSessionReturnsOnlyPublicMaterial() {
+        backend.securityAdvertised = true;
+        RemoteProto.Operation created = principal.sessions.createSession(createSecured("k1", secured(PASSWORD_SECRET)).build());
+
+        assertThat(stateOf(created)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.Opened opened = created.getCreateSession().getOpened();
+        assertThat(opened.getSecurity().getTlsTrustAnchorPem()).as("the trust anchor is handed over explicitly, as public material").isEqualTo(CHAIN);
+        assertThat(opened.getSecurity().getSaslMechanismsList()).containsExactlyInAnyOrder(
+                RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_PLAIN, RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_SCRAM_SHA_256);
+        assertThat(opened.toString()).doesNotContain(PRIVATE_KEY_SECRET).doesNotContain(PASSWORD_SECRET).doesNotContain("alice");
+
+        var received = backend.specifications.get(backend.specifications.size() - 1).security();
+        assertThat(received.tls()).isPresent();
+        assertThat(received.tls().get().certificateChainPem()).isEqualTo(CHAIN);
+        assertThat(received.sasl()).isPresent();
+        assertThat(received.sasl().get().authorisation()).isTrue();
+        assertThat(received.sasl().get().users()).extracting(u -> u.name()).containsExactly("alice", "root");
+        assertThat(received.sasl().get().users().get(0).acls()).singleElement().satisfies(acl -> {
+            assertThat(acl.name()).isEqualTo("t");
+            assertThat(acl.allow()).isTrue();
+        });
+        assertThat(received.sasl().get().users().get(1).superuser()).isTrue();
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("session.security.v1");
+
+        RemoteProto.Opened plain = open("k2");
+        assertThat(plain.hasSecurity()).as("a session without security reports none").isFalse();
+
+        // A backend that cannot protect the data plane answers a typed unsupported, never a session without the protection.
+        backend.securityAdvertised = false;
+        RemoteProto.Operation lacking = principal.sessions.createSession(createSecured("k3", secured(PASSWORD_SECRET)).build());
+        assertThat(stateOf(lacking)).as("a negative answer is the answer").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(lacking.getCreateSession().getOpeningCase()).isEqualTo(RemoteProto.CreateSessionResult.OpeningCase.UNSUPPORTED);
+        assertThat(lacking.getCreateSession().getUnsupported().getMissingCapabilityIdsList()).contains(
+                "cluster.security.tls", "cluster.security.sasl.plain", "cluster.security.sasl.scram-sha-256", "cluster.security.authorisation");
+        assertThat(lacking.toString()).doesNotContain(PRIVATE_KEY_SECRET).doesNotContain(PASSWORD_SECRET);
+
+        backend.securityAdvertised = true;
+        java.util.Map<String, RemoteProto.SecuritySpec.Builder> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("unspecified mechanism", secured(PASSWORD_SECRET).setSasl(RemoteProto.SaslSpec.newBuilder().addUsers(
+                RemoteProto.SaslUserSpec.newBuilder().setName("bob").setPassword(PASSWORD_SECRET))));
+        invalid.put("no users", secured(PASSWORD_SECRET).setSasl(RemoteProto.SaslSpec.getDefaultInstance()));
+        invalid.put("blank name", secured(PASSWORD_SECRET).setSasl(RemoteProto.SaslSpec.newBuilder().addUsers(
+                RemoteProto.SaslUserSpec.newBuilder().setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_PLAIN).setPassword(PASSWORD_SECRET))));
+        invalid.put("no password", secured(PASSWORD_SECRET).setSasl(RemoteProto.SaslSpec.newBuilder().addUsers(
+                RemoteProto.SaslUserSpec.newBuilder().setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_PLAIN).setName("bob"))));
+        invalid.put("acls without authorisation", secured(PASSWORD_SECRET).setSasl(RemoteProto.SaslSpec.newBuilder().addUsers(
+                RemoteProto.SaslUserSpec.newBuilder().setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_PLAIN).setName("bob")
+                        .setPassword(PASSWORD_SECRET).addAcls(RemoteProto.AclEntrySpec.newBuilder()
+                                .setResource(RemoteProto.AclResourceSpec.ACL_RESOURCE_SPEC_TOPIC).setName("t")
+                                .setPattern(RemoteProto.AclPatternSpec.ACL_PATTERN_SPEC_LITERAL)
+                                .setOperation(RemoteProto.AclOperationSpec.ACL_OPERATION_SPEC_READ).setAllow(true)))));
+        invalid.put("acl with no operation", secured(PASSWORD_SECRET).setSasl(RemoteProto.SaslSpec.newBuilder().setAuthorisation(true).addUsers(
+                RemoteProto.SaslUserSpec.newBuilder().setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_PLAIN).setName("bob")
+                        .setPassword(PASSWORD_SECRET).addAcls(RemoteProto.AclEntrySpec.newBuilder()
+                                .setResource(RemoteProto.AclResourceSpec.ACL_RESOURCE_SPEC_TOPIC).setName("t")
+                                .setPattern(RemoteProto.AclPatternSpec.ACL_PATTERN_SPEC_LITERAL)))));
+        invalid.put("tls chain that is no pem", secured(PASSWORD_SECRET).setTls(RemoteProto.TlsSpec.newBuilder()
+                .setCertificateChainPem("not a certificate").setPrivateKeyPem("-----BEGIN PRIVATE KEY-----\n" + PRIVATE_KEY_SECRET + "\n-----END PRIVATE KEY-----\n")));
+        invalid.put("tls key that is no pem", secured(PASSWORD_SECRET).setTls(RemoteProto.TlsSpec.newBuilder()
+                .setCertificateChainPem(CHAIN).setPrivateKeyPem(PRIVATE_KEY_SECRET)));
+        int n = 0;
+        for (var entry : invalid.entrySet()) {
+            String key = "bad" + (n++);
+            StatusRuntimeException refused = null;
+            try {
+                principal.sessions.createSession(createSecured(key, entry.getValue()).build());
+            } catch (StatusRuntimeException e) {
+                refused = e;
+            }
+            assertThat(refused).as(entry.getKey()).isNotNull();
+            assertThat(RemoteClient.kindOf(refused)).as(entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(String.valueOf(refused.getMessage()) + RemoteClient.detailOf(refused)).as(entry.getKey() + " never echoes a secret")
+                    .doesNotContain(PRIVATE_KEY_SECRET).doesNotContain(PASSWORD_SECRET);
+            assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                    .setCreationScope("principal").setIdempotencyKey(key).build()))).as(entry.getKey() + ": no record")
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        }
+        assertThat(backend.specifications).as("nothing invalid reached the backend").hasSize(2);
+    }
+
+    @Test
+    void c121_aSecretIsWriteOnlyItAppearsInNoOperationErrorOrTraceAndTheRequestIdentityKeepsOnlyAKeyedDigestOfIt() throws Exception {
+        backend.securityAdvertised = true;
+        backend.faultsAdvertised = true;
+        RemoteProto.Operation created = principal.sessions.createSession(createSecured("k1", secured(PASSWORD_SECRET)).build());
+        String id = created.getCreateSession().getOpened().getSessionId();
+        List<String> everythingTheHostSaid = new ArrayList<>();
+        everythingTheHostSaid.add(created.toString());
+        everythingTheHostSaid.add(principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setCreationScope("principal").setIdempotencyKey("k1").build()).toString());
+        everythingTheHostSaid.add(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).toString());
+        everythingTheHostSaid.add(principal.sessions.createSession(createSecured("k1", secured(PASSWORD_SECRET)).build()).toString());
+
+        RemoteProto.Operation sameSecrets = principal.sessions.createSession(createSecured("k1", secured(PASSWORD_SECRET)).build());
+        assertThat(sameSecrets).as("equal secrets: the retry returns the record").isEqualTo(created);
+        assertThat(backend.specifications).as("and creates no second session").hasSize(1);
+
+        for (RemoteProto.SecuritySpec.Builder different : List.of(
+                secured(PASSWORD_SECRET + "x"),
+                secured(PASSWORD_SECRET).setTls(secured(PASSWORD_SECRET).getTls().toBuilder().setPrivateKeyPem(
+                        "-----BEGIN PRIVATE KEY-----\nANOTHER-KEY\n-----END PRIVATE KEY-----\n")),
+                secured(PASSWORD_SECRET).clearSasl())) {
+            StatusRuntimeException refused = null;
+            try {
+                principal.sessions.createSession(createSecured("k1", different).build());
+            } catch (StatusRuntimeException e) {
+                refused = e;
+            }
+            assertThat(refused).isNotNull();
+            assertThat(RemoteClient.kindOf(refused)).as("a different secret is a different request")
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+            everythingTheHostSaid.add(refused.getMessage() + RemoteClient.detailOf(refused));
+        }
+
+        // The session's own surfaces: every event of the finished trace, and what a finish returns.
+        backend.last().request();
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+        everythingTheHostSaid.add(finished.toString());
+        everythingTheHostSaid.add(session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("f").build()).toString());
+        // The remote creation that a different principal key reuses is no oracle either.
+        everythingTheHostSaid.add(refusal(() -> session.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("nope").build())).toString());
+
+        for (String said : everythingTheHostSaid) {
+            assertThat(said).doesNotContain(PRIVATE_KEY_SECRET).doesNotContain(PASSWORD_SECRET).doesNotContain("ANOTHER-KEY");
+        }
+        assertThat(everythingTheHostSaid).hasSizeGreaterThan(8);
+    }
+
+    @Test
+    void c122_aScenarioDefinitionThatCarriesSecurityIsRefusedBeforeAnyRunRecordBecauseADefinitionIsRetainedExportedAndEchoed() {
+        backend.securityAdvertised = true;
+        RemoteProto.ScenarioDefinition base = definition("c122").build();
+        RemoteProto.ScenarioDefinition secure = base.toBuilder().setCluster(base.getCluster().toBuilder().setSecurity(secured(PASSWORD_SECRET))).build();
+
+        StatusRuntimeException refused = null;
+        try {
+            principal.scenarios.validateScenario(validating(secure));
+        } catch (StatusRuntimeException e) {
+            refused = e;
+        }
+        assertThat(refused).isNotNull();
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(String.valueOf(refused.getMessage()) + RemoteClient.detailOf(refused)).doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+        assertThat(refusedWith(() -> createRun("k1", secure))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setCreationScope("principal").setIdempotencyKey("k1").build()))).as("no run record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(backend.specifications).as("no cluster was provisioned").isEmpty();
+    }
+
+    @Test
+    void c123_aSecuredSessionIsArmedWithAConnectionRuleWaitsForTheRefusalAndItsFinishedTraceNeverCarriesASecret() {
+        // The handshake, the authentication and the ACLs are decided against the real sidecar in the Go suite; here the wire
+        // semantics of the two families together are shown on the double.
+        backend.securityAdvertised = true;
+        backend.faultsAdvertised = true;
+        backend.connectionFaultsAdvertised = true;
+        RemoteProto.Opened opened = principal.sessions.createSession(createSecured("k1", secured(PASSWORD_SECRET)).build())
+                .getCreateSession().getOpened();
+        String id = opened.getSessionId();
+
+        assertThat(stateOf(armConnection(id, "a1", refusing("c1", 1)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        backend.last().refused("c1");
+        assertThat(waitConnection(id, "c1", 5000).getResultCase()).isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.REFUSED);
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).anyMatch(e -> e.hasRuleArmed() && e.getRuleArmed().getRuleId().equals("c1"));
+        assertThat(events).anyMatch(e -> e.hasConnectionClosed()
+                && e.getConnectionClosed().getReason() == RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED);
+        assertThat(finished.toString()).doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+        assertThat(refusedWith(() -> armConnection(id, "a2", refusing("c2", 1)))).as("the session has ended")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+        assertThat(refusedWith(() -> waitConnection(id, "c1", 100))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED);
+    }
+
     @Test
     void theHostRefusesAnUnknownFeatureOnEveryCallThatCarriesTheField() {
         // A guard for the schema review: a request message of the slice without required_features would let an unknown
@@ -4595,7 +5117,8 @@ class HostContractTest {
                 "GetCapabilitiesRequest", "GetOperationRequest", "CreateSessionRequest", "CloseSessionRequest",
                 "FinishSessionRequest", "SubscribeRequest", "AwaitRequest", "ReadStateRequest", "ArmFaultRequest",
                 "DisarmFaultRequest", "DisarmAllFaultsRequest", "WaitFaultRequest", "GetFaultRequest", "ListFaultsRequest",
-                "ReleaseHoldRequest");
+                "ReleaseHoldRequest", "ArmConnectionRuleRequest", "DisarmConnectionRuleRequest", "GetConnectionRuleRequest",
+                "ListConnectionRulesRequest", "WaitConnectionRuleRequest");
         for (String name : requests) {
             assertThat(RemoteProto.getDescriptor().findMessageTypeByName(name).findFieldByName("required_features"))
                     .as(name + " must state required_features").isNotNull();

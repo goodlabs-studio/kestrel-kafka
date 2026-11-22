@@ -115,6 +115,9 @@ message Operation {
     ReleaseHoldResult release_hold = 16;
     // D9, Proposed: the result of creating a scenario run (the Scenarios service).
     CreateRunResult create_run = 17;
+    // Proposed (ADR-0017, connection rules): the results of the connection-rule commands (the Faults service).
+    ArmConnectionRuleResult arm_connection_rule = 18;
+    DisarmConnectionRuleResult disarm_connection_rule = 19;
   }
   // Set when state is FAILED, or UNRESOLVED (the cause).
   ErrorDetail error = 3;
@@ -215,6 +218,95 @@ message ClusterSpec {
   map<string, string> broker_settings = 4;
   EndpointSpec endpoints = 5;
   TopicAutoCreation topic_auto_creation = 6;
+  // Proposed (ADR-0017, "Decisions for review (session security)"; feature session.security.v1): what the data plane protects.
+  // Absent is plaintext with no authentication and no authorisation. WRITE-ONLY secrets inside: see SecuritySpec.
+  SecuritySpec security = 7;
+}
+
+// What the data plane protects (S7). The private key of the TLS spec and every SASL password are WRITE-ONLY: they cross the
+// wire once, at creation, and the host never returns them in any message (not in an Operation, GetOperation, an error, an
+// event or a capability id), never writes them to a log, and keeps only a keyed digest of them in the request identity (the
+// fingerprint), so a retried creation is recognised without the secret being kept. A scenario definition refuses a
+// specification that carries security: a definition is retained, exported and echoed, a session creation is not.
+message SecuritySpec {
+  // Absent: plaintext brokers.
+  TlsSpec tls = 1;
+  // Absent: no authentication.
+  SaslSpec sasl = 2;
+}
+
+message TlsSpec {
+  // PEM, leaf first. PUBLIC material: the opened session returns it as the trust anchor the client must be given.
+  string certificate_chain_pem = 1;
+  // PEM. WRITE-ONLY.
+  string private_key_pem = 2;
+}
+
+enum SaslMechanismSpec {
+  SASL_MECHANISM_SPEC_UNSPECIFIED = 0;  // refused
+  SASL_MECHANISM_SPEC_PLAIN = 1;
+  SASL_MECHANISM_SPEC_SCRAM_SHA_256 = 2;
+  SASL_MECHANISM_SPEC_SCRAM_SHA_512 = 3;
+}
+
+message SaslSpec {
+  repeated SaslUserSpec users = 1;
+  // ACL checks are on: a user that is not a superuser is denied everything its entries do not allow.
+  bool authorisation = 2;
+}
+
+message SaslUserSpec {
+  SaslMechanismSpec mechanism = 1;
+  string name = 2;
+  // WRITE-ONLY.
+  string password = 3;
+  bool superuser = 4;
+  repeated AclEntrySpec acls = 5;
+}
+
+enum AclResourceSpec {
+  ACL_RESOURCE_SPEC_UNSPECIFIED = 0;
+  ACL_RESOURCE_SPEC_TOPIC = 1;
+  ACL_RESOURCE_SPEC_GROUP = 2;
+  ACL_RESOURCE_SPEC_CLUSTER = 3;
+  ACL_RESOURCE_SPEC_TRANSACTIONAL_ID = 4;
+}
+
+enum AclPatternSpec {
+  ACL_PATTERN_SPEC_UNSPECIFIED = 0;
+  ACL_PATTERN_SPEC_LITERAL = 1;
+  ACL_PATTERN_SPEC_PREFIXED = 2;
+}
+
+enum AclOperationSpec {
+  ACL_OPERATION_SPEC_UNSPECIFIED = 0;
+  ACL_OPERATION_SPEC_ALL = 1;
+  ACL_OPERATION_SPEC_READ = 2;
+  ACL_OPERATION_SPEC_WRITE = 3;
+  ACL_OPERATION_SPEC_CREATE = 4;
+  ACL_OPERATION_SPEC_DELETE = 5;
+  ACL_OPERATION_SPEC_ALTER = 6;
+  ACL_OPERATION_SPEC_DESCRIBE = 7;
+  ACL_OPERATION_SPEC_CLUSTER_ACTION = 8;
+  ACL_OPERATION_SPEC_DESCRIBE_CONFIGS = 9;
+  ACL_OPERATION_SPEC_ALTER_CONFIGS = 10;
+  ACL_OPERATION_SPEC_IDEMPOTENT_WRITE = 11;
+}
+
+message AclEntrySpec {
+  AclResourceSpec resource = 1;
+  string name = 2;
+  AclPatternSpec pattern = 3;
+  AclOperationSpec operation = 4;
+  bool allow = 5;
+}
+
+// The public part of what a session protects: what a client needs to connect, never a secret.
+message OpenedSecurity {
+  // The server certificate chain the session presents, to be configured as the client's trust anchor. Empty without TLS.
+  string tls_trust_anchor_pem = 1;
+  // The mechanisms users authenticate with, never a user name or a password. Empty without SASL.
+  repeated SaslMechanismSpec sasl_mechanisms = 2;
 }
 
 // The result of a SUCCEEDED create operation. A negative answer is the answer (ADR-0010): this is ClusterOpening, not an
@@ -236,6 +328,8 @@ message Opened {
   // What clients connect to: the advertised bootstrap servers.
   repeated string bootstrap_servers = 2;
   repeated string capability_ids = 3;
+  // Proposed (feature session.security.v1): set only when the session was created with security. Public material only.
+  OpenedSecurity security = 4;
 }
 
 message Unsupported {
@@ -897,6 +991,23 @@ service Faults {
   // reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
   // sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
   rpc ReleaseHold(ReleaseHoldRequest) returns (Operation);
+
+  // ---- Connection rules (ADR-0017, "Decisions for review (connection rules)", Proposed; feature fault.connection.v1) ----
+  // A connection rule acts on the next N accepted connections, not on a request: it has no API key, no phase, no RuleMatched
+  // and no FaultApplied. Its rule id shares the namespace and the conflict boundary of request rules. DisarmAllFaults and
+  // ListFaults do NOT cover connection rules (the ledger of this family is its own); a session close ends every one.
+  // A mutation: key, retained record, the rule id as conflict boundary, UNRESOLVED when the effect is unknown.
+  rpc ArmConnectionRule(ArmConnectionRuleRequest) returns (Operation);
+  // A mutation. Connections a rule already acted on are unaffected by a disarm.
+  rpc DisarmConnectionRule(DisarmConnectionRuleRequest) returns (Operation);
+  // A read: what the host's ledger knows (armed or disarmed), never a count of connections acted on.
+  rpc GetConnectionRule(GetConnectionRuleRequest) returns (ConnectionRuleStatus);
+  // A read: the connection rules armed through this family and not known to be disarmed.
+  rpc ListConnectionRules(ListConnectionRulesRequest) returns (ListConnectionRulesResponse);
+  // A bounded read of the trace, replayed from the arming cursor. Only a refuse rule leaves evidence of acting
+  // (ConnectionClosed(REFUSED) caused by the arming); a stall or a blackhole records nothing when it acts, so a wait on one is
+  // refused INVALID_ARGUMENT rather than answered with silence that would read as absence.
+  rpc WaitConnectionRule(WaitConnectionRuleRequest) returns (WaitConnectionRuleResponse);
 }
 
 enum OccurrenceScope {
@@ -1129,6 +1240,152 @@ message ListFaultsRequest {
 message ListFaultsResponse {
   repeated string armed_rule_ids = 1;
 }
+
+// ---- Connection rules (ADR-0017, Proposed) ---------------------------------------------------------------------
+
+message ConnectionRuleSpec {
+  // Chosen by the client; unique among every rule (request or connection) armed in the session.
+  string rule_id = 1;
+  ConnectionSelectorSpec selector = 2;
+  // TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.connection.<kind>.v1`.
+  ConnectionActionSpec action = 3;
+}
+
+// The next `count` connections accepted after the arming, optionally of one broker (capability fault.connection.match.broker).
+message ConnectionSelectorSpec {
+  // 1 to 1000; 0 is refused, never read as "all".
+  uint32 count = 1;
+  optional int32 broker_id = 2;
+}
+
+message ConnectionActionSpec {
+  oneof kind {
+    // Accept and reset at accept, before any byte is read (a close at accept, not an ECONNREFUSED). Feature
+    // fault.connection.refuse.v1.
+    RefuseConnectionAction refuse = 1;
+    // Feature fault.connection.stop-reading.v1.
+    StopReadingAction stop_reading = 2;
+    // Feature fault.connection.stall-input.v1.
+    StallInputAction stall_input = 3;
+    // Feature fault.connection.stall-output.v1.
+    StallOutputAction stall_output = 4;
+    // Feature fault.connection.blackhole.v1.
+    BlackholeAction blackhole = 5;
+  }
+}
+
+message RefuseConnectionAction {}
+
+// Every stall carries its release bound, 1 to 60000 ms, and `optional` so that not set is refused: a stall can never leak.
+message StopReadingAction {
+  optional uint32 release_after_millis = 1;
+}
+
+message StallInputAction {
+  // At least 1: a stall after no input at all is StopReadingAction.
+  optional uint64 after_bytes = 1;
+  optional uint32 release_after_millis = 2;
+}
+
+message StallOutputAction {
+  // 0 is real (the first response is held whole after the request was processed), so not set is refused.
+  optional uint64 after_bytes = 1;
+  optional uint32 release_after_millis = 2;
+}
+
+message BlackholeAction {
+  optional uint64 input_after_bytes = 1;
+  optional uint64 output_after_bytes = 2;
+  optional uint32 release_after_millis = 3;
+}
+
+message ArmConnectionRuleRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  ConnectionRuleSpec rule = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+message ArmConnectionRuleResult {
+  string rule_id = 1;
+  // The position of the rule's RuleArmed event (Subscribe from it delivers RuleArmed first). Empty when observation was not
+  // negotiated: then a wait is refused UNSUPPORTED.
+  bytes replay_cursor = 2;
+}
+
+message DisarmConnectionRuleRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  string rule_id = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+
+message DisarmConnectionRuleResult {
+  string rule_id = 1;
+}
+
+message GetConnectionRuleRequest {
+  string session_id = 1;
+  string rule_id = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+
+enum ConnectionRuleState {
+  CONNECTION_RULE_STATE_UNSPECIFIED = 0;  // never valid
+  CONNECTION_RULE_STATE_ARMED = 1;        // armed through this family and not disarmed
+  CONNECTION_RULE_STATE_DISARMED = 2;     // the backend was asked to remove it and did
+}
+
+message ConnectionRuleStatus {
+  string rule_id = 1;
+  // TIER 2: an unspecified or unknown state is unrecognised, never assumed armed.
+  ConnectionRuleState state = 2;
+  bytes replay_cursor = 3;
+}
+
+message ListConnectionRulesRequest {
+  string session_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+}
+
+message ListConnectionRulesResponse {
+  repeated string armed_rule_ids = 1;
+}
+
+enum ConnectionRuleWaitKind {
+  CONNECTION_RULE_WAIT_KIND_UNSPECIFIED = 0;  // never valid
+  // Until a connection the rule refused is recorded (ConnectionClosed REFUSED caused by the rule's arming). Refuse rules only.
+  CONNECTION_RULE_WAIT_KIND_REFUSED = 1;
+}
+
+message WaitConnectionRuleRequest {
+  string session_id = 1;
+  string rule_id = 2;
+  ConnectionRuleWaitKind kind = 3;
+  // Positive, and at most Limits.max_await_millis.
+  uint32 timeout_millis = 4;
+  repeated string required_features = 5;
+  string host_instance_id = 6;
+}
+
+message WaitConnectionRuleResponse {
+  // TIER 2: an unset or unknown member is never `refused`.
+  oneof result {
+    // The ConnectionClosed event of a refused connection.
+    ObservedEvent refused = 1;
+    // The bound passed. Says nothing about absence.
+    ConnectionWaitTimedOut timed_out = 2;
+    FaultObservationFailed observation_failed = 3;
+    // The wait stopped listening (the session ended). It does NOT say nothing was refused.
+    FaultWaitReleased released = 4;
+  }
+}
+
+message ConnectionWaitTimedOut {}
 
 // ---- Scenario runs (D9, Proposed) ---------------------------------------------------------------------------------
 

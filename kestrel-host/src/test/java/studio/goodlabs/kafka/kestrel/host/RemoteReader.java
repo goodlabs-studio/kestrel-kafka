@@ -203,6 +203,56 @@ final class RemoteReader {
         }
     }
 
+    /** What a consumer concludes from a wait on a connection rule: only a refused connection recorded is a refusal. */
+    enum ConnectionWaitReading {
+        REFUSED,
+        TIMED_OUT,
+        RELEASED,
+        OBSERVATION_FAILED,
+        UNRECOGNISED
+    }
+
+    /**
+     * A refused result is a refusal only when it carries a connection close whose reason is a known {@code REFUSED}; an unset
+     * result, one of a newer schema, an event that is no close and a close for another reason are unrecognised, never a refusal.
+     */
+    ConnectionWaitReading connectionWait(RemoteProto.WaitConnectionRuleResponse response) {
+        switch (response.getResultCase()) {
+            case REFUSED:
+                RemoteProto.ObservedEvent event = response.getRefused();
+                return event.getBodyCase() == RemoteProto.ObservedEvent.BodyCase.CONNECTION_CLOSED
+                                && event.getConnectionClosed().getReason() == RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED
+                        ? ConnectionWaitReading.REFUSED
+                        : ConnectionWaitReading.UNRECOGNISED;
+            case TIMED_OUT:
+                return ConnectionWaitReading.TIMED_OUT;
+            case RELEASED:
+                return ConnectionWaitReading.RELEASED;
+            case OBSERVATION_FAILED:
+                return ConnectionWaitReading.OBSERVATION_FAILED;
+            default:
+                return ConnectionWaitReading.UNRECOGNISED;
+        }
+    }
+
+    enum ConnectionRuleReading {
+        ARMED,
+        DISARMED,
+        UNRECOGNISED
+    }
+
+    /** An unspecified or unknown state is never read as armed (nor as disarmed). */
+    ConnectionRuleReading connectionRuleState(RemoteProto.ConnectionRuleStatus status) {
+        switch (status.getState()) {
+            case CONNECTION_RULE_STATE_ARMED:
+                return ConnectionRuleReading.ARMED;
+            case CONNECTION_RULE_STATE_DISARMED:
+                return ConnectionRuleReading.DISARMED;
+            default:
+                return ConnectionRuleReading.UNRECOGNISED;
+        }
+    }
+
     /** Only a fire says the rule fired; a timeout, a release and a failed observation say nothing about absence. */
     boolean isFire(RemoteProto.WaitFaultResponse response) {
         return faultWait(response) == FaultWaitReading.FIRED;
