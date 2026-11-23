@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.conformance.Comparison;
+import studio.goodlabs.kafka.kestrel.conformance.PhysicalLogScan;
 import studio.goodlabs.kafka.kestrel.conformance.ConformanceReport;
 import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord;
@@ -62,7 +63,7 @@ class RealKafkaDifferentialTest {
     private static final String TOPIC = "conformance-topic";
     private static final int RECORDS = 10;
     private static final String RELEASE = "3.9.0";
-    private static final Set<String> INVARIANTS = Set.of("acked", "readable", "end-offset");
+    private static final Set<String> INVARIANTS = Set.of("acked", "readable", "end-offset", "physical-scan");
     private static final Map<String, String> CLIENT_CONFIG = Map.of(
             "acks", "all", "enable.idempotence", "true", "isolation.level", "read_committed", "max.in.flight.requests.per.connection", "5");
 
@@ -175,6 +176,11 @@ class RealKafkaDifferentialTest {
         observed.put("acked", Integer.toString(acked));
         observed.put("readable", String.join(",", readable));
         observed.put("end-offset", Long.toString(end));
+        // The independent witness of the log itself: a bounded scan of exactly [0, end), complete or not said out loud.
+        PhysicalLogScan.Result scan = PhysicalLogScan.scan(bootstrap, PhysicalLogScan.Isolation.PHYSICAL_APPEND,
+                List.of(new PhysicalLogScan.Range(TOPIC, 0, 0, end)), r -> new String(r.value(), StandardCharsets.UTF_8), Duration.ofSeconds(30));
+        observed.put("physical-scan", "complete=" + scan.complete() + ";unique=" + scan.uniqueness()
+                + ";no-loss=" + scan.noLoss(java.util.stream.IntStream.range(0, RECORDS).mapToObj(i -> "v" + i).toList()));
         return observed;
     }
 }
