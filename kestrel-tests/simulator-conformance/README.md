@@ -7,4 +7,4 @@ The comparison contract of [ADR-0009](../../docs/adr/0009-conformance-contract.m
 - `FidelityCatalogue` validates `docs/conformance/fidelity-catalogue.tsv`: every classification other than `Unverified` must point at a retained result (`docs/conformance/results/`) that says the same. It needs no Docker and runs on every build.
 - `RealKafkaFixture` is one pinned `apache/kafka` broker in KRaft mode in a container. It is a reference an independent workload runs against, not a KESTREL backend, and never its own oracle. It needs Docker and fails, never skips, without it.
 
-The differential runs live with the backend whose sidecar they launch: `RealKafkaDifferentialTest` in `kestrel-tests/kfake-backend`, run by `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (opt-in, never part of `build`; CI job `real-kafka-conformance`).
+The differential runs live with the backend whose sidecar they launch: `RealKafkaDifferentialTest` in `kestrel-tests/kfake-backend`, run by `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (opt-in, never part of `build`; workflow `real-kafka-conformance`: manual, or a PR label).

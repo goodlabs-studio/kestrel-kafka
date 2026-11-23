@@ -22,7 +22,7 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
-- Real-Kafka conformance foundation (#26, ADR-0009): the comparison verdict function and result record, a validated fidelity catalogue, a pinned Apache Kafka 3.9.0 KRaft reference fixture and the opt-in `:kestrel-tests:kfake-backend:realKafkaConformance` task (CI job `real-kafka-conformance`), with the first differential comparison, `produce.acked-durable`, Reproduced. Stall contract bound widened to remove a CI flake (#247).
+- Real-Kafka conformance foundation (#26, ADR-0009): the comparison verdict function and result record, a validated fidelity catalogue, a pinned Apache Kafka 3.9.0 KRaft reference fixture and the opt-in `:kestrel-tests:kfake-backend:realKafkaConformance` task (workflow `real-kafka-conformance`, manual or by PR label), with the first differential comparison, `produce.acked-durable`, Reproduced. Stall contract bound widened to remove a CI flake (#247).
 
 - The acknowledgment mode of a Produce is observed as a typed field (#245, ADR-0006): `RequestObserved.produce_acks` (`optional int32 produce_acks = 13` in `kestrel.control.v1` and `kestrel.remote.v1`, additive; unset means not observed, never 0), the capability `observation.field.request-observed.produce-acks` (advertised by the kfake backend), the Java component `ScenarioEvent.RequestObserved.produceAcks()` (the previous constructors are kept), `ProduceAcksContract` and the shared catalogue row C138.
 
