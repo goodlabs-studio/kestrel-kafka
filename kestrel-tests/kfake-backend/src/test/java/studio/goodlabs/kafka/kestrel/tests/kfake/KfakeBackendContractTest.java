@@ -21,6 +21,8 @@ import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
@@ -100,6 +102,13 @@ class KfakeBackendContractTest
                 AfterApplyFaultContract,
                 OffsetCommitFaultContract,
                 HoldContract,
+                ConnectionFaultContract,
+                studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
+                studio.goodlabs.kafka.kestrel.contract.TlsContract,
+                studio.goodlabs.kafka.kestrel.contract.TransactionAmbiguityContract,
+                studio.goodlabs.kafka.kestrel.contract.GroupLifecycleContract,
+                studio.goodlabs.kafka.kestrel.contract.TopologyContract,
+                studio.goodlabs.kafka.kestrel.contract.SecurityContract,
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
@@ -199,6 +208,11 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic> transactionVisibilityTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<GroupStateContract.GroupMembershipTraffic> groupMembershipTraffic() {
         return Optional.of(traffic());
     }
@@ -216,6 +230,36 @@ class KfakeBackendContractTest
     @Override
     public Optional<HoldTraffic> holdTraffic() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ConnectionTraffic> connectionTraffic() {
+        return Optional.of(new RawConnectionTraffic());
+    }
+
+    @Override
+    public Optional<LeaderView> topologyLeaderView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorView> topologyCoordinatorView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<GroupLifecycleTraffic> groupLifecycleTraffic() {
+        return Optional.of(new GroupLifecycleKafkaTraffic());
+    }
+
+    @Override
+    public Optional<SecurityClient> securityClient() {
+        return Optional.of(new SecurityKafkaClient());
+    }
+
+    @Override
+    public Optional<TlsClient> tlsClient() {
+        return Optional.of(new TlsKafkaClient());
     }
 
     @Override

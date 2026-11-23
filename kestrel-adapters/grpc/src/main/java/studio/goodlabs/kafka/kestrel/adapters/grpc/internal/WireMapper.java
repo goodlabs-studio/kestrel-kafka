@@ -16,6 +16,12 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
+import studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslSettings;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicAutoCreation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
@@ -42,6 +48,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
 import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
@@ -144,6 +151,33 @@ public final class WireMapper {
                 .setAdvertisedHost(endpoints.advertisedHost());
         endpoints.basePort().ifPresent(wire::setBasePort);
         builder.setEndpoints(wire);
+        if (!spec.security().isNone()) {
+            ControlProto.SecuritySpec.Builder security = ControlProto.SecuritySpec.newBuilder();
+            spec.security().tls().ifPresent(tls -> security.setTls(ControlProto.TlsSpec.newBuilder()
+                    .setCertificateChainPem(tls.certificateChainPem())
+                    .setPrivateKeyPem(tls.privateKeyPem())));
+            spec.security().sasl().ifPresent(sasl -> {
+                ControlProto.SaslSpec.Builder wireSasl = ControlProto.SaslSpec.newBuilder().setAuthorisation(sasl.authorisation());
+                for (SaslUser user : sasl.users()) {
+                    ControlProto.SaslUser.Builder wireUser = ControlProto.SaslUser.newBuilder()
+                            .setMechanism(toWire(user.mechanism()))
+                            .setName(user.name())
+                            .setPassword(user.password())
+                            .setSuperuser(user.superuser());
+                    for (AclEntry entry : user.acls()) {
+                        wireUser.addAcls(ControlProto.AclEntry.newBuilder()
+                                .setResource(toWire(entry.resource()))
+                                .setName(entry.name())
+                                .setPattern(toWire(entry.pattern()))
+                                .setOperation(toWire(entry.operation()))
+                                .setAllow(entry.allow()));
+                    }
+                    wireSasl.addUsers(wireUser);
+                }
+                security.setSasl(wireSasl);
+            });
+            builder.setSecurity(security);
+        }
         return builder.build();
     }
 
@@ -171,8 +205,169 @@ public final class WireMapper {
             if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
                 autoCreation = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
             }
-            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, autoCreation);
+            // Absent means plaintext.
+            ClusterSecurity security = ClusterSecurity.NONE;
+            if (spec.hasSecurity() && spec.getSecurity().hasTls()) {
+                ControlProto.TlsSpec tls = spec.getSecurity().getTls();
+                security = ClusterSecurity.withTls(new TlsSettings(tls.getCertificateChainPem(), tls.getPrivateKeyPem()));
+            }
+            if (spec.hasSecurity() && spec.getSecurity().hasSasl()) {
+                ControlProto.SaslSpec wire = spec.getSecurity().getSasl();
+                List<SaslUser> users = new ArrayList<>();
+                for (ControlProto.SaslUser user : wire.getUsersList()) {
+                    List<AclEntry> acls = new ArrayList<>();
+                    for (ControlProto.AclEntry entry : user.getAclsList()) {
+                        acls.add(new AclEntry(
+                                fromWire(entry.getResource()),
+                                entry.getName(),
+                                fromWire(entry.getPattern()),
+                                fromWire(entry.getOperation()),
+                                entry.getAllow()));
+                    }
+                    users.add(new SaslUser(fromWire(user.getMechanism()), user.getName(), user.getPassword(), user.getSuperuser(), acls));
+                }
+                security = security.andSasl(new SaslSettings(users, wire.getAuthorisation()));
+            }
+            return new ClusterSpecification(spec.getBrokers(), topics, target, endpoints, autoCreation, security);
         });
+    }
+
+    // --- security enums: every value is explicit, and an unspecified or unknown one is a protocol violation ---
+
+    static ControlProto.SaslMechanism toWire(SaslMechanism mechanism) {
+        switch (mechanism) {
+            case PLAIN:
+                return ControlProto.SaslMechanism.SASL_MECHANISM_PLAIN;
+            case SCRAM_SHA_256:
+                return ControlProto.SaslMechanism.SASL_MECHANISM_SCRAM_SHA_256;
+            case SCRAM_SHA_512:
+                return ControlProto.SaslMechanism.SASL_MECHANISM_SCRAM_SHA_512;
+            default:
+                throw new IllegalArgumentException("unmapped SASL mechanism " + mechanism);
+        }
+    }
+
+    static SaslMechanism fromWire(ControlProto.SaslMechanism mechanism) {
+        switch (mechanism) {
+            case SASL_MECHANISM_PLAIN:
+                return SaslMechanism.PLAIN;
+            case SASL_MECHANISM_SCRAM_SHA_256:
+                return SaslMechanism.SCRAM_SHA_256;
+            case SASL_MECHANISM_SCRAM_SHA_512:
+                return SaslMechanism.SCRAM_SHA_512;
+            default:
+                throw new IllegalArgumentException("unknown SASL mechanism " + mechanism);
+        }
+    }
+
+    static ControlProto.AclResource toWire(AclEntry.Resource resource) {
+        switch (resource) {
+            case TOPIC:
+                return ControlProto.AclResource.ACL_RESOURCE_TOPIC;
+            case GROUP:
+                return ControlProto.AclResource.ACL_RESOURCE_GROUP;
+            case CLUSTER:
+                return ControlProto.AclResource.ACL_RESOURCE_CLUSTER;
+            case TRANSACTIONAL_ID:
+                return ControlProto.AclResource.ACL_RESOURCE_TRANSACTIONAL_ID;
+            default:
+                throw new IllegalArgumentException("unmapped ACL resource " + resource);
+        }
+    }
+
+    static AclEntry.Resource fromWire(ControlProto.AclResource resource) {
+        switch (resource) {
+            case ACL_RESOURCE_TOPIC:
+                return AclEntry.Resource.TOPIC;
+            case ACL_RESOURCE_GROUP:
+                return AclEntry.Resource.GROUP;
+            case ACL_RESOURCE_CLUSTER:
+                return AclEntry.Resource.CLUSTER;
+            case ACL_RESOURCE_TRANSACTIONAL_ID:
+                return AclEntry.Resource.TRANSACTIONAL_ID;
+            default:
+                throw new IllegalArgumentException("unknown ACL resource " + resource);
+        }
+    }
+
+    static ControlProto.AclPattern toWire(AclEntry.Pattern pattern) {
+        switch (pattern) {
+            case LITERAL:
+                return ControlProto.AclPattern.ACL_PATTERN_LITERAL;
+            case PREFIXED:
+                return ControlProto.AclPattern.ACL_PATTERN_PREFIXED;
+            default:
+                throw new IllegalArgumentException("unmapped ACL pattern " + pattern);
+        }
+    }
+
+    static AclEntry.Pattern fromWire(ControlProto.AclPattern pattern) {
+        switch (pattern) {
+            case ACL_PATTERN_LITERAL:
+                return AclEntry.Pattern.LITERAL;
+            case ACL_PATTERN_PREFIXED:
+                return AclEntry.Pattern.PREFIXED;
+            default:
+                throw new IllegalArgumentException("unknown ACL pattern " + pattern);
+        }
+    }
+
+    static ControlProto.AclOperation toWire(AclEntry.Operation operation) {
+        switch (operation) {
+            case ALL:
+                return ControlProto.AclOperation.ACL_OPERATION_ALL;
+            case READ:
+                return ControlProto.AclOperation.ACL_OPERATION_READ;
+            case WRITE:
+                return ControlProto.AclOperation.ACL_OPERATION_WRITE;
+            case CREATE:
+                return ControlProto.AclOperation.ACL_OPERATION_CREATE;
+            case DELETE:
+                return ControlProto.AclOperation.ACL_OPERATION_DELETE;
+            case ALTER:
+                return ControlProto.AclOperation.ACL_OPERATION_ALTER;
+            case DESCRIBE:
+                return ControlProto.AclOperation.ACL_OPERATION_DESCRIBE;
+            case CLUSTER_ACTION:
+                return ControlProto.AclOperation.ACL_OPERATION_CLUSTER_ACTION;
+            case DESCRIBE_CONFIGS:
+                return ControlProto.AclOperation.ACL_OPERATION_DESCRIBE_CONFIGS;
+            case ALTER_CONFIGS:
+                return ControlProto.AclOperation.ACL_OPERATION_ALTER_CONFIGS;
+            case IDEMPOTENT_WRITE:
+                return ControlProto.AclOperation.ACL_OPERATION_IDEMPOTENT_WRITE;
+            default:
+                throw new IllegalArgumentException("unmapped ACL operation " + operation);
+        }
+    }
+
+    static AclEntry.Operation fromWire(ControlProto.AclOperation operation) {
+        switch (operation) {
+            case ACL_OPERATION_ALL:
+                return AclEntry.Operation.ALL;
+            case ACL_OPERATION_READ:
+                return AclEntry.Operation.READ;
+            case ACL_OPERATION_WRITE:
+                return AclEntry.Operation.WRITE;
+            case ACL_OPERATION_CREATE:
+                return AclEntry.Operation.CREATE;
+            case ACL_OPERATION_DELETE:
+                return AclEntry.Operation.DELETE;
+            case ACL_OPERATION_ALTER:
+                return AclEntry.Operation.ALTER;
+            case ACL_OPERATION_DESCRIBE:
+                return AclEntry.Operation.DESCRIBE;
+            case ACL_OPERATION_CLUSTER_ACTION:
+                return AclEntry.Operation.CLUSTER_ACTION;
+            case ACL_OPERATION_DESCRIBE_CONFIGS:
+                return AclEntry.Operation.DESCRIBE_CONFIGS;
+            case ACL_OPERATION_ALTER_CONFIGS:
+                return AclEntry.Operation.ALTER_CONFIGS;
+            case ACL_OPERATION_IDEMPOTENT_WRITE:
+                return AclEntry.Operation.IDEMPOTENT_WRITE;
+            default:
+                throw new IllegalArgumentException("unknown ACL operation " + operation);
+        }
     }
 
     static ControlProto.TopicSpec toWire(TopicSpec topic) {
@@ -511,6 +706,77 @@ public final class WireMapper {
         });
     }
 
+    public static ControlProto.ConnectionRule toWire(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+        ControlProto.ConnectionRule.Builder builder = ControlProto.ConnectionRule.newBuilder()
+                .setRuleId(rule.id().value())
+                .setCount(rule.selector().count());
+        rule.selector().broker().ifPresent(b -> builder.setBrokerId(b.value()));
+        if (rule.action() instanceof ConnectionAction.Refuse) {
+            builder.setRefuse(ControlProto.ConnectionRule.Refuse.getDefaultInstance());
+        } else if (rule.action() instanceof ConnectionAction.StopReading a) {
+            builder.setStall(stall(0L, null, a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.StallInput a) {
+            builder.setStall(stall(a.afterBytes(), null, a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.StallOutput a) {
+            builder.setStall(stall(null, a.afterBytes(), a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.Blackhole a) {
+            builder.setStall(stall(a.inputAfterBytes(), a.outputAfterBytes(), a.releaseAfter()));
+        } else {
+            throw new IllegalStateException("unmapped connection action " + rule.action());
+        }
+        return builder.build();
+    }
+
+    private static ControlProto.ConnectionRule.Stall stall(Long input, Long output, java.time.Duration releaseAfter) {
+        ControlProto.ConnectionRule.Stall.Builder stall = ControlProto.ConnectionRule.Stall.newBuilder()
+                .setReleaseAfterMillis((int) releaseAfter.toMillis());
+        if (input != null) {
+            stall.setInputAfterBytes(input);
+        }
+        if (output != null) {
+            stall.setOutputAfterBytes(output);
+        }
+        return stall.build();
+    }
+
+    private static ConnectionAction stallFromWire(ControlProto.ConnectionRule.Stall stall) {
+        java.time.Duration bound = java.time.Duration.ofMillis(Integer.toUnsignedLong(stall.getReleaseAfterMillis()));
+        boolean in = stall.hasInputAfterBytes();
+        boolean out = stall.hasOutputAfterBytes();
+        if (in && out) {
+            return new ConnectionAction.Blackhole(stall.getInputAfterBytes(), stall.getOutputAfterBytes(), bound);
+        } else if (in) {
+            return stall.getInputAfterBytes() == 0
+                    ? new ConnectionAction.StopReading(bound)
+                    : new ConnectionAction.StallInput(stall.getInputAfterBytes(), bound);
+        } else if (out) {
+            return new ConnectionAction.StallOutput(stall.getOutputAfterBytes(), bound);
+        }
+        throw new IllegalArgumentException("a stall names no boundary");
+    }
+
+    public static studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule fromWire(ControlProto.ConnectionRule rule) {
+        return checked("connection rule", () -> {
+            ConnectionAction action;
+            switch (rule.getActionCase()) {
+                case REFUSE:
+                    action = new ConnectionAction.Refuse();
+                    break;
+                case STALL:
+                    action = stallFromWire(rule.getStall());
+                    break;
+                default:
+                    throw new IllegalArgumentException("the connection rule names no action known to this version");
+            }
+            studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector selector = new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector(
+                    rule.hasBrokerId()
+                            ? java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(rule.getBrokerId()))
+                            : java.util.Optional.empty(),
+                    rule.getCount());
+            return new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule(new RuleId(rule.getRuleId()), selector, action);
+        });
+    }
+
     public static ControlProto.FaultRule toWire(FaultRule rule) {
         RequestSelector selector = rule.selector();
         ControlProto.RequestSelector.Builder wireSelector = ControlProto.RequestSelector.newBuilder()
@@ -541,9 +807,13 @@ public final class WireMapper {
         } else if (action instanceof RuleAction.ApplyMutation m) {
             builder.setApplyMutation(ControlProto.RuleAction.ApplyMutation.newBuilder().setMutation(toWire(m.mutation())));
         } else if (action instanceof RuleAction.HoldRequest) {
-            builder.setHoldRequest(ControlProto.RuleAction.HoldRequest.getDefaultInstance());
+            ControlProto.RuleAction.HoldRequest.Builder hold = ControlProto.RuleAction.HoldRequest.newBuilder();
+            ((RuleAction.HoldRequest) action).releaseAfter().ifPresent(d -> hold.setReleaseAfterMillis((int) d.toMillis()));
+            builder.setHoldRequest(hold);
         } else if (action instanceof RuleAction.WithholdResponse) {
-            builder.setWithholdResponse(ControlProto.RuleAction.WithholdResponse.getDefaultInstance());
+            ControlProto.RuleAction.WithholdResponse.Builder withhold = ControlProto.RuleAction.WithholdResponse.newBuilder();
+            ((RuleAction.WithholdResponse) action).releaseAfter().ifPresent(d -> withhold.setReleaseAfterMillis((int) d.toMillis()));
+            builder.setWithholdResponse(withhold);
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -568,6 +838,10 @@ public final class WireMapper {
         });
     }
 
+    private static java.time.Duration bound(int millis) {
+        return java.time.Duration.ofMillis(Integer.toUnsignedLong(millis));
+    }
+
     private static RuleAction fromWire(ControlProto.RuleAction action) {
         switch (action.getActionCase()) {
             case RETURN_ERROR:
@@ -581,9 +855,13 @@ public final class WireMapper {
             case APPLY_MUTATION:
                 return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
             case HOLD_REQUEST:
-                return new RuleAction.HoldRequest();
+                return action.getHoldRequest().hasReleaseAfterMillis()
+                        ? RuleAction.HoldRequest.after(bound(action.getHoldRequest().getReleaseAfterMillis()))
+                        : new RuleAction.HoldRequest();
             case WITHHOLD_RESPONSE:
-                return new RuleAction.WithholdResponse();
+                return action.getWithholdResponse().hasReleaseAfterMillis()
+                        ? RuleAction.WithholdResponse.after(bound(action.getWithholdResponse().getReleaseAfterMillis()))
+                        : new RuleAction.WithholdResponse();
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -605,6 +883,8 @@ public final class WireMapper {
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_SHUTDOWN;
             case BROKER_REMOVED:
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_REMOVED;
+            case REFUSED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -620,6 +900,8 @@ public final class WireMapper {
                 return ConnectionCloseReason.SHUTDOWN;
             case CONNECTION_CLOSE_REASON_BROKER_REMOVED:
                 return ConnectionCloseReason.BROKER_REMOVED;
+            case CONNECTION_CLOSE_REASON_REFUSED:
+                return ConnectionCloseReason.REFUSED;
             default:
                 throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
         }
@@ -1053,6 +1335,8 @@ public final class WireMapper {
                 return ControlProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
             case SESSION_CLOSED:
                 return ControlProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            case BOUND_EXPIRED:
+                return ControlProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }
@@ -1066,6 +1350,8 @@ public final class WireMapper {
                 return HoldCause.CONNECTION_LOST;
             case HOLD_CAUSE_SESSION_CLOSED:
                 return HoldCause.SESSION_CLOSED;
+            case HOLD_CAUSE_BOUND_EXPIRED:
+                return HoldCause.BOUND_EXPIRED;
             default:
                 throw new IllegalArgumentException("the hold cause is not a known value: " + cause);
         }
@@ -1160,6 +1446,12 @@ public final class WireMapper {
         if (query instanceof StateQuery.GroupState group) {
             return wire.setGroupState(ControlProto.GroupStateQuery.newBuilder().setGroup(group.group())).build();
         }
+        if (query instanceof StateQuery.Topology topology) {
+            return wire.setTopology(ControlProto.TopologyQuery.newBuilder()
+                            .addAllTopics(new java.util.TreeSet<>(topology.topics()))
+                            .addAllGroups(new java.util.TreeSet<>(topology.groups())))
+                    .build();
+        }
         throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -1169,6 +1461,14 @@ public final class WireMapper {
             switch (query.getQueryCase()) {
                 case GROUP_STATE:
                     return new StateQuery.GroupState(query.getGroupState().getGroup());
+                case TOPOLOGY: {
+                    java.util.Set<String> topics = new java.util.HashSet<>(query.getTopology().getTopicsList());
+                    java.util.Set<String> groups = new java.util.HashSet<>(query.getTopology().getGroupsList());
+                    if (topics.size() != query.getTopology().getTopicsCount() || groups.size() != query.getTopology().getGroupsCount()) {
+                        throw new IllegalArgumentException("a topology query names a topic or group twice");
+                    }
+                    return new StateQuery.Topology(topics, groups);
+                }
                 case COMMITTED_OFFSETS:
                     return new StateQuery.CommittedOffsets(
                             query.getCommittedOffsets().getGroup(),
@@ -1250,6 +1550,30 @@ public final class WireMapper {
             });
             return wire.setPartitionOffsets(body).build();
         }
+        if (value instanceof StateValue.TopologyValue topology) {
+            ControlProto.TopologyValue.Builder body = ControlProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
+            for (StateValue.TopicTopology topic : topology.topics()) {
+                ControlProto.TopicTopologyEntry.Builder entry = ControlProto.TopicTopologyEntry.newBuilder()
+                        .setTopic(topic.topic())
+                        .setExists(topic.exists())
+                        .setTopicId(topic.topicId())
+                        .setReplicationFactor(topic.replicationFactor());
+                for (StateValue.PartitionLeader partition : topic.partitions()) {
+                    ControlProto.PartitionLeaderEntry.Builder leader = ControlProto.PartitionLeaderEntry.newBuilder()
+                            .setPartition(partition.partition())
+                            .setLeader(partition.leader());
+                    partition.leaderEpoch().ifPresent(leader::setLeaderEpoch);
+                    entry.addPartitions(leader);
+                }
+                body.addTopics(entry);
+            }
+            for (StateValue.GroupCoordinator coordinator : topology.coordinators()) {
+                body.addCoordinators(ControlProto.GroupCoordinatorEntry.newBuilder()
+                        .setGroup(coordinator.group())
+                        .setCoordinator(coordinator.coordinator()));
+            }
+            return wire.setTopology(body).build();
+        }
         if (value instanceof StateValue.GroupStateValue group) {
             ControlProto.GroupStateValue.Builder body = ControlProto.GroupStateValue.newBuilder()
                     .setGroup(group.group())
@@ -1268,6 +1592,7 @@ public final class WireMapper {
                 });
                 body.addMembers(entry);
             }
+            group.protocol().ifPresent(body::setProtocol);
             return wire.setGroupState(body).build();
         }
         if (value instanceof StateValue.LogValue log) {
@@ -1346,6 +1671,38 @@ public final class WireMapper {
                 }
                 return new StateValue.PartitionOffsetsValue(offsets);
             }
+            case TOPOLOGY: {
+                ControlProto.TopologyValue topology = value.getTopology();
+                List<StateValue.TopicTopology> topics = new java.util.ArrayList<>();
+                java.util.Set<String> seenTopics = new java.util.HashSet<>();
+                for (ControlProto.TopicTopologyEntry entry : topology.getTopicsList()) {
+                    if (!seenTopics.add(entry.getTopic())) {
+                        throw new IllegalArgumentException("a topic is reported twice in one answer");
+                    }
+                    List<StateValue.PartitionLeader> partitions = new java.util.ArrayList<>();
+                    java.util.Set<Integer> seenPartitions = new java.util.HashSet<>();
+                    for (ControlProto.PartitionLeaderEntry leader : entry.getPartitionsList()) {
+                        if (!seenPartitions.add(leader.getPartition())) {
+                            throw new IllegalArgumentException("a partition is reported twice in one answer");
+                        }
+                        partitions.add(new StateValue.PartitionLeader(
+                                leader.getPartition(),
+                                leader.getLeader(),
+                                leader.hasLeaderEpoch() ? java.util.OptionalInt.of(leader.getLeaderEpoch()) : java.util.OptionalInt.empty()));
+                    }
+                    topics.add(new StateValue.TopicTopology(
+                            entry.getTopic(), entry.getExists(), entry.getTopicId(), entry.getReplicationFactor(), partitions));
+                }
+                List<StateValue.GroupCoordinator> coordinators = new java.util.ArrayList<>();
+                java.util.Set<String> seenGroups = new java.util.HashSet<>();
+                for (ControlProto.GroupCoordinatorEntry entry : topology.getCoordinatorsList()) {
+                    if (!seenGroups.add(entry.getGroup())) {
+                        throw new IllegalArgumentException("a group is reported twice in one answer");
+                    }
+                    coordinators.add(new StateValue.GroupCoordinator(entry.getGroup(), entry.getCoordinator()));
+                }
+                return new StateValue.TopologyValue(topology.getBrokersList(), topics, coordinators);
+            }
             case GROUP_STATE: {
                 ControlProto.GroupStateValue group = value.getGroupState();
                 List<StateValue.GroupMemberState> members = new java.util.ArrayList<>();
@@ -1368,7 +1725,8 @@ public final class WireMapper {
                             assignment));
                 }
                 return new StateValue.GroupStateValue(
-                        group.getGroup(), group.getExists(), group.getState(), group.getEpoch(), members);
+                        group.getGroup(), group.getExists(), group.getState(), group.getEpoch(), members,
+                        group.hasProtocol() ? java.util.Optional.of(group.getProtocol()) : java.util.Optional.empty());
             }
             case LOG: {
                 ControlProto.LogValue log = value.getLog();

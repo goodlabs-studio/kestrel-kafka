@@ -46,13 +46,41 @@ const (
 	StatePartitionOffsets = "state.read.partition-offsets"
 	StateLog              = "state.read.log"
 
+	// StateLastStableOffset says the last stable offset the partition-offsets witness reports reflects the open
+	// transactions of the partition (D5b-03), and TransactionIsolation that a read_committed and a read_uncommitted
+	// reader see the partition end the witness relates to them (D3-13, D5b-10). Both are proven by the transaction
+	// visibility contract with an unmodified transactional producer and consumers.
+	StateLastStableOffset = "state.field.partition-offsets.last-stable-offset"
+	TransactionIsolation  = "transaction.visibility.isolation"
+
 	// StateGroupState is the state of a consumer group: its state, generation or epoch, members and their assignment.
-	StateGroupState       = "state.read.group-state"
+	StateGroupState = "state.read.group-state"
+
+	// StateTopology is the brokers, the named topics (identity, partitions, leaders) and the named group coordinators (D1-11).
+	// StateLeaderEpoch is the leader epoch of each partition in it (D5b-12): how many times kfake moved the partition.
+	StateTopology    = "state.read.topology"
+	StateLeaderEpoch = "state.field.topology.leader-epoch"
+
+	// StateGroupProtocol says which protocol a group uses, classic or consumer, learned from the joins the cluster
+	// saw (D4-16). A group no member ever joined has none, reported as unknown.
+	StateGroupProtocol    = "state.field.group-state.protocol"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
 
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
+
+	// TLS is TLS on the data-plane endpoints with the certificate the caller supplies (D6-07). The transport terminates
+	// it below the frame view, so every frame stays observable and attributed (S7a); kfake's own TLS option is never
+	// used, because it applies TLS above the listener the transport wraps and hides every frame.
+	TLS = "cluster.security.tls"
+
+	// SASL authenticates the data plane and Authorisation enforces ACLs (S7b, D6-09 to D6-11). Each mechanism is its own
+	// capability, proven by the security contract with an unmodified Kafka client.
+	SASLPlain     = "cluster.security.sasl.plain"
+	SASLScram256  = "cluster.security.sasl.scram-sha-256"
+	SASLScram512  = "cluster.security.sasl.scram-sha-512"
+	Authorisation = "cluster.security.authorisation"
 
 	RuleArmed        = "observation.event.rule-armed"
 	RequestObserved  = "observation.event.request-observed"
@@ -92,11 +120,12 @@ const (
 	PhaseBeforeSend  = "before-send"
 )
 
-// HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the two with a
-// witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets), proven by the hold
+// HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the ones with a
+// witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets; EndTxn: the last stable
+// offset, D3-12), proven by the hold
 // contract. ApiVersions and Metadata are not here by design: their connection cannot be attributed, and a request
 // without a binding is never held (ADR-0015 section 3a).
-var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI}
+var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
 // ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
 const (
@@ -144,6 +173,7 @@ var ErrorCodes = []int16{
 	6,  // NOT_LEADER_OR_FOLLOWER
 	7,  // REQUEST_TIMED_OUT
 	10, // MESSAGE_TOO_LARGE (non-retriable, so a client sees it)
+	59, // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
 }
 
 // OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
@@ -230,8 +260,8 @@ var FetchErrorCodes = []int16{1, 6, 29}
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
-		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateGroupState, StateAtLeastFrontier,
+		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
@@ -249,9 +279,16 @@ func Advertised() []string {
 		// A reset (RST) in place of an orderly close, on the same two cells (D2-03).
 		ResetID(PhaseBeforeApply, ProduceAPI),
 		ResetID(PhaseAfterApply, ProduceAPI),
+		// Losing the acknowledgment of an EndTxn that was applied: an ambiguous commit or abort (D3-14).
+		DisconnectID(PhaseAfterApply, EndTxnAPI),
+		ResetID(PhaseAfterApply, EndTxnAPI),
+		// Closing the next accepted connections at accept, before any byte is read (D2-01).
+		RefuseConnection,
+		// Stalls: bytes stop at a declared boundary, released by a bound or the close (D2-04, D2-06 to D2-08).
+		StopReadingConnection, StallInputConnection, StallOutputConnection, BlackholeConnection,
 	}
 	for _, api := range HoldAPIs {
-		ids = append(ids, HoldID(api), WithholdID(api))
+		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
@@ -307,6 +344,19 @@ func ErrorID(phase string, api int16, code int16) string {
 	return fmt.Sprintf("fault.%s.error.api-%d.%s", phase, api, codeToken(code))
 }
 
+// RefuseConnection is the capability of a connection rule that closes the next accepted connections at accept
+// (ADR-0015 amendment, D2-01). A broker-scoped selector would need fault.connection.match.broker, which is not
+// advertised.
+const RefuseConnection = "fault.connection.refuse"
+
+// The stall capabilities (ADR-0015 amendment): one per action, each released by a bound.
+const (
+	StopReadingConnection = "fault.connection.stop-reading"
+	StallInputConnection  = "fault.connection.stall-input"
+	StallOutputConnection = "fault.connection.stall-output"
+	BlackholeConnection   = "fault.connection.blackhole"
+)
+
 // ResetID is the capability to reset (abort with RST) the connection at phase on api (D2-03).
 func ResetID(phase string, api int16) string {
 	return fmt.Sprintf("fault.%s.reset.api-%d", phase, api)
@@ -326,6 +376,18 @@ func HoldID(api int16) string {
 // until it is released on signal.
 func WithholdID(api int16) string {
 	return fmt.Sprintf("fault.%s.withhold.api-%d.signal", PhaseBeforeSend, api)
+}
+
+// HoldBoundID is the capability to hold a request of api before it is applied until it is released on signal or a
+// bound has passed (D2-09, D2-10).
+func HoldBoundID(api int16) string {
+	return fmt.Sprintf("fault.%s.hold.api-%d.bound", PhaseBeforeApply, api)
+}
+
+// WithholdBoundID is the capability to withhold the genuine response of a request of api until it is released on
+// signal or a bound has passed (D2-09, D2-10).
+func WithholdBoundID(api int16) string {
+	return fmt.Sprintf("fault.%s.withhold.api-%d.bound", PhaseBeforeSend, api)
 }
 
 // MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.

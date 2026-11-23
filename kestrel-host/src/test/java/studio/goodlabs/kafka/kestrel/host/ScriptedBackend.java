@@ -63,15 +63,42 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             ObservationCapabilities.RULE_ARMING,
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
+            new CapabilityId("fault.before-apply.reset.api-0"),
             new CapabilityId("fault.observe.api-0"));
 
     /** What a backend that honours holds advertises on top of the faults (C2b): Produce's request hold and response hold, and their events. */
     static final Set<CapabilityId> HOLDS = Set.of(
             new CapabilityId("fault.before-apply.hold.api-0.signal"),
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
+            new CapabilityId("fault.before-apply.hold.api-0.bound"),
+            new CapabilityId("fault.before-send.withhold.api-0.bound"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
+
+    /** What a backend that honours connection rules advertises on top of the faults (ADR-0017, connection rules): the five actions and the broker selector. */
+    static final Set<CapabilityId> CONNECTION_FAULTS = Set.of(
+            new CapabilityId("fault.connection.refuse"),
+            new CapabilityId("fault.connection.stop-reading"),
+            new CapabilityId("fault.connection.stall-input"),
+            new CapabilityId("fault.connection.stall-output"),
+            new CapabilityId("fault.connection.blackhole"),
+            new CapabilityId("fault.connection.match.broker"));
+
+    /** What a backend that protects the data plane advertises (S7): TLS, the three SASL mechanisms and authorisation. */
+    static final Set<CapabilityId> SECURITY = Set.of(
+            CoreCapabilities.CLUSTER_TLS,
+            studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.PLAIN.capability(),
+            studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_256.capability(),
+            studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_512.capability(),
+            CoreCapabilities.CLUSTER_AUTHORISATION);
+
+    /** Whether the backend also advertises the connection rules of {@link #CONNECTION_FAULTS} (implies the faults); set before a session opens. */
+    volatile boolean connectionFaultsAdvertised;
+    /** Whether the backend advertises {@link #SECURITY}; set before a session opens. */
+    volatile boolean securityAdvertised;
+    /** The specification of every session this backend started, in order: what the host handed it, secrets included (a test double). */
+    final List<ClusterSpecification> specifications = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     final List<Session> sessions = new ArrayList<>();
     /**
@@ -121,10 +148,36 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch closeEntered;
     /** Starting a session throws, as a backend that broke would. */
     volatile boolean failStart;
+    /** Whether the backend advertises the mutation capability and creating a topic (the one kind this double applies). */
+    volatile boolean mutationsAdvertised;
+    /** The mutations a session applied, in order. */
+    final java.util.List<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation> mutationsApplied =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** Whether the backend advertises state inspection and the partition-offsets witness, which a scenario's witness step needs. */
+    volatile boolean statesAdvertised;
+    /** Capability ids to leave out of what the backend advertises, to show a backend that lacks them. */
+    volatile Set<String> notAdvertised = Set.of();
     /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
     volatile Function<StateRequest, StateSnapshot> stateScript;
     /** State reads that reached a session. */
     final AtomicInteger stateReads = new AtomicInteger();
+
+    /** Whether the backend presents the Kafka release it was asked for (ADR-0007), as a backend that reports compatibility does. */
+    volatile boolean compatibilityPresented;
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution resolveCompatibility(
+            ClusterSpecification spec, Set<studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement> brokerRequirements) {
+        if (!compatibilityPresented) {
+            return ClusterBackend.super.resolveCompatibility(spec, brokerRequirements);
+        }
+        return new studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Presents(presented(spec));
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility presented(ClusterSpecification spec) {
+        return studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility.uniform(spec.brokers(),
+                studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile.ofRelease(spec.target().release()));
+    }
 
     @Override
     public String name() {
@@ -141,15 +194,35 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     @Override
     public BackendCapabilities capabilities() {
-        if (!faultsAdvertised && !holdsAdvertised) {
+        if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised && !mutationsAdvertised && !connectionFaultsAdvertised
+                && !securityAdvertised) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
         all.addAll(ADVERTISED);
+        if (mutationsAdvertised) {
+            all.add(CoreCapabilities.CLUSTER_MUTATION);
+            all.add(new CapabilityId("cluster.mutation.create-topic"));
+        }
+        if (statesAdvertised) {
+            all.add(CoreCapabilities.STATE_INSPECTION);
+            all.add(new CapabilityId("state.read.partition-offsets"));
+            all.add(new CapabilityId("state.read.group-state"));
+            all.add(new CapabilityId("state.read.topology"));
+            all.add(new CapabilityId("state.guarantee.at-least-frontier"));
+            all.add(new CapabilityId("state.field.partition-offsets.last-stable-offset"));
+        }
         all.addAll(FAULTS);
         if (holdsAdvertised) {
             all.addAll(HOLDS);
         }
+        if (connectionFaultsAdvertised) {
+            all.addAll(CONNECTION_FAULTS);
+        }
+        if (securityAdvertised) {
+            all.addAll(SECURITY);
+        }
+        all.removeIf(id -> notAdvertised.contains(id.value()));
         return new BackendCapabilities(all);
     }
 
@@ -164,7 +237,11 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (failStart) {
             throw new IllegalStateException("the backend broke while starting");
         }
+        specifications.add(spec);
         Session session = new Session("scripted-" + (sessions.size() + 1));
+        if (compatibilityPresented) {
+            session.compatibility = Optional.of(presented(spec));
+        }
         sessions.add(session);
         return session;
     }
@@ -188,6 +265,9 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         private final BackendCapabilities capabilities;
         /** When set, this session answers its own state reads with it, whatever the backend's script says. */
         volatile Function<StateRequest, StateSnapshot> ownStateScript;
+        /** The connection rules the backend holds, by id, and the event that recorded each arming. Guarded by {@code lock}. */
+        private final Map<RuleId, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule> connectionArmed = new LinkedHashMap<>();
+        private final Map<RuleId, EventId> connectionArmedEvents = new LinkedHashMap<>();
         /** The latest arming of each rule id, and the holds made so far: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = sharedOrFresh("armings", LinkedHashMap::new);
 
@@ -305,6 +385,26 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
+        /** The connection rule as the backend received it, or null. */
+        studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule connectionRuleOf(String rule) {
+            synchronized (lock) {
+                return connectionArmed.get(new RuleId(rule));
+            }
+        }
+
+        /** The backend refuses one connection at accept for the rule: a ConnectionClosed(REFUSED) caused by the arming. */
+        void refused(String rule) {
+            synchronized (lock) {
+                EventId armedEvent = connectionArmedEvents.get(new RuleId(rule));
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ConnectionClosed(
+                        new EventId("e" + seq), seq, Instant.now(), studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED,
+                        Optional.empty(), Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("refused-" + seq)),
+                        Optional.of(armedEvent)));
+                lock.notifyAll();
+            }
+        }
+
         /** The rule as the backend received it, or null. */
         FaultRule ruleOf(String rule) {
             synchronized (lock) {
@@ -399,6 +499,14 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
+        /** What the session reports as its effective compatibility (the promise kept), or nothing. */
+        volatile Optional<studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility> compatibility = Optional.empty();
+
+        @Override
+        public Optional<studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility> effectiveCompatibility() {
+            return compatibility;
+        }
+
         @Override
         public ClusterSessionId id() {
             return id;
@@ -456,6 +564,42 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 }
 
                 @Override
+                public ArmedRule armConnection(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                    arms.incrementAndGet();
+                    Set<CapabilityId> missing = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
+                    for (CapabilityId needed : rule.required()) {
+                        if (!capabilities.supports(needed)) {
+                            missing.add(needed);
+                        }
+                    }
+                    if (!missing.isEmpty()) {
+                        throw new BackendError.CapabilityMissing(missing, "no such connection rule");
+                    }
+                    synchronized (lock) {
+                        if (closed) {
+                            throw new BackendError.Closed("arming after the session closed");
+                        }
+                        if (armed.containsKey(rule.id()) || connectionArmed.containsKey(rule.id())) {
+                            throw new BackendError.AlreadyExists("rule " + rule.id() + " is armed");
+                        }
+                        java.util.function.Supplier<RuntimeException> failure = armFailure;
+                        if (failure != null) {
+                            if (armApplies) {
+                                connectionArmed.put(rule.id(), rule);
+                            }
+                            throw failure.get();
+                        }
+                        connectionArmed.put(rule.id(), rule);
+                        long seq = log.size() + 1;
+                        EventId event = new EventId("e" + seq);
+                        connectionArmedEvents.put(rule.id(), event);
+                        log.add(new ScenarioEvent.RuleArmed(event, seq, Instant.now(), rule.id(), Optional.empty(), OptionalLong.empty()));
+                        lock.notifyAll();
+                        return new ArmedRule(rule.id(), OptionalLong.of(seq));
+                    }
+                }
+
+                @Override
                 public List<HoldOutcome> release(RuleId rule) {
                     releases.incrementAndGet();
                     if (!capabilities.supports(new CapabilityId("fault.before-apply.hold.api-0.signal"))) {
@@ -495,7 +639,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                         if (failure != null) {
                             throw failure.get();
                         }
-                        if (armed.remove(rule) == null) {
+                        if (armed.remove(rule) == null && connectionArmed.remove(rule) == null) {
                             throw new BackendError.NotFound("no rule " + rule + " is armed");
                         }
                     }
@@ -505,7 +649,15 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
         @Override
         public ClusterMutationPort mutations() {
-            throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.CLUSTER_MUTATION), "no mutations");
+            if (!capabilities.supports(CoreCapabilities.CLUSTER_MUTATION)) {
+                throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.CLUSTER_MUTATION), "no mutations");
+            }
+            return mutation -> {
+                if (!capabilities.supports(new CapabilityId("cluster.mutation." + mutation.kind()))) {
+                    throw new BackendError.CapabilityMissing(mutation.requiredCapabilities(), "this double applies create-topic only");
+                }
+                mutationsApplied.add(mutation);
+            };
         }
 
         @Override

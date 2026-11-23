@@ -95,6 +95,19 @@ func (o *Observer) ArmWithAction(r requestmatch.Rule, arming uint64, action func
 // Disarm stops a rule from counting or matching. It reports whether the rule was armed.
 func (o *Observer) Disarm(id string) bool { return o.eng.Disarm(id) }
 
+// IsArmed reports whether a request rule with this id is armed.
+func (o *Observer) IsArmed(id string) bool { return o.eng.IsArmed(id) }
+
+// RecordRuleArmed records the arming of a rule that is not a request rule (a connection rule) and returns the
+// sequence of the event.
+func (o *Observer) RecordRuleArmed(ruleID string, arming uint64) (uint64, error) {
+	ev, err := o.rec.Record(recorder.Event{Kind: recorder.KindRuleArmed, RuleID: ruleID, Arming: arming})
+	if err != nil {
+		return 0, err
+	}
+	return ev.Seq, nil
+}
+
 func (o *Observer) onRequest(req requestmatch.Request) {
 	// Build only the bounded summary, not a full list that the recorder would then cut.
 	parts, omitted := o.rec.Summarize(len(req.Entities), func(i int) recorder.PartitionRef {

@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
+import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
@@ -70,6 +71,11 @@ public final class ScenarioExecutionService implements ExecuteScenario {
 
     @Override
     public ScenarioResult run(Scenario scenario) {
+        return run(scenario, StepProgress.create());
+    }
+
+    @Override
+    public ScenarioResult run(Scenario scenario, StepProgress progress) {
         if (scenario.isResolved()) {
             // Selection needs every variant to know none other applies; a resolved plan has lost them.
             return new ScenarioResult(
@@ -78,12 +84,35 @@ public final class ScenarioExecutionService implements ExecuteScenario {
                             + "so that exactly one is selected"),
                     Optional.empty());
         }
+        Optional<ScenarioOutcome> invalid = invalidDefinition(scenario);
+        if (invalid.isPresent()) {
+            return new ScenarioResult(invalid.get(), Optional.empty());
+        }
         AtomicReference<VariantSelection> selected = new AtomicReference<>();
-        ScenarioOutcome outcome = execute(scenario, selected);
-        return new ScenarioResult(outcome, Optional.ofNullable(selected.get()));
+        ScenarioOutcome outcome = execute(scenario, selected, progress);
+        progress.finish();
+        return new ScenarioResult(outcome, Optional.ofNullable(selected.get()), progress.snapshot(), progress.evidence());
     }
 
-    private ScenarioOutcome execute(Scenario scenario, AtomicReference<VariantSelection> selected) {
+    /**
+     * A definition the runner cannot run as described is {@code Invalid} before any backend is asked (DEC-D16): it
+     * takes precedence over {@code Inapplicable} and {@code Unsupported}. Every variant is checked, because a variant
+     * that is invalid is a defect of the definition whichever one a target would select.
+     */
+    private Optional<ScenarioOutcome> invalidDefinition(Scenario scenario) {
+        if (!scenario.hasVariants()) {
+            return runner.validate(scenario);
+        }
+        for (var variant : scenario.variants()) {
+            Optional<ScenarioOutcome> invalid = runner.validate(scenario.resolve(variant));
+            if (invalid.isPresent() && invalid.get() instanceof ScenarioOutcome.Invalid detail) {
+                return Optional.of(new ScenarioOutcome.Invalid("variant " + variant.name() + ": " + detail.detail()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private ScenarioOutcome execute(Scenario scenario, AtomicReference<VariantSelection> selected, StepProgress progress) {
         ClusterGate.Stage stage = ClusterGate.Stage.PREFLIGHT;
         try {
             CompatibilityGate.Negotiation negotiation = compatibility.negotiate(backend, scenario);
@@ -115,7 +144,7 @@ public final class ScenarioExecutionService implements ExecuteScenario {
             // Negotiation succeeded. From here the backend has promised every required capability.
             stage = ClusterGate.Stage.RUN;
             try (ClusterSession session = ((ClusterGate.Opening.Ready) opening).session()) {
-                ScenarioOutcome outcome = runner.run(resolved, session);
+                ScenarioOutcome outcome = runner.run(resolved, session, progress);
                 Optional<ScenarioOutcome> rejected = rejectNegotiationOutcome(outcome);
                 if (rejected.isPresent()) {
                     return rejected.get();

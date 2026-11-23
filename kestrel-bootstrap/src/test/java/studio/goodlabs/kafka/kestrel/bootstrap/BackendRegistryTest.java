@@ -57,7 +57,9 @@ class BackendRegistryTest {
                 new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)),
                 Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of("fault.arming")),
                 List.of(),
-                List.of(),
+                // A definition with no assertion is Invalid before any backend is asked; this one is well formed.
+                List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("unused"), 0)),
                 Duration.ofSeconds(5));
 
         assertThat(execute.execute(needsFaults).status()).isEqualTo(ReportStatus.UNSUPPORTED);

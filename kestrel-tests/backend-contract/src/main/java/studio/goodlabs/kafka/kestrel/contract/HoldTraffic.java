@@ -23,7 +23,15 @@ public interface HoldTraffic {
          * One commit of {@link HoldTraffic#COMMIT_OFFSET} for {@link OffsetCommitFaultContract#GROUP}, by a consumer
          * that is assigned the partition and is not a member of the group: its effect is the group's committed offset.
          */
-        OFFSET_COMMIT(8);
+        OFFSET_COMMIT(8),
+        /**
+         * The commit of one transaction of one record to {@code contract-topic}, partition 0, by a transactional
+         * producer of its own (D3-12): the transaction is begun and its record is acknowledged before the request, and
+         * the request is the {@code EndTxn} that commits it. Its effect is the partition's last stable offset reaching
+         * the end of the log (the record and the commit marker); an open transaction pins it at the transaction's
+         * first record.
+         */
+        END_TXN(26);
 
         private final int key;
 

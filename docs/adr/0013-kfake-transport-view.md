@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#45). It builds on ADR-0003 (phases, atomic local execution), ADR-0006 (`ResponseWritten`, `ConnectionClosed`) and ADR-0011 (the backend), and it promotes the `ListenFn` workaround of the feasibility spike (#3, #7) into production behind its own contracts.
 
-**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Connection identity on three events is advertised (#120). Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused.
+**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Connection identity on three events is advertised (#120). Only the loss of the acknowledgment of an applied Produce is advertised; before-send faults and after-apply error answers are refused. TLS (S7a, D6-07) is terminated by the transport on the accepted socket, below the frame view, so frames stay plaintext to the wrapper and attribution is unchanged (`TlsContract`; see `docs/spikes/kfake-tls-frame-visibility.md`); kfake's own TLS option is never used.
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 

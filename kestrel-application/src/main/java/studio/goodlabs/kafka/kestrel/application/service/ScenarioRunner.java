@@ -23,6 +23,21 @@ public interface ScenarioRunner {
 
     ScenarioOutcome run(Scenario scenario, ClusterSession session);
 
+    /** Like {@link #run(Scenario, ClusterSession)}, recording what becomes of each step into {@code progress} when the runner has steps to report. */
+    default ScenarioOutcome run(Scenario scenario, ClusterSession session, studio.goodlabs.kafka.kestrel.application.port.in.StepProgress progress) {
+        return run(scenario, session);
+    }
+
+    /**
+     * Whether the definition of the scenario (already resolved to its variant, if it had any) can be run as described
+     * at all: an {@code Invalid} outcome if it cannot. Asked by the service before any backend is, so that a
+     * definition-stage {@code Invalid} takes precedence over {@code Inapplicable} and {@code Unsupported} (DEC-D16:
+     * the scenario is rejected before it is negotiated for). It must not touch a backend. Empty by default.
+     */
+    default java.util.Optional<ScenarioOutcome> validate(Scenario scenario) {
+        return java.util.Optional.empty();
+    }
+
     /**
      * Whether this runner checks the scenario's runtime premises itself, on a trace it knows to be
      * complete, and reports a violated one as {@code Invalid} before it evaluates assertions

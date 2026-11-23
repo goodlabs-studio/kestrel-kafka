@@ -380,7 +380,7 @@ class StepScenarioRunnerTest {
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
                 invalid -> assertThat(invalid.detail()).contains("kestrel-wait-1").contains("reserves"));
-        assertThat(cluster.only().operations()).as("detected before anything was armed").isEmpty();
+        assertThat(cluster.sessions).as("detected before any backend was asked, so nothing was armed").isEmpty();
     }
 
     // --- assertions ---
@@ -520,8 +520,7 @@ class StepScenarioRunnerTest {
                 scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce())), StepScenarioRunner.withoutWorkload());
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
-        assertThat(cluster.sessions).as("detected before any cluster work").isNotEmpty();
-        assertThat(cluster.only().operations()).isEmpty();
+        assertThat(cluster.sessions).as("detected before any backend was asked").isEmpty();
     }
 
     @Test

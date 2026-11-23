@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.application.port.out;
 import java.util.List;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 
@@ -45,6 +46,22 @@ public interface FaultInjectionPort {
      *     rule was removed
      */
     void disarm(RuleId id);
+
+    /**
+     * Installs a connection rule (ADR-0015 amendment, D2-01): a fault that acts on the next accepted connections, not
+     * on a request. Same acknowledgement and observation semantics as {@link #arm}: it returns after the rule is
+     * active, and when replayable observation is negotiated the backend records {@code RuleArmed} first and the
+     * result carries its sequence. It is removed with {@link #disarm}, and it shares the rule-id namespace of request
+     * rules. Capabilities: {@link ConnectionRule#required()}.
+     *
+     * <p>The default refuses: a port for a capability the session does not advertise throws, it never no-ops.
+     *
+     * @throws BackendError.CapabilityMissing if the session cannot honor this rule (naming the ids it lacks)
+     * @throws BackendError.AlreadyExists if a rule with this id is armed
+     */
+    default ArmedRule armConnection(ConnectionRule rule) {
+        throw new BackendError.CapabilityMissing(rule.required(), "this session offers no connection rules");
+    }
 
     /**
      * Releases what the hold rule {@code id} holds now (a request held before apply, or a response withheld) and

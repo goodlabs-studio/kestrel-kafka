@@ -31,6 +31,12 @@ public final class HostSession {
     private final Set<String> unresolvedFaults = new LinkedHashSet<>();
     /** The rule ids whose current arming is a hold rule (a request hold or a response hold): only these have a hold to release. */
     private final Set<String> holdRules = new LinkedHashSet<>();
+    /**
+     * The connection rules armed through the connection family, by rule id, kept after a disarm (the state says which). They are
+     * not in {@link #faults}: a connection rule has no handle (no request, so no match and no application to count), and its
+     * ledger is its own. Guarded by this monitor.
+     */
+    private final Map<String, ConnectionEntry> connectionRules = new LinkedHashMap<>();
     private volatile boolean ended;
     /** The key of the lifecycle command in flight, or null: the session's lifecycle conflict boundary. Guarded by this monitor. */
     private String lifecycleInFlight;
@@ -83,6 +89,38 @@ public final class HostSession {
 
     Map<String, FaultHandle> faults() {
         return faults;
+    }
+
+    Map<String, ConnectionEntry> connectionRules() {
+        return connectionRules;
+    }
+
+    /** One connection rule as the host's ledger knows it: the rule, the cursor of its RuleArmed (when observed) and whether it was disarmed. */
+    static final class ConnectionEntry {
+        private final studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule;
+        private final java.util.OptionalLong cursor;
+        private boolean disarmed;
+
+        ConnectionEntry(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule, java.util.OptionalLong cursor) {
+            this.rule = rule;
+            this.cursor = cursor;
+        }
+
+        studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule() {
+            return rule;
+        }
+
+        java.util.OptionalLong cursor() {
+            return cursor;
+        }
+
+        boolean disarmed() {
+            return disarmed;
+        }
+
+        void disarmed(boolean value) {
+            disarmed = value;
+        }
     }
 
     Map<String, OperationRecord> operations() {

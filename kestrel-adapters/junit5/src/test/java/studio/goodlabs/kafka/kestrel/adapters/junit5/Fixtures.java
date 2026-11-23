@@ -39,7 +39,9 @@ final class Fixtures {
         FaultRule rule = new FaultRule(
                 new RuleId("once"), produce, RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(KnownKafkaIds.NOT_LEADER_OR_FOLLOWER));
         return new Scenario(
-                "needs-a-fault", SPEC, Set.of(), List.of(new Step.Inject(rule)), List.of(), Duration.ofSeconds(5));
+                "needs-a-fault", SPEC, Set.of(), List.of(new Step.Inject(rule)),
+                List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion(new RuleId("once"), 1)),
+                Duration.ofSeconds(5));
     }
 
     /** Nothing to assert: a mis-defined scenario, which the engine reports as Invalid. */

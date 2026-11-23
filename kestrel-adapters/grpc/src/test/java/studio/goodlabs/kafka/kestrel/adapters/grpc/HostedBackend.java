@@ -252,6 +252,18 @@ class HostedBackend extends KestrelControlGrpc.KestrelControlImplBase {
     }
 
     @Override
+    public void armConnectionRule(ControlProto.ArmConnectionRuleRequest request, StreamObserver<ControlProto.ArmRuleResponse> out) {
+        respond(out, () -> {
+            ArmedRule armed = open(request.getSessionId()).faults().armConnection(WireMapper.fromWire(request.getRule()));
+            ControlProto.ArmRuleResponse.Builder response = ControlProto.ArmRuleResponse.newBuilder();
+            if (armed.replayCursor().isPresent()) {
+                response.setReplayCursor(armed.replayCursor().getAsLong());
+            }
+            return response.build();
+        });
+    }
+
+    @Override
     public void disarmRule(ControlProto.DisarmRuleRequest request, StreamObserver<ControlProto.DisarmRuleResponse> out) {
         respond(out, () -> {
             open(request.getSessionId()).faults().disarm(new studio.goodlabs.kafka.kestrel.domain.fault.RuleId(request.getRuleId()));

@@ -15,12 +15,12 @@ public record HoldOutcome(HoldId hold, RequestId request, HoldState state, HoldC
         checkResolution(state, cause);
     }
 
-    /** A release is only ever requested; a discard is only ever a lost connection or a closed session. */
+    /** A release is requested or its bound expired; a discard is only ever a lost connection or a closed session. */
     static void checkResolution(HoldState state, HoldCause cause) {
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(cause, "cause");
         boolean released = state == HoldState.RELEASED;
-        if (released != (cause == HoldCause.RELEASE_REQUESTED)) {
+        if (released != (cause == HoldCause.RELEASE_REQUESTED || cause == HoldCause.BOUND_EXPIRED)) {
             throw new IllegalArgumentException("a hold " + state + " by " + cause
                     + " is not a resolution: a release is requested, and a discard is a lost connection or a closed session");
         }

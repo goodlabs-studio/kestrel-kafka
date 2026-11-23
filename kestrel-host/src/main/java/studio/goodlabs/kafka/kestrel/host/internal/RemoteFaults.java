@@ -116,7 +116,7 @@ final class RemoteFaults {
                 if (phase != RequestPhase.BEFORE_APPLY) {
                     throw new IllegalArgumentException("a request is held before it is applied: its phase is before apply");
                 }
-                return new RuleAction.HoldRequest();
+                return holdRequest(wire.getHoldRequest());
             case WITHHOLD_RESPONSE:
                 if (!holds) {
                     throw RemoteErrors.unsupportedFeatures(java.util.List.of(HostCore.FEATURE_WITHHOLD_RESPONSE));
@@ -124,10 +124,28 @@ final class RemoteFaults {
                 if (phase != RequestPhase.BEFORE_SEND) {
                     throw new IllegalArgumentException("a response is withheld before it is sent: its phase is before send");
                 }
-                return new RuleAction.WithholdResponse();
+                return withholdResponse(wire.getWithholdResponse());
+            case RESET_CONNECTION:
+                return new RuleAction.ResetConnection();
             default:
                 throw new IllegalArgumentException("the rule must state an action this host knows");
         }
+    }
+
+    private static java.util.Optional<java.time.Duration> bound(boolean set, int millis) {
+        if (!set) {
+            return java.util.Optional.empty();
+        }
+        // An unsigned wire value above Integer.MAX_VALUE reads as a negative int here; 0 is a bound that is too short, not no bound.
+        return java.util.Optional.of(java.time.Duration.ofMillis(Integer.toUnsignedLong(millis)));
+    }
+
+    private static RuleAction holdRequest(RemoteProto.HoldRequestAction wire) {
+        return new RuleAction.HoldRequest(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()));
+    }
+
+    private static RuleAction withholdResponse(RemoteProto.WithholdResponseAction wire) {
+        return new RuleAction.WithholdResponse(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()));
     }
 
     static RemoteProto.HoldState toWire(studio.goodlabs.kafka.kestrel.domain.event.HoldState state) {
@@ -149,6 +167,8 @@ final class RemoteFaults {
                 return RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST;
             case SESSION_CLOSED:
                 return RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+            case BOUND_EXPIRED:
+                return RemoteProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }

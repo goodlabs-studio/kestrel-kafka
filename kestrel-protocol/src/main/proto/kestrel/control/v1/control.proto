@@ -58,6 +58,11 @@ service KestrelControl {
   rpc ArmRule(ArmRuleRequest) returns (ArmRuleResponse);
 
   rpc DisarmRule(DisarmRuleRequest) returns (DisarmRuleResponse);
+  // Installs a connection rule (ADR-0015 amendment, D2-01): a fault on the next accepted connections, not on a
+  // request. Same acknowledgement as ArmRule (RuleArmed first, its sequence as the replay cursor); removed with
+  // DisarmRule. Additive within version 2: a client calls it only for a session that advertises its capability
+  // fault.connection.refuse.
+  rpc ArmConnectionRule(ArmConnectionRuleRequest) returns (ArmRuleResponse);
   // Releases what a hold rule holds now (#125, #58, ADR-0015 section 3a): a request held before apply or a response
   // withheld. A mutating call. Additive within version 2: a backend that does not advertise a hold capability
   // never has a hold, so a client that has not seen one advertised never calls it.
@@ -151,6 +156,91 @@ message ClusterSpec {
   EndpointSpec endpoints = 5;
   // Absent means a topic is created only by being asked for. Additive like endpoints.
   TopicAutoCreation topic_auto_creation = 6;
+  // Security of the data plane (S7). Absent means plaintext, no authentication, no authorisation. Additive: a
+  // backend that does not know it never advertises the capabilities it derives, so a client that needs it is
+  // refused at preflight and never silently served plaintext.
+  SecuritySpec security = 7;
+}
+
+// What the data plane protects. Secrets in it (the private key) cross the loopback control plane once, at start,
+// and are never echoed in an error, an event, a capability id or a log.
+message SecuritySpec {
+  // Absent means the brokers speak plaintext (capability cluster.security.tls when present).
+  TlsSpec tls = 1;
+  // Absent means no authentication (capabilities cluster.security.sasl.<mechanism>, one per mechanism used).
+  SaslSpec sasl = 2;
+}
+
+enum SaslMechanism {
+  SASL_MECHANISM_UNSPECIFIED = 0;
+  SASL_MECHANISM_PLAIN = 1;
+  SASL_MECHANISM_SCRAM_SHA_256 = 2;
+  SASL_MECHANISM_SCRAM_SHA_512 = 3;
+}
+
+// Authentication of the data plane, and optionally authorisation (capability cluster.security.authorisation). The
+// users are the whole set of principals: nothing is added to them. Passwords cross the loopback control plane once, at
+// start, and are never echoed in an error, an event, a capability id or a log.
+message SaslSpec {
+  repeated SaslUser users = 1;
+  // ACL checks are on. A user that is not a superuser is then denied everything its entries do not allow.
+  bool authorisation = 2;
+}
+
+message SaslUser {
+  SaslMechanism mechanism = 1;
+  string name = 2;
+  string password = 3;
+  // Bypasses every ACL check.
+  bool superuser = 4;
+  repeated AclEntry acls = 5;
+}
+
+enum AclResource {
+  ACL_RESOURCE_UNSPECIFIED = 0;
+  ACL_RESOURCE_TOPIC = 1;
+  ACL_RESOURCE_GROUP = 2;
+  ACL_RESOURCE_CLUSTER = 3;
+  ACL_RESOURCE_TRANSACTIONAL_ID = 4;
+}
+
+enum AclPattern {
+  ACL_PATTERN_UNSPECIFIED = 0;
+  ACL_PATTERN_LITERAL = 1;
+  ACL_PATTERN_PREFIXED = 2;
+}
+
+enum AclOperation {
+  ACL_OPERATION_UNSPECIFIED = 0;
+  ACL_OPERATION_ALL = 1;
+  ACL_OPERATION_READ = 2;
+  ACL_OPERATION_WRITE = 3;
+  ACL_OPERATION_CREATE = 4;
+  ACL_OPERATION_DELETE = 5;
+  ACL_OPERATION_ALTER = 6;
+  ACL_OPERATION_DESCRIBE = 7;
+  ACL_OPERATION_CLUSTER_ACTION = 8;
+  ACL_OPERATION_DESCRIBE_CONFIGS = 9;
+  ACL_OPERATION_ALTER_CONFIGS = 10;
+  ACL_OPERATION_IDEMPOTENT_WRITE = 11;
+}
+
+message AclEntry {
+  AclResource resource = 1;
+  // The resource name; for the cluster resource empty means the cluster itself.
+  string name = 2;
+  AclPattern pattern = 3;
+  AclOperation operation = 4;
+  bool allow = 5;
+}
+
+// TLS terminated by the backend on every data-plane connection. The caller chooses the certificate, so the caller
+// also chooses a bad one (expired, wrong host, untrusted): the backend never mints or alters trust material.
+message TlsSpec {
+  // PEM, leaf first.
+  string certificate_chain_pem = 1;
+  // PEM, PKCS#8 or the key type's own format.
+  string private_key_pem = 2;
 }
 
 message EndpointSpec {
@@ -380,12 +470,21 @@ message RuleAction {
   // Delay the processing of the matched request until it is released (release on signal) or its connection is
   // definitively lost (it is then discarded and never processed). Only at REQUEST_PHASE_BEFORE_APPLY (ADR-0015
   // section 3a). Additive within version 2: its capability is fault.before-apply.hold.api-N.signal.
-  message HoldRequest {}
+  // With release_after_millis the hold is also released by itself once that many milliseconds have passed since it
+  // was established (cause HOLD_CAUSE_BOUND_EXPIRED); its capability is then fault.before-apply.hold.api-N.bound
+  // (D2-09, D2-10). Not set is a hold released only on signal. 0 is not a bound.
+  message HoldRequest {
+    optional uint32 release_after_millis = 1;
+  }
   // Retain the genuine response of the matched request, after it was processed, until it is released (release on
   // signal) or its connection is lost (it is then dropped; the effect is never undone). Only at
   // REQUEST_PHASE_BEFORE_SEND. Additive within version 2: its capability is
   // fault.before-send.withhold.api-N.signal.
-  message WithholdResponse {}
+  // With release_after_millis the response is written by itself once that many milliseconds have passed since it
+  // was withheld (cause HOLD_CAUSE_BOUND_EXPIRED); capability fault.before-send.withhold.api-N.bound.
+  message WithholdResponse {
+    optional uint32 release_after_millis = 1;
+  }
   // Close the connection of the matched request with a TCP reset (RST) instead of an orderly close, so the peer
   // sees "connection reset" and never a clean end of stream (D2-03). Same phases as Disconnect; additive within
   // version 2: its capability is fault.<phase>.reset.api-N.
@@ -412,6 +511,35 @@ message FaultRule {
 message ArmRuleRequest {
   string session_id = 1;
   FaultRule rule = 2;
+}
+
+message ConnectionRule {
+  string rule_id = 1;
+  // The next count connections accepted after the arming (1 to 1000).
+  uint32 count = 2;
+  // Only the connections of this broker. Not set is any broker. Needs fault.connection.match.broker.
+  optional int32 broker_id = 3;
+  message Refuse {}
+  // Keeps the connection and stops bytes at a declared boundary, counted from accept, until release_after_millis
+  // has passed since the stall first held something back, or the session closes (ADR-0015 amendment, D2-04, D2-06
+  // to D2-08). The capability is derived from the shape: input only at 0 is fault.connection.stop-reading, input
+  // only after n bytes is fault.connection.stall-input, output only is fault.connection.stall-output and both is
+  // fault.connection.blackhole. A boundary not set leaves that direction alone; neither set is invalid.
+  message Stall {
+    optional uint64 input_after_bytes = 1;
+    optional uint64 output_after_bytes = 2;
+    uint32 release_after_millis = 3;
+  }
+  oneof action {
+    // Close at accept with a reset, before any byte is read. Capability fault.connection.refuse.
+    Refuse refuse = 4;
+    Stall stall = 5;
+  }
+}
+
+message ArmConnectionRuleRequest {
+  string session_id = 1;
+  ConnectionRule rule = 2;
 }
 
 message ArmRuleResponse {
@@ -444,6 +572,8 @@ enum HoldCause {
   HOLD_CAUSE_CONNECTION_LOST = 2;
   // The session closed with the hold unresolved.
   HOLD_CAUSE_SESSION_CLOSED = 3;
+  // The release bound of a timed hold passed first (D2-09, D2-10): a release, never a discard.
+  HOLD_CAUSE_BOUND_EXPIRED = 4;
 }
 
 message HoldResolution {
@@ -510,6 +640,8 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_PEER = 2;
   CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
+  // A connection rule closed it at accept, before any byte was read (ADR-0015 amendment, D2-01). Names no request.
+  CONNECTION_CLOSE_REASON_REFUSED = 5;
 }
 
 message PartitionReference {
@@ -771,6 +903,7 @@ message StateQuery {
     PartitionOffsetsQuery partition_offsets = 2;
     LogReadQuery log_read = 3;
     GroupStateQuery group_state = 4;
+    TopologyQuery topology = 5;
   }
 }
 
@@ -778,6 +911,12 @@ message StateQuery {
 message CommittedOffsetsQuery {
   string group = 1;
   repeated PartitionRef partitions = 2;
+}
+
+// The brokers there are, and the named topics and groups (capability state.read.topology).
+message TopologyQuery {
+  repeated string topics = 1;
+  repeated string groups = 2;
 }
 
 message GroupStateQuery {
@@ -836,7 +975,39 @@ message StateValue {
     PartitionOffsetsValue partition_offsets = 2;
     LogValue log = 3;
     GroupStateValue group_state = 4;
+    TopologyValue topology = 5;
   }
+}
+
+message TopologyValue {
+  // Node ids of the brokers there are, ascending.
+  repeated int32 brokers = 1;
+  // One entry per topic asked for, in name order.
+  repeated TopicTopologyEntry topics = 2;
+  // One entry per group asked for, in name order.
+  repeated GroupCoordinatorEntry coordinators = 3;
+}
+
+message TopicTopologyEntry {
+  string topic = 1;
+  // False: the backend does not have the topic. Then topic_id, replication_factor and partitions are unset.
+  bool exists = 2;
+  // The identity of this incarnation of the topic, lower-case hex.
+  string topic_id = 3;
+  int32 replication_factor = 4;
+  repeated PartitionLeaderEntry partitions = 5;
+}
+
+message PartitionLeaderEntry {
+  int32 partition = 1;
+  int32 leader = 2;
+  // Capability state.field.topology.leader-epoch. Not set is not reported, never 0.
+  optional int32 leader_epoch = 3;
+}
+
+message GroupCoordinatorEntry {
+  string group = 1;
+  int32 coordinator = 2;
 }
 
 message GroupStateValue {
@@ -847,6 +1018,9 @@ message GroupStateValue {
   // The generation of a classic group or the epoch of a Consumer-protocol group.
   int64 epoch = 4;
   repeated GroupMemberEntry members = 5;
+  // "classic" or "consumer", from the join requests the backend saw (capability state.field.group-state.protocol). Not set is not
+  // known, never a default.
+  optional string protocol = 6;
 }
 
 message GroupMemberEntry {

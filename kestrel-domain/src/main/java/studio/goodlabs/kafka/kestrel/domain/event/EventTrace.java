@@ -61,6 +61,15 @@ public final class EventTrace {
                 throw new IllegalArgumentException("event " + event.eventId() + " closes a connection for request "
                         + closed.requestId().get() + " but names no FaultApplied that caused it");
             }
+            if (event instanceof ScenarioEvent.ConnectionClosed refused && refused.reason() == ConnectionCloseReason.REFUSED
+                    && (refused.requestId().isPresent()
+                            || refused.causedBy().isEmpty()
+                            || !(byId.get(refused.causedBy().get()) instanceof ScenarioEvent.RuleArmed))) {
+                // A refusal acts before anything is read: it names no request and the only fact that belongs to it is
+                // the arming of the connection rule that refused it (ADR-0015 amendment, D2-01).
+                throw new IllegalArgumentException("event " + event.eventId() + " is a refused connection and must name "
+                        + "no request and be caused by the RuleArmed of its rule");
+            }
             event.causedBy().ifPresent(cause -> checkCause(event, byId.get(cause)));
         }
         index();

@@ -5,12 +5,16 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strconv"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -292,6 +296,45 @@ func (s *Server) ArmRule(ctx context.Context, req *wire.ArmRuleRequest) (*wire.A
 	return &wire.ArmRuleResponse{ReplayCursor: &c}, nil
 }
 
+// ArmConnectionRule installs a connection rule: a fault on the next accepted connections (ADR-0015 amendment, D2-01).
+func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionRuleRequest) (*wire.ArmRuleResponse, error) {
+	sess, err := s.open(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
+	r := req.GetRule()
+	if r.GetRefuse() == nil && r.GetStall() == nil {
+		return nil, invalid(ctx, "the connection rule names no action")
+	}
+	rule := session.ConnectionRule{ID: r.GetRuleId(), Count: int(r.GetCount())}
+	if st := r.GetStall(); st != nil {
+		shape := &session.StallShape{BoundMillis: st.GetReleaseAfterMillis()}
+		if st.InputAfterBytes != nil {
+			v := st.GetInputAfterBytes()
+			shape.InputAfter = &v
+		}
+		if st.OutputAfterBytes != nil {
+			v := st.GetOutputAfterBytes()
+			shape.OutputAfter = &v
+		}
+		rule.Stall = shape
+	}
+	if r.BrokerId != nil {
+		b := r.GetBrokerId()
+		rule.Broker = &b
+	}
+	cursor, err := sess.ArmConnection(rule)
+	if err != nil {
+		var m *session.MissingError
+		if errors.As(err, &m) {
+			return nil, missing(ctx, m)
+		}
+		return nil, translate(ctx, err)
+	}
+	c := int64(cursor)
+	return &wire.ArmRuleResponse{ReplayCursor: &c}, nil
+}
+
 func (s *Server) DisarmRule(ctx context.Context, req *wire.DisarmRuleRequest) (*wire.DisarmRuleResponse, error) {
 	sess, err := s.open(ctx, req.GetSessionId())
 	if err != nil {
@@ -353,6 +396,8 @@ func holdCauseEnum(c hold.Cause) wire.HoldCause {
 		return wire.HoldCause_HOLD_CAUSE_CONNECTION_LOST
 	case hold.CauseSessionClosed:
 		return wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED
+	case hold.CauseBoundExpired:
+		return wire.HoldCause_HOLD_CAUSE_BOUND_EXPIRED
 	}
 	return wire.HoldCause_HOLD_CAUSE_UNSPECIFIED
 }
@@ -762,6 +807,21 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 	if e := s.GetEndpoints(); e != nil {
 		out.Endpoints = cluster.Endpoints{BindHost: e.GetBindHost(), AdvertisedHost: e.GetAdvertisedHost(), BasePort: int(e.GetBasePort())}
 	}
+	if t := s.GetSecurity().GetTls(); t != nil {
+		// The error never carries the material: crypto/tls reports what was wrong with the key pair, not the key.
+		pair, err := tls.X509KeyPair([]byte(t.GetCertificateChainPem()), []byte(t.GetPrivateKeyPem()))
+		if err != nil {
+			return out, errors.New("the TLS certificate chain and private key are not a usable key pair")
+		}
+		out.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	}
+	if sa := s.GetSecurity().GetSasl(); sa != nil {
+		spec, err := saslSpec(sa)
+		if err != nil {
+			return out, err
+		}
+		out.SASL = spec
+	}
 	if out.Brokers < 1 {
 		return out, errors.New("a cluster needs at least one broker")
 	}
@@ -783,13 +843,104 @@ func clusterSpec(s *wire.ClusterSpec) (cluster.Spec, error) {
 	return out, nil
 }
 
-// fingerprint identifies a specification so a repeated start can be told from a conflicting one.
+// saslSpec translates the authentication and authorisation of a specification. Every refusal is worded without
+// the user's secret: an error here reaches the client and the log.
+func saslSpec(s *wire.SaslSpec) (*cluster.SASL, error) {
+	if len(s.GetUsers()) == 0 {
+		return nil, errors.New("SASL needs at least one user")
+	}
+	out := &cluster.SASL{Authorisation: s.GetAuthorisation()}
+	seen := map[string]bool{}
+	for _, u := range s.GetUsers() {
+		if u.GetName() == "" || u.GetPassword() == "" {
+			return nil, errors.New("a SASL user needs a name and a password")
+		}
+		if seen[u.GetName()] {
+			return nil, fmt.Errorf("SASL user %q is listed twice", u.GetName())
+		}
+		seen[u.GetName()] = true
+		var mech string
+		switch u.GetMechanism() {
+		case wire.SaslMechanism_SASL_MECHANISM_PLAIN:
+			mech = "PLAIN"
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_256:
+			mech = "SCRAM-SHA-256"
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_512:
+			mech = "SCRAM-SHA-512"
+		default:
+			return nil, fmt.Errorf("SASL user %q has no known mechanism", u.GetName())
+		}
+		user := cluster.SASLUser{Mechanism: mech, Name: u.GetName(), Password: u.GetPassword(), Superuser: u.GetSuperuser()}
+		if len(u.GetAcls()) > 0 && !s.GetAuthorisation() {
+			return nil, fmt.Errorf("user %q has ACL entries but authorisation is off", u.GetName())
+		}
+		for _, a := range u.GetAcls() {
+			entry, err := aclEntry(a)
+			if err != nil {
+				return nil, fmt.Errorf("user %q: %w", u.GetName(), err)
+			}
+			user.ACLs = append(user.ACLs, entry)
+		}
+		out.Users = append(out.Users, user)
+	}
+	return out, nil
+}
+
+func aclEntry(a *wire.AclEntry) (cluster.ACL, error) {
+	var out cluster.ACL
+	switch a.GetResource() {
+	case wire.AclResource_ACL_RESOURCE_TOPIC:
+		out.Resource = cluster.ACLTopic
+	case wire.AclResource_ACL_RESOURCE_GROUP:
+		out.Resource = cluster.ACLGroup
+	case wire.AclResource_ACL_RESOURCE_CLUSTER:
+		out.Resource = cluster.ACLCluster
+	case wire.AclResource_ACL_RESOURCE_TRANSACTIONAL_ID:
+		out.Resource = cluster.ACLTransactionalID
+	default:
+		return out, errors.New("an ACL entry has no known resource")
+	}
+	switch a.GetPattern() {
+	case wire.AclPattern_ACL_PATTERN_LITERAL:
+		out.Prefixed = false
+	case wire.AclPattern_ACL_PATTERN_PREFIXED:
+		out.Prefixed = true
+	default:
+		return out, errors.New("an ACL entry has no known pattern")
+	}
+	op, ok := aclOperations[a.GetOperation()]
+	if !ok {
+		return out, errors.New("an ACL entry has no known operation")
+	}
+	out.Operation = op
+	out.Name = a.GetName()
+	out.Allow = a.GetAllow()
+	return out, nil
+}
+
+var aclOperations = map[wire.AclOperation]cluster.ACLOperation{
+	wire.AclOperation_ACL_OPERATION_ALL:              cluster.ACLAll,
+	wire.AclOperation_ACL_OPERATION_READ:             cluster.ACLRead,
+	wire.AclOperation_ACL_OPERATION_WRITE:            cluster.ACLWrite,
+	wire.AclOperation_ACL_OPERATION_CREATE:           cluster.ACLCreate,
+	wire.AclOperation_ACL_OPERATION_DELETE:           cluster.ACLDelete,
+	wire.AclOperation_ACL_OPERATION_ALTER:            cluster.ACLAlter,
+	wire.AclOperation_ACL_OPERATION_DESCRIBE:         cluster.ACLDescribe,
+	wire.AclOperation_ACL_OPERATION_CLUSTER_ACTION:   cluster.ACLClusterAction,
+	wire.AclOperation_ACL_OPERATION_DESCRIBE_CONFIGS: cluster.ACLDescribeConfigs,
+	wire.AclOperation_ACL_OPERATION_ALTER_CONFIGS:    cluster.ACLAlterConfigs,
+	wire.AclOperation_ACL_OPERATION_IDEMPOTENT_WRITE: cluster.ACLIdempotentWrite,
+}
+
+// fingerprint identifies a specification so a repeated start can be told from a conflicting one. It is a digest, so the
+// registry never keeps the secrets a specification carries (keys, passwords).
 func fingerprint(s *wire.ClusterSpec) string {
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(s)
 	if err != nil {
 		return "unmarshalable"
 	}
-	return string(raw)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func ruleOf(r *wire.FaultRule) (session.Rule, error) {
@@ -851,15 +1002,37 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, errors.New("a request is held before it is applied: HoldRequest is valid only at the before-apply phase")
 		}
 		rule.Action = session.ActionHoldRequest
+		bound, err := releaseBound(a.HoldRequest.ReleaseAfterMillis)
+		if err != nil {
+			return session.Rule{}, err
+		}
+		rule.ReleaseAfter = bound
 	case *wire.RuleAction_WithholdResponse_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
 			return session.Rule{}, errors.New("a response is withheld before it is sent: WithholdResponse is valid only at the before-send phase")
 		}
 		rule.Action = session.ActionWithholdResponse
+		bound, err := releaseBound(a.WithholdResponse.ReleaseAfterMillis)
+		if err != nil {
+			return session.Rule{}, err
+		}
+		rule.ReleaseAfter = bound
 	default:
 		return session.Rule{}, errors.New("the rule names no action")
 	}
 	return rule, nil
+}
+
+// releaseBound is the release bound of a timed hold: not set is none, and a bound is at least 1 ms and at most
+// ten minutes (the Java domain's limits), never 0 and never silently clamped.
+func releaseBound(millis *uint32) (time.Duration, error) {
+	if millis == nil {
+		return 0, nil
+	}
+	if *millis < 1 || *millis > 10*60*1000 {
+		return 0, fmt.Errorf("a release bound is between 1 ms and 10 minutes: %d ms", *millis)
+	}
+	return time.Duration(*millis) * time.Millisecond, nil
 }
 
 func phaseEnum(token string) wire.RequestPhase {
@@ -900,6 +1073,8 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_SHUTDOWN
 	case "broker-removed":
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
+	case "refused":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

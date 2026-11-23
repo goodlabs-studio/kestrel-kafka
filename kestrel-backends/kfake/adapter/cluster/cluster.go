@@ -9,6 +9,7 @@ package cluster
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -58,6 +59,12 @@ type Spec struct {
 	Settings   map[string]string
 	Endpoints  Endpoints
 	AutoCreate AutoCreate
+	// TLS, when set, is terminated by the transport on every accepted data-plane connection, below the
+	// frame view, so frames stay observable (S7a). kfake's own TLS option is never used: it applies TLS
+	// above the listener the transport wraps and would hide every frame.
+	TLS *tls.Config
+	// SASL, when set, makes the brokers authenticate and, with Authorisation, check ACLs (S7b).
+	SASL *SASL
 }
 
 const loopback = "127.0.0.1"
@@ -132,17 +139,21 @@ type APIRange struct {
 
 // Cluster is a running kfake cluster with the request-matching engine installed.
 type Cluster struct {
-	c     *kfake.Cluster
-	eng   *requestmatch.Engine
-	tr    *Transport
-	ep    Endpoints
-	major int
-	minor int
+	c         *kfake.Cluster
+	eng       *requestmatch.Engine
+	tr        *Transport
+	protocols *groupProtocols
+	ep        Endpoints
+	major     int
+	minor     int
 
 	mu         sync.Mutex
 	nodes      map[int32]node // the brokers there are now
 	controller int32          // kfake picks it at start and never elects another
-	closed     bool
+	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
+	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
+	probeTLS *tls.Config
+	closed   bool
 }
 
 // node is one broker: what clients are told to connect to, and where the sidecar itself reaches it.
@@ -173,7 +184,10 @@ func Start(spec Spec) (*Cluster, error) {
 		return nil, err
 	}
 	tr := newTransport()
+	tr.tls = spec.TLS
+	tr.saslOffered = spec.SASL.mechanisms()
 	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn(ep.BindHost, ep.AdvertisedHost))}
+	opts = append(opts, spec.SASL.kfakeOptions()...)
 	if ep.BasePort > 0 {
 		ports := make([]int, spec.Brokers)
 		for i := range ports {
@@ -208,12 +222,16 @@ func Start(spec Spec) (*Cluster, error) {
 	}
 	tr.install(c)
 	eng := requestmatch.Install(c)
-	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID) })
+	protocols := &groupProtocols{}
+	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID); protocols.note(r) })
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
-	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	if spec.TLS != nil {
+		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
+	}
 	// kfake numbers the brokers it starts with from 0, in the order of its listeners.
 	advertised := c.ListenAddrs()
 	for i, local := range localAddrs(advertised, ep.BindHost) {
@@ -664,7 +682,7 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 	c.mu.Unlock()
 	out := make(map[int32][]APIRange, len(local))
 	for id, addr := range local {
-		ranges, err := apiVersions(ctx, addr)
+		ranges, err := apiVersions(ctx, addr, c.probeTLS)
 		if err != nil {
 			return nil, fmt.Errorf("asking broker %d for its API versions: %w", id, err)
 		}
@@ -676,8 +694,12 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 // Release is the Kafka release this cluster was asked to present.
 func (c *Cluster) Release() (major, minor int) { return c.major, c.minor }
 
-func apiVersions(ctx context.Context, addr string) ([]APIRange, error) {
-	cl, err := kgo.NewClient(kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat"))
+func apiVersions(ctx context.Context, addr string, probeTLS *tls.Config) ([]APIRange, error) {
+	opts := []kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat")}
+	if probeTLS != nil {
+		opts = append(opts, kgo.DialTLSConfig(probeTLS))
+	}
+	cl, err := kgo.NewClient(opts...)
 	if err != nil {
 		return nil, err
 	}

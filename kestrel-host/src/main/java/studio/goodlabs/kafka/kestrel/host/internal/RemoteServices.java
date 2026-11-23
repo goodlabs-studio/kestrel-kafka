@@ -166,7 +166,9 @@ public final class RemoteServices {
                     response.getLimitsBuilder()
                             .setMaxRunsPerPrincipal(core.runLimits().maxRunsPerPrincipal())
                             .setMaxConcurrentRuns(core.runLimits().maxConcurrentRuns())
-                            .setMaxDefinitionBytes(core.runLimits().maxDefinitionBytes());
+                            .setMaxDefinitionBytes(core.runLimits().maxDefinitionBytes())
+                            .setMaxRunEvents(core.runLimits().maxRunEvents())
+                            .setMaxStreamsPerRun(core.runLimits().maxStreamsPerRun());
                 }
                 return response.build();
             });
@@ -301,11 +303,32 @@ public final class RemoteServices {
         }
 
         @Override
+        public void exportRunEvidence(RemoteProto.ExportRunEvidenceRequest request, StreamObserver<RemoteProto.RunEvidenceExport> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.exportRunEvidence(request.getRunId());
+            });
+        }
+
+        @Override
         public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.signalWorkload(request.getRunId());
+                return core.signalWorkload(request.getRunId(), request.getBarrier(), request.hasReport() ? request.getReport() : null);
             });
+        }
+
+        @Override
+        public void streamRunEvents(RemoteProto.StreamRunEventsRequest request, StreamObserver<RemoteProto.RunEvent> out) {
+            try {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                core.streamRunEvents(request, (ServerCallStreamObserver<RemoteProto.RunEvent>) out);
+            } catch (StatusRuntimeException refused) {
+                out.onError(refused);
+            } catch (RuntimeException e) {
+                out.onError(RemoteErrors.refusal(
+                        RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "the host failed unexpectedly: " + e.getClass().getSimpleName()));
+            }
         }
 
         @Override
@@ -387,6 +410,57 @@ public final class RemoteServices {
                 core.checkInstance(request.getHostInstanceId());
                 core.checkFeatures(request.getRequiredFeaturesList());
                 return core.faultStatus(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void armConnectionRule(RemoteProto.ArmConnectionRuleRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.armConnection(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void disarmConnectionRule(RemoteProto.DisarmConnectionRuleRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.disarmConnection(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void getConnectionRule(RemoteProto.GetConnectionRuleRequest request, StreamObserver<RemoteProto.ConnectionRuleStatus> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.connectionRuleStatus(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void listConnectionRules(RemoteProto.ListConnectionRulesRequest request, StreamObserver<RemoteProto.ListConnectionRulesResponse> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.listConnectionRules(core.authorised(request.getSessionId(), secret()));
+            });
+        }
+
+        @Override
+        public void waitConnectionRule(RemoteProto.WaitConnectionRuleRequest request, StreamObserver<RemoteProto.WaitConnectionRuleResponse> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                HostSession session = core.authorised(request.getSessionId(), secret());
+                return cancellable(() -> core.waitConnectionRule(session, request));
             });
         }
 

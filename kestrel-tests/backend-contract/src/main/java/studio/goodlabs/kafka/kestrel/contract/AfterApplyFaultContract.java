@@ -48,6 +48,7 @@ public interface AfterApplyFaultContract extends FaultExecutionContract {
     default void everyAdvertisedAfterApplyFaultAppliesTheRequestAndLosesOnlyItsAcknowledgment() {
         List<CapabilityId> advertised = createBackend().capabilities().supported().stream()
                 .filter(AfterApplyFaultContract::isAfterApplyId)
+                .filter(id -> !TransactionAmbiguityContract.isEndTxnAfterApplyId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
         Assumptions.assumeFalse(advertised.isEmpty(), "no after-apply fault is advertised");

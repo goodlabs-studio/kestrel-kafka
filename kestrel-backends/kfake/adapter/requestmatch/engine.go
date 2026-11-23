@@ -180,6 +180,18 @@ func (e *Engine) Arm(r Rule) error {
 	return nil
 }
 
+// IsArmed reports whether a rule with this id is armed.
+func (e *Engine) IsArmed(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range e.rules {
+		if a.rule.ID == id && !a.disarmed {
+			return true
+		}
+	}
+	return false
+}
+
 // Disarm stops a rule from counting or matching. Requests it already matched are unaffected. It reports
 // whether the engine held the rule: false means no rule with this id was armed (never armed, or already
 // disarmed), which a caller that cares says out loud instead of treating as a success.

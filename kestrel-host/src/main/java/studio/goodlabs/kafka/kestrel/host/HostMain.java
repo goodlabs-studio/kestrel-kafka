@@ -24,7 +24,7 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * without the fault API, which is the surface before B5; {@code --no-holds} starts a host with the fault API but without the
  * hold actions, the release of a hold and the wait for its resolution, which is the fault surface before C2b.
  * {@code --no-scenarios} starts a host without the scenario-run service (D9, Proposed), which is the surface before it;
- * {@code --max-runs N}, {@code --max-concurrent-runs N} and {@code --max-definition-bytes N} lower its advertised limits.
+ * {@code --max-runs N}, {@code --max-concurrent-runs N} and {@code --max-definition-bytes N}, {@code --max-run-events N} and {@code --max-run-streams N} lower its advertised limits.
  */
 public final class HostMain {
 
@@ -80,6 +80,12 @@ public final class HostMain {
                 case "--max-definition-bytes":
                     runLimits = runLimits.withMaxDefinitionBytes(value);
                     break;
+                case "--max-run-events":
+                    runLimits = runLimits.withMaxRunEvents(value);
+                    break;
+                case "--max-run-streams":
+                    runLimits = runLimits.withMaxStreamsPerRun(value);
+                    break;
                 default:
                     usage("unknown option " + args[i]);
             }
@@ -116,7 +122,7 @@ public final class HostMain {
     }
 
     private static void usage(String problem) {
-        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds] [--no-scenarios] [--max-runs N] [--max-concurrent-runs N] [--max-definition-bytes N]");
+        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds] [--no-scenarios] [--max-runs N] [--max-concurrent-runs N] [--max-definition-bytes N] [--max-run-events N] [--max-run-streams N]");
         System.exit(2);
     }
 }

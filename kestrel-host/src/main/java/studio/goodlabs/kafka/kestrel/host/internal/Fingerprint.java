@@ -20,7 +20,31 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class Fingerprint {
 
     /** Bump when the canonical form changes, so two versions never compare equal by accident. */
-    private static final String VERSION = "create/v2";
+    private static final String VERSION = "create/v3";
+
+    /**
+     * The key of the digest a secret is reduced to in a request identity: random per process, so a fingerprint (which is
+     * retained) cannot be used to guess a secret offline, and never leaves this class. Two requests of one host process
+     * are compared with it; records are never durable, so it never has to outlive the process.
+     */
+    private static final byte[] SECRET_KEY = secretKey();
+
+    private static byte[] secretKey() {
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        return key;
+    }
+
+    /** A keyed digest (HMAC-SHA-256) of a secret, as a hex text: what the request identity keeps of a write-only value. */
+    private static String secretDigest(String secret) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(SECRET_KEY, "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(secret.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 is a required JDK algorithm", e);
+        }
+    }
 
     private Fingerprint() {}
 
@@ -53,6 +77,82 @@ final class Fingerprint {
                 + endpoints.getBasePort());
         RemoteProto.TopicAutoCreation auto = spec.getTopicAutoCreation();
         field(canonical, "auto", auto.getEnabled() ? "on#" + auto.getPartitions() : "off");
+        field(canonical, "security", security(spec.getSecurity()));
+    }
+
+    /**
+     * The identity of a security specification. Every public value is compared as it is, every WRITE-ONLY one (the private
+     * key, a password) as a keyed digest, so a creation that differs only in a secret is a different request and a retained
+     * fingerprint never holds a secret. Users are ordered by name: the set of principals is the meaning.
+     */
+    private static String security(RemoteProto.SecuritySpec security) {
+        StringBuilder out = new StringBuilder();
+        out.append(security.hasTls()
+                ? "tls:" + framed(security.getTls().getCertificateChainPem()) + secretDigest(security.getTls().getPrivateKeyPem())
+                : "tls:none");
+        if (!security.hasSasl()) {
+            return out.append("|sasl:none").toString();
+        }
+        List<String> users = new ArrayList<>();
+        for (RemoteProto.SaslUserSpec user : security.getSasl().getUsersList()) {
+            List<String> acls = new ArrayList<>();
+            for (RemoteProto.AclEntrySpec acl : user.getAclsList()) {
+                acls.add(acl.getResourceValue() + ":" + framed(acl.getName()) + acl.getPatternValue() + ":" + acl.getOperationValue() + ":" + acl.getAllow());
+            }
+            acls.sort(null);
+            users.add(framed(user.getName()) + user.getMechanismValue() + ":" + secretDigest(user.getPassword()) + ":" + user.getSuperuser()
+                    + framedAll(acls));
+        }
+        users.sort(null);
+        return out.append("|sasl:").append(security.getSasl().getAuthorisation()).append(framedAll(users)).toString();
+    }
+
+    /** The identity of arming a connection rule: the session and the whole rule, compared by meaning. */
+    static String ofArmConnection(String sessionId, RemoteProto.ConnectionRuleSpec rule) {
+        StringBuilder canonical = new StringBuilder("arm-connection/v1\n");
+        field(canonical, "session", sessionId);
+        field(canonical, "rule", rule.getRuleId());
+        RemoteProto.ConnectionSelectorSpec selector = rule.getSelector();
+        field(canonical, "count", Integer.toUnsignedString(selector.getCount()));
+        field(canonical, "broker", selector.hasBrokerId() ? Integer.toString(selector.getBrokerId()) : "any");
+        RemoteProto.ConnectionActionSpec action = rule.getAction();
+        switch (action.getKindCase()) {
+            case REFUSE:
+                field(canonical, "action", "refuse");
+                break;
+            case STOP_READING:
+                field(canonical, "action", "stop-reading:" + optionalUnsigned(action.getStopReading().hasReleaseAfterMillis(), action.getStopReading().getReleaseAfterMillis()));
+                break;
+            case STALL_INPUT:
+                field(canonical, "action", "stall-input:" + optionalLong(action.getStallInput().hasAfterBytes(), action.getStallInput().getAfterBytes())
+                        + ":" + optionalUnsigned(action.getStallInput().hasReleaseAfterMillis(), action.getStallInput().getReleaseAfterMillis()));
+                break;
+            case STALL_OUTPUT:
+                field(canonical, "action", "stall-output:" + optionalLong(action.getStallOutput().hasAfterBytes(), action.getStallOutput().getAfterBytes())
+                        + ":" + optionalUnsigned(action.getStallOutput().hasReleaseAfterMillis(), action.getStallOutput().getReleaseAfterMillis()));
+                break;
+            case BLACKHOLE:
+                RemoteProto.BlackholeAction hole = action.getBlackhole();
+                field(canonical, "action", "blackhole:" + optionalLong(hole.hasInputAfterBytes(), hole.getInputAfterBytes())
+                        + ":" + optionalLong(hole.hasOutputAfterBytes(), hole.getOutputAfterBytes())
+                        + ":" + optionalUnsigned(hole.hasReleaseAfterMillis(), hole.getReleaseAfterMillis()));
+                break;
+            default:
+                field(canonical, "action", "unset");
+        }
+        return sha256(canonical.toString());
+    }
+
+    static String ofDisarmConnection(String sessionId, String ruleId) {
+        return sha256("disarm-connection/v1\n" + framed(sessionId) + framed(ruleId));
+    }
+
+    private static String optionalUnsigned(boolean set, int value) {
+        return set ? Integer.toUnsignedString(value) : "unset";
+    }
+
+    private static String optionalLong(boolean set, long value) {
+        return set ? Long.toUnsignedString(value) : "unset";
     }
 
     /**
@@ -86,9 +186,13 @@ final class Fingerprint {
             case OBSERVE:
                 return "observe";
             case HOLD_REQUEST:
-                return "hold-request";
+                return "hold-request:" + (action.getHoldRequest().hasReleaseAfterMillis()
+                        ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal");
             case WITHHOLD_RESPONSE:
-                return "withhold-response";
+                return "withhold-response:" + (action.getWithholdResponse().hasReleaseAfterMillis()
+                        ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal");
+            case RESET_CONNECTION:
+                return "reset-connection";
             default:
                 return "unset";
         }
@@ -101,7 +205,7 @@ final class Fingerprint {
      * and carry unknown fields. Versioned, so two versions never compare equal by accident.
      */
     static String ofRun(RemoteProto.ScenarioDefinition definition) {
-        StringBuilder canonical = new StringBuilder("run/v1\n");
+        StringBuilder canonical = new StringBuilder("run/v3\n");
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
         field(canonical, "name", definition.getName());
         field(canonical, "backend", definition.getBackend());
@@ -111,29 +215,7 @@ final class Fingerprint {
         field(canonical, "external", definition.getExternalWorkload() ? "yes" : "no");
         List<String> steps = new ArrayList<>();
         for (RemoteProto.ScenarioStep step : definition.getStepsList()) {
-            StringBuilder one = new StringBuilder();
-            switch (step.getKindCase()) {
-                case WAIT_FOR:
-                    one.append("wait-for\n");
-                    selector(one, step.getWaitFor().getSelector());
-                    break;
-                case ARM:
-                    RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
-                    one.append("arm\n");
-                    field(one, "rule", rule.getRuleId());
-                    selector(one, rule.getSelector());
-                    field(one, "phase", Integer.toString(rule.getPhaseValue()));
-                    field(one, "action", actionKind(rule.getAction()));
-                    break;
-                case RELEASE_HOLD:
-                    one.append("release-hold\n");
-                    field(one, "rule", step.getReleaseHold().getRuleId());
-                    break;
-                default:
-                    one.append("unset\n");
-                    break;
-            }
-            steps.add(one.toString());
+            steps.add(canonicalStep(step));
         }
         field(canonical, "steps", framedAll(steps));
         List<String> assertions = new ArrayList<>();
@@ -149,13 +231,225 @@ final class Fingerprint {
                     assertions.add("request-observed:" + (observed.hasApiKey() ? Integer.toString(observed.getApiKey()) : "any") + ":"
                             + (observed.hasAtLeast() ? Integer.toUnsignedString(observed.getAtLeast()) : "unset"));
                     break;
+                case COUNT:
+                    assertions.add("count:" + framed(assertion.getCount().toString()));
+                    break;
+                case NEVER_OBSERVED:
+                    assertions.add("never-observed:" + framed(assertion.getNeverObserved().toString()));
+                    break;
+                case OBSERVED_ORDER:
+                    assertions.add("observed-order:" + framed(assertion.getObservedOrder().toString()));
+                    break;
+                case RECOVERY:
+                    assertions.add("recovery:" + framed(assertion.getRecovery().toString()));
+                    break;
+                case STATE_INVARIANT:
+                    assertions.add("state-invariant:" + framed(assertion.getStateInvariant().toString()));
+                    break;
+                case NO_LOSS:
+                    assertions.add("no-loss:" + framed(assertion.getNoLoss().toString()));
+                    break;
+                case NO_UNJUSTIFIED_DUPLICATES:
+                    assertions.add("no-unjustified-duplicates:" + framed(assertion.getNoUnjustifiedDuplicates().toString()));
+                    break;
+                case FAULT_EFFECTIVENESS:
+                    assertions.add("fault-effectiveness:" + framed(assertion.getFaultEffectiveness().toString()));
+                    break;
+                case GROUP_RECOVERY:
+                    assertions.add("group-recovery:" + framed(assertion.getGroupRecovery().toString()));
+                    break;
+                case TRANSACTION_VISIBILITY:
+                    assertions.add("transaction-visibility:" + framed(assertion.getTransactionVisibility().toString()));
+                    break;
                 default:
                     assertions.add("unset");
                     break;
             }
         }
         field(canonical, "assertions", framedAll(assertions));
+        List<String> parameters = new ArrayList<>();
+        for (RemoteProto.ParameterDecl parameter : definition.getParametersList()) {
+            parameters.add(canonicalParameter(parameter));
+        }
+        field(canonical, "parameters", framedAll(parameters));
+        field(canonical, "arguments", sorted(definition.getArgumentsMap()));
+        // Fragments are a set by name: the order they are declared in is not part of the meaning.
+        java.util.TreeMap<String, String> fragments = new java.util.TreeMap<>();
+        for (RemoteProto.FragmentDecl fragment : definition.getFragmentsList()) {
+            StringBuilder one = new StringBuilder();
+            List<String> declared = new ArrayList<>();
+            fragment.getParametersList().forEach(parameter -> declared.add(canonicalParameter(parameter)));
+            field(one, "parameters", framedAll(declared));
+            List<String> body = new ArrayList<>();
+            fragment.getStepsList().forEach(step -> body.add(canonicalStep(step)));
+            field(one, "steps", framedAll(body));
+            fragments.merge(fragment.getName(), one.toString(), (a, b) -> a + "|duplicate|" + b);
+        }
+        field(canonical, "fragments", sorted(fragments));
+        field(canonical, "revision", definition.getRevision());
+        // Variants are a set by name (a selection never depends on their order); a requirement or a premise is a set as well.
+        java.util.TreeMap<String, String> variants = new java.util.TreeMap<>();
+        for (RemoteProto.VariantSpec variant : definition.getVariantsList()) {
+            StringBuilder one = new StringBuilder();
+            field(one, "applicability", framedAll(sortedRequirements(variant.getApplicabilityList())));
+            field(one, "steps", canonicalSteps(variant.getStepsList()));
+            java.util.TreeSet<String> premises = new java.util.TreeSet<>();
+            variant.getPremisesList().forEach(premise -> premises.add(canonicalPremise(premise)));
+            field(one, "premises", framedAll(premises));
+            variants.merge(variant.getName(), one.toString(), (a, b) -> a + "|duplicate|" + b);
+        }
+        field(canonical, "variants", sorted(variants));
+        field(canonical, "requirements", framedAll(sortedRequirements(definition.getRequirementsList())));
+        if (definition.hasClient()) {
+            java.util.TreeSet<String> modes = new java.util.TreeSet<>(definition.getClient().getModesList());
+            field(canonical, "client", framed(definition.getClient().getLibrary()) + framedAll(modes));
+        } else {
+            field(canonical, "client", "undeclared");
+        }
         return sha256(canonical.toString());
+    }
+
+    private static java.util.TreeSet<String> sortedRequirements(List<RemoteProto.CompatibilityRequirementSpec> requirements) {
+        java.util.TreeSet<String> all = new java.util.TreeSet<>();
+        requirements.forEach(requirement -> all.add(canonicalRequirement(requirement)));
+        return all;
+    }
+
+    private static String range(boolean hasApi, int api, boolean hasMin, int min, boolean hasMax, int max) {
+        return (hasApi ? Integer.toString(api) : "unset") + ":" + (hasMin ? Integer.toUnsignedString(min) : "unset") + ":"
+                + (hasMax ? Integer.toUnsignedString(max) : "unset");
+    }
+
+    private static String canonicalRequirement(RemoteProto.CompatibilityRequirementSpec requirement) {
+        switch (requirement.getKindCase()) {
+            case API_VERSIONS:
+                RemoteProto.ApiVersionsRequirement api = requirement.getApiVersions();
+                return "api-versions:" + range(api.hasApiKey(), api.getApiKey(), api.hasMin(), api.getMin(), api.hasMax(), api.getMax());
+            case FEATURE:
+                RemoteProto.FeatureRequirement feature = requirement.getFeature();
+                return "feature:" + framed(feature.getFeature()) + feature.getStateValue() + ":"
+                        + (feature.hasMinLevel() ? Integer.toUnsignedString(feature.getMinLevel()) : "-");
+            case CLIENT_MODE:
+                return "client-mode:" + framed(requirement.getClientMode().getMode());
+            default:
+                return "unset";
+        }
+    }
+
+    private static String canonicalPremise(RemoteProto.PremiseSpec premise) {
+        if (premise.getKindCase() == RemoteProto.PremiseSpec.KindCase.API_VERSION_OBSERVED) {
+            RemoteProto.ApiVersionObservedPremise observed = premise.getApiVersionObserved();
+            return "api-version-observed:" + range(observed.hasApiKey(), observed.getApiKey(), observed.hasMin(), observed.getMin(),
+                    observed.hasMax(), observed.getMax());
+        }
+        return "unset";
+    }
+
+    private static String canonicalParameter(RemoteProto.ParameterDecl parameter) {
+        return framed(parameter.getName()) + parameter.getTypeValue() + ":"
+                + (parameter.hasPattern() ? framed(parameter.getPattern()) : "-")
+                + (parameter.hasMin() ? Long.toString(parameter.getMin()) : "-") + ":"
+                + (parameter.hasMax() ? Long.toString(parameter.getMax()) : "-") + ":"
+                + (parameter.hasDefaultValue() ? framed(parameter.getDefaultValue()) : "-");
+    }
+
+    private static String canonicalSteps(List<RemoteProto.ScenarioStep> steps) {
+        List<String> all = new ArrayList<>();
+        steps.forEach(step -> all.add(canonicalStep(step)));
+        return framedAll(all);
+    }
+
+    private static String canonicalCondition(RemoteProto.ScenarioCondition condition) {
+        switch (condition.getKindCase()) {
+            case WITNESS_ANSWERED:
+                return "answered:" + framed(condition.getWitnessAnswered().getWitness());
+            case PARTITION_END_AT_LEAST:
+                RemoteProto.PartitionEndAtLeastCondition at = condition.getPartitionEndAtLeast();
+                return "end-at-least:" + framed(at.getWitness()) + framed(at.getPartition().getTopic()) + at.getPartition().getPartition() + ":"
+                        + (at.hasOffset() ? Long.toUnsignedString(at.getOffset()) : "unset");
+            default:
+                return "unset";
+        }
+    }
+
+    /** One step, canonically; a composite includes its parts, so two definitions are equal only if every part is. */
+    private static String canonicalStep(RemoteProto.ScenarioStep step) {
+        StringBuilder one = new StringBuilder();
+        switch (step.getKindCase()) {
+            case WAIT_FOR:
+                one.append("wait-for\n");
+                selector(one, step.getWaitFor().getSelector());
+                break;
+            case ARM:
+                RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
+                one.append("arm\n");
+                field(one, "rule", rule.getRuleId());
+                selector(one, rule.getSelector());
+                field(one, "phase", Integer.toString(rule.getPhaseValue()));
+                field(one, "action", actionKind(rule.getAction()));
+                break;
+            case RELEASE_HOLD:
+                one.append("release-hold\n");
+                field(one, "rule", step.getReleaseHold().getRuleId());
+                break;
+            case PARALLEL:
+                one.append("parallel\n");
+                field(one, "name", step.getParallel().getName());
+                field(one, "join", Integer.toString(step.getParallel().getJoinValue()));
+                List<String> branches = new ArrayList<>();
+                for (RemoteProto.BranchSpec branch : step.getParallel().getBranchesList()) {
+                    branches.add(framed(branch.getName()) + canonicalSteps(branch.getStepsList()));
+                }
+                field(one, "branches", framedAll(branches));
+                break;
+            case CONDITIONAL:
+                one.append("conditional\n");
+                field(one, "name", step.getConditional().getName());
+                field(one, "condition", canonicalCondition(step.getConditional().getCondition()));
+                field(one, "then", canonicalSteps(step.getConditional().getThenList()));
+                field(one, "otherwise", canonicalSteps(step.getConditional().getOtherwiseList()));
+                break;
+            case REPEAT:
+                one.append("repeat\n");
+                field(one, "name", step.getRepeat().getName());
+                field(one, "max", Integer.toUnsignedString(step.getRepeat().getMaxIterations()));
+                field(one, "until", step.getRepeat().hasUntil() ? canonicalCondition(step.getRepeat().getUntil()) : "none");
+                field(one, "body", canonicalSteps(step.getRepeat().getBodyList()));
+                break;
+            case BARRIER:
+                one.append("barrier\n");
+                field(one, "name", step.getBarrier().getName());
+                break;
+            case AWAIT_SIGNAL:
+                one.append("await-signal\n");
+                field(one, "name", step.getAwaitSignal().getName());
+                break;
+            case INVOKE:
+                one.append("invoke\n");
+                field(one, "fragment", step.getInvoke().getFragment());
+                field(one, "arguments", sorted(step.getInvoke().getArgumentsMap()));
+                break;
+            case WITNESS:
+                one.append("witness\n");
+                field(one, "name", step.getWitness().getName());
+                field(one, "timing", Integer.toString(step.getWitness().getTimingValue()));
+                List<String> partitions = new ArrayList<>();
+                step.getWitness().getPartitionsList().forEach(partition -> partitions.add(framed(partition.getTopic()) + partition.getPartition()));
+                java.util.Collections.sort(partitions);
+                field(one, "partitions", framedAll(partitions));
+                // The text form of a message is deterministic (fields in number order, maps by key, presence kept).
+                field(one, "query", step.getWitness().hasQuery() ? step.getWitness().getQuery().toString() : "-");
+                field(one, "minimum", Integer.toString(step.getWitness().getMinimumValue()));
+                break;
+            case MUTATE:
+                one.append("mutate\n");
+                field(one, "mutation", step.getMutate().toString());
+                break;
+            default:
+                one.append("unset\n");
+                break;
+        }
+        return one.toString();
     }
 
     static String ofDisarm(String sessionId, String ruleId) {

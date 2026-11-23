@@ -85,12 +85,22 @@ public interface HoldContract extends ObservationFixture {
 
     Pattern REQUEST_HOLD = Pattern.compile("fault\\.before-apply\\.hold\\.api-(\\d+)\\.signal");
     Pattern RESPONSE_HOLD = Pattern.compile("fault\\.before-send\\.withhold\\.api-(\\d+)\\.signal");
+    /** A hold released by itself after a bound (D2-09, D2-10), besides on signal. */
+    Pattern REQUEST_HOLD_BOUND = Pattern.compile("fault\\.before-apply\\.hold\\.api-(\\d+)\\.bound");
+    Pattern RESPONSE_HOLD_BOUND = Pattern.compile("fault\\.before-send\\.withhold\\.api-(\\d+)\\.bound");
+
+    /** The release bound the timed tests use: long enough to measure, short enough to be cheap. */
+    Duration BOUND = Duration.ofMillis(700);
+    /** Two clocks (a backend's and this test's) are read: nothing is claimed to the millisecond. */
+    Duration TOLERANCE = Duration.ofMillis(60);
 
     /** Whether {@code capability} is a hold cell or one of the hold events this contract proves. */
     static boolean isHoldId(CapabilityId capability) {
         String id = capability.value();
         return REQUEST_HOLD.matcher(id).matches()
                 || RESPONSE_HOLD.matcher(id).matches()
+                || REQUEST_HOLD_BOUND.matcher(id).matches()
+                || RESPONSE_HOLD_BOUND.matcher(id).matches()
                 || capability.equals(ObservationCapabilities.REQUEST_HOLD_RESOLVED)
                 || capability.equals(ObservationCapabilities.RESPONSE_WITHHELD)
                 || capability.equals(ObservationCapabilities.RESPONSE_RELEASED);
@@ -129,6 +139,11 @@ public interface HoldContract extends ObservationFixture {
     }
 
     private static RequestSelector selector(HoldTraffic.Api api) {
+        if (api == HoldTraffic.Api.END_TXN) {
+            return new RequestSelector(
+                    KafkaApiKey.of(HoldTraffic.Api.END_TXN.key()), Optional.empty(), Optional.empty(), Optional.empty(),
+                    new Occurrence(1, OccurrenceScope.CLUSTER));
+        }
         return api == HoldTraffic.Api.PRODUCE
                 ? RequestSelector.of(
                         KnownKafkaIds.PRODUCE, PARTITION.topic(), PARTITION.partition(),
@@ -143,6 +158,14 @@ public interface HoldContract extends ObservationFixture {
 
     private static FaultRule requestHold(HoldTraffic.Api api, String id) {
         return new FaultRule(new RuleId(id), selector(api), RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest());
+    }
+
+    private static FaultRule timedRequestHold(HoldTraffic.Api api, String id, Duration bound) {
+        return new FaultRule(new RuleId(id), selector(api), RequestPhase.BEFORE_APPLY, RuleAction.HoldRequest.after(bound));
+    }
+
+    private static FaultRule timedResponseHold(HoldTraffic.Api api, String id, Duration bound) {
+        return new FaultRule(new RuleId(id), selector(api), RequestPhase.BEFORE_SEND, RuleAction.WithholdResponse.after(bound));
     }
 
     private static FaultRule responseHold(HoldTraffic.Api api, String id) {
@@ -162,7 +185,7 @@ public interface HoldContract extends ObservationFixture {
                 response ? ObservationCapabilities.RESPONSE_WITHHELD : ObservationCapabilities.REQUEST_HOLD_RESOLVED,
                 response ? ObservationCapabilities.RESPONSE_RELEASED : ObservationCapabilities.REQUEST_HOLD_RESOLVED,
                 CoreCapabilities.STATE_INSPECTION,
-                api == HoldTraffic.Api.PRODUCE
+                api == HoldTraffic.Api.PRODUCE || api == HoldTraffic.Api.END_TXN
                         ? StateQuery.capabilityOf("partition-offsets")
                         : StateQuery.capabilityOf("committed-offsets")));
         Set<CapabilityId> missing = new HashSet<>(needed);
@@ -175,6 +198,12 @@ public interface HoldContract extends ObservationFixture {
 
     /** How many effects of {@code api} the cluster holds: records in the partition, or the committed offset (-1 for none). */
     private static long effect(ClusterSession session, HoldTraffic.Api api) {
+        if (api == HoldTraffic.Api.END_TXN) {
+            // The effect of an EndTxn that commits is that the last stable offset reaches the end of the log: until
+            // then the open transaction's records are not visible to a read_committed reader (D3-12, D3-13).
+            return partitionOffsets(session).lastStableOffset().orElseThrow(
+                    () -> new AssertionError("a witness of the effect of EndTxn needs the last stable offset"));
+        }
         if (api == HoldTraffic.Api.PRODUCE) {
             StateAnswer answer = session.state()
                     .snapshot(StateRequest.unordered(new StateQuery.PartitionOffsets(Set.of(PARTITION))))
@@ -193,12 +222,46 @@ public interface HoldContract extends ObservationFixture {
         return offsets.getOrDefault(PARTITION, -1L);
     }
 
-    private static long none(HoldTraffic.Api api) {
-        return api == HoldTraffic.Api.PRODUCE ? 0 : -1;
+    private static StateValue.PartitionOffset partitionOffsets(ClusterSession session) {
+        StateAnswer answer = session.state()
+                .snapshot(StateRequest.unordered(new StateQuery.PartitionOffsets(Set.of(PARTITION))))
+                .answer();
+        assertThat(answer).isInstanceOf(StateAnswer.Present.class);
+        return ((StateValue.PartitionOffsetsValue) ((StateAnswer.Present) answer).value()).offsets().get(PARTITION);
     }
 
+    private static long none(HoldTraffic.Api api) {
+        return api == HoldTraffic.Api.OFFSET_COMMIT ? -1 : 0;
+    }
+
+    /** The effect of one request that took effect: a record, a committed offset, or a committed transaction of one record. */
     private static long applied(HoldTraffic.Api api) {
-        return api == HoldTraffic.Api.PRODUCE ? 1 : HoldTraffic.COMMIT_OFFSET;
+        switch (api) {
+            case PRODUCE:
+                return 1;
+            case END_TXN:
+                return 2; // the record and the commit marker: the log ends at 2 and the last stable offset reaches it
+            default:
+                return HoldTraffic.COMMIT_OFFSET;
+        }
+    }
+
+    /**
+     * Asserts that the request of a second, unheld client took effect while another request of the same API is held.
+     * For EndTxn the held transaction is still open and pins the last stable offset at its own first record, so the
+     * other's commit shows as the log ending after three entries (the held record, the other's record and its marker)
+     * with the stable offset still at the held transaction's start.
+     */
+    private static void assertOtherApplied(ClusterSession session, HoldTraffic.Api api, String what) {
+        if (api == HoldTraffic.Api.END_TXN) {
+            StateValue.PartitionOffset offsets = partitionOffsets(session);
+            assertThat(offsets.highWatermark()).as("%s: %s: the other transaction was committed", api, what).isEqualTo(3);
+            assertThat(offsets.lastStableOffset())
+                    .as("%s: %s: an open (held) transaction pins the last stable offset", api, what)
+                    .hasValue(0);
+            return;
+        }
+        assertThat(effect(session, api)).as("%s: %s", api, what).isEqualTo(applied(api));
     }
 
     private ObservationProbe watch(ClusterSession session) {
@@ -403,8 +466,7 @@ public interface HoldContract extends ObservationFixture {
                         .as("%s: a held request does not stop another request, on a connection of its own, from being served", api)
                         .isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
                 assertThat(held.outcome()).as("%s: while the held one still waits", api).isEmpty();
-                assertThat(effect(session, api)).as("%s: only the request that was not held has taken effect", api)
-                        .isEqualTo(applied(api));
+                assertOtherApplied(session, api, "only the request that was not held has taken effect");
                 session.faults().release(rule.id());
                 assertThat(held.awaitOutcome(observationTimeout())).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
             }
@@ -448,9 +510,7 @@ public interface HoldContract extends ObservationFixture {
             assertThat(earlier.outcome())
                     .as("%s: the earlier arming's request is still held, not answered", api)
                     .isEmpty();
-            assertThat(effect(session, api))
-                    .as("%s: only the new arming's request was applied: the earlier one is still not applied", api)
-                    .isEqualTo(applied(api));
+            assertOtherApplied(session, api, "only the new arming's request was applied: the earlier one is still not applied");
             assertThat(probe.events().stream()
                             .filter(e -> e instanceof ScenarioEvent.RequestHoldResolved r && r.requestId().equals(first.requestId())))
                     .as("%s: the earlier hold has no resolution yet", api)
@@ -605,6 +665,162 @@ public interface HoldContract extends ObservationFixture {
                         .as("%s: the drop is positive evidence of no answer", api).contains(true);
                 assertIntact(probe);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------
+    // timed release (D2-09, D2-10): a clock, so bounds are asserted, never an exact interleaving
+
+    @Test
+    default void aTimedRequestHoldReleasesItselfAfterItsBoundAndIsAppliedOnce() {
+        Set<HoldTraffic.Api> apis = apisOf(REQUEST_HOLD_BOUND);
+        Assumptions.assumeFalse(apis.isEmpty(), "no timed request hold is advertised");
+        for (HoldTraffic.Api api : apis) {
+            requireEvidence(api, false);
+            HoldTraffic traffic = requireHoldTraffic();
+            FaultRule rule = timedRequestHold(api, "timed-hold-" + api, BOUND);
+            assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                    .contains("fault.before-apply.hold.api-" + api.key() + ".bound");
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = watch(session);
+                session.faults().arm(rule);
+                long started = System.nanoTime();
+                HoldTraffic.PendingRequest pending = traffic.start(session, api);
+                ScenarioEvent.FaultApplied held = await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
+                assertThat(held.phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
+                assertThat(effect(session, api)).as("%s: a held request has no effect before its bound", api).isEqualTo(none(api));
+
+                assertThat(pending.awaitOutcome(observationTimeout()))
+                        .as("%s: nobody released it, the bound did", api).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
+                Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+                assertThat(elapsed).as("%s: the client is answered no sooner than the bound", api)
+                        .isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
+                assertThat(effect(session, api)).as("%s: applied exactly once after the bound", api).isEqualTo(applied(api));
+
+                ScenarioEvent.RequestHoldResolved resolved = resolution(probe);
+                assertThat(resolved.state()).isEqualTo(HoldState.RELEASED);
+                assertThat(resolved.cause()).as("%s: the bound expired, nobody asked", api).isEqualTo(HoldCause.BOUND_EXPIRED);
+                assertThat(resolved.causedBy()).contains(held.eventId());
+                assertThat(Duration.between(held.timestamp(), resolved.timestamp()))
+                        .as("%s: the resolution is recorded no sooner than the bound after the hold", api)
+                        .isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
+                assertThat(session.faults().release(rule.id()))
+                        .as("%s: a release after the expiry returns the established outcome", api)
+                        .singleElement().satisfies(o -> {
+                            assertThat(o.state()).isEqualTo(HoldState.RELEASED);
+                            assertThat(o.cause()).isEqualTo(HoldCause.BOUND_EXPIRED);
+                        });
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
+                        .as("%s: exactly one resolution", api).hasSize(1);
+                assertIntact(probe);
+            }
+        }
+    }
+
+    @Test
+    default void anExplicitReleaseBeforeTheBoundWinsAndTheBoundThenRecordsNothing() {
+        Set<HoldTraffic.Api> apis = apisOf(REQUEST_HOLD_BOUND);
+        Assumptions.assumeFalse(apis.isEmpty(), "no timed request hold is advertised");
+        for (HoldTraffic.Api api : apis) {
+            requireEvidence(api, false);
+            HoldTraffic traffic = requireHoldTraffic();
+            FaultRule rule = timedRequestHold(api, "timed-early-" + api, BOUND);
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = watch(session);
+                session.faults().arm(rule);
+                HoldTraffic.PendingRequest pending = traffic.start(session, api);
+                await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
+
+                List<HoldOutcome> released = session.faults().release(rule.id());
+                assertThat(released).singleElement().satisfies(o -> {
+                    assertThat(o.state()).isEqualTo(HoldState.RELEASED);
+                    assertThat(o.cause()).as("%s: the release came first", api).isEqualTo(HoldCause.RELEASE_REQUESTED);
+                });
+                assertThat(pending.awaitOutcome(observationTimeout())).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
+                sleep(BOUND.plus(Duration.ofMillis(300))); // the one wait on a clock: the bound must pass and change nothing
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
+                        .as("%s: the bound passing after a release records nothing more", api).hasSize(1);
+                assertThat(resolution(probe).cause()).isEqualTo(HoldCause.RELEASE_REQUESTED);
+                assertThat(effect(session, api)).as("%s: applied once", api).isEqualTo(applied(api));
+                assertIntact(probe);
+            }
+        }
+    }
+
+    @Test
+    default void theLossOfTheConnectionBeforeTheBoundDiscardsATimedHoldAndTheBoundReleasesNothing() {
+        Set<HoldTraffic.Api> apis = apisOf(REQUEST_HOLD_BOUND);
+        Assumptions.assumeFalse(apis.isEmpty(), "no timed request hold is advertised");
+        for (HoldTraffic.Api api : apis) {
+            requireEvidence(api, false);
+            HoldTraffic traffic = requireHoldTraffic();
+            FaultRule rule = timedRequestHold(api, "timed-lost-" + api, BOUND);
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = watch(session);
+                session.faults().arm(rule);
+                HoldTraffic.PendingRequest pending = traffic.start(session, api);
+                await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
+
+                pending.loseConnection();
+
+                ScenarioEvent.RequestHoldResolved resolved = resolution(probe);
+                assertThat(resolved.state()).isEqualTo(HoldState.DISCARDED);
+                assertThat(resolved.cause()).as("%s: the loss came first", api).isEqualTo(HoldCause.CONNECTION_LOST);
+                sleep(BOUND.plus(Duration.ofMillis(300)));
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
+                        .as("%s: the bound passing after a discard records nothing more", api).hasSize(1);
+                assertThat(effect(session, api)).as("%s: a discarded request is never processed", api).isEqualTo(none(api));
+                assertIntact(probe);
+            }
+        }
+    }
+
+    @Test
+    default void aTimedWithholdDelaysTheGenuineResponseByAtLeastItsBound() {
+        Set<HoldTraffic.Api> apis = apisOf(RESPONSE_HOLD_BOUND);
+        Assumptions.assumeFalse(apis.isEmpty(), "no timed response hold is advertised");
+        for (HoldTraffic.Api api : apis) {
+            requireEvidence(api, true);
+            HoldTraffic traffic = requireHoldTraffic();
+            FaultRule rule = timedResponseHold(api, "timed-withhold-" + api, BOUND);
+            assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                    .contains("fault.before-send.withhold.api-" + api.key() + ".bound");
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = watch(session);
+                session.faults().arm(rule);
+                long started = System.nanoTime();
+                HoldTraffic.PendingRequest pending = traffic.start(session, api);
+                ScenarioEvent.ResponseWithheld withheld = await(probe, ScenarioEvent.ResponseWithheld.class, api + ": the withholding");
+                assertThat(effect(session, api)).as("%s: the effect is applied while the response is delayed", api)
+                        .isEqualTo(applied(api));
+
+                assertThat(pending.awaitOutcome(observationTimeout()))
+                        .as("%s: the genuine response is delivered once the bound passes", api)
+                        .isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
+                Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+                assertThat(elapsed).as("%s: the latency is at least the bound", api).isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
+                assertThat(effect(session, api)).as("%s: the effect was applied once", api).isEqualTo(applied(api));
+
+                ScenarioEvent.ResponseReleased released = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the release");
+                assertThat(released.state()).isEqualTo(HoldState.RELEASED);
+                assertThat(released.cause()).isEqualTo(HoldCause.BOUND_EXPIRED);
+                assertThat(released.causedBy()).contains(withheld.eventId());
+                assertThat(Duration.between(withheld.timestamp(), released.timestamp()))
+                        .as("%s: released no sooner than the bound after the withholding", api)
+                        .isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.ResponseReleased))
+                        .as("%s: exactly one release", api).hasSize(1);
+                assertIntact(probe);
+            }
+        }
+    }
+
+    private static void sleep(Duration d) {
+        try {
+            Thread.sleep(d.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
         }
     }
 

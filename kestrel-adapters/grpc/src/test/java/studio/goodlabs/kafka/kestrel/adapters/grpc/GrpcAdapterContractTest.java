@@ -48,7 +48,9 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         ConnectionIdentityContract,
         StateWitnessContract,
         OffsetCommitFaultContract,
-        HoldContract {
+        HoldContract,
+        studio.goodlabs.kafka.kestrel.contract.ConnectionFaultContract,
+        studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract {
 
     private static final int RETENTION = 64;
 
@@ -60,6 +62,33 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
     @Override
     public Optional<HoldTraffic> holdTraffic() {
         return Optional.of(new HostedHoldTraffic(fixture.host, double_.holdTraffic()));
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic> connectionTraffic() {
+        studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic direct = double_.connectionTraffic();
+        return Optional.of(session -> direct.connect(fixture.host.session(session.id())));
+    }
+
+    @Override
+    public Optional<TransactionVisibilityTraffic> transactionVisibilityTraffic() {
+        TransactionVisibilityTraffic direct = double_.transactionVisibilityTraffic();
+        return Optional.of(new TransactionVisibilityTraffic() {
+            @Override
+            public OpenTransaction begin(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int records) {
+                return direct.begin(fixture.host.session(session.id()), records);
+            }
+
+            @Override
+            public void produce(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int records) {
+                direct.produce(fixture.host.session(session.id()), records);
+            }
+
+            @Override
+            public IsolationView view(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, boolean readCommitted) {
+                return direct.view(fixture.host.session(session.id()), readCommitted);
+            }
+        });
     }
 
     @Override

@@ -90,6 +90,10 @@ class HoldEventsTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new HoldOutcome(HOLD, REQUEST, HoldState.DISCARDED, HoldCause.RELEASE_REQUESTED))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new HoldOutcome(HOLD, REQUEST, HoldState.RELEASED, HoldCause.BOUND_EXPIRED).state())
+                .as("an expired bound is a release").isEqualTo(HoldState.RELEASED);
+        assertThatThrownBy(() -> new HoldOutcome(HOLD, REQUEST, HoldState.DISCARDED, HoldCause.BOUND_EXPIRED))
+                .as("an expired bound never discards").isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> resolved(4, 3, HoldState.RELEASED, HoldCause.SESSION_CLOSED, CONN))
                 .isInstanceOf(IllegalArgumentException.class);
     }

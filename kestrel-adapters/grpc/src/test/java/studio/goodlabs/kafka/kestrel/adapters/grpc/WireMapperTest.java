@@ -136,6 +136,28 @@ class WireMapperTest {
     }
 
     @Test
+    void timedReleaseBoundsAndTheirCauseSurviveTheTripAndZeroIsNotABound() {
+        RequestSelector selector = RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER));
+        FaultRule hold = new FaultRule(new RuleId("hold"), selector, RequestPhase.BEFORE_APPLY,
+                RuleAction.HoldRequest.after(java.time.Duration.ofMillis(250)));
+        FaultRule withhold = new FaultRule(new RuleId("withhold"), selector, RequestPhase.BEFORE_SEND,
+                RuleAction.WithholdResponse.after(java.time.Duration.ofSeconds(3)));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(hold))).isEqualTo(hold);
+        assertThat(WireMapper.fromWire(WireMapper.toWire(withhold))).isEqualTo(withhold);
+
+        ControlProto.FaultRule zero = WireMapper.toWire(hold).toBuilder()
+                .setAction(ControlProto.RuleAction.newBuilder().setHoldRequest(
+                        ControlProto.RuleAction.HoldRequest.newBuilder().setReleaseAfterMillis(0)))
+                .build();
+        assertThatThrownBy(() -> WireMapper.fromWire(zero)).isInstanceOf(RuntimeException.class);
+
+        ScenarioEvent expired = new ScenarioEvent.RequestHoldResolved(
+                new EventId("e5"), 5, WHEN, new HoldId("hold-1"), new RuleId("hold"), new RequestId("req-1"),
+                new ConnectionId("conn-7"), HoldState.RELEASED, HoldCause.BOUND_EXPIRED, Optional.of(new EventId("e3")));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(expired))).isEqualTo(expired);
+    }
+
+    @Test
     void aHoldOnTheWireAtAnotherPhaseIsAProtocolViolationNotMovedToAnotherPhase() {
         ControlProto.FaultRule wire = WireMapper.toWire(new FaultRule(
                         new RuleId("hold"),
@@ -446,6 +468,45 @@ class WireMapperTest {
 
         ControlProto.ClusterSpec withoutIt = WireMapper.toWire(spec).toBuilder().clearTopicAutoCreation().build();
         assertThat(WireMapper.fromWire(withoutIt).autoCreation()).isEqualTo(TopicAutoCreation.DISABLED);
+    }
+
+    @Test
+    void tlsSettingsSurviveTheTripAndAbsenceMeansPlaintext() {
+        studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings tls = new studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings(
+                "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n", "-----BEGIN PRIVATE KEY-----\nS0VZ\n-----END PRIVATE KEY-----\n");
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7))
+                .withSecurity(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity.withTls(tls));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec).toBuilder().clearSecurity().build()).security().isNone()).isTrue();
+    }
+
+    @Test
+    void saslUsersAndEntriesSurviveTheTripAndAnUnspecifiedMechanismIsAProtocolViolation() {
+        studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser user = new studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_512, "alice", "pw")
+                .withAcls(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.allow(
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Resource.TOPIC,
+                                "t",
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Operation.WRITE),
+                        new studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry(
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Resource.GROUP,
+                                "g-",
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Pattern.PREFIXED,
+                                studio.goodlabs.kafka.kestrel.domain.cluster.AclEntry.Operation.READ,
+                                false));
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 7))
+                .withSecurity(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity.withSasl(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.SaslSettings.withAuthorisation(user)));
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(spec))).isEqualTo(spec);
+
+        ControlProto.ClusterSpec unspecified = WireMapper.toWire(spec).toBuilder()
+                .setSecurity(ControlProto.SecuritySpec.newBuilder().setSasl(ControlProto.SaslSpec.newBuilder()
+                        .addUsers(ControlProto.SaslUser.newBuilder().setName("a").setPassword("p"))))
+                .build();
+        assertThatThrownBy(() -> WireMapper.fromWire(unspecified)).isInstanceOf(BackendError.TransportFailure.class);
     }
 
     @Test

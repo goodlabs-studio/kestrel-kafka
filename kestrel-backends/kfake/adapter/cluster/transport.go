@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -58,6 +59,8 @@ const (
 	CloseShutdown
 	// CloseBrokerRemoved is a close because the broker the connection was to left the cluster.
 	CloseBrokerRemoved
+	// CloseRefused is a close at accept by a connection rule, before any byte was read (D2-01).
+	CloseRefused
 )
 
 // TransportObserver is told what the transport sees, from the goroutines that write and close
@@ -85,6 +88,12 @@ type Transport struct {
 	shutdown  bool
 	nextConn  uint64 // the last connection number minted (#120)
 
+	// tls, when set, is terminated on each accepted connection, so that the frame view reads plaintext (S7a).
+	tls *tls.Config
+
+	// saslOffered are the mechanisms the cluster's users authenticate with, in a fixed order; nil means no SASL (S7b).
+	saslOffered []string
+
 	resolve TopicResolver // names topic ids in responses; set once before traffic
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
@@ -107,6 +116,9 @@ type Transport struct {
 	// nothing fails closed, so nothing is ever guessed.
 	lostBound      map[string]*frame
 	lostBoundOrder []string
+
+	// refuse_ are the connection rules that close the next accepted connections at accept (D2-01), in arming order.
+	refuse_ []*refuseRule
 
 	// currentAmbiguous is set when the request the loop is handling was held by several connections
 	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
@@ -216,6 +228,8 @@ type frame struct {
 	digest     [32]byte
 	noResponse bool
 	size       int // the frame without its 4-byte length prefix, which is its own size field
+	// saslMechanism is the mechanism a SaslHandshake asked for (S7b).
+	saslMechanism string
 
 	// ambiguous marks a frame that several connections held identically when its request was
 	// staged and that was deliberately not claimed. It is answered without being recorded.
@@ -283,19 +297,123 @@ func (advertisedAddr) Network() string  { return "tcp" }
 func (a advertisedAddr) String() string { return string(a) }
 
 func (l *listener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		l.t.mu.Lock()
+		// A connection accepted before an observer was attached (the backend's own probes while the
+		// session starts) is never reported: the stream holds what the system under test did.
+		_, port, _ := net.SplitHostPort(c.LocalAddr().String())
+		// The id is minted here, before a frame is read, and never handed out again in this session (#120).
+		id := l.t.mintConnectionIDLocked()
+		armed, spec, ok := l.t.takeRefuseLocked()
+		if ok && spec == nil {
+			obs := l.t.obs
+			l.t.mu.Unlock()
+			// The refused connection never reaches kfake: it is closed here, before any byte is read, and the
+			// loop accepts the next one (D2-01).
+			l.t.refuse(c, id, armed, obs)
+			continue
+		}
+		var conn net.Conn = c
+		if l.t.tls != nil {
+			// The handshake runs on the first read, in kfake's reader for this connection, and a failed one is
+			// a failed read: the connection is lost and closed, and no request was ever made on it.
+			conn = tls.Server(c, l.t.tls)
+		}
+		tc := &tconn{Conn: conn, t: l.t, observed: l.t.obs != nil, port: port, id: id, lost: make(chan struct{})}
+		if spec != nil {
+			tc.stall = newConnStall(*spec)
+		}
+		l.t.conns[tc] = struct{}{}
+		l.t.mu.Unlock()
+		return tc, nil
 	}
-	l.t.mu.Lock()
-	defer l.t.mu.Unlock()
-	// A connection accepted before an observer was attached (the backend's own probes while the
-	// session starts) is never reported: the stream holds what the system under test did.
-	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
-	// The id is minted here, before a frame is read, and never handed out again in this session (#120).
-	tc := &tconn{Conn: c, t: l.t, observed: l.t.obs != nil, port: port, id: l.t.mintConnectionIDLocked(), lost: make(chan struct{})}
-	l.t.conns[tc] = struct{}{}
-	return tc, nil
+}
+
+// rawConn is the socket under a TLS connection, or the connection itself: options of the socket (a reset)
+// are set on it, never on the TLS layer.
+func rawConn(c net.Conn) net.Conn {
+	if t, ok := c.(*tls.Conn); ok {
+		return t.NetConn()
+	}
+	return c
+}
+
+// refuseRule is a connection rule that closes the next accepted connections at accept (D2-01).
+type refuseRule struct {
+	id        string
+	remaining int
+	armed     uint64     // the sequence of the RuleArmed event that causes each refusal
+	stall     *StallSpec // set for a stall rule: the connection is kept, and held back, instead of refused
+}
+
+// ArmStall installs a rule that stalls the next count accepted connections (D2-04, D2-06 to D2-08). It shares the
+// order and the id namespace of refusal rules: the first rule with a count left decides.
+func (t *Transport) ArmStall(id string, count int, armed uint64, spec StallSpec) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refuse_ = append(t.refuse_, &refuseRule{id: id, remaining: count, armed: armed, stall: &spec})
+}
+
+// ArmRefuse installs a rule that refuses the next count accepted connections; armed is the sequence of its
+// RuleArmed event. Rules are consulted in arming order and the first with a count left decides.
+func (t *Transport) ArmRefuse(id string, count int, armed uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refuse_ = append(t.refuse_, &refuseRule{id: id, remaining: count, armed: armed})
+}
+
+// HasRefuse reports whether a connection rule with this id is armed.
+func (t *Transport) HasRefuse(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, r := range t.refuse_ {
+		if r.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// DisarmRefuse removes a connection rule and reports whether it was armed.
+func (t *Transport) DisarmRefuse(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, r := range t.refuse_ {
+		if r.id == id {
+			t.refuse_ = append(t.refuse_[:i], t.refuse_[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// takeRefuseLocked consumes one refusal from the first rule that has one left. Call with t.mu held.
+func (t *Transport) takeRefuseLocked() (armed uint64, spec *StallSpec, ok bool) {
+	for _, r := range t.refuse_ {
+		if r.remaining > 0 {
+			r.remaining--
+			return r.armed, r.stall, true
+		}
+	}
+	return 0, nil, false
+}
+
+// refuse closes c with a reset and reports it. If the socket cannot be reset the close would be an orderly one,
+// which is not the fault asked for: the session fails instead of recording a refusal that was not (as for D2-03).
+func (t *Transport) refuse(c net.Conn, id string, armed uint64, obs TransportObserver) {
+	if l, ok := c.(interface{ SetLinger(int) error }); !ok || l.SetLinger(0) != nil {
+		if obs != nil {
+			obs.Defect(errors.New("transport: a refused connection cannot be reset (no SO_LINGER); it was closed in order"))
+		}
+	}
+	_ = c.Close()
+	if obs != nil {
+		obs.ConnectionClosed("", id, CloseRefused, armed)
+	}
 }
 
 type closeCause struct {
@@ -324,6 +442,9 @@ type tconn struct {
 	lost     chan struct{}
 	lostOnce sync.Once
 
+	// stall is set when a connection rule stalls this connection at accept (D2-04, D2-06 to D2-08).
+	stall *connStall
+
 	mu       sync.Mutex
 	buf      []byte
 	queue    []*frame
@@ -333,22 +454,38 @@ type tconn struct {
 }
 
 func (c *tconn) Read(p []byte) (int, error) {
+	if c.stall != nil {
+		limit, atBoundary := c.stall.readLimit(len(p))
+		if atBoundary {
+			// Input is held back: the bound starts when input is pending, and a loss while it waits closes the
+			// connection under the reader, as for a hold.
+			return c.holdInput(p)
+		}
+		p = p[:limit]
+	}
 	n, err := c.Conn.Read(p)
+	if n > 0 && c.stall != nil {
+		c.stall.read.Add(int64(n))
+	}
 	if n > 0 {
 		c.collect(p[:n])
 	}
 	if err != nil {
-		c.mu.Lock()
-		c.peerGone = true
-		c.mu.Unlock()
-		var ne net.Error
-		if !(errors.As(err, &ne) && ne.Timeout()) {
-			// A read that failed is a connection that is gone: end of stream is a close, anything else a reset or a
-			// close under the reader. Only a timeout is not definitive, and kfake sets none.
-			c.markLost()
-		}
+		c.noteReadError(err)
 	}
 	return n, err
+}
+
+// noteReadError records a failed read: end of stream is a close, anything else a reset or a close under the reader.
+func (c *tconn) noteReadError(err error) {
+	c.mu.Lock()
+	c.peerGone = true
+	c.mu.Unlock()
+	var ne net.Error
+	if !(errors.As(err, &ne) && ne.Timeout()) {
+		// Only a timeout is not definitive, and kfake sets none.
+		c.markLost()
+	}
 }
 
 // markLost closes the loss signal, once.
@@ -401,6 +538,9 @@ func (c *tconn) parse(raw []byte) *frame {
 		return nil
 	}
 	f := &frame{conn: c, corr: corr, api: key, version: version, digest: digestOf(req), size: len(raw)}
+	if h, ok := req.(*kmsg.SASLHandshakeRequest); ok {
+		f.saslMechanism = h.Mechanism
+	}
 	if p, ok := req.(*kmsg.ProduceRequest); ok && p.Acks == 0 {
 		f.noResponse = true
 	}
@@ -420,7 +560,7 @@ func (c *tconn) dropAnswered() {
 // Write is called by kfake once per response; the first 8 bytes are size and correlation id.
 func (c *tconn) Write(p []byte) (int, error) {
 	if len(p) < 8 {
-		return c.Conn.Write(p)
+		return c.writeThrough(p)
 	}
 	if c.observed {
 		// Only an observed connection records its responses, so only its writes are waited for.
@@ -432,7 +572,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 	if f != nil && unattributed {
 		// The response to a request that could not be attributed: written as it is, never recorded as
 		// the response of some request, and not a defect, since the request says so itself.
-		return c.Conn.Write(p)
+		return c.writeThrough(p)
 	}
 	if f == nil || f.requestID == "" {
 		// A response nothing can be attributed to. On an observed connection its ResponseWritten
@@ -440,7 +580,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		if obs := c.t.observer(); obs != nil && c.observed {
 			obs.Defect(fmt.Errorf("transport: a response (correlation id %d) was written that cannot be attributed to a request", corr))
 		}
-		return c.Conn.Write(p)
+		return c.writeThrough(p)
 	}
 	if f.holdResponse != nil {
 		// The request is processed and its response exists: it is retained until the hold is resolved. Only this
@@ -457,8 +597,17 @@ func (c *tconn) Write(p []byte) (int, error) {
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
-	n, err := c.Conn.Write(p)
-	if err == nil && n == len(p) && c.observed {
+	orig := p
+	if answer, ok := c.t.unsupportedMechanismAnswer(f, p); ok {
+		// kfake accepts any of the three mechanisms at the handshake whatever users it has; a broker that does not
+		// offer one answers UNSUPPORTED_SASL_MECHANISM, and so does this one (D6-10).
+		p = answer
+	}
+	n, err := c.writeThrough(p)
+	if err == nil && n == len(p) && len(p) != len(orig) {
+		n = len(orig) // the caller wrote what kfake gave it, whole
+	}
+	if err == nil && n == len(orig) && c.observed {
 		if obs := c.t.observer(); obs != nil {
 			errs, derr := decodeResponse(f.api, f.version, p[4:], c.t.resolve)
 			if derr != nil {
@@ -503,11 +652,18 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	c.closed = true
 	c.markLost()
+	if c.stall != nil {
+		c.stall.stop()
+	}
 	if cause != nil {
 		c.cause = cause
 	}
 	cause = c.cause
 	gone := c.peerGone
+	var refusedAuthentication *frame
+	if cause == nil && !gone {
+		refusedAuthentication = c.authenticationFailure()
+	}
 	var inFlight []*frame
 	for _, f := range c.queue {
 		// A request already bound whose connection closes is kept, in the same step, for a hold that has not asked yet:
@@ -521,10 +677,18 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	// find the connection closed) must still find its frame.
 	c.mu.Unlock()
 
+	if refusedAuthentication != nil {
+		c.t.mu.Lock()
+		releasing := c.t.shutdown
+		c.t.mu.Unlock()
+		if !releasing {
+			c.answerAuthenticationFailure(refusedAuthentication)
+		}
+	}
 	if cause != nil && cause.reset {
 		// SO_LINGER with a zero timeout makes close send RST. If the socket cannot be set, the close would be an
 		// orderly one, which is not the fault asked for: the session fails instead of recording a reset that was not.
-		if l, ok := c.Conn.(interface{ SetLinger(int) error }); ok && l.SetLinger(0) == nil {
+		if l, ok := rawConn(c.Conn).(interface{ SetLinger(int) error }); ok && l.SetLinger(0) == nil {
 			// reset is armed
 		} else if obs := c.t.observer(); obs != nil {
 			obs.Defect(errors.New("transport: the connection cannot be reset (no SO_LINGER); it was closed in order"))

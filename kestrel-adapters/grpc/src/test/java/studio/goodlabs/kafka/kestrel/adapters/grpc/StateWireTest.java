@@ -61,7 +61,9 @@ class StateWireTest {
                 new StateQuery.PartitionOffsets(Set.of(TP)),
                 new StateQuery.LogRead(TP, 17, ReadIsolation.READ_COMMITTED),
                 new StateQuery.LogRead(TP, 1, ReadIsolation.READ_UNCOMMITTED),
-                new StateQuery.GroupState("g"));
+                new StateQuery.GroupState("g"),
+                new StateQuery.Topology(Set.of("a", "b"), Set.of("g")),
+                StateQuery.Topology.ofTopics("a"));
         for (StateQuery query : queries) {
             for (ConsistencyGuarantee guarantee : ConsistencyGuarantee.values()) {
                 ControlProto.ReadStateRequest wire = ControlProto.ReadStateRequest.newBuilder()
@@ -113,6 +115,42 @@ class StateWireTest {
         assertThat(WireMapper.fromWire(WireMapper.toWire(new StateSnapshot(
                         query, new StateAnswer.Present(absent), OptionalLong.of(7), ConsistencyGuarantee.AT_LEAST_FRONTIER, "t")))
                 .answer()).isNotEqualTo(new StateAnswer.Present(empty));
+    }
+
+    @Test
+    void aGroupsProtocolSurvivesTheTripAndAbsentStaysAbsent() {
+        StateQuery query = new StateQuery.GroupState("g");
+        for (java.util.Optional<String> protocol : List.of(
+                java.util.Optional.of("classic"), java.util.Optional.of("consumer"), java.util.Optional.<String>empty())) {
+            StateSnapshot snapshot = new StateSnapshot(
+                    query,
+                    new StateAnswer.Present(new StateValue.GroupStateValue("g", true, "Stable", 3, List.of(), protocol)),
+                    OptionalLong.of(7),
+                    ConsistencyGuarantee.AT_LEAST_FRONTIER,
+                    "t");
+
+            assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new StateValue.GroupStateValue(
+                        "g", true, "Stable", 1, List.of(), java.util.Optional.of("share")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void aTopologySurvivesTheTripAndAnAbsentTopicOrEpochStaysAbsent() {
+        StateQuery query = new StateQuery.Topology(Set.of("t", "gone"), Set.of("g"));
+        StateValue value = new StateValue.TopologyValue(
+                List.of(0, 1, 2),
+                List.of(
+                        new StateValue.TopicTopology("gone", false, "", 0, List.of()),
+                        new StateValue.TopicTopology("t", true, "abcd", 3, List.of(
+                                new StateValue.PartitionLeader(0, 1, java.util.OptionalInt.of(0)),
+                                new StateValue.PartitionLeader(1, 2, java.util.OptionalInt.empty())))),
+                List.of(new StateValue.GroupCoordinator("g", 2)));
+        StateSnapshot snapshot = new StateSnapshot(
+                query, new StateAnswer.Present(value), OptionalLong.of(7), ConsistencyGuarantee.AT_LEAST_FRONTIER, "t");
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
     }
 
     @Test

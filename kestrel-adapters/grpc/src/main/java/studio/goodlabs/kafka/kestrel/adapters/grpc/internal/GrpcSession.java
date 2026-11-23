@@ -118,6 +118,23 @@ public final class GrpcSession implements ClusterSession {
             }
 
             @Override
+            public ArmedRule armConnection(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                // A session that does not advertise it refuses before anything is sent (the backend may predate the call).
+                Set<CapabilityId> missing = new LinkedHashSet<>(rule.required());
+                missing.removeAll(capabilities.supported());
+                if (!missing.isEmpty()) {
+                    throw new BackendError.CapabilityMissing(missing, "this session does not advertise " + missing);
+                }
+                ControlProto.ArmRuleResponse response = rpc.mutating("arming connection rule " + rule.id(), stub ->
+                        stub.armConnectionRule(ControlProto.ArmConnectionRuleRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setRule(WireMapper.toWire(rule))
+                                .build()));
+                OptionalLong cursor = response.hasReplayCursor() ? OptionalLong.of(response.getReplayCursor()) : OptionalLong.empty();
+                return WireMapper.checked("arm response", () -> new ArmedRule(rule.id(), cursor));
+            }
+
+            @Override
             public void disarm(RuleId rule) {
                 rpc.mutating("disarming rule " + rule, stub ->
                         stub.disarmRule(ControlProto.DisarmRuleRequest.newBuilder()

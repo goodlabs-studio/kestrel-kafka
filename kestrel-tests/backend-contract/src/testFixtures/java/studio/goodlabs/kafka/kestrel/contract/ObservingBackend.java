@@ -239,7 +239,17 @@ public final class ObservingBackend implements ClusterBackend {
         /** A hold on a cell the backend does not advertise is armed instead of refused. */
         UNADVERTISED_CELL_ARMED,
         /** A release through a new arming of a rule id also releases the holds an earlier arming made. */
-        RELEASE_CROSSES_ARMINGS
+        RELEASE_CROSSES_ARMINGS,
+        /** The release bound of a timed hold never passes: nothing releases it. */
+        BOUND_NEVER_EXPIRES,
+        /** A timed hold is released at once, not after its bound. */
+        BOUND_EXPIRES_IMMEDIATELY,
+        /** A release by the bound is recorded as an explicit release request. */
+        BOUND_CAUSE_IS_A_REQUEST,
+        /** The bound passing after the hold was resolved records a second resolution. */
+        BOUND_RECORDS_AFTER_RESOLUTION,
+        /** The bound passing after a discard processes the discarded request. */
+        BOUND_RELEASES_A_DISCARD
     }
 
     /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
@@ -248,11 +258,83 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-apply.hold.api-8.signal"),
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
             new CapabilityId("fault.before-send.withhold.api-8.signal"),
+            new CapabilityId("fault.before-apply.hold.api-0.bound"),
+            new CapabilityId("fault.before-apply.hold.api-8.bound"),
+            new CapabilityId("fault.before-send.withhold.api-0.bound"),
+            new CapabilityId("fault.before-send.withhold.api-8.bound"),
+            new CapabilityId("fault.before-apply.hold.api-26.signal"),
+            new CapabilityId("fault.before-send.withhold.api-26.signal"),
+            new CapabilityId("fault.before-apply.hold.api-26.bound"),
+            new CapabilityId("fault.before-send.withhold.api-26.bound"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
 
     private volatile HoldFlaw holdFlaw = HoldFlaw.NONE;
+
+    /** One deliberate departure from the connection fault contract (D2-01): each must be caught by {@link ConnectionFaultContract}. */
+    public enum ConnectionFlaw {
+        NONE,
+        /** The connection is served although a refusal was recorded. */
+        SERVES_THE_REFUSED_CONNECTION,
+        /** The rule never runs out: every later connection is refused too. */
+        NEVER_SPENT,
+        /** A refusal is not recorded. */
+        REFUSAL_NOT_RECORDED,
+        /** A refusal is recorded as a close by the peer. */
+        RECORDED_AS_PEER_CLOSE,
+        /** A refusal is recorded with no cause. */
+        REFUSAL_WITHOUT_CAUSE,
+        /** A refusal reuses the connection id of the previous one. */
+        REFUSAL_REUSES_THE_CONNECTION_ID,
+        /** A disarmed rule keeps refusing. */
+        DISARM_IS_IGNORED,
+        /** Arming a connection rule disturbs the connections that were already open. */
+        ARMING_CLOSES_OPEN_CONNECTIONS,
+        /** A broker-scoped rule is armed although the double has no cell for it. */
+        UNADVERTISED_SCOPE_ARMED,
+        /** A rule id already armed is armed again. */
+        DUPLICATE_ID_ARMED,
+        /** A stall is released long before its bound. */
+        STALL_RELEASED_EARLY,
+        /** A stall is never released by its bound. */
+        STALL_NEVER_RELEASED,
+        /** A stalled connection is closed instead of held. */
+        STALL_CLOSES_THE_CONNECTION,
+        /** A broker told to stop reading goes on processing. */
+        STOP_READING_STILL_PROCESSES,
+        /** The output boundary is ignored: nothing is written before it. */
+        OUTPUT_BOUNDARY_IGNORED,
+        /** A response held back is recorded as written while it is held. */
+        RESPONSE_RECORDED_WHILE_HELD,
+        /** The input boundary is ignored: the first request is held too. */
+        INPUT_BOUNDARY_IGNORED,
+        /** A blackhole holds input only. */
+        BLACKHOLE_DELIVERS_OUTPUT,
+        /** The close of the session leaves no record of a stalled connection. */
+        CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION
+    }
+
+    /** What the double can do to a connection. */
+    public static final Set<CapabilityId> ALL_CONNECTION_FAULTS = Set.of(
+            new CapabilityId("fault.connection.refuse"),
+            new CapabilityId("fault.connection.stop-reading"),
+            new CapabilityId("fault.connection.stall-input"),
+            new CapabilityId("fault.connection.stall-output"),
+            new CapabilityId("fault.connection.blackhole"));
+
+    private volatile ConnectionFlaw connectionFlaw = ConnectionFlaw.NONE;
+
+    /** This double, with this deliberate departure from the connection fault contract. */
+    public ObservingBackend withConnectionFlaw(ConnectionFlaw connectionFlaw) {
+        this.connectionFlaw = connectionFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can connect the way an unmodified one does. */
+    public ConnectionTraffic connectionTraffic() {
+        return session -> ((Session) session).connectClient();
+    }
 
     /** This double, with this deliberate departure from the hold contract. */
     public ObservingBackend withHoldFlaw(HoldFlaw holdFlaw) {
@@ -308,9 +390,13 @@ public final class ObservingBackend implements ClusterBackend {
         return Set.copyOf(all);
     }
 
+    /** What the double says about transaction visibility. */
+    public static final Set<CapabilityId> ALL_TRANSACTION_VISIBILITY = Set.of(
+            TransactionVisibilityContract.LAST_STABLE_OFFSET, TransactionVisibilityContract.ISOLATION);
+
     /** Everything the double observes, says about state, and can do to an OffsetCommit. */
     public static final Set<CapabilityId> ALL_CAPABILITIES =
-            unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS),
+            unionOf(unionOf(unionOf(unionOf(unionOf(ALL_OBSERVATION_AND_STATE, OFFSET_COMMIT_FAULTS), ALL_HOLDS), ALL_CONNECTION_FAULTS), ALL_TRANSACTION_VISIBILITY),
                     Set.of(ObservationCapabilities.RULE_ARMING));
 
     private volatile CommitFlaw commitFlaw = CommitFlaw.NONE;
@@ -368,6 +454,64 @@ public final class ObservingBackend implements ClusterBackend {
     private static final class StateModel {
         final List<StateValue.LogRecord> log = new ArrayList<>();
         final Map<String, Long> commits = new HashMap<>();
+        /** First offsets of the open transactions, oldest first: the smallest pins the last stable offset. */
+        final List<Integer> open = new ArrayList<>();
+        int lastCommittedStart;
+        /** Commit and abort markers in the log, and the data records of open and aborted transactions. */
+        int markers;
+        int openData;
+        int abortedData;
+    }
+
+    /** One deliberate departure from the transaction visibility contract (D5b-03, D3-13, D5b-10). */
+    public enum TxnFlaw {
+        NONE,
+        /** The last stable offset ignores open transactions. */
+        LSO_IGNORES_OPEN_TRANSACTION,
+        /** The last stable offset is reported past the high watermark. */
+        LSO_ABOVE_HIGH_WATERMARK,
+        /** Ending a transaction does not release the last stable offset. */
+        ENDED_TRANSACTION_STAYS_PINNED,
+        /** Ending a transaction appends no marker. */
+        NO_MARKER_APPENDED,
+        /** read_committed is told the high watermark as its end. */
+        READ_COMMITTED_ENDS_AT_HIGH_WATERMARK,
+        /** read_committed is delivered the records of open transactions. */
+        OPEN_VISIBLE_TO_READ_COMMITTED,
+        /** read_committed is delivered the records of aborted transactions. */
+        ABORTED_VISIBLE_TO_READ_COMMITTED,
+        /** read_uncommitted does not see open transactions. */
+        READ_UNCOMMITTED_HIDES_OPEN
+    }
+
+    private volatile TxnFlaw txnFlaw = TxnFlaw.NONE;
+
+    /** This double, with this deliberate departure from the transaction visibility contract. */
+    public ObservingBackend withTxnFlaw(TxnFlaw txnFlaw) {
+        this.txnFlaw = txnFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double has transactions and readers of both isolation levels. */
+    public TransactionVisibilityContract.TransactionVisibilityTraffic transactionVisibilityTraffic() {
+        return new TransactionVisibilityContract.TransactionVisibilityTraffic() {
+            @Override
+            public TransactionVisibilityContract.OpenTransaction begin(ClusterSession session, int records) {
+                return ((Session) session).beginTransaction(records);
+            }
+
+            @Override
+            public void produce(ClusterSession session, int records) {
+                for (int i = 0; i < records; i++) {
+                    ((Session) session).produceRecord("k" + i);
+                }
+            }
+
+            @Override
+            public TransactionVisibilityContract.IsolationView view(ClusterSession session, boolean readCommitted) {
+                return ((Session) session).isolationView(readCommitted);
+            }
+        };
     }
 
     private static final TopicPartition STATE_PARTITION = new TopicPartition("contract-topic", 0);
@@ -585,11 +729,22 @@ public final class ObservingBackend implements ClusterBackend {
                 }
 
                 @Override
+                public ArmedRule armConnection(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                    return armConnectionRule(rule);
+                }
+
+                @Override
                 public void disarm(RuleId ruleId) {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
                     synchronized (lock) {
+                        if (connectionRules.containsKey(ruleId)) {
+                            if (connectionFlaw != ConnectionFlaw.DISARM_IS_IGNORED) {
+                                connectionRules.remove(ruleId);
+                            }
+                            return;
+                        }
                         if (!armedRules.removeIf(r -> r.id().equals(ruleId)) && flaw != Flaw.UNKNOWN_DISARM_SILENT) {
                             throw new BackendError.NotFound("no rule " + ruleId + " is armed");
                         }
@@ -629,6 +784,88 @@ public final class ObservingBackend implements ClusterBackend {
                 model.log.add(new StateValue.LogRecord(
                         model.log.size(), key.getBytes(StandardCharsets.UTF_8), new byte[] {1}));
             }
+        }
+
+        /** A transactional producer's transaction of {@code records} records, begun and not ended. */
+        TransactionVisibilityContract.OpenTransaction beginTransaction(int records) {
+            StateModel model = stateModel();
+            int start;
+            synchronized (model) {
+                start = model.log.size();
+                model.open.add(start);
+                for (int i = 0; i < records; i++) {
+                    model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                }
+                model.openData += records;
+            }
+            return new TransactionVisibilityContract.OpenTransaction() {
+                @Override
+                public void commit() {
+                    end(false);
+                }
+
+                @Override
+                public void abort() {
+                    end(true);
+                }
+
+                private void end(boolean aborted) {
+                    synchronized (model) {
+                        if (txnFlaw != TxnFlaw.NO_MARKER_APPENDED) {
+                            model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {2}, new byte[] {2}));
+                            model.markers++;
+                        }
+                        if (txnFlaw != TxnFlaw.ENDED_TRANSACTION_STAYS_PINNED) {
+                            model.open.remove(Integer.valueOf(start));
+                        }
+                        model.openData -= records;
+                        if (aborted) {
+                            model.abortedData += records;
+                        }
+                    }
+                }
+
+                @Override
+                public void close() {
+                    // the producer's own close is not modelled
+                }
+            };
+        }
+
+        /** A consumer of one isolation level, told the end and delivered the records its level shows. */
+        TransactionVisibilityContract.IsolationView isolationView(boolean readCommitted) {
+            return new TransactionVisibilityContract.IsolationView() {
+                @Override
+                public long endOffset() {
+                    StateModel model = stateModel();
+                    synchronized (model) {
+                        long end = model.log.size();
+                        if (!readCommitted || txnFlaw == TxnFlaw.READ_COMMITTED_ENDS_AT_HIGH_WATERMARK || model.open.isEmpty()) {
+                            return end;
+                        }
+                        return model.open.get(0);
+                    }
+                }
+
+                @Override
+                public int visibleRecords() {
+                    StateModel model = stateModel();
+                    synchronized (model) {
+                        int data = model.log.size() - model.markers;
+                        if (!readCommitted) {
+                            return txnFlaw == TxnFlaw.READ_UNCOMMITTED_HIDES_OPEN ? data - model.openData : data;
+                        }
+                        int visible = data - model.openData - model.abortedData;
+                        if (txnFlaw == TxnFlaw.OPEN_VISIBLE_TO_READ_COMMITTED) {
+                            visible += model.openData;
+                        }
+                        if (txnFlaw == TxnFlaw.ABORTED_VISIBLE_TO_READ_COMMITTED) {
+                            visible += model.abortedData;
+                        }
+                        return visible;
+                    }
+                }
+            };
         }
 
         void commit(String group, long offset) {
@@ -811,7 +1048,9 @@ public final class ObservingBackend implements ClusterBackend {
                             throw new BackendError.NotFound("no partition " + partition);
                         }
                         long end = model.log.size() + (stateFlaw == StateFlaw.HIGH_WATERMARK_OFF_BY_ONE ? 1 : 0);
-                        offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(end)));
+                        long stable = model.open.isEmpty() || txnFlaw == TxnFlaw.LSO_IGNORES_OPEN_TRANSACTION ? end : model.open.get(0);
+                        offsets.put(partition, new StateValue.PartitionOffset(
+                                0, end, OptionalLong.of(txnFlaw == TxnFlaw.LSO_ABOVE_HIGH_WATERMARK ? end + 1 : stable)));
                     }
                     return new StateValue.PartitionOffsetsValue(offsets);
                 }
@@ -841,7 +1080,11 @@ public final class ObservingBackend implements ClusterBackend {
                         resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
                     }
                 }
+                for (StallClient stalled : List.copyOf(stallClients)) {
+                    stalled.sessionClosed();
+                }
                 closed = true;
+                boundTimer.cancel();
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
@@ -1051,12 +1294,364 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        // --- connection rules (D2-01) ---
+
+        /** A connection rule, how many connections it may still refuse, and the arming that caused its refusals. */
+        private final class Refusal {
+            final studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule;
+            int remaining;
+            EventId armedEvent;
+
+            Refusal(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                this.rule = rule;
+                this.remaining = rule.selector().count();
+            }
+        }
+
+        private final Map<RuleId, Refusal> connectionRules = new java.util.LinkedHashMap<>();
+        private int connectionNumber;
+        private String lastRefusedConnection;
+
+        ArmedRule armConnectionRule(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+            if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
+                throw missing(CoreCapabilities.FAULT_ARMING);
+            }
+            Set<CapabilityId> lacking = new java.util.HashSet<>(rule.required());
+            lacking.removeAll(advertised);
+            if (!lacking.isEmpty() && connectionFlaw != ConnectionFlaw.UNADVERTISED_SCOPE_ARMED) {
+                throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
+            }
+            Refusal refusal = new Refusal(rule);
+            synchronized (lock) {
+                boolean taken = connectionRules.containsKey(rule.id())
+                        || armedRules.stream().anyMatch(r -> r.id().equals(rule.id()));
+                if (taken && connectionFlaw != ConnectionFlaw.DUPLICATE_ID_ARMED) {
+                    throw new BackendError.AlreadyExists("rule " + rule.id() + " is already armed");
+                }
+                connectionRules.put(rule.id(), refusal);
+                if (connectionFlaw == ConnectionFlaw.ARMING_CLOSES_OPEN_CONNECTIONS) {
+                    openClients.forEach(c -> c.broken = true);
+                }
+            }
+            if (!advertised.contains(CoreCapabilities.OBSERVATION)) {
+                return ArmedRule.acknowledged(rule.id());
+            }
+            long sequence = record(seq -> new ScenarioEvent.RuleArmed(
+                    eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
+            synchronized (lock) {
+                refusal.armedEvent = eventId(sequence);
+            }
+            return new ArmedRule(rule.id(), OptionalLong.of(sequence));
+        }
+
+        private final List<Client> openClients = new ArrayList<>();
+
+        /** One client connection of the double: refused at accept or served, and later broken or not. */
+        private final class Client implements ConnectionTraffic.Connection {
+            final boolean refused;
+            volatile boolean broken;
+
+            Client(boolean refused) {
+                this.refused = refused;
+            }
+
+            @Override
+            public boolean answered() {
+                if (refused || broken) {
+                    return false;
+                }
+                handleRequest(false);
+                return true;
+            }
+
+            private StallClient plain;
+
+            private StallClient plain() {
+                synchronized (lock) {
+                    if (plain == null) {
+                        plain = new StallClient(++connections, null);
+                    }
+                    return plain;
+                }
+            }
+
+            @Override
+            public int requestBytes() {
+                return StallClient.REQUEST;
+            }
+
+            @Override
+            public void send() {
+                plain().send();
+            }
+
+            @Override
+            public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
+                return plain().awaitReply(wait);
+            }
+
+            @Override
+            public void close() {
+                synchronized (lock) {
+                    openClients.remove(this);
+                }
+            }
+        }
+
+        private final List<StallClient> stallClients = new ArrayList<>();
+
+        /**
+         * A client whose connection a stall rule holds (D2-04, D2-06 to D2-08), with the time simulated by the clock:
+         * what the broker reads and writes is a function of the bytes sent and of whether the release bound has
+         * passed. Responses are recorded when they are completely written, the way a real broker records them.
+         */
+        private final class StallClient implements ConnectionTraffic.Connection {
+            static final int REQUEST = 14;
+            static final int RESPONSE = 20;
+            final long number;
+            final long inputAfter;
+            final long outputAfter;
+            final long boundNanos;
+            final boolean blackhole;
+            long engagedAt;
+            int sent;
+            int processed;
+            long queuedOut;
+            long deliveredOut;
+            long completedOut;
+            int recorded;
+            boolean ended;
+
+            StallClient(long number, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction action) {
+                this.number = number;
+                long in = -1;
+                long out = -1;
+                long bound = 0;
+                boolean hole = false;
+                if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StopReading a) {
+                    in = 0;
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallInput a) {
+                    in = a.afterBytes();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallOutput a) {
+                    out = a.afterBytes();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Blackhole a) {
+                    in = a.inputAfterBytes();
+                    out = a.outputAfterBytes();
+                    bound = a.releaseAfter().toNanos();
+                    hole = true;
+                }
+                this.inputAfter = in;
+                this.outputAfter = out;
+                this.boundNanos = bound;
+                this.blackhole = hole;
+            }
+
+            private boolean released(long now) {
+                if (engagedAt == 0 || connectionFlaw == ConnectionFlaw.STALL_NEVER_RELEASED) {
+                    return false;
+                }
+                long bound = connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
+                return now - engagedAt >= bound;
+            }
+
+            /** Moves what can move. Call with the session lock held. */
+            private void advance() {
+                long now = System.nanoTime();
+                boolean released = released(now);
+                long inLimit = released || inputAfter < 0 || connectionFlaw == ConnectionFlaw.STOP_READING_STILL_PROCESSES
+                        ? Long.MAX_VALUE
+                        : (connectionFlaw == ConnectionFlaw.INPUT_BOUNDARY_IGNORED ? 0 : inputAfter);
+                while (processed < sent) {
+                    if ((long) (processed + 1) * REQUEST > inLimit) {
+                        if (engagedAt == 0) {
+                            engagedAt = now;
+                        }
+                        break;
+                    }
+                    processed++;
+                    queuedOut += RESPONSE;
+                    if (connectionFlaw == ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD) {
+                        recordOne();
+                    }
+                }
+                long outLimit = released || outputAfter < 0 || (blackhole && connectionFlaw == ConnectionFlaw.BLACKHOLE_DELIVERS_OUTPUT)
+                        ? Long.MAX_VALUE
+                        : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED ? 0 : outputAfter);
+                if (queuedOut > outLimit && engagedAt == 0) {
+                    engagedAt = now;
+                }
+                deliveredOut = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                while (connectionFlaw != ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD && recorded < deliveredOut / RESPONSE) {
+                    recordOne();
+                }
+                if (connectionFlaw == ConnectionFlaw.STALL_CLOSES_THE_CONNECTION && engagedAt != 0) {
+                    ended = true;
+                }
+            }
+
+            private void recordOne() {
+                recorded++;
+                current = number;
+                handleRequest(false);
+            }
+
+            @Override
+            public int requestBytes() {
+                return REQUEST;
+            }
+
+            @Override
+            public void send() {
+                synchronized (lock) {
+                    sent++;
+                    advance();
+                }
+            }
+
+            @Override
+            public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
+                long deadline = System.nanoTime() + wait.toNanos();
+                while (true) {
+                    synchronized (lock) {
+                        advance();
+                        long inReply = deliveredOut - completedOut;
+                        boolean complete = inReply >= RESPONSE;
+                        if (complete || ended || System.nanoTime() >= deadline) {
+                            if (complete) {
+                                completedOut += RESPONSE;
+                            }
+                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete);
+                        }
+                    }
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }
+
+            @Override
+            public boolean answered() {
+                send();
+                return awaitReply(java.time.Duration.ofMillis(200)).complete();
+            }
+
+            /** The session closes: the connection ends, and is recorded once. Call with the session lock held. */
+            void sessionClosed() {
+                if (ended && connectionFlaw != ConnectionFlaw.STALL_CLOSES_THE_CONNECTION) {
+                    return;
+                }
+                ended = true;
+                if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)
+                        && connectionFlaw != ConnectionFlaw.CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION) {
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.SHUTDOWN, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, number), Optional.empty()));
+                }
+            }
+
+            @Override
+            public void close() {
+                // the client's own close is not modelled: the connection is released with the session
+            }
+        }
+
+        /** A client connects: the first rule with a count left, in arming order, refuses it at accept. */
+        ConnectionTraffic.Connection connectClient() {
+            synchronized (lock) {
+                connectionNumber++;
+                Refusal acting = null;
+                for (Refusal refusal : connectionRules.values()) {
+                    if (refusal.remaining > 0 || connectionFlaw == ConnectionFlaw.NEVER_SPENT) {
+                        acting = refusal;
+                        break;
+                    }
+                }
+                if (acting == null) {
+                    Client served = new Client(false);
+                    openClients.add(served);
+                    return served;
+                }
+                acting.remaining--;
+                if (!(acting.rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
+                    StallClient stalled = new StallClient(++connections, acting.rule.action());
+                    stallClients.add(stalled);
+                    return stalled;
+                }
+                String id = connectionFlaw == ConnectionFlaw.REFUSAL_REUSES_THE_CONNECTION_ID && lastRefusedConnection != null
+                        ? lastRefusedConnection
+                        : "conn-refused-" + connectionNumber;
+                lastRefusedConnection = id;
+                if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)
+                        && connectionFlaw != ConnectionFlaw.REFUSAL_NOT_RECORDED) {
+                    Refusal refusal = acting;
+                    boolean asPeer = connectionFlaw == ConnectionFlaw.RECORDED_AS_PEER_CLOSE;
+                    boolean noCause = connectionFlaw == ConnectionFlaw.REFUSAL_WITHOUT_CAUSE;
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(),
+                            asPeer ? ConnectionCloseReason.PEER : ConnectionCloseReason.REFUSED,
+                            Optional.empty(), Optional.of(new ConnectionId(id)),
+                            noCause || asPeer ? Optional.empty() : Optional.ofNullable(refusal.armedEvent)));
+                }
+                Client client = new Client(connectionFlaw != ConnectionFlaw.SERVES_THE_REFUSED_CONNECTION);
+                if (!client.refused) {
+                    openClients.add(client);
+                }
+                return client;
+            }
+        }
+
         // --- holds (#125, #58) ---
 
         private final List<Held> holds = new ArrayList<>();
         private final Map<RuleId, Integer> holdCounts = new HashMap<>();
         private final List<Runnable> blocked = new ArrayList<>();
         private int holdNumber;
+        /** Fires the release bounds of timed holds (D2-09, D2-10); cancelled with the session. */
+        private final java.util.Timer boundTimer = new java.util.Timer("observing-bound", true);
+
+        /** Starts the clock of a timed hold: when it passes, the hold is released by its bound unless resolved first. */
+        private void startBound(Held held) {
+            java.util.Optional<java.time.Duration> bound = held.rule == null
+                    ? java.util.Optional.empty()
+                    : held.rule.action() instanceof RuleAction.HoldRequest h ? h.releaseAfter()
+                    : held.rule.action() instanceof RuleAction.WithholdResponse w ? w.releaseAfter()
+                    : java.util.Optional.empty();
+            if (bound.isEmpty() || holdFlaw == HoldFlaw.BOUND_NEVER_EXPIRES) {
+                return;
+            }
+            long delay = holdFlaw == HoldFlaw.BOUND_EXPIRES_IMMEDIATELY ? 0 : bound.get().toMillis();
+            boundTimer.schedule(new java.util.TimerTask() {
+                @Override
+                public void run() {
+                    synchronized (lock) {
+                        if (closed) {
+                            return;
+                        }
+                        if (held.outcome != null) {
+                            if (holdFlaw == HoldFlaw.BOUND_RECORDS_AFTER_RESOLUTION && !held.response) {
+                                record(seq -> new ScenarioEvent.RequestHoldResolved(
+                                        eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                                        new ConnectionId("conn-" + held.connection), HoldState.RELEASED,
+                                        HoldCause.BOUND_EXPIRED, Optional.of(held.cause), stampArming(held.arming)));
+                            }
+                            if (holdFlaw == HoldFlaw.BOUND_RELEASES_A_DISCARD && held.outcome.state() == HoldState.DISCARDED
+                                    && !held.response) {
+                                applyEffect(held.api);
+                            }
+                            return;
+                        }
+                        resolve(held, HoldState.RELEASED,
+                                holdFlaw == HoldFlaw.BOUND_CAUSE_IS_A_REQUEST ? HoldCause.RELEASE_REQUESTED : HoldCause.BOUND_EXPIRED);
+                    }
+                }
+            }, delay);
+        }
         /** The latest arming of each rule id: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new HashMap<>();
 
@@ -1153,6 +1748,12 @@ public final class ObservingBackend implements ClusterBackend {
             synchronized (model) {
                 if (api == HoldTraffic.Api.PRODUCE) {
                     model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                } else if (api == HoldTraffic.Api.END_TXN) {
+                    // The commit of the most recently begun open transaction: its marker ends the log.
+                    model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {2}, new byte[] {2}));
+                    if (!model.open.isEmpty()) {
+                        model.lastCommittedStart = model.open.remove(model.open.size() - 1);
+                    }
                 } else {
                     model.commits.put(OffsetCommitFaultContract.GROUP, HoldTraffic.COMMIT_OFFSET);
                 }
@@ -1165,6 +1766,12 @@ public final class ObservingBackend implements ClusterBackend {
                 if (api == HoldTraffic.Api.PRODUCE) {
                     if (!model.log.isEmpty()) {
                         model.log.remove(model.log.size() - 1);
+                    }
+                } else if (api == HoldTraffic.Api.END_TXN) {
+                    if (!model.log.isEmpty()) {
+                        model.log.remove(model.log.size() - 1);
+                        model.open.add(model.lastCommittedStart);
+                        java.util.Collections.sort(model.open);
                     }
                 } else {
                     model.commits.remove(OffsetCommitFaultContract.GROUP);
@@ -1185,6 +1792,14 @@ public final class ObservingBackend implements ClusterBackend {
         HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
             Pending pending = new Pending();
             synchronized (lock) {
+                if (api == HoldTraffic.Api.END_TXN) {
+                    // The transaction was begun and its record acknowledged before the EndTxn that commits it.
+                    StateModel model = stateModel();
+                    synchronized (model) {
+                        model.open.add(model.log.size());
+                        model.log.add(new StateValue.LogRecord(model.log.size(), new byte[] {1}, new byte[] {1}));
+                    }
+                }
                 long connection = ++connections;
                 RequestId request = new RequestId("req-" + (++requests));
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
@@ -1249,6 +1864,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 holds.add(held);
                 pending.held = held;
+                startBound(held);
                 return pending;
             }
         }
