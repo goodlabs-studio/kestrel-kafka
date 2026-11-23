@@ -47,6 +47,45 @@ class SideRunnerTest {
     }
 
     @Test
+    void aCleanupThatThrowsAfterASuccessfulWorkloadIsNeverACleanRunButKeepsTheObservations(@TempDir Path dir) throws Exception {
+        RunRecord run = SideRunner.run(identity(Role.SUBJECT), SideRunnerTest::provenance, () -> Map.of("acked", "3"), () -> {
+            throw new IllegalStateException("the session could not be closed: sidecar unreachable");
+        });
+        assertThat(run.outcome()).isEqualTo(Outcome.INFRASTRUCTURE_ERROR);
+        assertThat(run.traceComplete()).isFalse();
+        assertThat(run.observables()).containsEntry("acked", "3").containsEntry("error-stage", "cleanup");
+        assertThat(run.observables().get("cleanup-error")).contains("sidecar unreachable");
+        // the comparison still has a verdict and a report, and the verdict is not a conformance
+        RunRecord reference = SideRunner.run(identity(Role.REFERENCE), SideRunnerTest::provenance, () -> Map.of("acked", "3"));
+        Comparison.Result result = Comparison.compare(reference, run, CONTRACT);
+        assertThat(result.conforms()).isFalse();
+        assertThat(result.cause()).isEqualTo(Comparison.Cause.VOID_RUN);
+        assertThat(ConformanceReport.write(dir, reference, run, result)).exists();
+    }
+
+    @Test
+    void aCleanupThatThrowsAfterAFailedWorkloadKeepsBothErrors() {
+        RunRecord run = SideRunner.run(identity(Role.SUBJECT), SideRunnerTest::provenance, () -> {
+            throw new IllegalStateException("workload broke");
+        }, () -> {
+            throw new IllegalStateException("close broke");
+        });
+        assertThat(run.outcome()).isEqualTo(Outcome.INFRASTRUCTURE_ERROR);
+        assertThat(run.observables()).containsEntry("error-stage", "workload");
+        assertThat(run.observables().get("error")).contains("workload broke");
+        assertThat(run.observables().get("cleanup-error")).contains("close broke");
+    }
+
+    @Test
+    void theCleanupRunsAfterAFailedWorkloadToo() {
+        boolean[] closed = new boolean[1];
+        SideRunner.run(identity(Role.SUBJECT), SideRunnerTest::provenance, () -> {
+            throw new IllegalStateException("workload broke");
+        }, () -> closed[0] = true);
+        assertThat(closed[0]).isTrue();
+    }
+
+    @Test
     void provenanceThatCannotBeReadIsAnInfrastructureErrorToo() {
         RunRecord run = SideRunner.run(identity(Role.REFERENCE), () -> {
             throw new IllegalStateException("could not read the broker's profile");
