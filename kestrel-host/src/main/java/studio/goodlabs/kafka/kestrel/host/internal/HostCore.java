@@ -107,8 +107,8 @@ public final class HostCore {
     static final String FEATURE_ASSERT_GROUP_RECOVERY = "scenario.assert.group-recovery.v1";
     /** The transaction visibility oracle, on offsets and counts only (D7-16; Proposed). */
     static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
-    /** The evidence export of a terminal run (D7-18; Proposed). */
-    static final String FEATURE_EXPORT = "scenario.export.v1";
+    /** The report of a terminal run (D7-18, #205; Proposed; before #205 the evidence export, scenario.export.v1). */
+    static final String FEATURE_REPORT = "scenario.report.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -178,7 +178,7 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_V2);
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
-            all.add(FEATURE_EXPORT);
+            all.add(FEATURE_REPORT);
         }
         return List.copyOf(all);
     }
@@ -1384,7 +1384,7 @@ public final class HostCore {
         return runs.get(runId);
     }
 
-    public RemoteProto.RunEvidenceExport exportRunEvidence(String runId) {
+    public RemoteProto.RunReportExport exportRunReport(String runId) {
         return runs.export(runId);
     }
 

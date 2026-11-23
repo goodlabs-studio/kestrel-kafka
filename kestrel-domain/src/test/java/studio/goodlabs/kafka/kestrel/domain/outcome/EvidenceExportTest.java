@@ -92,14 +92,16 @@ class EvidenceExportTest {
 
         String json = EvidenceExport.toJson(result);
 
-        assertThat(json).isEqualTo("{\"schema\":\"kestrel.evidence.v1\","
+        assertThat(json).isEqualTo("{\"schema\":\"kestrel.run-report.v1\",\"evidenceScope\":\"summary\",\"provenance\":null,"
                 + "\"outcome\":{\"kind\":\"FAILED\",\"reason\":\"ASSERTION_FAILED\",\"detail\":\"assertions failed\","
-                + "\"assertions\":[{\"name\":\"no loss\",\"passed\":true,\"detail\":\"\"},"
+                + "\"verdictAssertions\":[{\"name\":\"no loss\",\"passed\":true,\"detail\":\"\"},"
                 + "{\"name\":\"order \\\"kept\\\"\",\"passed\":false,\"detail\":\"saw 3\\nexpected 2\"}],\"diagnosticAssertions\":[]},"
                 + "\"variant\":null,"
                 + "\"steps\":[{\"path\":\"1\",\"kind\":\"witness\",\"status\":\"COMPLETED\",\"detail\":\"\"},"
                 + "{\"path\":\"2\",\"kind\":\"wait-for\",\"status\":\"NOT_REACHED\",\"detail\":\"the run ended\"}],"
-                + "\"evidence\":{\"trace\":{\"complete\":true,\"events\":1,\"firstSequence\":1,\"lastSequence\":1,\"byType\":{\"RequestObserved\":1}},"
+                + "\"evidence\":{\"source\":\"the trace the backend completed when the session closed; witnesses read through the session\","
+                + "\"witnessValues\":\"omitted\","
+                + "\"trace\":{\"complete\":true,\"events\":1,\"firstSequence\":1,\"lastSequence\":1,\"byType\":{\"RequestObserved\":1}},"
                 + "\"witnesses\":[]}}");
         assertThat(EvidenceExport.toJson(result)).as("the same result exports the same text").isEqualTo(json);
     }
@@ -113,7 +115,23 @@ class EvidenceExportTest {
 
         assertThat(json).contains("\"kind\":\"ERROR\"").contains("\"evidence\":null")
                 .contains("\"diagnosticAssertions\":[{\"name\":\"decided before\",\"passed\":true,\"detail\":\"\"}]")
-                .contains("\"assertions\":[]");
+                .contains("\"verdictAssertions\":[]");
+    }
+
+    @Test
+    void theReportStatesTheDefinitionAndExecutionProvenanceInOneFixedOrderAndNeverAnythingTheCallerDidNotGive() {
+        ScenarioResult result = new ScenarioResult(new ScenarioOutcome.Cancelled("stopped"), Optional.empty());
+        EvidenceExport.Provenance provenance = new EvidenceExport.Provenance("sha-256:ab", 1, "n\"x", "rev-7",
+                Map.of("b", "2", "a", "1"), List.of("z.cap", "a.cap"), "kfake", Optional.empty());
+
+        String json = EvidenceExport.toJson(result, provenance);
+
+        assertThat(json).contains("\"provenance\":{\"definition\":{\"digest\":\"sha-256:ab\",\"schemaVersion\":1,\"name\":\"n\\\"x\","
+                + "\"revision\":\"rev-7\",\"parameters\":{\"a\":\"1\",\"b\":\"2\"},\"requiredCapabilities\":[\"a.cap\",\"z.cap\"]},"
+                + "\"execution\":{\"backend\":\"kfake\",\"implementationVersion\":null}}");
+        assertThat(EvidenceExport.toJson(result, new EvidenceExport.Provenance("sha-256:ab", 1, "n\"x", "rev-7",
+                Map.of("a", "1", "b", "2"), List.of("a.cap", "z.cap"), "kfake", Optional.of("1.2"))))
+                .contains("\"implementationVersion\":\"1.2\"");
     }
 
     @Test

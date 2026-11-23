@@ -204,7 +204,7 @@ func TestC128_theSecurityOfATargetReachesTheBackendAndIsNeverReturnedInARunAnOpe
 	} else {
 		t.Fatal(err)
 	}
-	if export, err := f.exportEvidence(id); err == nil {
+	if export, err := f.exportReport(id); err == nil {
 		said = append(said, export.String())
 	} else {
 		t.Fatal(err)

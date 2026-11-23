@@ -153,14 +153,14 @@ final class HostRuns {
      * The evidence of a terminal run as one document (D7-18). A run still going exports nothing and says to retry: the document
      * is made when the run ends and never changes, so it can never be a view of something half done.
      */
-    RemoteProto.RunEvidenceExport export(String runId) {
+    RemoteProto.RunReportExport export(String runId) {
         byte[] document = find(runId).exportDocument();
         if (document == null) {
             throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
                     .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY).setRetryable(true)
                     .setHint("the run is not terminal; its evidence is exported once it has ended").build());
         }
-        return RemoteProto.RunEvidenceExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
+        return RemoteProto.RunReportExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
                 .setDocument(com.google.protobuf.ByteString.copyFrom(document)).build();
     }
 
@@ -574,8 +574,13 @@ final class HostRuns {
             progress.finish();
             finalSteps = progress.snapshot();
             finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
-            // The export is made once, here, from the same things the run now states: it can never disagree with them or change.
-            exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()))
+            // The report is made once, here, from the same things the run now states: it can never disagree with them or change.
+            exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()),
+                            new EvidenceExport.Provenance(plan.provenance().getDigest(), plan.provenance().getSchemaVersion(),
+                                    plan.provenance().getName(), plan.provenance().getRevision(), plan.provenance().getParametersMap(),
+                                    plan.provenance().getRequiredCapabilityIdsList(), launch.provenance().getBackend(),
+                                    launch.provenance().hasImplementationVersion()
+                                            ? Optional.of(launch.provenance().getImplementationVersion()) : Optional.empty()))
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             endpoints = List.of();
             thread = null;

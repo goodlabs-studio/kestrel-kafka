@@ -4571,8 +4571,8 @@ class HostContractTest {
 
     // ---- C103, C104: the evidence export of a run (D7-18, Proposed) ---------------------------------------------------------------------
 
-    private RemoteProto.RunEvidenceExport export(String runId) {
-        return principal.scenarios.exportRunEvidence(RemoteProto.ExportRunEvidenceRequest.newBuilder().setRunId(runId).build());
+    private RemoteProto.RunReportExport export(String runId) {
+        return principal.scenarios.exportRunReport(RemoteProto.ExportRunReportRequest.newBuilder().setRunId(runId).build());
     }
 
     @Test
@@ -4581,12 +4581,12 @@ class HostContractTest {
         RemoteProto.ScenarioDefinition passing = definition("c103").addSteps(witnessAfter("ends", "t", 0))
                 .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
         RemoteProto.Run done = runToEnd("k1", passing);
-        RemoteProto.RunEvidenceExport first = export(runIdOf(createRun("k1", passing)));
+        RemoteProto.RunReportExport first = export(runIdOf(createRun("k1", passing)));
         String json = first.getDocument().toStringUtf8();
 
         assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
-        assertThat(first.getSchema()).isEqualTo("kestrel.evidence.v1");
-        assertThat(json).contains("\"schema\":\"kestrel.evidence.v1\"").contains("\"kind\":\"PASSED\"")
+        assertThat(first.getSchema()).isEqualTo("kestrel.run-report.v1");
+        assertThat(json).contains("\"schema\":\"kestrel.run-report.v1\"").contains("\"kind\":\"PASSED\"")
                 .contains("\"name\":\"end of t-0\",\"passed\":true").contains("\"path\":\"1\",\"kind\":\"witness\",\"status\":\"COMPLETED\"")
                 .contains("\"witnesses\":[{\"name\":\"ends\",\"kind\":\"partition-offsets\",\"answer\":\"present\"")
                 .contains("\"complete\":true");
@@ -4604,7 +4604,8 @@ class HostContractTest {
         RemoteProto.Run cancelled = cancel(waiting);
         String cancelledJson = export(waiting).getDocument().toStringUtf8();
         assertThat(cancelled.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
-        assertThat(cancelledJson).contains("\"kind\":\"CANCELLED\"").contains("\"evidence\":null").contains("\"assertions\":[]")
+        assertThat(cancelledJson).contains("\"kind\":\"CANCELLED\"").contains("\"evidence\":null").contains("\"verdictAssertions\":[]")
+                .contains("\"diagnosticAssertions\":[]")
                 .contains("\"status\":\"CANCELLED\"");
     }
 
@@ -4621,10 +4622,55 @@ class HostContractTest {
             assertThat(RemoteClient.detailOf(busy).getRetryable()).as("retry once the run has ended").isTrue();
         }
         assertThat(refusedWith(() -> export("run-nobody"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
-        assertThat(refusedWith(() -> principal.scenarios.exportRunEvidence(RemoteProto.ExportRunEvidenceRequest.newBuilder()
-                .setRunId(waiting).addRequiredFeatures("scenario.export.v99").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> principal.scenarios.exportRunReport(RemoteProto.ExportRunReportRequest.newBuilder()
+                .setRunId(waiting).addRequiredFeatures("scenario.report.v99").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> principal.scenarios.exportRunReport(RemoteProto.ExportRunReportRequest.newBuilder()
+                .setRunId(waiting).addRequiredFeatures("scenario.export.v1").build())))
+                .as("the feature of the export it replaced is not this one").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("scenario.report.v1").doesNotContain("scenario.export.v1");
         cancel(waiting);
-        assertThat(export(waiting).getSchema()).as("once it has ended it can be exported").isEqualTo("kestrel.evidence.v1");
+        assertThat(principal.scenarios.exportRunReport(RemoteProto.ExportRunReportRequest.newBuilder()
+                .setRunId(waiting).addRequiredFeatures("scenario.report.v1").build()).getSchema()).isEqualTo("kestrel.run-report.v1");
+        assertThat(export(waiting).getSchema()).as("once it has ended it can be exported").isEqualTo("kestrel.run-report.v1");
+    }
+
+    @Test
+    void c137_aReportStatesTheDefinitionAndExecutionProvenanceKeepsVerdictAndDiagnosticAssertionsApartSaysWhenEvidenceWasNotCompleteAndNeverCarriesASecretOrAWitnessValue() {
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioDefinition passing = definition("c137").addSteps(witnessAfter("ends", "t", 0))
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+        String runId = runIdOf(createRun("k1", passing));
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        RemoteProto.Run done = awaitTerminal(runId);
+
+        String json = export(runId).getDocument().toStringUtf8();
+
+        assertThat(json).contains("\"provenance\":{\"definition\":{\"digest\":\"" + done.getProvenance().getDigest() + "\"")
+                .contains("\"name\":\"c137\"").contains("\"requiredCapabilities\":[")
+                .contains("\"execution\":{\"backend\":\"scripted\",\"implementationVersion\":null}");
+        assertThat(json).as("the definition provenance is the run's own").contains("\"schemaVersion\":" + done.getProvenance().getSchemaVersion());
+        assertThat(json).contains("\"verdictAssertions\":[").contains("{\"name\":\"end of t-0\",\"passed\":true").contains("\"diagnosticAssertions\":[]");
+        assertThat(json).contains("\"evidenceScope\":\"summary\"").contains("\"complete\":true").contains("\"witnessValues\":\"omitted\"");
+        // The execution target is private configuration: a target that carries a secret (this backend cannot honour it, so the run
+        // ends unsupported) is reported as its backend alone.
+        RemoteProto.ExecutionTarget protectedTarget = target("scripted").setSecurity(secured(PASSWORD_SECRET))
+                .setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBindHost("127.0.0.1").setBasePort(19092)).build();
+        String secured = runIdOf(createRun("k3", passing, protectedTarget));
+        awaitTerminal(secured);
+        String securedJson = export(secured).getDocument().toStringUtf8();
+        assertThat(securedJson).contains("\"execution\":{\"backend\":\"scripted\",\"implementationVersion\":null}");
+        assertThat(securedJson + json).as("no credential and no private configuration").doesNotContain(PASSWORD_SECRET)
+                .doesNotContain("PRIVATE KEY").doesNotContain("19092").doesNotContain("127.0.0.1");
+
+        String waiting = runIdOf(createRun("k2", definition("c137b").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(waiting);
+        cancel(waiting);
+        String incomplete = export(waiting).getDocument().toStringUtf8();
+        assertThat(incomplete).as("a run that never judged a complete trace says it had no evidence").contains("\"evidence\":null")
+                .contains("\"evidenceScope\":\"summary\"").contains("\"provenance\":{\"definition\":{");
     }
 
     // ---- C105 .. C111: group and topology witnesses, the group recovery and transaction visibility oracles (D4-02, D1-11, D7-15, D7-16; Proposed) ----

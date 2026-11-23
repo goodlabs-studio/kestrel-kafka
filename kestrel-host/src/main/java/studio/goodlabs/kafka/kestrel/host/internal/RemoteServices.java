@@ -308,10 +308,10 @@ public final class RemoteServices {
         }
 
         @Override
-        public void exportRunEvidence(RemoteProto.ExportRunEvidenceRequest request, StreamObserver<RemoteProto.RunEvidenceExport> out) {
+        public void exportRunReport(RemoteProto.ExportRunReportRequest request, StreamObserver<RemoteProto.RunReportExport> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.exportRunEvidence(request.getRunId());
+                return core.exportRunReport(request.getRunId());
             });
         }
 
