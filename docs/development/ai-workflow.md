@@ -37,4 +37,4 @@ Everything else is the agent's call. Never publish, tag a release or merge witho
 
 ## 5. Completion criteria
 
-A change is complete when: the acceptance tests run and pass, with evidence (command and result) in the PR; relevant regression tests pass; documentation and ADR status are aligned with the code (an ADR that says something is unimplemented, or an overview that calls an accepted ADR "proposed", is a bug); and the PR states the remaining limitations plainly, without overstating what was verified.
+A change is complete when: the acceptance tests run and pass, with evidence (command and result) in the PR; relevant regression tests pass; documentation and ADR status are aligned with the code (the source comments of a changed public Java API or versioned schema are true, since the generated references, `./gradlew docs`, are built from them) (an ADR that says something is unimplemented, or an overview that calls an accepted ADR "proposed", is a bug); and the PR states the remaining limitations plainly, without overstating what was verified.
