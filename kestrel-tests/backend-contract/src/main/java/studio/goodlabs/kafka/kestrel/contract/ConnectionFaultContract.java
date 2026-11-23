@@ -218,8 +218,13 @@ public interface ConnectionFaultContract extends ObservationFixture {
     CapabilityId STALL_OUTPUT = new CapabilityId("fault.connection.stall-output");
     CapabilityId BLACKHOLE = new CapabilityId("fault.connection.blackhole");
 
-    /** The release bound the stall tests use: long enough to see the stall, short enough to see its release. */
-    Duration STALL_BOUND = Duration.ofMillis(800);
+    /**
+     * The release bound the stall tests use: long enough to see the stall, short enough to see its release. The bound runs
+     * from the moment the stall begins (for a stall at an input boundary, when the request before it has been read), and the
+     * test asserts "still held" a third of it later, so the margin is what a loaded host may lose between the two (#247):
+     * about two seconds, where 800 ms left a third of a second and a CI pause released the stall before it was looked at.
+     */
+    Duration STALL_BOUND = Duration.ofSeconds(3);
 
     private void assumeStall(CapabilityId capability) {
         Assumptions.assumeTrue(createBackend().capabilities().supports(capability), capability + " is not advertised");
