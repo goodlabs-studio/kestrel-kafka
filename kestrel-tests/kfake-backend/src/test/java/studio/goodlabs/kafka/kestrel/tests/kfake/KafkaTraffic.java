@@ -31,6 +31,7 @@ import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponsesRecorded;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.TransactionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
@@ -621,33 +622,23 @@ final class KafkaTraffic
 
     @Override
     public void prepare(ClusterSession session) {
+        long since = sidecar.lastRecordedSequence(session.id().value()) + 1;
         lister(session);
         list(session);
-        awaitRecorded(session);
+        awaitRecorded(session, since);
     }
 
     /**
-     * Returns once the trace of the session has stopped growing. The transport records a response after it has
-     * written it, so the response to the last request of a preparation can be recorded after the client has read
-     * it, and so after the contract arms its rule and fixes the replay cursor: the probe would then see that
-     * ResponseWritten without the RequestObserved that caused it. Waiting for a quiet trace before the arming
-     * closes that window (a response is recorded within microseconds of its write; the wait is far longer).
+     * Returns once every request the session has recorded has its response in the observed trace (ADR-0006,
+     * completion-boundary synchronisation, {@link ResponsesRecorded}). The transport records a response after it has
+     * written it, so the response to the last request of a preparation can be recorded after the client has read it,
+     * and so after the contract arms its rule and fixes the replay cursor. A preparation that does not settle within
+     * the bound fails the fixture; it is never taken as settled. Only the requests of this preparation are judged
+     * ({@code since}): the session keeps a bounded trace, so its start may be gone.
      */
-    private void awaitRecorded(ClusterSession session) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        long last = -1;
-        int quiet = 0;
-        while (quiet < 3 && System.nanoTime() < deadline) {
-            long now = sidecar.lastRecordedSequence(session.id().value());
-            quiet = now == last ? quiet + 1 : 0;
-            last = now;
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
-        }
+    private void awaitRecorded(ClusterSession session, long since) {
+        ResponsesRecorded.await(session, since, () -> sidecar.lastRecordedSequence(session.id().value()),
+                java.time.Duration.ofSeconds(10));
     }
 
     private KafkaConsumer<byte[], byte[]> lister(ClusterSession session) {
@@ -708,8 +699,9 @@ final class KafkaTraffic
 
     @Override
     public void prepare(ClusterSession session, String group) {
+        long since = sidecar.lastRecordedSequence(session.id().value()) + 1;
         fetcher(session, group);
-        awaitRecorded(session);
+        awaitRecorded(session, since);
     }
 
     private KafkaConsumer<byte[], byte[]> fetcher(ClusterSession session, String group) {
