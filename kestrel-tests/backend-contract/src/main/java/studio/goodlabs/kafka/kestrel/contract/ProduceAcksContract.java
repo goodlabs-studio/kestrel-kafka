@@ -57,16 +57,17 @@ public interface ProduceAcksContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
             traffic.sendProduceWithAcks(session, (short) -1);
+            traffic.sendFetches(session, 1);
             long boundary = traffic.lastRecordedSequence(session);
             List<ScenarioEvent> events = catchUp(probe, boundary);
 
-            assertThat(events).as("the stimulus was observed").isNotEmpty();
-            assertThat(events.stream()
-                            .filter(ScenarioEvent.RequestObserved.class::isInstance)
-                            .map(ScenarioEvent.RequestObserved.class::cast)
-                            .filter(r -> !r.api().equals(KnownKafkaIds.PRODUCE))
-                            .filter(r -> r.produceAcks().isPresent())
-                            .count())
+            List<ScenarioEvent.RequestObserved> others = events.stream()
+                    .filter(ScenarioEvent.RequestObserved.class::isInstance)
+                    .map(ScenarioEvent.RequestObserved.class::cast)
+                    .filter(r -> !r.api().equals(KnownKafkaIds.PRODUCE))
+                    .toList();
+            assertThat(others).as("a request that is not a Produce was observed, so the check is not vacuous").isNotEmpty();
+            assertThat(others.stream().filter(r -> r.produceAcks().isPresent()).count())
                     .as("a request that is not a Produce has no acknowledgment mode")
                     .isZero();
         }
