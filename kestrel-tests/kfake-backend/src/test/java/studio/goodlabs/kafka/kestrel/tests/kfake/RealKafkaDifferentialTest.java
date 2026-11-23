@@ -184,20 +184,20 @@ class RealKafkaDifferentialTest {
     private static RunRecord runSubject(Scenario scenario) {
         ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(scenario.topic(), 1)), KafkaTarget.of(3, 9));
         ClusterSession[] opened = new ClusterSession[1];
-        try {
-            return SideRunner.run(identity(Role.SUBJECT, scenario),
-                    () -> {
-                        // the sidecar and the session are part of the subject's run: failing here is a record, not a lost report
-                        opened[0] = GrpcClusterBackend.connect(sidecar().channel()).start(spec);
-                        return provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"),
-                                "kfake; effective=" + opened[0].effectiveCompatibility().map(Object::toString).orElse("unreported"));
-                    },
-                    () -> scenario.workload().apply(KafkaTraffic.bootstrap(opened[0])));
-        } finally {
-            if (opened[0] != null) {
-                opened[0].close();
-            }
-        }
+        return SideRunner.run(identity(Role.SUBJECT, scenario),
+                () -> {
+                    // the sidecar and the session are part of the subject's run: failing here is a record, not a lost report
+                    opened[0] = GrpcClusterBackend.connect(sidecar().channel()).start(spec);
+                    return provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"),
+                            "kfake; effective=" + opened[0].effectiveCompatibility().map(Object::toString).orElse("unreported"));
+                },
+                () -> scenario.workload().apply(KafkaTraffic.bootstrap(opened[0])),
+                // closing is an RPC and can fail with the backend: it belongs to the side's record, not after it
+                () -> {
+                    if (opened[0] != null) {
+                        opened[0].close();
+                    }
+                });
     }
 
     private static void createTopic(String bootstrap, String topic) {

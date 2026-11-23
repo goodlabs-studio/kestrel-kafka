@@ -19,7 +19,7 @@ public final class FidelityCatalogue {
 
     public static final List<String> HEADER = List.of(
             "scenario_id", "contract", "scenario_type", "backends", "capabilities", "kafka_targets", "clients", "mechanism",
-            "witnesses", "invariants", "fidelity", "evidence", "limitations", "variant", "client_config");
+            "witnesses", "invariants", "fidelity", "evidence", "limitations", "variant", "client_config", "expected");
 
     private static final Set<String> TYPES = Set.of("baseline", "fault", "robustness");
     private static final Set<String> MECHANISMS = Set.of(
@@ -116,6 +116,40 @@ public final class FidelityCatalogue {
         return out;
     }
 
+    /**
+     * The retained verdict is recomputed with {@link Comparison} from the two recorded runs and the catalogue's own
+     * invariants and expectations, never from the retained text of the contract: a result whose observations contradict
+     * its claim, or whose stored cause or classification does not follow from them, is refused.
+     */
+    private static List<String> recompute(String where, String id, String[] c, FidelityClass fidelity, RetainedResult result) {
+        Map<String, String> expected = new java.util.TreeMap<>();
+        for (String pair : c[15].equals("-") ? new String[0] : c[15].split(" ")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) {
+                return List.of(id + ": expected has the malformed entry " + pair + " (write k=v, separated by spaces)");
+            }
+            expected.put(pair.substring(0, eq), pair.substring(eq + 1));
+        }
+        Comparison.Result recomputed;
+        try {
+            recomputed = Comparison.compare(
+                    result.reference().toRunRecord(result.scenario(), result.variant()),
+                    result.subject().toRunRecord(result.scenario(), result.variant()),
+                    new Comparison.Contract(new java.util.TreeSet<>(List.of(c[9].split(" "))), expected));
+        } catch (IllegalArgumentException e) {
+            return List.of(where + " cannot be re-evaluated: " + e.getMessage());
+        }
+        List<String> problems = new ArrayList<>();
+        if (recomputed.fidelity() != fidelity) {
+            problems.add(where + " is " + fidelity.label() + " but its recorded runs re-evaluate to " + recomputed.fidelity().label()
+                    + " (" + recomputed.cause() + ": " + recomputed.details() + ")");
+        }
+        if (!result.cause().equals(recomputed.cause().name())) {
+            problems.add(where + " records cause " + result.cause() + " but its runs re-evaluate to " + recomputed.cause());
+        }
+        return problems;
+    }
+
     static List<String> checkRetained(String id, String[] c, FidelityClass fidelity, String document) {
         List<String> problems = new ArrayList<>();
         RetainedResult result;
@@ -183,11 +217,12 @@ public final class FidelityCatalogue {
             problems.add(where + " used mechanism " + result.subject().mechanism() + ", not the claimed " + c[7]);
         }
         for (String invariant : c[9].split(" ")) {
-            if (conforming && (!result.reference().observables().containsKey(invariant)
-                    || !result.subject().observables().containsKey(invariant))) {
+            if (!result.reference().observables().containsKey(invariant)
+                    || !result.subject().observables().containsKey(invariant)) {
                 problems.add(where + " does not record the invariant " + invariant);
             }
         }
+        problems.addAll(recompute(where, id, c, fidelity, result));
         return problems;
     }
 }
