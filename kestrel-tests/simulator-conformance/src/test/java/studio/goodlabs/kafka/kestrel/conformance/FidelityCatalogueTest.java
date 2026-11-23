@@ -1,0 +1,109 @@
+package studio.goodlabs.kafka.kestrel.conformance;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+import org.junit.jupiter.api.Test;
+
+/** The fidelity catalogue is validated on every build, without Docker. */
+class FidelityCatalogueTest {
+
+    private static Path root() {
+        Path dir = Path.of("").toAbsolutePath();
+        while (dir != null && !Files.isDirectory(dir.resolve("docs/conformance"))) {
+            dir = dir.getParent();
+        }
+        assertThat(dir).as("the repository root").isNotNull();
+        return dir;
+    }
+
+    private static List<String> catalogue() throws IOException {
+        return Files.readAllLines(root().resolve("docs/conformance/fidelity-catalogue.tsv"));
+    }
+
+    private static String advertised() throws IOException {
+        return Files.readString(root().resolve("kestrel-backends/kfake/adapter/capability/capability.go"));
+    }
+
+    /** The fidelity a retained result file records, found by its path relative to the repository. */
+    private static String retained(String relative) {
+        try {
+            Path file = root().resolve(relative);
+            if (!Files.isRegularFile(file)) {
+                return null;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"fidelity\": \"([^\"]+)\"").matcher(Files.readString(file));
+            return m.find() ? m.group(1) : null;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static List<String> problems(List<String> lines) throws IOException {
+        return FidelityCatalogue.problems(lines, advertised(), FidelityCatalogueTest::retained);
+    }
+
+    private static List<String> with(List<String> lines, int column, String to) {
+        return with(lines, 1, column, to);
+    }
+
+    private static List<String> with(List<String> lines, int row, int column, String to) {
+        List<String> changed = new ArrayList<>(lines);
+        String[] c = changed.get(row).split("\t", -1);
+        c[column] = to;
+        changed.set(row, String.join("\t", c));
+        return changed;
+    }
+
+    @Test
+    void theCatalogueIsWellFormedAndEveryClaimHasTheEvidenceItNeeds() throws IOException {
+        assertThat(problems(catalogue())).isEmpty();
+    }
+
+    @Test
+    void aClaimBeyondUnverifiedWithoutARetainedResultIsRefused() throws IOException {
+        // the second scenario is Unverified and has no result: calling it Reproduced is a claim nobody produced
+        assertThat(problems(with(catalogue(), 2, 10, "Reproduced"))).anyMatch(p -> p.contains("claimed with no retained result"));
+    }
+
+    @Test
+    void aClaimThatContradictsItsRetainedResultIsRefused() throws IOException {
+        List<String> lines = catalogue();
+        String[] first = lines.get(1).split("\t", -1);
+        assertThat(first[10]).as("the first scenario has a retained result").isNotEqualTo("Unverified");
+        String other = first[10].equals("Divergent") ? "Reproduced" : "Divergent";
+        assertThat(problems(with(lines, 10, other))).anyMatch(p -> p.contains("the retained result says"));
+    }
+
+    @Test
+    void aCapabilityTheBackendDoesNotAdvertiseIsRefused() throws IOException {
+        assertThat(problems(with(catalogue(), 4, "fault.invented.thing"))).anyMatch(p -> p.contains("fault.invented.thing"));
+    }
+
+    @Test
+    void aDuplicateScenarioAndAnEmptyColumnAreRefused() throws IOException {
+        List<String> twice = new ArrayList<>(catalogue());
+        twice.add(twice.get(1));
+        assertThat(problems(twice)).anyMatch(p -> p.contains("listed twice"));
+        assertThat(problems(with(catalogue(), 8, ""))).anyMatch(p -> p.contains("witnesses is empty"));
+    }
+
+    @Test
+    void anUnknownClassificationIsRefused() throws IOException {
+        assertThat(problems(with(catalogue(), 10, "Probably fine"))).anyMatch(p -> p.contains("not a fidelity classification"));
+    }
+
+    private static final Function<String, String> NONE = path -> null;
+
+    @Test
+    void withNoRetainedResultsEveryNonUnverifiedClaimFails() throws IOException {
+        List<String> claimed = new ArrayList<>(catalogue());
+        claimed.set(1, String.join("\t", claimed.get(1).split("\t", -1)[0], "c", "baseline", "kfake", "-", "3.9", "kafka-clients", "none", "w", "i", "Divergent", "x.json", "-"));
+        assertThat(FidelityCatalogue.problems(claimed, advertised(), NONE)).anyMatch(p -> p.contains("no retained result"));
+    }
+}

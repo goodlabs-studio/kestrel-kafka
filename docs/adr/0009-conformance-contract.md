@@ -2,7 +2,7 @@
 
 **Status:** Accepted. (ADR-0008, the consumer API and distribution strategy, was reserved by #30 and now exists; this ADR took the next number so neither renumbered.)
 
-**Implementation:** Planned for the harness. The comparison and the result record are defined here and nothing executes them: the prerequisites (a production backend, the control protocol, a scenario runner) now exist, but no conformance harness, matrix or real-Kafka reference run has been built (#26).
+**Implementation:** Partial (#26). The result record, the verdict function (`Comparison`), the structured result (`kestrel.conformance-result.v1`), the validated fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`) and the real-Kafka reference fixture (one pinned `apache/kafka` broker in KRaft mode in a container, `RealKafkaFixture`) exist in `kestrel-tests/simulator-conformance`, and one differential comparison runs: `produce.acked-durable` on kfake against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 (`:kestrel-tests:kfake-backend:realKafkaConformance`, opt-in, Docker, never part of `build`), classified **Reproduced** with its result retained. Not done: any fault scenario against real Kafka (the reference has no injection mechanism, so such a comparison is `Inconclusive` by the rules above), a 4.x release, a second client, consumer-group comparisons.
 
 ## Context
 
