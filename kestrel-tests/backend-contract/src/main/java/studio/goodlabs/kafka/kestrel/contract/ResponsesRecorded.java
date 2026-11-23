@@ -31,19 +31,42 @@ public final class ResponsesRecorded {
     private ResponsesRecorded() {}
 
     /**
-     * Waits until every request the session recorded from sequence {@code since} on (up to {@code recorded}, read at
-     * each look) has its response in the observed trace, for at most {@code timeout}. A caller that has already
-     * settled what came before passes the sequence after it: a session keeps a bounded trace, so reading from
-     * the start is not always possible, and a response to an earlier request is not judged here.
+     * Starts watching the session, live, <em>before</em> the preparation's traffic: a session keeps a bounded trace,
+     * so a trace read from the start after the traffic can already have lost its beginning. What the session
+     * recorded before this call is not judged here (a caller settles its earlier traffic with its own watch). Call
+     * {@link Watch#await} once the client's preparation requests have finished.
      */
-    public static void await(ClusterSession session, long since, LongSupplier recorded, Duration timeout) {
-        ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(Math.max(1, since)));
-        await(() -> {
-            probe.error().ifPresent(e -> {
-                throw new AssertionError("the observation stream failed while waiting for responses", e);
-            });
-            return probe.events();
-        }, Math.max(1, since) - 1, recorded, timeout, POLL);
+    public static Watch watch(ClusterSession session, LongSupplier recorded) {
+        ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+        // Read after the subscription is established: nothing recorded after this point can be missed.
+        return new Watch(probe, recorded, recorded.getAsLong());
+    }
+
+    /** A live view of the trace since {@link #watch}. */
+    public static final class Watch {
+        private final ObservationProbe probe;
+        private final LongSupplier recorded;
+        private final long floor;
+
+        private Watch(ObservationProbe probe, LongSupplier recorded, long floor) {
+            this.probe = probe;
+            this.recorded = recorded;
+            this.floor = floor;
+        }
+
+        /**
+         * Waits until every request recorded since the watch began (up to the backend's last recorded sequence, read
+         * at each look) has its response in the observed trace, for at most {@code timeout}; fails with an
+         * {@link AssertionError} naming what is missing otherwise.
+         */
+        public void await(Duration timeout) {
+            ResponsesRecorded.await(() -> {
+                probe.error().ifPresent(e -> {
+                    throw new AssertionError("the observation stream failed while waiting for responses", e);
+                });
+                return probe.events();
+            }, floor, recorded, timeout, POLL);
+        }
     }
 
     /**
