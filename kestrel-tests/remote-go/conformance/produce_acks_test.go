@@ -27,6 +27,14 @@ func TestC138_aProduceAcksIsATypedFieldReportedAsSentNeverDefaultedAndAReaderTre
 		{"the leader", kgo.LeaderAck(), 1},
 		{"none", kgo.NoAck(), 0},
 	}
+	// Subscribe live before the first Produce, then take one mode at a time: the next Produce is sent only once the previous
+	// one has been observed. An acks=0 Produce has no acknowledgment, and the three clients use three connections, so
+	// nothing else orders them.
+	s := f.subscribe(t, f.sess, &remotev1.SubscribeRequest{SessionId: id})
+	first, err := s.next(30 * time.Second)
+	if err != nil || first.GetSubscribed() == nil {
+		t.Fatalf("expected the subscription to be confirmed, got %v (%v)", first, err)
+	}
 	for _, m := range modes {
 		cl, err := kgo.NewClient(kgo.SeedBrokers(opened.GetBootstrapServers()[0]), kgo.DefaultProduceTopic("t"),
 			kgo.RequiredAcks(m.acks), kgo.DisableIdempotentWrite())
@@ -34,46 +42,40 @@ func TestC138_aProduceAcksIsATypedFieldReportedAsSentNeverDefaultedAndAReaderTre
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr(); err != nil {
-			cancel()
-			cl.Close()
-			t.Fatalf("producing with acks %s: %v", m.name, err)
-		}
+		err = cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr()
 		cancel()
 		cl.Close()
-	}
-
-	s := f.subscribe(t, f.sess, &remotev1.SubscribeRequest{SessionId: id, FromStart: true})
-	var produces []*remotev1.ObservedEvent_RequestObserved
-	deadline := time.Now().Add(30 * time.Second)
-	for len(produces) < len(modes) && time.Now().Before(deadline) {
-		m, err := s.next(2 * time.Second)
 		if err != nil {
-			if err == errNoEvent {
-				continue
-			}
-			t.Fatalf("the stream ended before every Produce was observed: %v", err)
+			t.Fatalf("producing with acks %s: %v", m.name, err)
 		}
-		if e := m.GetEvent(); e != nil {
-			ro := e.GetRequestObserved()
+
+		var produce *remotev1.ObservedEvent_RequestObserved
+		deadline := time.Now().Add(30 * time.Second)
+		for produce == nil && time.Now().Before(deadline) {
+			msg, err := s.next(2 * time.Second)
+			if err != nil {
+				if err == errNoEvent {
+					continue
+				}
+				t.Fatalf("the stream ended before the Produce with acks %s was observed: %v", m.name, err)
+			}
+			ro := msg.GetEvent().GetRequestObserved()
 			if ro == nil {
 				continue
 			}
 			if ro.GetApiKey() == 0 {
-				produces = append(produces, ro)
+				produce = ro
 			} else if ro.ProduceAcks != nil {
 				t.Fatalf("a request that is not a Produce reported an acknowledgment mode: %v", ro)
 			}
 		}
-	}
-	if len(produces) != len(modes) {
-		t.Fatalf("expected %d observed Produce requests, got %d", len(modes), len(produces))
-	}
-	for i, m := range modes {
-		if produces[i].ProduceAcks == nil {
+		if produce == nil {
+			t.Fatalf("the Produce with acks %s was not observed in time", m.name)
+		}
+		if produce.ProduceAcks == nil {
 			t.Fatalf("the Produce with acks %s reported no acknowledgment mode (not observed)", m.name)
 		}
-		if got := produces[i].GetProduceAcks(); got != m.want {
+		if got := produce.GetProduceAcks(); got != m.want {
 			t.Fatalf("the Produce with acks %s must report %d as the client sent it, got %d", m.name, m.want, got)
 		}
 	}
