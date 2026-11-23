@@ -1,0 +1,256 @@
+orka_id	orka_status	scenario_ids	category	ownership	mechanism	kafka_requirement	kestrel_capabilities	kfake	real_kafka	fidelity	realism	gap
+N-01	MISSING		N	composable	transport	Client-to-proxy connect refused after transient LB outage	fault.connection.refuse	supported	no-fixture	Unverified	realistic	-
+N-02	PARTIAL	resilience-p03-proxy-abrupt-termination-alo	N	composable	transport	Client-to-proxy established TCP connection resets (RST)	fault.arming	partial	no-fixture	Unverified	realistic	connection-reset-not-offered
+N-03	MISSING		N	composable	transport	Client-to-proxy connection closes cleanly (FIN) with in-flight request	fault.arming	partial	no-fixture	Unverified	realistic	connection-close-with-in-flight-not-offered
+N-04	PARTIAL	resilience-k04-partition-leader-failure-alo	N	generic	transport	Proxy-to-one-broker connection drops before request forwarded	fault.arming	partial	no-fixture	Unverified	realistic	disconnect-before-apply-offered-for-produce-only
+N-05	PARTIAL	resilience-t05-ambiguous-produce-ack-idempotent	N	generic	wire-loss	Proxy-to-one-broker connection drops after request forwarded but before response	fault.arming observation.field.request-observed.produce-acks observation.field.request-observed.producer-identity	supported	no-fixture	Unverified	realistic	-
+N-06	PARTIAL	resilience-k03-broker-rolling-restart-alo	N	generic	transport	Proxy-to-all-brokers network cut then restored	fault.connection.blackhole	partial	no-fixture	Unverified	realistic	all-brokers-cut-not-driven-as-one-fault
+N-07	MISSING		N	generic	transport	Only bootstrap broker reachable, partition leader unreachable	-	unsupported	no-fixture	Unverified	realistic	per-broker-reachability-not-offered
+N-08	MISSING		N	generic	transport	Bootstrap address inaccessible but previously discovered brokers reachable	fault.connection.refuse	partial	no-fixture	Unverified	realistic	bootstrap-only-refusal-not-offered
+N-09	MISSING		N	generic	transport	Half-open upstream connection (silent blackhole)	fault.connection.blackhole	supported	no-fixture	Unverified	realistic	-
+N-10	MISSING		N	generic	transport	Half-open downstream connection (silent blackhole)	fault.connection.blackhole	supported	no-fixture	Unverified	realistic	-
+N-11	MISSING		N	generic	transport	Upstream response latency spikes then normalizes	fault.connection.stall-output	partial	no-fixture	Unverified	adversarial	bounded-stall-not-latency-profile
+N-12	MISSING		N	generic	transport	Upstream request latency spikes then normalizes	fault.connection.stall-input	partial	no-fixture	Unverified	adversarial	bounded-stall-not-latency-profile
+N-13	UNSUPPORTED		N	inapplicable	none	Packet fragmentation / short TCP reads and writes	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+N-14	MISSING		N	generic	transport	TCP connection dropped midway through request body	fault.connection.stall-input	partial	no-fixture	Unverified	adversarial	mid-frame-close-not-offered
+N-15	MISSING		N	generic	transport	TCP connection dropped midway through response body	fault.connection.stall-output	partial	no-fixture	Unverified	adversarial	mid-frame-close-not-offered
+N-16	PARTIAL	resilience-x03-repeated-broker-proxy-churn-eos	N	generic	transport	Network intermittently flaps across retry cycles	fault.connection.blackhole	partial	no-fixture	Unverified	realistic	repeated-flapping-not-composed-in-a-scenario
+N-17	MISSING		N	inapplicable	none	DNS record switches IP addresses for upstream broker	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+N-18	MISSING		N	inapplicable	none	DNS unavailable briefly; cached addresses usable or recover on restoration	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+N-19	UNSUPPORTED		N	inapplicable	none	IPv4/IPv6 resolution or mixed families change	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+N-20	PARTIAL	resilience-p05-cross-proxy-failover-alo	N	orka-only	none	Asymmetric network partition: Proxy A sees broker X, Proxy B does not	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+B-01	PARTIAL	resilience-k03-broker-rolling-restart-alo	B	generic	topology	Follower broker gracefully restarts	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-02	COVERED	resilience-k03-broker-rolling-restart-alo,resilience-k04-partition-leader-failure-alo	B	generic	topology	Partition leader broker gracefully restarts	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-03	COVERED	resilience-k04-partition-leader-failure-alo,resilience-k04-partition-leader-failure-eos,resilience-k04-partition-leader-failure-idempotent	B	generic	topology	Partition leader broker crashes (SIGKILL)	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-04	COVERED	resilience-k05-group-coordinator-failover-alo,resilience-t02-not-coordinator-alo	B	generic	topology	Group coordinator broker restarts	cluster.mutation.rehash-coordinators	partial	no-fixture	Unverified	realistic	coordinator-move-without-broker-restart
+B-05	COVERED	resilience-k06-txn-coordinator-failover-eos,resilience-t03-txn-coordinator-loss-eos	B	generic	topology	Transaction coordinator broker restarts	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-06	COVERED	resilience-k03-broker-rolling-restart-alo,resilience-k03-broker-rolling-restart-eos,resilience-k03-broker-rolling-restart-idempotent	B	generic	topology	Every broker rolls sequentially with sustained traffic	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-07	PARTIAL	resilience-k03-broker-rolling-restart-eos	B	generic	topology	Two brokers restart concurrently while quorum remains	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-08	MISSING		B	generic	topology	Entire broker cluster offline then back online	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-09	PARTIAL	resilience-k03-broker-rolling-restart-alo	B	generic	topology	Existing broker replaced with same broker ID, new process incarnation	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+B-10	PARTIAL	resilience-k01-broker-scale-up-alo,resilience-k02-broker-scale-down-alo	B	generic	topology	Existing broker replaced with new broker ID/host	cluster.mutation.add-broker cluster.mutation.remove-broker	partial	no-fixture	Unverified	realistic	replacement-with-same-data-not-modelled
+B-11	COVERED	resilience-k01-broker-scale-up-alo,resilience-k01-broker-scale-up-eos,resilience-k01-broker-scale-up-idempotent	B	generic	topology	Add broker to cluster (scale-out)	cluster.mutation.add-broker	supported	no-fixture	Unverified	realistic	-
+B-12	COVERED	resilience-k02-broker-scale-down-alo,resilience-k02-broker-scale-down-eos,resilience-k02-broker-scale-down-idempotent	B	generic	topology	Remove broker from cluster (scale-in)	cluster.mutation.remove-broker	supported	no-fixture	Unverified	realistic	-
+B-13	PARTIAL	resilience-k02-broker-scale-down-alo	B	generic	topology	Broker drains before removal while leadership transfers	-	unsupported	no-fixture	Unverified	realistic	draining-not-modelled
+B-14	MISSING		B	generic	topology	Broker advertised hostname changes	cluster.endpoints	unsupported	no-fixture	Unverified	realistic	endpoints-fixed-at-session-start
+B-15	MISSING		B	generic	topology	Broker advertised port/listener changes	cluster.endpoints	unsupported	no-fixture	Unverified	realistic	endpoints-fixed-at-session-start
+B-16	MISSING		B	generic	topology	Broker temporarily not registered with controller/quorum	-	unsupported	no-fixture	Unverified	realistic	controller-election-not-modelled
+B-17	COVERED	resilience-k08-controller-leadership-change-alo,resilience-k08-controller-leadership-change-eos	B	generic	topology	KRaft controller leadership changes without broker loss	-	unsupported	no-fixture	Unverified	realistic	controller-election-not-modelled
+B-18	MISSING		B	generic	topology	KRaft quorum minority isolated; broker data quorum still healthy	-	unsupported	no-fixture	Unverified	realistic	controller-election-not-modelled
+B-19	UNSUPPORTED		B	inapplicable	none	Cluster ID differs after accidental bootstrap to another cluster	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+L-01	COVERED	resilience-k04-partition-leader-failure-alo,resilience-t01-not-leader-or-follower-alo,resilience-t01-not-leader-or-follower-idempotent	L	generic	synthetic-broker-response	Produce reaches previous partition leader after movement (`NOT_LEADER_OR_FOLLOWER`)	fault.arming cluster.mutation.move-leader	partial	no-fixture	Unverified	realistic	stale-route-after-real-movement-not-composed
+L-02	PARTIAL	resilience-k04-partition-leader-failure-alo	L	generic	synthetic-broker-response	Fetch reaches previous partition leader after movement (`NOT_LEADER_OR_FOLLOWER`)	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-03	PARTIAL	resilience-k04-partition-leader-failure-alo	L	generic	synthetic-broker-response	Leader is temporarily unknown (`LEADER_NOT_AVAILABLE`)	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-04	MISSING		L	generic	synthetic-broker-response	Stale `UNKNOWN_TOPIC_OR_PARTITION` from broker	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-05	MISSING		L	generic	synthetic-broker-response	Leader epoch lower than current (`FENCED_LEADER_EPOCH`)	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-06	MISSING		L	generic	synthetic-broker-response	Leader epoch higher than broker knows (`UNKNOWN_LEADER_EPOCH`)	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-07	PARTIAL	resilience-k04-partition-leader-failure-alo	L	generic	topology	Leader election during Metadata response construction	-	unsupported	no-fixture	Unverified	realistic	fault-on-metadata-not-offered
+L-08	PARTIAL	resilience-x03-repeated-broker-proxy-churn-eos	L	generic	topology	Leader changes twice before first refresh completes	cluster.mutation.move-leader	partial	no-fixture	Unverified	realistic	double-movement-before-refresh-not-composed
+L-09	MISSING		L	generic	synthetic-broker-response	Metadata refresh returns stale leader after newer result	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-10	PARTIAL	resilience-k04-partition-leader-failure-alo	L	generic	topology	One partition leader moves while others stay put	cluster.mutation.move-leader	supported	no-fixture	Unverified	realistic	-
+L-11	PARTIAL	resilience-k01-broker-scale-up-alo	L	generic	topology	Partition reassigned to a newly added broker	-	unsupported	no-fixture	Unverified	realistic	partition-reassignment-not-modelled
+L-12	PARTIAL	resilience-k04-partition-leader-failure-alo	L	generic	topology	Preferred leader election while clients active	cluster.mutation.move-leader	partial	no-fixture	Unverified	realistic	preferred-election-is-a-leader-move
+L-13	COVERED	resilience-k07-isr-shrink-recover-alo,resilience-k07-isr-shrink-recover-eos	L	generic	broker-state	ISR shrinks below min.insync.replicas (`NOT_ENOUGH_REPLICAS`)	-	unsupported	no-fixture	Unverified	realistic	no-replication-model
+L-14	MISSING		L	generic	synthetic-broker-response	Append succeeds but acks=all fails (`NOT_ENOUGH_REPLICAS_AFTER_APPEND`)	-	unsupported	no-fixture	Unverified	adversarial	no-replication-model
+L-15	MISSING		L	generic	synthetic-broker-response	Request times out while leader unchanged (`REQUEST_TIMED_OUT`)	fault.arming	partial	no-fixture	Unverified	adversarial	produce-only
+L-16	MISSING		L	generic	synthetic-broker-response	Low replication watermark during election (`OFFSET_NOT_AVAILABLE`)	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-17	MISSING		L	generic	synthetic-broker-response	Metadata advertises offline broker in replica list but valid leader	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+L-18	MISSING		L	generic	topology	Topic A leader and topic B leader change simultaneously	cluster.mutation.move-leader	partial	no-fixture	Unverified	realistic	simultaneous-movement-not-composed
+G-01	COVERED	resilience-k05-group-coordinator-failover-alo,resilience-t02-not-coordinator-alo	G	generic	synthetic-broker-response	Group coordinator moves (`NOT_COORDINATOR` in Heartbeat)	-	unsupported	no-fixture	Unverified	realistic	fault-not-offered-for-this-api
+G-02	PARTIAL	resilience-t02-not-coordinator-alo	G	generic	synthetic-broker-response	Coordinator moves during FindCoordinator response	-	unsupported	no-fixture	Unverified	realistic	fault-not-offered-for-this-api
+G-03	PARTIAL	resilience-t06-coordinator-load-in-progress-alo	G	generic	synthetic-broker-response	`COORDINATOR_NOT_AVAILABLE` while internal state migrates	fault.arming	partial	no-fixture	Unverified	realistic	offset-commit-only
+G-04	COVERED	resilience-t06-coordinator-load-in-progress-alo	G	generic	synthetic-broker-response	`COORDINATOR_LOAD_IN_PROGRESS` on valid coordinator	-	unsupported	no-fixture	Unverified	realistic	code-14-not-in-the-offered-set
+G-05	PARTIAL	resilience-k05-group-coordinator-failover-alo	G	generic	synthetic-broker-response	Coordinator changes during `JoinGroup`	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-06	PARTIAL	resilience-k05-group-coordinator-failover-alo	G	generic	synthetic-broker-response	Coordinator changes during `SyncGroup`	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-07	PARTIAL	resilience-k05-group-coordinator-failover-alo	G	generic	synthetic-broker-response	Coordinator changes during `OffsetCommit`	fault.arming observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	offset-commit-only
+G-08	PARTIAL	resilience-k05-group-coordinator-failover-alo	G	generic	synthetic-broker-response	Coordinator changes during `OffsetFetch`	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-09	MISSING		G	generic	synthetic-broker-response	Coordinator changes during `LeaveGroup`	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-10	PARTIAL	resilience-k05-group-coordinator-failover-alo	G	generic	synthetic-broker-response	Heartbeat fails during coordinator outage	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-11	PARTIAL	resilience-t07-streams-instance-roll-alo,resilience-t07-streams-instance-roll-eos	G	generic	synthetic-broker-response	`REBALANCE_IN_PROGRESS` during heartbeat	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-12	MISSING		G	generic	synthetic-broker-response	`ILLEGAL_GENERATION` on commit/heartbeat	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-13	MISSING		G	generic	synthetic-broker-response	`UNKNOWN_MEMBER_ID` on heartbeat/commit	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-14	MISSING		G	generic	synthetic-broker-response	`MEMBER_ID_REQUIRED` during JoinGroup	-	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+G-15	MISSING		G	generic	broker-state	`FENCED_INSTANCE_ID` for truly duplicated static member	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	natural-kfake-behaviour-not-yet-a-contract
+G-16	MISSING		G	generic	broker-state	Static member briefly disconnects and returns within session timeout	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	natural-kfake-behaviour-not-yet-a-contract
+G-17	MISSING		G	generic	broker-state	Static member reconnects after session timeout	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	natural-kfake-behaviour-not-yet-a-contract
+G-18	MISSING		G	generic	broker-state	Cooperative rebalance during member add/remove	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	natural-kfake-behaviour-not-yet-a-contract
+G-19	PARTIAL	resilience-k05-group-coordinator-failover-alo	G	generic	topology	Multiple groups share coordinator broker; only one transitions	cluster.mutation.rehash-coordinators	partial	no-fixture	Unverified	realistic	single-group-transition-not-composed
+G-20	PARTIAL	resilience-p05-cross-proxy-failover-alo	G	orka-only	none	One group spans members connected to different ORKA replicas	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+H-01	UNSUPPORTED		H	generic	broker-state	New `consumer` group protocol joins without JoinGroup/SyncGroup	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	kip-848-natural-behaviour-not-yet-a-contract
+H-02	UNSUPPORTED		H	generic	synthetic-broker-response	New consumer protocol coordinator moves mid-heartbeat	-	unsupported	no-fixture	Unverified	realistic	fault-not-offered-for-this-api
+H-03	UNSUPPORTED		H	generic	broker-state	`FENCED_MEMBER_EPOCH` during incremental assignment	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	kip-848-natural-behaviour-not-yet-a-contract
+H-04	UNSUPPORTED		H	generic	broker-state	Member epoch advances while previous response in flight	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	kip-848-natural-behaviour-not-yet-a-contract
+H-05	UNSUPPORTED		H	generic	broker-state	Incremental partition assignment updates after scale-up	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	kip-848-natural-behaviour-not-yet-a-contract
+H-06	UNSUPPORTED		H	generic	broker-state	Consumer protocol mixed with classic groups on same cluster	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	kip-848-natural-behaviour-not-yet-a-contract
+H-07	UNSUPPORTED		H	generic	broker-state	ConsumerGroupDescribe on changing assignments	observation.field.request-observed.group-member	partial	no-fixture	Unverified	realistic	kip-848-natural-behaviour-not-yet-a-contract
+H-08	UNSUPPORTED		H	generic	broker-state	Share group coordinator unavailable (if supported)	-	unsupported	no-fixture	Unverified	realistic	share-groups-not-supported-by-the-backend
+H-09	UNSUPPORTED		H	generic	broker-state	Share fetch session expired (`SHARE_SESSION_NOT_FOUND`)	-	unsupported	no-fixture	Unverified	realistic	share-groups-not-supported-by-the-backend
+H-10	UNSUPPORTED		H	generic	broker-state	Share session epoch invalid	-	unsupported	no-fixture	Unverified	realistic	share-groups-not-supported-by-the-backend
+F-01	MISSING		F	generic	synthetic-broker-response	Fetch session state lost when upstream broker restarts (`FETCH_SESSION_ID_NOT_FOUND`)	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-02	MISSING		F	generic	synthetic-broker-response	Fetch session epoch invalid (`INVALID_FETCH_SESSION_EPOCH`)	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-03	MISSING		F	generic	synthetic-broker-response	Session ID reused on a different upstream broker	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-04	MISSING		F	generic	synthetic-broker-response	One FETCH request spans partitions led by different brokers	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-05	MISSING		F	generic	synthetic-broker-response	FETCH contains incremental forgotten partitions	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-06	PARTIAL	resilience-k04-partition-leader-failure-alo	F	generic	synthetic-broker-response	Fetch request in-flight while route/leader changes	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-07	MISSING		F	generic	topology	Topic-ID mismatch after topic recreation (`INCONSISTENT_TOPIC_ID`)	cluster.mutation.delete-topic cluster.mutation.create-topic	partial	no-fixture	Unverified	realistic	topic-id-mismatch-not-asserted
+F-08	MISSING		F	generic	topology	`UNKNOWN_TOPIC_ID` after metadata went stale	cluster.mutation.delete-topic	partial	no-fixture	Unverified	realistic	topic-id-mismatch-not-asserted
+F-09	MISSING		F	generic	synthetic-broker-response	`FETCH_SESSION_TOPIC_ID_ERROR`	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-10	MISSING		F	generic	transport	Fetch long-poll cancelled via downstream disconnect	observation.field.request-observed.connection	partial	no-fixture	Unverified	realistic	client-disconnect-during-long-poll-not-a-contract
+F-11	MISSING		F	generic	broker-state	`OFFSET_OUT_OF_RANGE` due retention	cluster.mutation.advance-log-start	partial	no-fixture	Unverified	realistic	retention-expressed-as-a-log-start-advance
+F-12	MISSING		F	generic	synthetic-broker-response	`OFFSET_OUT_OF_RANGE` after truncation/election	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+F-13	PARTIAL	resilience-baseline-eos,resilience-k06-txn-coordinator-failover-eos	F	generic	broker-state	Read-committed Fetch with aborted transactions	-	unsupported	no-fixture	Unverified	realistic	state.read.log-refused-by-the-backend
+F-14	MISSING		F	generic	broker-state	Log start offset advances during Fetch	cluster.mutation.advance-log-start	supported	no-fixture	Unverified	realistic	-
+F-15	UNSUPPORTED		F	inapplicable	none	Rack-aware follower fetching enabled	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+F-16	PARTIAL	resilience-k04-partition-leader-failure-alo	F	generic	synthetic-broker-response	Partial multi-partition fetch errors	observation.field.request-observed.fetch-session	unsupported	no-fixture	Unverified	adversarial	fault-not-offered-for-this-api
+P-01	COVERED	resilience-baseline-alo,resilience-baseline-alo-direct-kafka,resilience-baseline-idempotent-producer,resilience-k03-broker-rolling-restart-alo	P	generic	topology	`acks=all` produce succeeds through ordinary leader roll	cluster.mutation.move-leader	partial	no-fixture	Unverified	realistic	roll-is-a-leader-move
+P-02	MISSING		P	generic	broker-state	`acks=1` broker dies before replication completes	-	unsupported	no-fixture	Unverified	realistic	no-replication-model
+P-03	MISSING		P	generic	wire-loss	`acks=0` request sent during upstream loss	observation.field.request-observed.produce-acks	partial	no-fixture	Unverified	realistic	error-on-acks-0-fails-the-run-by-design (ADR-0011)
+P-04	PARTIAL	resilience-baseline-idempotent-producer,resilience-t04-unknown-producer-id-idempotent	P	generic	synthetic-broker-response	Producer gets `UNKNOWN_PRODUCER_ID` after broker state loss	fault.arming observation.field.request-observed.producer-identity observation.field.response-written.errors	partial	no-fixture	Unverified	realistic	broker-originated-error-59-not-provoked
+P-05	PARTIAL	resilience-p05-cross-proxy-failover-idempotent	P	generic	synthetic-broker-response	Producer receives `OUT_OF_ORDER_SEQUENCE_NUMBER`	fault.arming observation.field.request-observed.producer-identity observation.field.response-written.errors	partial	no-fixture	Unverified	adversarial	broker-originated-not-provoked
+P-06	MISSING		P	generic	synthetic-broker-response	Producer receives `DUPLICATE_SEQUENCE_NUMBER`	fault.arming observation.field.request-observed.producer-identity observation.field.response-written.errors	partial	no-fixture	Unverified	adversarial	broker-originated-not-provoked
+P-07	PARTIAL	resilience-t04-unknown-producer-id-idempotent	P	generic	synthetic-broker-response	Producer receives `INVALID_PRODUCER_EPOCH`	fault.arming observation.field.request-observed.producer-identity observation.field.response-written.errors	partial	no-fixture	Unverified	adversarial	broker-originated-not-provoked
+P-08	COVERED	resilience-t05-ambiguous-produce-ack-idempotent	P	generic	wire-loss	Produce request accepted, upstream response lost	fault.arming observation.field.request-observed.produce-acks observation.field.request-observed.producer-identity	supported	no-fixture	Unverified	realistic	-
+P-09	PARTIAL	resilience-t05-ambiguous-produce-ack-idempotent	P	generic	transport	Produce request rejected before append, connection lost	fault.arming	supported	no-fixture	Unverified	realistic	-
+P-10	MISSING		P	generic	transport	Multiple in-flight batches to same partition; first response delayed	-	unsupported	no-fixture	Unverified	adversarial	response-reordering-not-offered
+P-11	MISSING		P	generic	transport	Multiple in-flight batches to different partitions; responses reordered	-	unsupported	no-fixture	Unverified	adversarial	response-reordering-not-offered
+P-12	MISSING		P	generic	synthetic-broker-response	`NOT_ENOUGH_REPLICAS_AFTER_APPEND` followed by retry	-	unsupported	no-fixture	Unverified	adversarial	no-replication-model
+P-13	MISSING		P	generic	broker-state	Message too large (`MESSAGE_TOO_LARGE`)	-	unsupported	no-fixture	Unverified	realistic	size-limit-behaviour-unverified
+P-14	PARTIAL	resilience-k04-partition-leader-failure-idempotent	P	generic	topology	Compressed batch with leader failure	-	unsupported	no-fixture	Unverified	realistic	compressed-batch-fault-not-offered
+P-15	MISSING		P	generic	synthetic-broker-response	Request throttle_time_ms during quotas	-	unsupported	no-fixture	Unverified	realistic	throttle-time-not-offered
+P-16	PARTIAL	resilience-t05-ambiguous-produce-ack-idempotent	P	generic	wire-loss	Produce timeout followed by late broker success response	fault.arming fault.connection.stall-output	partial	no-fixture	Unverified	realistic	late-success-not-asserted-as-a-contract
+T-01	PARTIAL	resilience-k06-txn-coordinator-failover-eos	T	generic	topology	Transactional coordinator restarts before InitProducerId response	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+T-02	COVERED	resilience-k06-txn-coordinator-failover-eos,resilience-t03-txn-coordinator-loss-eos	T	generic	topology	Transaction coordinator moves during active transaction	-	unsupported	no-fixture	Unverified	realistic	transaction-coordinator-move-not-modelled
+T-03	PARTIAL	resilience-t04-unknown-producer-id-idempotent	T	generic	synthetic-broker-response	`UNKNOWN_PRODUCER_ID` during transaction produce	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered
+T-04	PARTIAL	resilience-t04-unknown-producer-id-idempotent	T	generic	client-side	Session reset requested while EndTxn(ABORT) pending	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered
+T-05	MISSING		T	generic	client-side	Session reset requested while AddPartitionsToTxn pending	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered
+T-06	MISSING		T	generic	client-side	Session reset requested while TxnOffsetCommit pending	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered
+T-07	MISSING		T	generic	wire-loss	InitProducerId reply lost after coordinator accepted operation	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered;response-loss-offered-for-produce-only
+T-08	MISSING		T	generic	wire-loss	AddPartitionsToTxn response lost after successful broker execution	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered;response-loss-offered-for-produce-only
+T-09	MISSING		T	generic	wire-loss	EndTxn(COMMIT) accepted but response lost	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered;response-loss-offered-for-produce-only
+T-10	MISSING		T	generic	wire-loss	EndTxn(ABORT) accepted but response lost	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered;response-loss-offered-for-produce-only
+T-11	MISSING		T	generic	broker-state	Producer fenced by same transactional.id in second producer	observation.field.request-observed.producer-identity	partial	no-fixture	Unverified	realistic	natural-fencing-not-yet-a-contract
+T-12	PARTIAL	resilience-p04-proxy-rolling-restart-eos	T	composable	broker-state	Transactional epoch changes during proxy restart	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled
+T-13	MISSING		T	generic	synthetic-broker-response	`INVALID_PRODUCER_EPOCH` on transactional request	-	unsupported	no-fixture	Unverified	adversarial	transaction-api-faults-not-offered
+T-14	MISSING		T	generic	broker-state	`PRODUCER_FENCED` on transactional request	observation.field.request-observed.producer-identity	partial	no-fixture	Unverified	realistic	natural-fencing-not-yet-a-contract
+T-15	MISSING		T	generic	synthetic-broker-response	`INVALID_TXN_STATE` on EndTxn or Produce	-	unsupported	no-fixture	Unverified	adversarial	transaction-api-faults-not-offered
+T-16	MISSING		T	generic	broker-state	Transaction timeout on broker during multi-step processing	-	unsupported	no-fixture	Unverified	realistic	transaction-timeout-not-modelled
+T-17	MISSING		T	generic	synthetic-broker-response	`CONCURRENT_TRANSACTIONS` while coordinator stabilizes	-	unsupported	no-fixture	Unverified	adversarial	transaction-api-faults-not-offered
+T-18	PARTIAL	resilience-baseline-multi-sink-eos,resilience-k04-partition-leader-failure-eos	T	generic	topology	Multi-partition transaction; one leader moves mid-transaction	-	unsupported	no-fixture	Unverified	realistic	multi-partition-transaction-evidence-not-built
+T-19	COVERED	resilience-baseline-eos,resilience-baseline-eos-direct-kafka,resilience-k03-broker-rolling-restart-eos,resilience-p04-proxy-rolling-restart-eos,resilience-t07-streams-instance-roll-eos	T	composable	topology	Kafka Streams EOS v2 consume-process-produce through broker roll	-	unsupported	no-fixture	Unverified	realistic	broker-restart-not-modelled;kafka-streams-workload-not-built
+T-20	PARTIAL	resilience-k05-group-coordinator-failover-eos	T	generic	topology	Consumer group coordinator moves during SendOffsetsToTransaction	-	unsupported	no-fixture	Unverified	realistic	transaction-api-faults-not-offered
+X-01	PARTIAL	resilience-p02-proxy-scale-down-alo	X	orka-only	none	One idle proxy replica is gracefully drained	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-02	COVERED	resilience-p02-proxy-scale-down-alo,resilience-p03-proxy-abrupt-termination-alo	X	orka-only	none	Busy proxy replica gracefully terminated with in-flight Produce	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-03	COVERED	resilience-p03-proxy-abrupt-termination-eos,resilience-p03-proxy-abrupt-termination-idempotent	X	orka-only	none	Busy proxy replica SIGKILL with transactions active	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-04	COVERED	resilience-p04-proxy-rolling-restart-alo,resilience-p04-proxy-rolling-restart-eos,resilience-p04-proxy-rolling-restart-idempotent,resilience-p04-proxy-rolling-restart-multi-sink-eos	X	orka-only	none	All proxy replicas roll one-by-one while continuous load	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-05	PARTIAL	resilience-p04-proxy-rolling-restart-alo	X	orka-only	none	All proxy replicas temporarily unavailable then restored	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-06	COVERED	resilience-p06-proxy-recovered-routing-alo,resilience-p06-proxy-recovered-routing-eos	X	orka-only	none	Proxy restart loses only in-memory broker routing cache	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-07	PARTIAL	resilience-p06-proxy-recovered-routing-alo	X	orka-only	none	Proxy restart loses coordinator cache	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-08	PARTIAL	resilience-p06-proxy-recovered-routing-alo	X	orka-only	none	Proxy restart loses fetch session cache	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-09	PARTIAL	resilience-p04-proxy-rolling-restart-eos,resilience-t04-unknown-producer-id-idempotent	X	orka-only	none	Proxy restart loses local PID/transaction mapping cache	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-10	COVERED	resilience-p05-cross-proxy-failover-alo,resilience-p05-cross-proxy-failover-eos,resilience-p05-cross-proxy-failover-idempotent	X	orka-only	none	Client request enters replica A; reconnection lands on B	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-11	PARTIAL	resilience-p05-cross-proxy-failover-alo	X	orka-only	none	LB moves client among replicas during group rebalance	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-12	COVERED	resilience-p01-proxy-scale-up-alo,resilience-p01-proxy-scale-up-eos,resilience-p01-proxy-scale-up-idempotent	X	orka-only	none	Proxy scaled 1 to 3 replicas under sustained load	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-13	COVERED	resilience-p02-proxy-scale-down-alo,resilience-p02-proxy-scale-down-eos,resilience-p02-proxy-scale-down-idempotent	X	orka-only	none	Proxy scaled 3 to 1 under sustained load	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-14	MISSING		X	orka-only	none	Proxy starts while Kafka is down	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-15	MISSING		X	orka-only	none	Proxy starts while Consul is down	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-16	PARTIAL	resilience-p06-proxy-recovered-routing-alo	X	orka-only	none	Proxy starts with partial previously persisted state	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-17	UNSUPPORTED		X	inapplicable	none	Mixed ORKA 1.7.x proxy versions during rolling upgrade	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+X-18	MISSING		X	orka-only	none	Response arrives after downstream client closed	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-01	MISSING		C	orka-only	none	Consul unavailable briefly; warmed proxy cache exists	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-02	MISSING		C	orka-only	none	Consul unavailable on cold proxy start	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-03	MISSING		C	orka-only	none	Consul leader changes and HTTP calls time out	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-04	MISSING		C	orka-only	none	Consul watch returns stale data after a newer generation	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-05	MISSING		C	orka-only	none	Consul watch misses an update	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-06	MISSING		C	orka-only	none	Consul watch delivers duplicate event	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-07	MISSING		C	orka-only	none	Consul watch delivers updates out of order	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-08	MISSING		C	orka-only	none	Consul KV entry deleted concurrently with cache refresh	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-09	MISSING		C	orka-only	none	Consul value malformed / incomplete	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-10	MISSING		C	orka-only	none	Consul CAS conflict while routing update occurs	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-11	MISSING		C	orka-only	none	Consul request retries duplicate mutation	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-12	MISSING		C	orka-only	none	Cache expiry during upstream network outage	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-13	PARTIAL	resilience-p05-cross-proxy-failover-alo	C	orka-only	none	Replica A observes new broker; B retains stale coordinator	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-14	MISSING		C	orka-only	none	Writer crashes between related Consul writes	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-15	MISSING		C	orka-only	none	Consul HTTP rate limiting (429) across many replicas	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-16	PARTIAL	resilience-p06-proxy-recovered-routing-alo	C	orka-only	none	Stale record persists across proxy restart	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-17	MISSING		C	orka-only	none	Cache value grows far beyond normal expected cardinality	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-18	PARTIAL	resilience-t04-unknown-producer-id-idempotent	C	orka-only	none	Corrupt producer mapping row accumulates failed CAS retries	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-19	MISSING		C	orka-only	none	One rapid churn sequence creates successive conflicting coordinator updates	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+C-20	PARTIAL	resilience-p01-proxy-scale-up-alo	C	orka-only	none	Simultaneous metadata refreshes from many replicas	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-01	PARTIAL	resilience-baseline-alo,resilience-p06-proxy-recovered-routing-alo	I	orka-only	none	Metadata lists all broker IDs mapped to the single ORKA host/port	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-02	MISSING		I	orka-only	none	Two physical brokers share a single downstream endpoint	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-03	PARTIAL	resilience-p06-proxy-recovered-routing-alo	I	orka-only	none	Client receives proxy broker ID then proxy restarts	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-04	PARTIAL	resilience-k01-broker-scale-up-alo	I	orka-only	none	Client targets unknown broker ID after cluster scale-out	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-05	PARTIAL	resilience-k02-broker-scale-down-alo	I	orka-only	none	Client targets retired broker ID after scale-in	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-06	MISSING		I	orka-only	none	Batch request references partitions led by several brokers	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-07	MISSING		I	orka-only	none	Batched FindCoordinator v4+ returns several keys	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-08	PARTIAL	resilience-k05-group-coordinator-failover-alo,resilience-k06-txn-coordinator-failover-eos	I	orka-only	none	Concurrent FindCoordinator requests with different GROUP/TRANSACTION key types (one type per request)	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-09	MISSING		I	orka-only	none	Multiplexed outstanding requests return in reverse completion order	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-10	PARTIAL	resilience-t05-ambiguous-produce-ack-idempotent	I	composable	wire-loss	Response for request N is lost while N+1 completes	fault.arming	partial	no-fixture	Unverified	realistic	one-of-several-in-flight-responses-not-selected
+I-11	MISSING		I	orka-only	none	Background proxy RPC correlation collides with client correlation	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-12	MISSING		I	orka-only	none	Client reuses correlation ID on a new connection	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-13	MISSING		I	orka-only	none	Per-broker FIFO queue receives malformed/timeout response	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+I-14	MISSING		I	orka-only	none	Response contains client-facing virtual topic IDs/names	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+M-01	MISSING		M	generic	topology	Topic created after client initially receives UNKNOWN_TOPIC_OR_PARTITION	cluster.mutation.create-topic	supported	no-fixture	Unverified	realistic	-
+M-02	MISSING		M	generic	topology	Auto-create topic triggered via Metadata/Produce path	cluster.topic.auto-create	supported	no-fixture	Unverified	realistic	-
+M-03	MISSING		M	generic	topology	Topic deleted while consumers are fetching	cluster.mutation.delete-topic	supported	no-fixture	Unverified	realistic	-
+M-04	MISSING		M	generic	topology	Topic deleted and recreated with same name, new topic ID	cluster.mutation.delete-topic cluster.mutation.create-topic	supported	no-fixture	Unverified	realistic	-
+M-05	COVERED	resilience-t08-partition-count-increase-alo	M	generic	topology	Partition count increased while client is active	-	unsupported	no-fixture	Unverified	realistic	expand-partitions-not-advertised
+M-06	MISSING		M	generic	topology	Replication factor increased/decreased	-	unsupported	no-fixture	Unverified	realistic	replication-factor-not-modelled
+M-07	MISSING		M	generic	broker-state	Retention truncates log while consumer is disconnected	cluster.mutation.advance-log-start	partial	no-fixture	Unverified	realistic	retention-expressed-as-a-log-start-advance
+M-08	MISSING		M	generic	broker-state	Compaction changes visible record set	-	unsupported	no-fixture	Unverified	realistic	compaction-not-modelled
+M-09	UNSUPPORTED		M	generic	broker-state	Topic authorization changes while client active	cluster.security.authorisation	unsupported	no-fixture	Unverified	realistic	acl-change-while-active-not-offered
+M-10	MISSING		M	orka-only	none	Topic aliases/maps change in config while in flight	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+M-11	MISSING		M	orka-only	none	Topic mapped to nonexistent physical topic	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+M-12	PARTIAL	resilience-k04-partition-leader-failure-alo	M	generic	topology	Topic has offline partitions but some remain available	-	unsupported	no-fixture	Unverified	realistic	offline-partitions-not-modelled
+M-13	PARTIAL	resilience-k08-controller-leadership-change-alo	M	generic	synthetic-broker-response	Admin API targets controller that moves (`NOT_CONTROLLER`)	-	unsupported	no-fixture	Unverified	realistic	controller-election-not-modelled
+M-14	MISSING		M	generic	synthetic-broker-response	Admin API partially succeeds on multi-resource operation	-	unsupported	no-fixture	Unverified	realistic	admin-api-fault-not-offered
+S-01	UNSUPPORTED		S	inapplicable	none	SASL authentication retry after upstream broker restart	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+S-02	UNSUPPORTED		S	inapplicable	none	SASL/SCRAM credentials rotate during existing connection	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+S-03	UNSUPPORTED		S	generic	broker-state	Incorrect SASL password	cluster.security.sasl.plain	partial	no-fixture	Unverified	realistic	rejection-asserted-in-the-backend-contract-not-as-a-scenario
+S-04	UNSUPPORTED		S	generic	broker-state	SASL mechanism unsupported on upstream	cluster.security.sasl.plain	partial	no-fixture	Unverified	realistic	rejection-asserted-in-the-backend-contract-not-as-a-scenario
+S-05	UNSUPPORTED		S	inapplicable	none	Client-facing TLS certificate rotates	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+S-06	UNSUPPORTED		S	inapplicable	none	Upstream TLS certificate rotates	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+S-07	UNSUPPORTED		S	generic	broker-state	Certificate expires / trust chain invalid	cluster.security.tls	partial	no-fixture	Unverified	realistic	trust-failure-not-asserted-as-a-scenario
+S-08	UNSUPPORTED		S	generic	transport	TLS handshake fails after TCP connect	cluster.security.tls	partial	no-fixture	Unverified	realistic	handshake-failure-not-asserted-as-a-scenario
+S-09	UNSUPPORTED		S	inapplicable	none	TLS handshake slow or stalled	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+S-10	UNSUPPORTED		S	generic	broker-state	Concurrent authenticated clients with different principals	cluster.security.sasl.plain	partial	no-fixture	Unverified	realistic	multi-principal-scenario-not-built
+S-11	UNSUPPORTED		S	generic	broker-state	ACL denies only one topic in batched request	cluster.security.authorisation	partial	no-fixture	Unverified	realistic	batched-denial-not-asserted-as-a-scenario
+S-12	UNSUPPORTED		S	inapplicable	none	OAuth bearer token expires before new upstream connection (if supported)	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-01	MISSING		Q	generic	synthetic-broker-response	Broker returns nonzero `throttle_time_ms`	-	unsupported	no-fixture	Unverified	realistic	throttle-time-not-offered
+Q-02	MISSING		Q	generic	broker-state	Broker rate quota exceeded then lifted	-	unsupported	no-fixture	Unverified	realistic	quotas-not-modelled
+Q-03	MISSING		Q	orka-only	none	Proxy CPU saturated temporarily	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-04	MISSING		Q	orka-only	none	Proxy heap/GC pause exceeds normal request timeout	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-05	MISSING		Q	orka-only	none	Proxy outbound connection pool exhausted	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-06	MISSING		Q	orka-only	none	Proxy inbound connection limit reached	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-07	MISSING		Q	generic	broker-state	Very large Produce request with compression	-	unsupported	no-fixture	Unverified	realistic	compressed-large-produce-unverified
+Q-08	MISSING		Q	orka-only	none	Long-running Fetch blocks response ordering	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-09	MISSING		Q	composable	transport	Slow-reading client holds many response buffers	fault.connection.stop-reading	partial	no-fixture	Unverified	realistic	slow-reader-is-a-bounded-stop
+Q-10	MISSING		Q	generic	transport	Slow-writing broker blocks upstream socket	fault.connection.stall-output	partial	no-fixture	Unverified	realistic	bounded-stall-not-slow-write
+Q-11	PARTIAL	resilience-k05-group-coordinator-failover-alo	Q	orka-only	none	1000 clients discover same moved coordinator concurrently	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Q-12	PARTIAL	resilience-baseline-alo	Q	composable	transport	Prolonged outage exceeds producer delivery timeout	fault.connection.blackhole	partial	no-fixture	Unverified	realistic	outage-longer-than-the-delivery-timeout-not-composed
+V-01	PARTIAL	resilience-baseline-alo,resilience-baseline-alo-direct-kafka	V	generic	broker-state	Kafka 3.x broker with Java Kafka 3.x client	-	partial	no-fixture	Unverified	realistic	java-client-on-kfake-only; real-Kafka-fixture-missing
+V-02	PARTIAL	resilience-baseline-alo	V	generic	broker-state	Kafka 4.x broker with Java Kafka 4.x client	-	partial	no-fixture	Unverified	realistic	java-client-on-kfake-only; real-Kafka-fixture-missing
+V-03	UNSUPPORTED		V	inapplicable	none	Kafka 3.x to Kafka 4.x mixed-version rolling broker upgrade	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+V-04	PARTIAL	resilience-baseline-alo	V	generic	broker-state	Java client negotiates flexible versions with tagged fields	-	partial	no-fixture	Unverified	realistic	flexible-versions-exercised-by-the-clients-not-asserted
+V-05	UNSUPPORTED		V	generic	broker-state	franz-go/kgo client and broker roll	-	partial	no-fixture	Unverified	realistic	franz-go-in-the-D10a-matrix-roll-not-modelled
+V-06	UNSUPPORTED		V	generic	broker-state	librdkafka client and broker roll	-	unsupported	no-fixture	Unverified	realistic	client-not-in-matrix
+V-07	UNSUPPORTED		V	generic	broker-state	Sarama client and broker roll	-	unsupported	no-fixture	Unverified	realistic	client-not-in-matrix
+V-08	COVERED	resilience-baseline-eos,resilience-baseline-eos-direct-kafka,resilience-p04-proxy-rolling-restart-eos	V	composable	topology	Kafka Streams client with EOS v2 and rolling proxy	-	unsupported	no-fixture	Unverified	realistic	kafka-streams-workload-not-built
+V-09	MISSING		V	generic	synthetic-broker-response	Old broker rejects newer API with UNSUPPORTED_VERSION	-	unsupported	no-fixture	Unverified	realistic	unsupported-version-reply-not-offered
+V-10	MISSING		V	orka-only	none	Malformed ApiVersions header or truncated response	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+V-11	PARTIAL	resilience-p04-proxy-rolling-restart-alo	V	inapplicable	none	Broker enables new feature level while proxy running	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+V-12	MISSING		V	orka-only	none	New Kafka protocol API key not supported by ORKA	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Z-01	COVERED	resilience-x01-broker-during-proxy-roll-eos	Z	composable	topology	Leader moves exactly while ORKA replica restarts	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-02	MISSING		Z	orka-only	none	Group coordinator moves exactly while Consul watch disconnects	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Z-03	PARTIAL	resilience-k06-txn-coordinator-failover-eos,resilience-p04-proxy-rolling-restart-eos	Z	composable	topology	Transaction coordinator moves during rolling ORKA upgrade	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-04	COVERED	resilience-t05-ambiguous-produce-ack-idempotent,resilience-x03-repeated-broker-proxy-churn-eos	Z	composable	wire-loss	Broker restart + proxy restart with in-flight idempotent produce	fault.arming observation.field.request-observed.produce-acks observation.field.request-observed.producer-identity	partial	no-fixture	Unverified	realistic	broker-restart-half-not-modelled
+Z-05	PARTIAL	resilience-x03-repeated-broker-proxy-churn-eos	Z	composable	topology	Two rapid leadership changes with delayed Metadata responses	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-06	MISSING		Z	orka-only	none	Connection closes while request is being split and forwarded to several brokers	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Z-07	PARTIAL	resilience-p05-cross-proxy-failover-eos	Z	orka-only	none	Proxy A records producer mapping while Proxy B is handling same transactional.id	-	not-applicable	not-applicable	Inapplicable	not-comparable	-
+Z-08	PARTIAL	resilience-k01-broker-scale-up-alo,resilience-k02-broker-scale-down-alo	Z	composable	topology	Broker scales out while broker scales in on another node	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-09	PARTIAL	resilience-t07-streams-instance-roll-alo,resilience-t08-partition-count-increase-alo	Z	composable	topology	Simultaneous consumer group rebalance and topic partition increase	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-10	PARTIAL	resilience-k03-broker-rolling-restart-alo	Z	composable	topology	Kafka outage and Consul outage overlap, then recover in either order	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-11	MISSING		Z	composable	topology	Recovering broker returns old error after new successful metadata	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-12	PARTIAL	resilience-x03-repeated-broker-proxy-churn-eos	Z	composable	topology	Constant low-rate random failures for a long-duration workload	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-13	PARTIAL	resilience-k04-partition-leader-failure-eos	Z	composable	topology	Kill only cluster leader while producing transaction on multiple partitions	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
+Z-14	PARTIAL	resilience-t04-unknown-producer-id-idempotent	Z	composable	topology	Unknown producer ID while first InitProducerId response is dropped	-	unsupported	no-fixture	Unverified	realistic	compound-scenario-not-composed
