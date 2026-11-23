@@ -139,12 +139,19 @@ final class RemoteScenarios {
     /** Binds a plan to a target. The definition and the target are never changed: the effective scenario is a new value. */
     static Launch launch(RemoteProto.CreateRunRequest request, Plan plan, Target target) {
         Scenario base = plan.scenario();
-        studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification cluster = base.cluster().withEndpoints(target.endpoints());
-        if (target.security().isPresent()) {
-            cluster = cluster.withSecurity(target.security().get());
+        Scenario effective;
+        try {
+            // The target's settings are checked with the definition's cluster, the combination a backend would be asked to open
+            // (two brokers from base port 65535 leave the port range): before any record or session exists.
+            studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification cluster = base.cluster().withEndpoints(target.endpoints());
+            if (target.security().isPresent()) {
+                cluster = cluster.withSecurity(target.security().get());
+            }
+            effective = new Scenario(base.name(), cluster, base.requirements(), base.steps(), base.assertions(), base.deadline(),
+                    base.compatibility(), base.variants(), base.premises(), base.resolvedFrom());
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the execution target is not valid with the definition's cluster: " + bad.getMessage());
         }
-        Scenario effective = new Scenario(base.name(), cluster, base.requirements(), base.steps(), base.assertions(), base.deadline(),
-                base.compatibility(), base.variants(), base.premises(), base.resolvedFrom());
         return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget()));
     }
 

@@ -151,6 +151,39 @@ func TestC126_theRunCreationIdentityIsTheDefinitionAndTheTargetTogetherAChangedT
 	if err != nil || !proto.Equal(got, first) {
 		t.Fatalf("the retained operation is unchanged: %v %v", got, err)
 	}
+	// The identity is of the EFFECTIVE target: omitted endpoints, an empty message and the explicit defaults are one request.
+	defaults, err := f.createRunOn("k3", d, kfakeTarget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, endpoints := range map[string]*remotev1.EndpointSpec{
+		"an empty endpoints message":  {},
+		"the explicit bind host":      {BindHost: "127.0.0.1"},
+		"the explicit advertised too": {BindHost: "127.0.0.1", AdvertisedHost: "127.0.0.1"},
+	} {
+		target := kfakeTarget()
+		target.Endpoints = endpoints
+		same, err := f.createRunOn("k3", d, target)
+		if err != nil || !proto.Equal(same, defaults) {
+			t.Fatalf("%s is the default: %v %v", name, same, err)
+		}
+	}
+	emptySecurity := kfakeTarget()
+	emptySecurity.Security = &remotev1.SecuritySpec{}
+	if same, err := f.createRunOn("k3", d, emptySecurity); err != nil || !proto.Equal(same, defaults) {
+		t.Fatalf("an empty security message is no security: %v %v", same, err)
+	}
+	for name, endpoints := range map[string]*remotev1.EndpointSpec{
+		"another advertised host": {AdvertisedHost: "localhost"},
+		"another bind host":       {BindHost: "0.0.0.0"},
+	} {
+		target := kfakeTarget()
+		target.Endpoints = endpoints
+		_, err := f.createRunOn("k3", d, target)
+		if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST {
+			t.Fatalf("%s is a different effective target: %v", name, err)
+		}
+	}
 }
 
 func TestC127_anInvalidTargetIsRefusedBeforeAnyRunRecordOrBackendSessionAndSpendsNothingOfTheCap(t *testing.T) {
@@ -175,6 +208,18 @@ func TestC127_anInvalidTargetIsRefusedBeforeAnyRunRecordOrBackendSessionAndSpend
 		if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
 			t.Fatalf("%s: a refusal creates no record: %v", name, err)
 		}
+	}
+	// A target valid alone but not with the definition's cluster: two brokers from base port 65535 leave the port range.
+	two := scenarioDefinition("c127")
+	two.Cluster.Brokers = 2
+	overflow := kfakeTarget()
+	overflow.Endpoints = &remotev1.EndpointSpec{BasePort: 65535}
+	_, err := f.createRunOn("overflow", two, overflow)
+	if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
+		t.Fatalf("a port range that overflows with the broker count: %v", err)
+	}
+	if _, err = f.getRunCreation(f.h.principal(), "overflow"); kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
+		t.Fatalf("the combination creates no record: %v", err)
 	}
 	// Nothing was spent: the one run the cap allows is still available.
 	f.createRun(t, "valid", d)

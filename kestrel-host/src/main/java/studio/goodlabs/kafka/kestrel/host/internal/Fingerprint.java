@@ -86,10 +86,15 @@ final class Fingerprint {
     }
 
     private static void endpoints(StringBuilder canonical, RemoteProto.EndpointSpec endpoints) {
-        // An absent endpoints message and an empty one are the same default.
-        String bind = endpoints.getBindHost();
-        field(canonical, "endpoints", framed(bind) + framed(endpoints.getAdvertisedHost().isEmpty() ? bind : endpoints.getAdvertisedHost())
-                + endpoints.getBasePort());
+        // The identity is of the EFFECTIVE configuration, with the defaulting of HostCore.endpoints (an absent message, an empty
+        // one and the explicit defaults are one request). One that does not decode never opens anything, so it keeps its raw form.
+        try {
+            studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints effective = HostCore.endpoints(endpoints);
+            field(canonical, "endpoints", framed(effective.bindHost()) + framed(effective.advertisedHost()) + effective.basePort().orElse(0));
+        } catch (IllegalArgumentException invalid) {
+            field(canonical, "endpoints", "raw:" + framed(endpoints.getBindHost()) + framed(endpoints.getAdvertisedHost())
+                    + endpoints.getBasePort());
+        }
     }
 
     /**

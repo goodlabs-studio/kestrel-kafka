@@ -3308,6 +3308,22 @@ class HostContractTest {
         assertThat(refusedWith(() -> createRun("k2", d, one.toBuilder().setSecurity(secured("another-" + PASSWORD_SECRET)).build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
         assertThat(getRunCreation("k1")).isEqualTo(first);
+        // The identity is of the EFFECTIVE target: omitted endpoints, an empty message and the explicit defaults are one request;
+        // an effective difference (a bind host that is not loopback, an advertised host) is another.
+        RemoteProto.Operation defaults = createRun("k3", d, target("scripted").build());
+        RemoteProto.EndpointSpec.Builder explicit = RemoteProto.EndpointSpec.newBuilder();
+        assertThat(createRun("k3", d, target("scripted").setEndpoints(explicit).build())).as("an empty endpoints message").isEqualTo(defaults);
+        assertThat(createRun("k3", d, target("scripted").setEndpoints(explicit.setBindHost("127.0.0.1")).build()))
+                .as("the explicit default bind host").isEqualTo(defaults);
+        assertThat(createRun("k3", d, target("scripted").setEndpoints(explicit.setAdvertisedHost("127.0.0.1")).build()))
+                .as("the explicit default advertised host").isEqualTo(defaults);
+        assertThat(createRun("k3", d, target("scripted").setSecurity(RemoteProto.SecuritySpec.getDefaultInstance()).build()))
+                .as("an empty security message").isEqualTo(defaults);
+        assertThat(refusedWith(() -> createRun("k3", d, target("scripted").setEndpoints(explicit.setAdvertisedHost("localhost")).build())))
+                .as("a different effective advertised host").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> createRun("k3", d, target("scripted").setEndpoints(
+                RemoteProto.EndpointSpec.newBuilder().setBindHost("0.0.0.0")).build())))
+                .as("a different effective bind host").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
     }
 
     @Test
@@ -3327,6 +3343,13 @@ class HostContractTest {
             assertThat(refusedWith(() -> getRunCreation(entry.getValue().getIdempotencyKey()))).as("no record: " + entry.getKey())
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         }
+        // A target valid alone but not with the definition's cluster: two brokers from base port 65535 leave the port range.
+        RemoteProto.ScenarioDefinition two = d.toBuilder().setCluster(d.getCluster().toBuilder().setBrokers(2)).build();
+        RemoteProto.CreateRunRequest overflow = base.clone().setDefinition(two).setIdempotencyKey("e").setTarget(target("scripted")
+                .setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBasePort(65535))).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(overflow))).as("a port range overflowing with the broker count")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> getRunCreation("e"))).as("no record: the combination").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         assertThat(backend.sessions).isEmpty();
         assertThat(capable.sessions).isEmpty();
         runIdOf(createRun("valid", d));
