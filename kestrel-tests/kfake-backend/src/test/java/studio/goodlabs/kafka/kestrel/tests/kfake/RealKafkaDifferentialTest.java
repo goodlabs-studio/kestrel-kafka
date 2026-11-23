@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +12,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -32,8 +32,8 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.conformance.Comparison;
-import studio.goodlabs.kafka.kestrel.conformance.PhysicalLogScan;
 import studio.goodlabs.kafka.kestrel.conformance.ConformanceReport;
+import studio.goodlabs.kafka.kestrel.conformance.PhysicalLogScan;
 import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord.FaultEvidence;
@@ -45,27 +45,44 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 
 /**
- * The first differential comparison of ADR-0009 (#26): one workload, written once, is run against the real Apache Kafka
- * reference and against the production kfake backend, and the two are compared on what a client can see.
+ * Differential comparisons of ADR-0009 (#26): one workload per scenario, written once, run against the real Apache
+ * Kafka reference and against the production kfake backend, and compared on what a client can see. The workload's own
+ * client and a bounded scan of the log are the witnesses on both sides; neither backend is asked what it holds.
  *
- * <p>The scenario is {@code produce.acked-durable}: an idempotent producer with {@code acks=all} sends ten records and is
- * acknowledged for each, and an independent {@code read_committed} consumer then reads the partition from its
- * beginning. The workload's own client is the witness on both sides; neither backend is asked what it holds.
+ * <ul>
+ *   <li>{@code produce.acked-durable}: an idempotent {@code acks=all} producer is acknowledged for ten records, and
+ *       an independent consumer reads exactly those, once, in order.
+ *   <li>{@code txn.commit-abort-visibility}: committed transactional records are visible to a {@code read_committed}
+ *       consumer, an aborted one is not, and the physical log holds all of them. Offsets are not compared: transaction
+ *       markers occupy offsets no consumer is shown, and the scan reports completeness by position, not by count.
+ * </ul>
  *
  * <p>Docker-dependent, so it is tagged {@code real-kafka}, excluded from {@code test} and {@code build}, and run by
  * {@code ./gradlew :kestrel-tests:kfake-backend:realKafkaConformance}. It fails, never skips, without Docker. The
- * structured result is written under {@code build/conformance} on a pass and on a failure.
+ * structured result of each scenario is written under {@code build/conformance} on a pass and on a failure.
  */
 @Tag("real-kafka")
 class RealKafkaDifferentialTest {
 
-    private static final String SCENARIO = "produce.acked-durable";
-    private static final String TOPIC = "conformance-topic";
-    private static final int RECORDS = 10;
     private static final String RELEASE = "3.9.0";
-    private static final Set<String> INVARIANTS = Set.of("acked", "readable", "end-offset", "physical-scan");
-    private static final Map<String, String> CLIENT_CONFIG = Map.of(
-            "acks", "all", "enable.idempotence", "true", "isolation.level", "read_committed", "max.in.flight.requests.per.connection", "5");
+
+    /** A scenario: its identity, the topic it needs, what its workload reports, and which of that must agree. */
+    private record Scenario(String id, String topic, Map<String, String> clientConfig, Set<String> invariants,
+            Function<String, Map<String, String>> workload) {}
+
+    private static final Scenario ACKED_DURABLE = new Scenario(
+            "produce.acked-durable", "conformance-topic",
+            Map.of("acks", "all", "enable.idempotence", "true", "isolation.level", "read_committed",
+                    "max.in.flight.requests.per.connection", "5"),
+            Set.of("acked", "readable", "end-offset", "physical-scan"),
+            RealKafkaDifferentialTest::ackedDurable);
+
+    private static final Scenario TRANSACTION_VISIBILITY = new Scenario(
+            "txn.commit-abort-visibility", "conformance-txn-topic",
+            Map.of("acks", "all", "enable.idempotence", "true", "transactional.id", "conformance-txn",
+                    "isolation.level", "read_committed"),
+            Set.of("committed-visible", "physical-append", "scan-complete"),
+            RealKafkaDifferentialTest::transactionVisibility);
 
     private static SidecarProcess sidecar;
     private static RealKafkaFixture reference;
@@ -88,99 +105,161 @@ class RealKafkaDifferentialTest {
 
     @Test
     void theAcknowledgedRecordsAreDurableAndReadableOnceInOrderOnBothSides() {
-        RunRecord referenceRun = runReference();
-        RunRecord subjectRun = runSubject();
-        Comparison.Result result = Comparison.compare(referenceRun, subjectRun, INVARIANTS);
+        compare(ACKED_DURABLE);
+    }
+
+    @Test
+    void committedTransactionalRecordsAreVisibleAnAbortedOneIsNotAndThePhysicalLogHoldsAllOnBothSides() {
+        compare(TRANSACTION_VISIBILITY);
+    }
+
+    private static void compare(Scenario scenario) {
+        RunRecord referenceRun = runReference(scenario);
+        RunRecord subjectRun = runSubject(scenario);
+        Comparison.Result result = Comparison.compare(referenceRun, subjectRun, scenario.invariants());
         Path written = ConformanceReport.write(Path.of("build", "conformance"), referenceRun, subjectRun, result);
-
         assertThat(result.conforms())
-                .as("fidelity %s (%s): %s; the structured result is %s", result.fidelity().label(), result.cause(), result.details(), written)
+                .as("%s: fidelity %s (%s): %s; the structured result is %s", scenario.id(), result.fidelity().label(),
+                        result.cause(), result.details(), written)
                 .isTrue();
-        assertThat(referenceRun.observables().get("acked")).isEqualTo(Integer.toString(RECORDS));
     }
 
-    private static Provenance provenance(String backend, String backendVersion, String effectiveProfile) {
+    private static Provenance provenance(Scenario scenario, String backend, String backendVersion, String effectiveProfile) {
         return new Provenance(System.getProperty("kestrel.version", "unknown"), backend, backendVersion, RELEASE,
-                effectiveProfile, "kafka-clients", org.apache.kafka.common.utils.AppInfoParser.getVersion(), CLIENT_CONFIG);
+                effectiveProfile, "kafka-clients", org.apache.kafka.common.utils.AppInfoParser.getVersion(), scenario.clientConfig());
     }
 
-    private static RunRecord runReference() {
-        Provenance provenance = provenance("apache-kafka", RealKafkaFixture.IMAGE, reference.effectiveProfile());
-        createTopic(reference.bootstrapServers());
-        return record(Role.REFERENCE, provenance, workload(reference.bootstrapServers()));
+    private static RunRecord runReference(Scenario scenario) {
+        Provenance provenance = provenance(scenario, "apache-kafka", RealKafkaFixture.IMAGE, reference.effectiveProfile());
+        createTopic(reference.bootstrapServers(), scenario.topic());
+        return record(Role.REFERENCE, scenario, provenance, scenario.workload().apply(reference.bootstrapServers()));
     }
 
-    private static RunRecord runSubject() {
-        ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 9));
+    private static RunRecord runSubject(Scenario scenario) {
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(scenario.topic(), 1)), KafkaTarget.of(3, 9));
         try (ClusterSession session = GrpcClusterBackend.connect(sidecar.channel()).start(spec)) {
             String profile = "kfake; effective=" + session.effectiveCompatibility().map(Object::toString).orElse("unreported");
-            Provenance provenance = provenance("kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"), profile);
-            return record(Role.SUBJECT, provenance, workload(KafkaTraffic.bootstrap(session)));
+            Provenance provenance = provenance(scenario, "kfake",
+                    "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"), profile);
+            return record(Role.SUBJECT, scenario, provenance, scenario.workload().apply(KafkaTraffic.bootstrap(session)));
         }
     }
 
-    private static RunRecord record(Role role, Provenance provenance, Map<String, String> observed) {
-        return new RunRecord(role, provenance, SCENARIO, "default", Outcome.PASSED, true, FaultEvidence.NOT_REQUIRED, "none", observed);
+    private static RunRecord record(Role role, Scenario scenario, Provenance provenance, Map<String, String> observed) {
+        return new RunRecord(role, provenance, scenario.id(), "default", Outcome.PASSED, true, FaultEvidence.NOT_REQUIRED, "none", observed);
     }
 
-    private static void createTopic(String bootstrap) {
+    private static void createTopic(String bootstrap, String topic) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
         try (Admin admin = Admin.create(config)) {
-            admin.createTopics(List.of(new NewTopic(TOPIC, 1, (short) 1))).all().get(30, TimeUnit.SECONDS);
+            admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1))).all().get(30, TimeUnit.SECONDS);
         } catch (InterruptedException | ExecutionException | java.util.concurrent.TimeoutException e) {
             throw new IllegalStateException("could not create the topic on the reference", e);
         }
     }
 
-    /** The workload, identical on both sides: produce, wait for every acknowledgment, then read independently. */
-    private static Map<String, String> workload(String bootstrap) {
-        Properties producerConfig = new Properties();
-        producerConfig.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
-        producerConfig.put(ProducerConfig.ACKS_CONFIG, "all");
-        producerConfig.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
-        producerConfig.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
-        producerConfig.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+    private static Properties producerConfig(String bootstrap) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+        config.put(ProducerConfig.ACKS_CONFIG, "all");
+        config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        return config;
+    }
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String text(ConsumerRecord<byte[], byte[]> record) {
+        return new String(record.value(), StandardCharsets.UTF_8);
+    }
+
+    private static long endOffset(String bootstrap, String topic) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_uncommitted");
+        TopicPartition partition = new TopicPartition(topic, 0);
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            return consumer.endOffsets(List.of(partition)).get(partition);
+        }
+    }
+
+    private static PhysicalLogScan.Result scan(String bootstrap, String topic, long end, PhysicalLogScan.Isolation isolation) {
+        return PhysicalLogScan.scan(bootstrap, isolation, List.of(new PhysicalLogScan.Range(topic, 0, 0, end)),
+                RealKafkaDifferentialTest::text, Duration.ofSeconds(30));
+    }
+
+    private static String values(PhysicalLogScan.Result scan) {
+        return String.join(",", scan.entries().stream().map(PhysicalLogScan.Entry::logicalId).toList());
+    }
+
+    // ---- produce.acked-durable ----
+
+    private static Map<String, String> ackedDurable(String bootstrap) {
+        String topic = ACKED_DURABLE.topic();
+        int records = 10;
         int acked = 0;
-        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(producerConfig)) {
-            for (int i = 0; i < RECORDS; i++) {
-                producer.send(new ProducerRecord<>(TOPIC, 0, null, ("v" + i).getBytes(StandardCharsets.UTF_8))).get(30, TimeUnit.SECONDS);
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(producerConfig(bootstrap))) {
+            for (int i = 0; i < records; i++) {
+                producer.send(new ProducerRecord<>(topic, 0, null, bytes("v" + i))).get(30, TimeUnit.SECONDS);
                 acked++;
             }
         } catch (InterruptedException | ExecutionException | java.util.concurrent.TimeoutException e) {
             throw new IllegalStateException("the producer was not acknowledged for every record", e);
         }
-
-        Properties consumerConfig = new Properties();
-        consumerConfig.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
-        consumerConfig.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
-        consumerConfig.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        consumerConfig.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        consumerConfig.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        consumerConfig.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        List<String> readable = new ArrayList<>();
-        long end;
-        TopicPartition partition = new TopicPartition(TOPIC, 0);
-        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(consumerConfig)) {
-            consumer.assign(List.of(partition));
-            consumer.seekToBeginning(List.of(partition));
-            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (readable.size() < RECORDS && System.nanoTime() < deadline) {
-                for (ConsumerRecord<byte[], byte[]> r : consumer.poll(Duration.ofMillis(500))) {
-                    readable.add(new String(r.value(), StandardCharsets.UTF_8));
-                }
-            }
-            end = consumer.endOffsets(List.of(partition)).get(partition);
-        }
+        long end = endOffset(bootstrap, topic);
+        List<String> expected = java.util.stream.IntStream.range(0, records).mapToObj(i -> "v" + i).toList();
+        PhysicalLogScan.Result committed = scan(bootstrap, topic, end, PhysicalLogScan.Isolation.COMMITTED_VISIBILITY);
+        PhysicalLogScan.Result physical = scan(bootstrap, topic, end, PhysicalLogScan.Isolation.PHYSICAL_APPEND);
         Map<String, String> observed = new LinkedHashMap<>();
         observed.put("acked", Integer.toString(acked));
-        observed.put("readable", String.join(",", readable));
+        observed.put("readable", values(committed));
         observed.put("end-offset", Long.toString(end));
-        // The independent witness of the log itself: a bounded scan of exactly [0, end), complete or not said out loud.
-        PhysicalLogScan.Result scan = PhysicalLogScan.scan(bootstrap, PhysicalLogScan.Isolation.PHYSICAL_APPEND,
-                List.of(new PhysicalLogScan.Range(TOPIC, 0, 0, end)), r -> new String(r.value(), StandardCharsets.UTF_8), Duration.ofSeconds(30));
-        observed.put("physical-scan", "complete=" + scan.complete() + ";unique=" + scan.uniqueness()
-                + ";no-loss=" + scan.noLoss(java.util.stream.IntStream.range(0, RECORDS).mapToObj(i -> "v" + i).toList()));
+        observed.put("physical-scan", "complete=" + physical.complete() + ";unique=" + physical.uniqueness()
+                + ";no-loss=" + physical.noLoss(expected));
         return observed;
+    }
+
+    // ---- txn.commit-abort-visibility ----
+
+    private static Map<String, String> transactionVisibility(String bootstrap) {
+        String topic = TRANSACTION_VISIBILITY.topic();
+        Properties config = producerConfig(bootstrap);
+        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "conformance-txn");
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            producer.initTransactions();
+            transaction(producer, topic, List.of("a1", "a2"), true);
+            transaction(producer, topic, List.of("b1", "b2"), false);
+            transaction(producer, topic, List.of("c1"), true);
+        }
+        long end = endOffset(bootstrap, topic);
+        PhysicalLogScan.Result committed = scan(bootstrap, topic, end, PhysicalLogScan.Isolation.COMMITTED_VISIBILITY);
+        PhysicalLogScan.Result physical = scan(bootstrap, topic, end, PhysicalLogScan.Isolation.PHYSICAL_APPEND);
+        Map<String, String> observed = new LinkedHashMap<>();
+        observed.put("committed-visible", values(committed));
+        observed.put("physical-append", values(physical));
+        observed.put("scan-complete", "committed=" + committed.complete() + ";physical=" + physical.complete());
+        return observed;
+    }
+
+    private static void transaction(KafkaProducer<byte[], byte[]> producer, String topic, List<String> values, boolean commit) {
+        producer.beginTransaction();
+        try {
+            for (String value : values) {
+                producer.send(new ProducerRecord<>(topic, 0, null, bytes(value))).get(30, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException | ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("a transactional send failed", e);
+        }
+        if (commit) {
+            producer.commitTransaction();
+        } else {
+            producer.abortTransaction();
+        }
     }
 }
