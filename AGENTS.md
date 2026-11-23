@@ -114,6 +114,7 @@ Only the kfake backend may import kfake or franz-go, and within it only `adapter
 - **Red → Green → Refactor:** Write failing acceptance tests first, implement the minimum behaviour, then refactor.
 - **Test at boundaries:** Prefer public APIs; verify advertised capabilities through backend contracts and consumer acceptance tests.
 - **Fail closed:** Never substitute weaker behaviour or infer evidence that the backend cannot substantiate.
+- **Evidence, not timing:** A test asserts on evidence the system produced (an event and its timestamp, a recorded outcome, bytes stamped on arrival), never on when the test thread happened to look or on a margin a loaded host can outrun. A missed observation window is never turned into a skip: judge what was stamped, or fail with a diagnostic (`ConnectionTraffic.Reply.lastArrivalNanos`, #257).
 - **Preserve contracts:** Resolve conflicts with accepted ADRs before implementation.
 - **API-first:** Design public Java and remote API surfaces coherently before implementation; preserve accepted contracts and implement in BDD-verified slices.
 - **Agent work:** Prefer complete, independently verifiable behavioural objectives spanning the necessary modules. Issues track work; assignments and PRs need not map 1:1 to issues. Keep detailed guidance in `docs/`; the policy is `docs/development/ai-workflow.md`.

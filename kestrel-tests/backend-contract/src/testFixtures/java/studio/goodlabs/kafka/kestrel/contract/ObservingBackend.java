@@ -1434,6 +1434,7 @@ public final class ObservingBackend implements ClusterBackend {
             long deliveredOut;
             long completedOut;
             int recorded;
+            long lastArrival;
             boolean ended;
 
             StallClient(long number, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction action) {
@@ -1463,12 +1464,15 @@ public final class ObservingBackend implements ClusterBackend {
                 this.blackhole = hole;
             }
 
+            private long effectiveBound() {
+                return connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
+            }
+
             private boolean released(long now) {
                 if (engagedAt == 0 || connectionFlaw == ConnectionFlaw.STALL_NEVER_RELEASED) {
                     return false;
                 }
-                long bound = connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
-                return now - engagedAt >= bound;
+                return now - engagedAt >= effectiveBound();
             }
 
             /** Moves what can move. Call with the session lock held. */
@@ -1497,7 +1501,13 @@ public final class ObservingBackend implements ClusterBackend {
                 if (queuedOut > outLimit && engagedAt == 0) {
                     engagedAt = now;
                 }
-                deliveredOut = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                long delivering = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                if (delivering > deliveredOut) {
+                    // Time is simulated lazily, when the test thread asks. Bytes that a release let through arrived when the
+                    // bound passed, not when the test thread looked: that is what a real reader would have stamped (#257).
+                    lastArrival = released && engagedAt != 0 ? Math.min(now, engagedAt + effectiveBound()) : now;
+                }
+                deliveredOut = delivering;
                 while (connectionFlaw != ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD && recorded < deliveredOut / RESPONSE) {
                     recordOne();
                 }
@@ -1537,7 +1547,8 @@ public final class ObservingBackend implements ClusterBackend {
                             if (complete) {
                                 completedOut += RESPONSE;
                             }
-                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete);
+                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete,
+                                    inReply > 0 ? lastArrival : 0);
                         }
                     }
                     try {

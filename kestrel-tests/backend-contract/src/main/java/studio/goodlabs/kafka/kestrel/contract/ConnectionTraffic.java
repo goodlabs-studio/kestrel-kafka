@@ -17,9 +17,11 @@ public interface ConnectionTraffic {
     /**
      * What the client has received of the reply to its oldest unanswered request: how many bytes, whether the whole
      * reply frame (size prefix included) is in, and whether the peer ended the connection. {@code bytes} of a complete
-     * reply is the size of the frame.
+     * reply is the size of the frame. {@code lastArrivalNanos} is the {@link System#nanoTime()} at which the latest of those
+     * bytes reached the client, taken by a reader that does not wait for the test thread (0 when no byte came): a stall
+     * contract judges a hold on when bytes arrived, never on when the test thread happened to look (#257).
      */
-    record Reply(int bytes, boolean complete, boolean ended) {}
+    record Reply(int bytes, boolean complete, boolean ended, long lastArrivalNanos) {}
 
     /** One client connection. */
     interface Connection extends AutoCloseable {
@@ -40,7 +42,7 @@ public interface ConnectionTraffic {
 
         /**
          * Reads the reply to the oldest request sent and not yet completely answered for at most {@code wait} (no
-         * error on a timeout: the bytes that came are the answer), and returns early once the reply is complete or the
+         * error on a timeout: the bytes that came are the answer, with the time they came), and returns early once the reply is complete or the
          * peer ended the connection. A later call continues the same reply.
          */
         default Reply awaitReply(Duration wait) {

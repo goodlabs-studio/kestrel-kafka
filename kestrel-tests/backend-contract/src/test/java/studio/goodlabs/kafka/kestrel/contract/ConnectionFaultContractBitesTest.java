@@ -24,6 +24,15 @@ class ConnectionFaultContractBitesTest {
     private static final int RETENTION = 128;
 
     private static ConnectionFaultContract contractFor(ObservingBackend.ConnectionFlaw flaw, Set<CapabilityId> advertised) {
+        return contractFor(flaw, advertised, java.time.Duration.ZERO);
+    }
+
+    /**
+     * With a {@code lag} the test thread is late: the traffic sleeps before it looks at a stalled connection (a look is
+     * the wait of a third of the bound), the way a loaded host that does not schedule the test thread would (#257).
+     */
+    private static ConnectionFaultContract contractFor(
+            ObservingBackend.ConnectionFlaw flaw, Set<CapabilityId> advertised, java.time.Duration lag) {
         ObservingBackend backend =
                 new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withConnectionFlaw(flaw);
         return new ConnectionFaultContract() {
@@ -44,7 +53,7 @@ class ConnectionFaultContractBitesTest {
 
             @Override
             public Optional<ConnectionTraffic> connectionTraffic() {
-                return Optional.of(backend.connectionTraffic());
+                return Optional.of(lag.isZero() ? backend.connectionTraffic() : late(backend.connectionTraffic(), lag));
             }
         };
     }
@@ -96,5 +105,82 @@ class ConnectionFaultContractBitesTest {
         none.removeAll(ObservingBackend.ALL_CONNECTION_FAULTS);
 
         assertThat(failures(ObservingBackend.ConnectionFlaw.NONE, none)).isEmpty();
+    }
+
+    private static final List<String> STALL_TESTS = List.of("stopReadingHoldsTheRequestUntilTheBoundAndKeepsTheConnectionOpen",
+            "stallOutputWritesUpToTheBoundaryAndHoldsTheRestUntilTheBound", "stallInputReadsUpToTheBoundaryAndNoFurther",
+            "aBlackholeStopsBothDirectionsAtTheirBoundaries");
+
+    private static ConnectionTraffic late(ConnectionTraffic real, java.time.Duration lag) {
+        java.time.Duration look = ConnectionFaultContract.STALL_BOUND.dividedBy(3);
+        return session -> {
+            ConnectionTraffic.Connection connection = real.connect(session);
+            return new ConnectionTraffic.Connection() {
+                @Override
+                public boolean answered() {
+                    return connection.answered();
+                }
+
+                @Override
+                public void send() {
+                    connection.send();
+                }
+
+                @Override
+                public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
+                    if (wait.equals(look)) {
+                        try {
+                            Thread.sleep(lag.toMillis());
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                    return connection.awaitReply(wait);
+                }
+
+                @Override
+                public int requestBytes() {
+                    return connection.requestBytes();
+                }
+
+                @Override
+                public void close() {
+                    connection.close();
+                }
+            };
+        };
+    }
+
+    private static List<String> lateFailures(ObservingBackend.ConnectionFlaw flaw) throws IllegalAccessException {
+        ConnectionFaultContract contract =
+                contractFor(flaw, ObservingBackend.ALL_CAPABILITIES, ConnectionFaultContract.STALL_BOUND.plusMillis(500));
+        List<String> outcomes = new ArrayList<>();
+        for (Method method : ConnectionFaultContract.class.getDeclaredMethods()) {
+            if (!STALL_TESTS.contains(method.getName())) {
+                continue;
+            }
+            try {
+                method.invoke(contract);
+            } catch (InvocationTargetException e) {
+                outcomes.add(method.getName() + ": " + e.getCause().getClass().getSimpleName());
+            }
+        }
+        return outcomes;
+    }
+
+    @Test
+    void aTestThreadThatResumesPastTheBoundDoesNotFailAHoldThatHeld() throws Exception {
+        assertThat(lateFailures(ObservingBackend.ConnectionFlaw.NONE))
+                .as("the stall held; the late look is no evidence against it, and no test aborts into a green")
+                .isEmpty();
+    }
+
+    @Test
+    void aTestThreadThatResumesPastTheBoundDoesNotLetAnEarlyReleaseThrough() throws Exception {
+        assertThat(lateFailures(ObservingBackend.ConnectionFlaw.STALL_RELEASED_EARLY))
+                .as("the bytes arrived before the bound, however late the test looked: every stall test fails, none aborts")
+                .hasSize(STALL_TESTS.size())
+                .allSatisfy(outcome -> assertThat(outcome).doesNotContain("TestAbortedException"));
     }
 }
