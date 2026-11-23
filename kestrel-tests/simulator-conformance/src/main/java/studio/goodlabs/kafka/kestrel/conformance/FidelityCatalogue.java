@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.conformance;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -18,11 +19,14 @@ public final class FidelityCatalogue {
 
     public static final List<String> HEADER = List.of(
             "scenario_id", "contract", "scenario_type", "backends", "capabilities", "kafka_targets", "clients", "mechanism",
-            "witnesses", "invariants", "fidelity", "evidence", "limitations");
+            "witnesses", "invariants", "fidelity", "evidence", "limitations", "variant", "client_config");
 
     private static final Set<String> TYPES = Set.of("baseline", "fault", "robustness");
     private static final Set<String> MECHANISMS = Set.of(
             "none", "client-side", "wire-loss", "synthetic-broker-response", "broker-state", "topology", "transport");
+    /** The backend that is the real-Kafka reference: the only one that may be the reference side of a comparison. */
+    public static final String REFERENCE_BACKEND = "apache-kafka";
+
     private static final Pattern ID = Pattern.compile("[a-z]+(\\.[a-z0-9-]+)+");
 
     /**
@@ -100,6 +104,18 @@ public final class FidelityCatalogue {
      * backends, the Kafka release, the client, the outcomes and the mechanism. A result that is genuine but belongs to
      * another scenario, another release or another client is not evidence for this one.
      */
+    /** {@code k=v;k=v} as a map; {@code -} is no configuration. */
+    static Map<String, String> clientConfig(String text) {
+        Map<String, String> out = new java.util.TreeMap<>();
+        if (!text.equals("-")) {
+            for (String pair : text.split(";")) {
+                int eq = pair.indexOf('=');
+                out.put(eq < 0 ? pair : pair.substring(0, eq), eq < 0 ? "" : pair.substring(eq + 1));
+            }
+        }
+        return out;
+    }
+
     static List<String> checkRetained(String id, String[] c, FidelityClass fidelity, String document) {
         List<String> problems = new ArrayList<>();
         RetainedResult result;
@@ -123,7 +139,25 @@ public final class FidelityCatalogue {
             problems.add(where + " says conforms=" + result.conforms() + ", which does not fit " + fidelity.label());
         }
         List<String> backends = List.of(c[3].split(" "));
-        for (RetainedResult.Side side : List.of(result.reference(), result.subject())) {
+        RetainedResult.Side reference = result.reference();
+        RetainedResult.Side subject = result.subject();
+        if (!reference.role().equals("REFERENCE")) {
+            problems.add(where + " has a reference side whose role is " + reference.role());
+        }
+        if (!subject.role().equals("SUBJECT")) {
+            problems.add(where + " has a subject side whose role is " + subject.role());
+        }
+        if (!reference.backend().equals(REFERENCE_BACKEND)) {
+            problems.add(where + " has " + reference.backend() + " as its reference, which is not the real-Kafka reference " + REFERENCE_BACKEND);
+        }
+        if (subject.backend().equals(REFERENCE_BACKEND)) {
+            problems.add(where + " has the real-Kafka reference as its subject, so nothing was compared with it");
+        }
+        if (!result.variant().equals(c[13])) {
+            problems.add(where + " is for variant " + result.variant() + ", not the claimed " + c[13]);
+        }
+        Map<String, String> claimedConfig = clientConfig(c[14]);
+        for (RetainedResult.Side side : List.of(reference, subject)) {
             if (!backends.contains(side.backend())) {
                 problems.add(where + " ran on " + side.backend() + ", which the claim does not list");
             }
@@ -133,6 +167,10 @@ public final class FidelityCatalogue {
             String[] client = side.client().split(" ", 2);
             if (client.length != 2 || !c[6].contains(client[0]) || !c[6].contains(client[1])) {
                 problems.add(where + " used " + side.client() + ", which the claim does not state");
+            }
+            if (!side.clientConfig().equals(claimedConfig)) {
+                problems.add(where + " " + side.role() + " ran with client configuration " + side.clientConfig()
+                        + ", not the claimed " + claimedConfig);
             }
             if (conforming && (!side.outcome().equals("PASSED") || !side.traceComplete())) {
                 problems.add(where + " has a " + side.role() + " that did not pass with a complete trace");
