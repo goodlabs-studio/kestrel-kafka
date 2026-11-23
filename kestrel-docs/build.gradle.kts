@@ -245,9 +245,9 @@ val protoLint by tasks.registering(Exec::class) {
 }
 
 // A baseline that cannot be read is a failure, never a skipped check: a compatibility check that does not run
-// protects nothing. `main` is resolved as origin/main, so a shallow clone must fetch it (CI does).
+// protects nothing. The baseline is origin/main (a remote-tracking ref exists in a CI checkout, a local `main` may not), so a shallow clone must fetch it (CI does).
 val breakingBaseline = providers.gradleProperty("kestrel.docs.breakingAgainst")
-    .orElse("../.git#branch=main,subdir=kestrel-protocol/src/main/proto")
+    .orElse("../.git#ref=refs/remotes/origin/main,subdir=kestrel-protocol/src/main/proto")
 
 val protoBreaking by tasks.registering(Exec::class) {
     group = "documentation"
