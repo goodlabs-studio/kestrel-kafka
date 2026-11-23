@@ -30,15 +30,11 @@ class FidelityCatalogueTest {
         return Files.readString(root().resolve("kestrel-backends/kfake/adapter/capability/capability.go"));
     }
 
-    /** The fidelity a retained result file records, found by its path relative to the repository. */
+    /** The text of a retained result, found by its path relative to the repository; null if there is none. */
     private static String retained(String relative) {
         try {
             Path file = root().resolve(relative);
-            if (!Files.isRegularFile(file)) {
-                return null;
-            }
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"fidelity\": \"([^\"]+)\"").matcher(Files.readString(file));
-            return m.find() ? m.group(1) : null;
+            return Files.isRegularFile(file) ? Files.readString(file) : null;
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
@@ -78,6 +74,40 @@ class FidelityCatalogueTest {
         assertThat(first[10]).as("the first scenario has a retained result").isNotEqualTo("Unverified");
         String other = first[10].equals("Divergent") ? "Reproduced" : "Divergent";
         assertThat(problems(with(lines, 10, other))).anyMatch(p -> p.contains("the retained result says"));
+    }
+
+    @Test
+    void aClaimPointedAtAnotherScenariosResultIsRefused() throws IOException {
+        // a perfectly good result, but of a different scenario
+        assertThat(withRetained("\"scenario\": \"produce.acked-durable\"", "\"scenario\": \"txn.commit-abort-visibility\""))
+                .anyMatch(p -> p.contains("belongs to scenario txn.commit-abort-visibility"));
+    }
+
+    private List<String> withRetained(String from, String to) throws IOException {
+        List<String> lines = catalogue();
+        String path = lines.get(1).split("\t", -1)[11];
+        String document = retained(path);
+        assertThat(document).contains(from);
+        return FidelityCatalogue.problems(lines, advertised(), p -> p.equals(path) ? document.replace(from, to) : retained(p));
+    }
+
+    @Test
+    void aRetainedResultForAnotherKafkaReleaseClientOrBackendIsRefused() throws IOException {
+        assertThat(withRetained("\"kafkaRelease\": \"3.9.0\"", "\"kafkaRelease\": \"4.0.0\"")).anyMatch(p -> p.contains("is for Kafka 4.0.0"));
+        assertThat(withRetained("\"client\": \"kafka-clients 3.9.0\"", "\"client\": \"sarama 1.43.0\"")).anyMatch(p -> p.contains("used sarama 1.43.0"));
+        assertThat(withRetained("\"backend\": \"kfake\"", "\"backend\": \"another-simulator\"")).anyMatch(p -> p.contains("another-simulator"));
+    }
+
+    @Test
+    void aRetainedResultWhoseRunsDidNotPassOrWhoseVerdictDoesNotConformIsRefused() throws IOException {
+        assertThat(withRetained("\"outcome\": \"PASSED\"", "\"outcome\": \"FAILED\"")).anyMatch(p -> p.contains("did not pass with a complete trace"));
+        assertThat(withRetained("\"conforms\": true", "\"conforms\": false")).anyMatch(p -> p.contains("conforms=false"));
+    }
+
+    @Test
+    void aRetainedResultThatIsNotAResultIsRefused() throws IOException {
+        List<String> lines = catalogue();
+        assertThat(FidelityCatalogue.problems(lines, advertised(), p -> "{}")).anyMatch(p -> p.contains("not readable"));
     }
 
     @Test

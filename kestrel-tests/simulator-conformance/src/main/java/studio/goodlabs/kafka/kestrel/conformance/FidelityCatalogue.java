@@ -27,12 +27,12 @@ public final class FidelityCatalogue {
 
     /**
      * @param advertisedSource the text of the file that lists what the backend advertises
-     * @param evidenceFidelity the fidelity a retained result file records, or null if there is no such file
+     * @param retainedResult the text of the retained result a path names, or null if there is no such file
      */
     public static List<String> problems(
             List<String> lines,
             String advertisedSource,
-            java.util.function.Function<String, String> evidenceFidelity) {
+            java.util.function.Function<String, String> retainedResult) {
         List<String> problems = new ArrayList<>();
         if (lines.isEmpty() || !HEADER.equals(List.of(lines.get(0).split("\t", -1)))) {
             return List.of("the header is not the expected one");
@@ -81,15 +81,73 @@ public final class FidelityCatalogue {
                     problems.add(id + ": Unverified, so no evidence is expected, yet " + c[11] + " is named");
                 }
             } else {
-                String recorded = c[11].equals("-") ? null : evidenceFidelity.apply(c[11]);
-                if (recorded == null) {
-                    problems.add(id + ": " + fidelity.label() + " claimed with no retained result (" + c[11] + ")");
-                } else if (!recorded.equals(fidelity.label())) {
-                    problems.add(id + ": the catalogue says " + fidelity.label() + " but the retained result says " + recorded);
-                }
                 if (c[8].equals("-")) {
                     problems.add(id + ": a claim without its independent witnesses");
                 }
+                String document = c[11].equals("-") ? null : retainedResult.apply(c[11]);
+                if (document == null) {
+                    problems.add(id + ": " + fidelity.label() + " claimed with no retained result (" + c[11] + ")");
+                } else {
+                    problems.addAll(checkRetained(id, c, fidelity, document));
+                }
+            }
+        }
+        return problems;
+    }
+
+    /**
+     * A claim is checked against everything the retained result says it is about: the scenario, the classification, the
+     * backends, the Kafka release, the client, the outcomes and the mechanism. A result that is genuine but belongs to
+     * another scenario, another release or another client is not evidence for this one.
+     */
+    static List<String> checkRetained(String id, String[] c, FidelityClass fidelity, String document) {
+        List<String> problems = new ArrayList<>();
+        RetainedResult result;
+        try {
+            result = RetainedResult.parse(document);
+        } catch (IllegalArgumentException e) {
+            return List.of(id + ": the retained result is not readable: " + e.getMessage());
+        }
+        String where = id + ": the retained result " + c[11];
+        if (!result.schema().equals("kestrel.conformance-result.v1")) {
+            problems.add(where + " has schema " + result.schema());
+        }
+        if (!result.scenario().equals(id)) {
+            problems.add(where + " belongs to scenario " + result.scenario());
+        }
+        if (!result.fidelity().equals(fidelity.label())) {
+            problems.add(id + ": the catalogue says " + fidelity.label() + " but the retained result says " + result.fidelity());
+        }
+        boolean conforming = fidelity == FidelityClass.REPRODUCED || fidelity == FidelityClass.SEMANTICALLY_EQUIVALENT;
+        if (result.conforms() != conforming) {
+            problems.add(where + " says conforms=" + result.conforms() + ", which does not fit " + fidelity.label());
+        }
+        List<String> backends = List.of(c[3].split(" "));
+        for (RetainedResult.Side side : List.of(result.reference(), result.subject())) {
+            if (!backends.contains(side.backend())) {
+                problems.add(where + " ran on " + side.backend() + ", which the claim does not list");
+            }
+            if (!side.kafkaRelease().startsWith(c[5])) {
+                problems.add(where + " is for Kafka " + side.kafkaRelease() + ", not the claimed " + c[5]);
+            }
+            String[] client = side.client().split(" ", 2);
+            if (client.length != 2 || !c[6].contains(client[0]) || !c[6].contains(client[1])) {
+                problems.add(where + " used " + side.client() + ", which the claim does not state");
+            }
+            if (conforming && (!side.outcome().equals("PASSED") || !side.traceComplete())) {
+                problems.add(where + " has a " + side.role() + " that did not pass with a complete trace");
+            }
+            if (side.backendVersion().isBlank() || side.kestrelVersion().isBlank() || side.effectiveProfile().isBlank()) {
+                problems.add(where + " lacks version provenance for the " + side.role());
+            }
+        }
+        if (conforming && !result.subject().mechanism().equals(c[7])) {
+            problems.add(where + " used mechanism " + result.subject().mechanism() + ", not the claimed " + c[7]);
+        }
+        for (String invariant : c[9].split(" ")) {
+            if (conforming && (!result.reference().observables().containsKey(invariant)
+                    || !result.subject().observables().containsKey(invariant))) {
+                problems.add(where + " does not record the invariant " + invariant);
             }
         }
         return problems;
