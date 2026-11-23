@@ -12,5 +12,7 @@ public enum HoldCause {
     /** The SUT's Kafka data-plane connection was definitively lost (closed or reset). A half-open peer is not detected. */
     CONNECTION_LOST,
     /** The session closed with the hold unresolved. */
-    SESSION_CLOSED
+    SESSION_CLOSED,
+    /** The release bound of a timed hold passed first (D2-09, D2-10): a release, never a discard. */
+    BOUND_EXPIRED
 }

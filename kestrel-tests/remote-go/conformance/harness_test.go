@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +54,9 @@ type host struct {
 	// backendKilled says a test ended the sidecar under the host, so the host cannot release what it no longer reaches and may
 	// exit with a failure status; it must still exit.
 	backendKilled bool
+	// output is everything the host wrote to its standard output and its standard error, kept so a test can show that a secret
+	// it handed over never appears in either.
+	output *syncBuffer
 	// killed says a test killed the host process hard; there is then no clean exit to require, only that the process is gone.
 	killed bool
 }
@@ -117,7 +122,8 @@ func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
 	if path, ok := os.LookupEnv("KESTREL_HOST_PATH"); ok {
 		h.cmd.Env = append(os.Environ(), "PATH="+path)
 	}
-	h.cmd.Stderr = os.Stderr
+	h.output = &syncBuffer{}
+	h.cmd.Stderr = io.MultiWriter(os.Stderr, h.output)
 	stdout, err := h.cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +154,7 @@ func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
 				return
 			}
 		}
-		_, _ = io.Copy(io.Discard, r)
+		_, _ = io.Copy(h.output, r)
 	}()
 	select {
 	case line, ok := <-lines:
@@ -289,3 +295,21 @@ func freePort(t *testing.T) uint32 {
 }
 
 var errNoEvent = errors.New("no message within the wait")
+
+// syncBuffer is a bytes.Buffer that two goroutines (the output copiers) may write while a test reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}

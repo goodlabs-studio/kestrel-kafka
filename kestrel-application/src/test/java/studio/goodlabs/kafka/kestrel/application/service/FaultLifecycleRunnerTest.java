@@ -220,7 +220,7 @@ class FaultLifecycleRunnerTest {
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid ->
                 assertThat(invalid.detail()).contains("late").contains("already awaited").contains("before the WaitFor"));
-        assertThat(cluster.only().operations()).as("detected before any cluster work").isEmpty();
+        assertThat(cluster.sessions).as("detected before any backend was asked, so no session was started").isEmpty();
     }
 
     @Test

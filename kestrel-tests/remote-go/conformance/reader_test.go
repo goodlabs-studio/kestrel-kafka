@@ -104,7 +104,7 @@ func readWitness(w *remotev1.StateWitness) witnessReading {
 	}
 	switch w.GetAnswer().(type) {
 	case *remotev1.StateWitness_Present:
-		if w.GetPresent().GetValue() == nil {
+		if w.GetPresent().GetValue() == nil || !consistentValue(w.GetPresent()) {
 			return witnessUnrecognised
 		}
 		return witnessPresent
@@ -115,6 +115,29 @@ func readWitness(w *remotev1.StateWitness) witnessReading {
 	default:
 		return witnessUnrecognised
 	}
+}
+
+// consistentValue: a group that exists states its state, one that does not has nothing else; a topic that exists has an id and
+// partitions, one that does not has nothing else. A contradiction is never an empty group or topic.
+func consistentValue(v *remotev1.StateValue) bool {
+	if g := v.GetGroupState(); g != nil {
+		if g.GetExists() {
+			return g.State != nil
+		}
+		return g.State == nil && g.Epoch == nil && g.Protocol == nil && len(g.GetMembers()) == 0
+	}
+	if t := v.GetTopology(); t != nil {
+		for _, topic := range t.GetTopics() {
+			if topic.GetExists() {
+				if topic.TopicId == nil || len(topic.GetPartitions()) == 0 {
+					return false
+				}
+			} else if topic.TopicId != nil || topic.ReplicationFactor != nil || len(topic.GetPartitions()) != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func knownGuarantee(g remotev1.StateGuarantee) bool {

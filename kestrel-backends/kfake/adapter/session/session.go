@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
@@ -36,6 +37,8 @@ const (
 	ActionObserve ActionKind = iota + 1
 	ActionReturnError
 	ActionDisconnect
+	// ActionReset closes the connection with a TCP reset instead of an orderly close (D2-03).
+	ActionReset
 	ActionApplyMutation
 	// ActionHoldRequest delays the request before it is applied until it is released or its connection is lost
 	// (ADR-0015 section 3a). Only at before-apply.
@@ -57,6 +60,9 @@ type Rule struct {
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
 	Action    ActionKind
 	ErrorCode int16 // ActionReturnError
+	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
+	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
+	ReleaseAfter time.Duration
 }
 
 // Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
@@ -72,14 +78,24 @@ func (r Rule) Required() ([]string, error) {
 		ids = append(ids, capability.ErrorID(r.Phase, r.API, r.ErrorCode))
 	case ActionDisconnect:
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
+	case ActionReset:
+		ids = append(ids, capability.ResetID(r.Phase, r.API))
 	case ActionApplyMutation:
 		ids = append(ids, fmt.Sprintf("fault.%s.mutation.api-%d.move-leader", r.Phase, r.API))
 	case ActionHoldRequest:
 		// A hold exists only at before-apply and a withheld response only at before-send: another phase is not
 		// moved to the neighbour, it is not a rule (Arm refuses it).
-		ids = append(ids, capability.HoldID(r.API))
+		if r.ReleaseAfter > 0 {
+			ids = append(ids, capability.HoldBoundID(r.API))
+		} else {
+			ids = append(ids, capability.HoldID(r.API))
+		}
 	case ActionWithholdResponse:
-		ids = append(ids, capability.WithholdID(r.API))
+		if r.ReleaseAfter > 0 {
+			ids = append(ids, capability.WithholdBoundID(r.API))
+		} else {
+			ids = append(ids, capability.WithholdID(r.API))
+		}
 	default:
 		return nil, fmt.Errorf("unknown action %d", r.Action)
 	}
@@ -98,6 +114,7 @@ type Session struct {
 
 	holds *hold.Registry // the requests held and the responses withheld, resolved once each
 
+	armMu   sync.Mutex // serialises the arming of rules, so a rule id is armed once across both kinds
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
 	closed  bool
@@ -109,6 +126,7 @@ type pendingFault struct {
 	phase   string
 	action  ActionKind
 	code    int16
+	after   time.Duration // the release bound of a timed hold, 0 for none
 	matched uint64 // sequence of the RuleMatched event
 	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
 }
@@ -172,6 +190,11 @@ func (s *Session) Recorder() *recorder.Recorder { return s.rec }
 // Arm installs r and returns the sequence of its RuleArmed event. It returns only after the rule is
 // active: a request that arrives afterwards is counted against it.
 func (s *Session) Arm(r Rule) (uint64, error) {
+	s.armMu.Lock()
+	defer s.armMu.Unlock()
+	if s.cl.Transport().HasRefuse(r.ID) {
+		return 0, fmt.Errorf("rule %q: %w", r.ID, requestmatch.ErrDuplicateRule)
+	}
 	switch {
 	case r.Action == ActionHoldRequest && r.Phase != capability.PhaseBeforeApply:
 		return 0, fmt.Errorf("%w: a request is held before it is applied, not at %s", requestmatch.ErrInvalidRule, r.Phase)
@@ -201,12 +224,107 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	return cursor, nil
 }
 
+// ConnectionRule is a rule that acts on the next accepted connections, not on a request (ADR-0015 amendment, D2-01).
+type ConnectionRule struct {
+	ID     string
+	Count  int    // the next Count connections accepted after the arming
+	Broker *int32 // a broker-scoped rule needs fault.connection.match.broker, which is not advertised
+	// Stall, when set, makes the rule a stall instead of a refusal (D2-04, D2-06 to D2-08).
+	Stall *StallShape
+}
+
+// StallShape is where a stall stops bytes, and for how long. A nil boundary leaves that direction alone. The action
+// (and so the capability) is derived from the shape: input only at 0 is stop-reading, input only after n is a
+// stall of input, output only is a stall of output, both is a blackhole.
+type StallShape struct {
+	InputAfter  *uint64
+	OutputAfter *uint64
+	BoundMillis uint32
+}
+
+// MaxStallBoundMillis is the longest release bound of a stall: a stall that is never released is a leak, so it is
+// always bounded, and the close of the session releases it earlier.
+const MaxStallBoundMillis = 60000
+
+func (sh *StallShape) capabilityID() (string, error) {
+	switch {
+	case sh.InputAfter == nil && sh.OutputAfter == nil:
+		return "", fmt.Errorf("%w: a stall names no boundary", requestmatch.ErrInvalidRule)
+	case sh.InputAfter != nil && sh.OutputAfter != nil:
+		return capability.BlackholeConnection, nil
+	case sh.InputAfter != nil && *sh.InputAfter == 0:
+		return capability.StopReadingConnection, nil
+	case sh.InputAfter != nil:
+		return capability.StallInputConnection, nil
+	}
+	return capability.StallOutputConnection, nil
+}
+
+// ArmConnection installs a connection rule that refuses the next r.Count accepted connections and returns the
+// sequence of its RuleArmed event, which is the cause of every refusal. A rule id is armed once across request
+// rules and connection rules.
+func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
+	action := capability.RefuseConnection
+	if r.Stall != nil {
+		id, err := r.Stall.capabilityID()
+		if err != nil {
+			return 0, err
+		}
+		if r.Stall.BoundMillis < 1 || r.Stall.BoundMillis > MaxStallBoundMillis {
+			return 0, fmt.Errorf("%w: a stall is released after 1 to %d ms: %d", requestmatch.ErrInvalidRule, MaxStallBoundMillis, r.Stall.BoundMillis)
+		}
+		action = id
+	}
+	required := []string{capability.FaultArming, action}
+	if r.Broker != nil {
+		required = append(required, "fault.connection.match.broker")
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
+		return 0, &MissingError{IDs: missing, Reason: "connection rule " + r.ID + " cannot be honored by this backend"}
+	}
+	switch {
+	case r.ID == "":
+		return 0, fmt.Errorf("%w: rule needs an id", requestmatch.ErrInvalidRule)
+	case len(r.ID) > requestmatch.MaxRuleIDBytes:
+		return 0, fmt.Errorf("%w: rule id is %d bytes, over the %d byte limit", requestmatch.ErrInvalidRule, len(r.ID), requestmatch.MaxRuleIDBytes)
+	case r.Count < 1 || r.Count > 1000:
+		return 0, fmt.Errorf("%w: a connection rule acts on 1 to 1000 connections: %d", requestmatch.ErrInvalidRule, r.Count)
+	}
+	s.armMu.Lock()
+	defer s.armMu.Unlock()
+	tr := s.cl.Transport()
+	if tr.HasRefuse(r.ID) || s.obs.IsArmed(r.ID) {
+		return 0, fmt.Errorf("rule %q: %w", r.ID, requestmatch.ErrDuplicateRule)
+	}
+	// RuleArmed is recorded before the rule is active, so it exists before the first refusal it causes.
+	cursor, err := s.obs.RecordRuleArmed(r.ID, 0)
+	if err != nil {
+		return 0, err
+	}
+	if r.Stall != nil {
+		spec := cluster.StallSpec{InputAfter: -1, OutputAfter: -1, Bound: time.Duration(r.Stall.BoundMillis) * time.Millisecond}
+		if r.Stall.InputAfter != nil {
+			spec.InputAfter = int64(*r.Stall.InputAfter)
+		}
+		if r.Stall.OutputAfter != nil {
+			spec.OutputAfter = int64(*r.Stall.OutputAfter)
+		}
+		tr.ArmStall(r.ID, r.Count, cursor, spec)
+		return cursor, nil
+	}
+	tr.ArmRefuse(r.ID, r.Count, cursor)
+	return cursor, nil
+}
+
 // ErrNoSuchRule is returned by Disarm for a rule that is not armed (never armed, or already disarmed).
 var ErrNoSuchRule = errors.New("no such rule is armed")
 
 // Disarm stops a rule from counting or matching. A rule that is not armed is ErrNoSuchRule, never a silent
 // success.
 func (s *Session) Disarm(id string) error {
+	if s.cl.Transport().DisarmRefuse(id) {
+		return nil
+	}
 	if !s.obs.Disarm(id) {
 		return fmt.Errorf("rule %q: %w", id, ErrNoSuchRule)
 	}
@@ -226,7 +344,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, matched: matched, gen: gen}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -271,6 +389,15 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
 		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen))
+		return cluster.Decision{Kind: cluster.Disconnect}
+	case ActionReset:
+		if p.phase == capability.PhaseAfterApply {
+			tr.WithholdAndReset(p.request, func() uint64 {
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", p.matched, p.gen)
+			})
+			return cluster.Decision{Kind: cluster.Proceed}
+		}
+		tr.ResetBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", p.matched, p.gen))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}
@@ -318,6 +445,8 @@ func (t transportObserver) ConnectionClosed(requestID, connection string, reason
 		name = "shutdown"
 	case cluster.CloseBrokerRemoved:
 		name = "broker-removed"
+	case cluster.CloseRefused:
+		name = "refused"
 	}
 	t.obs.RecordConnectionClosed(requestID, connection, name, cause)
 }

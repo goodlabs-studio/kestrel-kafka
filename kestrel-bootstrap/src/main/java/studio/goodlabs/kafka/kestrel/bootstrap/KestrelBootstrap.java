@@ -29,6 +29,16 @@ public final class KestrelBootstrap {
     }
 
     /**
+     * Like the workload overload, with a source of external signals for the scenarios whose steps wait for them (D8-09,
+     * D9-19). A signal is a claim of the caller about its own traffic, never evidence.
+     */
+    public static ExecuteScenario executeScenarioOn(
+            BackendRegistry registry, String backendName, Map<String, String> config, WorkloadDriver workload,
+            studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals signals) {
+        return wire(registry, backendName, config, StepScenarioRunner.withWorkload(workload).withSignals(signals));
+    }
+
+    /**
      * For a caller that runs its own system under test against a cluster it controls, without a
      * scenario (ADR-0014). The cluster is negotiated exactly as a scenario's is.
      */

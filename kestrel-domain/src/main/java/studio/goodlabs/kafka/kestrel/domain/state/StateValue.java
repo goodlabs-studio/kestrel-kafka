@@ -110,6 +110,65 @@ public sealed interface StateValue {
     }
 
     /**
+     * The leader of one partition. {@code leaderEpoch} is how many times the partition changed leader, reported only by a
+     * backend that advertises {@code state.field.topology.leader-epoch}; absent means not reported, never zero.
+     */
+    record PartitionLeader(int partition, int leader, java.util.OptionalInt leaderEpoch) {
+        public PartitionLeader {
+            Objects.requireNonNull(leaderEpoch, "leaderEpoch");
+            if (partition < 0) {
+                throw new IllegalArgumentException("partition must not be negative: " + partition);
+            }
+        }
+    }
+
+    /**
+     * One topic of a topology. {@code exists} is false for a topic the backend does not have, and then there is no id,
+     * no replication factor and no partition; it is not a topic with no partitions. {@code topicId} is the backend's
+     * identity of this incarnation of the topic, so a topic deleted and created again has another.
+     */
+    record TopicTopology(String topic, boolean exists, String topicId, int replicationFactor, List<PartitionLeader> partitions) {
+        public TopicTopology {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(topicId, "topicId");
+            partitions = List.copyOf(partitions);
+            if (!exists && (!topicId.isEmpty() || replicationFactor != 0 || !partitions.isEmpty())) {
+                throw new IllegalArgumentException("a topic that does not exist has no id, replication factor or partitions");
+            }
+            if (exists && (topicId.isEmpty() || partitions.isEmpty())) {
+                throw new IllegalArgumentException("a topic that exists has an id and partitions");
+            }
+        }
+    }
+
+    /** The broker that coordinates a group. */
+    record GroupCoordinator(String group, int coordinator) {
+        public GroupCoordinator {
+            Objects.requireNonNull(group, "group");
+        }
+    }
+
+    /**
+     * The topology the backend holds: the brokers there are, in id order, the topics and the group coordinators that
+     * were asked for.
+     */
+    record TopologyValue(List<Integer> brokers, List<TopicTopology> topics, List<GroupCoordinator> coordinators)
+            implements StateValue {
+        public TopologyValue {
+            brokers = List.copyOf(brokers);
+            topics = List.copyOf(topics);
+            coordinators = List.copyOf(coordinators);
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.Topology asked
+                    && asked.topics().equals(topics.stream().map(TopicTopology::topic).collect(java.util.stream.Collectors.toSet()))
+                    && asked.groups().equals(coordinators.stream().map(GroupCoordinator::group).collect(java.util.stream.Collectors.toSet()));
+        }
+    }
+
+    /**
      * One member of a group: the id the broker gave it, its static instance id if it has one, and the partitions
      * it is assigned, by topic. The assignment is what the broker holds, which is not necessarily what the member
      * has yet acted on.
@@ -128,9 +187,12 @@ public sealed interface StateValue {
      * A group as the backend holds it. {@code exists} is false for a group the backend has never heard of, and
      * then there is no state, no epoch and no member; it is not an empty group. {@code epoch} is the generation of
      * a classic group or the group epoch of a Consumer-protocol group, and means nothing without the protocol the
-     * group uses, which a backend that reports it distinguishes by its capability, not here.
+     * group uses. {@code protocol} says which ({@code classic} or {@code consumer}) when the backend advertises
+     * {@code state.field.group-state.protocol} and has seen a member of the group join; absent means not known, never
+     * a default.
      */
-    record GroupStateValue(String group, boolean exists, String state, long epoch, List<GroupMemberState> members)
+    record GroupStateValue(
+            String group, boolean exists, String state, long epoch, List<GroupMemberState> members, java.util.Optional<String> protocol)
             implements StateValue {
         public GroupStateValue {
             Objects.requireNonNull(group, "group");
@@ -142,6 +204,15 @@ public sealed interface StateValue {
             if (exists && state.isEmpty()) {
                 throw new IllegalArgumentException("a group that exists has a state");
             }
+            Objects.requireNonNull(protocol, "protocol");
+            if (protocol.isPresent() && (!exists || !(protocol.get().equals("classic") || protocol.get().equals("consumer")))) {
+                throw new IllegalArgumentException("a group's protocol is classic or consumer, and only a group that exists has one");
+            }
+        }
+
+        /** A group whose protocol the backend does not report. */
+        public GroupStateValue(String group, boolean exists, String state, long epoch, List<GroupMemberState> members) {
+            this(group, exists, state, epoch, members, java.util.Optional.empty());
         }
 
         @Override

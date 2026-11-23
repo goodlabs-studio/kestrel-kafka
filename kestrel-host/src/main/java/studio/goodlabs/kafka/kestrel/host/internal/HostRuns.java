@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.host.internal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -11,12 +12,18 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
+import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
+import studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals;
+import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -117,7 +124,7 @@ final class HostRuns {
         try {
             executor.execute(() -> execute(started));
         } catch (RejectedExecutionException closed) {
-            started.finish(RemoteScenarios.infrastructure("the host stopped before the run could start"));
+            started.finish(new ScenarioResult(new ScenarioOutcome.InfrastructureError("the host stopped before the run could start"), Optional.empty()));
         }
         return operation;
     }
@@ -129,16 +136,112 @@ final class HostRuns {
     }
 
     /**
+     * The evidence of a terminal run as one document (D7-18). A run still going exports nothing and says to retry: the document
+     * is made when the run ends and never changes, so it can never be a view of something half done.
+     */
+    RemoteProto.RunEvidenceExport export(String runId) {
+        byte[] document = find(runId).exportDocument();
+        if (document == null) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY).setRetryable(true)
+                    .setHint("the run is not terminal; its evidence is exported once it has ended").build());
+        }
+        return RemoteProto.RunEvidenceExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
+                .setDocument(com.google.protobuf.ByteString.copyFrom(document)).build();
+    }
+
+    /**
+     * Streams the run's events to {@code call} from {@code after} (D9-09, D9-10): admitted or refused before anything is sent,
+     * then replayed from the retained window and followed live on a thread of its own until the terminal event, which is the
+     * last and ends the stream. A stream that cannot go on (the cursor fell out of the window, the call was cancelled) ends
+     * without a terminal event: it is never a result.
+     */
+    void stream(String runId, java.util.OptionalLong after, io.grpc.stub.ServerCallStreamObserver<RemoteProto.RunEvent> call) {
+        Run run = find(runId);
+        long first = run.openStream(after);
+        boolean[] cancelled = {false};
+        call.setOnCancelHandler(() -> {
+            synchronized (cancelled) {
+                cancelled[0] = true;
+            }
+        });
+        Thread streamer = new Thread(() -> {
+            long next = first;
+            try {
+                while (true) {
+                    synchronized (cancelled) {
+                        if (cancelled[0]) {
+                            return;
+                        }
+                    }
+                    RemoteProto.RunEvent event = run.awaitEvent(next, 100);
+                    if (event == null) {
+                        continue;
+                    }
+                    if (event.getSequence() == 0) {
+                        call.onCompleted();
+                        return;
+                    }
+                    while (!call.isReady()) {
+                        synchronized (cancelled) {
+                            if (cancelled[0]) {
+                                return;
+                            }
+                        }
+                        Thread.sleep(2);
+                    }
+                    call.onNext(event);
+                    next++;
+                    if (event.hasTerminal()) {
+                        call.onCompleted();
+                        return;
+                    }
+                }
+            } catch (io.grpc.StatusRuntimeException lost) {
+                call.onError(lost);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException failure) {
+                call.onError(RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                        "the run stream failed unexpectedly: " + failure.getClass().getSimpleName()));
+            } finally {
+                run.closeStream();
+            }
+        }, "kestrel-run-stream");
+        streamer.setDaemon(true);
+        streamer.start();
+    }
+
+    /**
      * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
      * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
      */
-    RemoteProto.Run signal(String runId) {
+    RemoteProto.Run signal(String runId, String barrier, RemoteProto.WorkloadReport report) {
         Run run = find(runId);
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
         }
-        run.signal();
+        KafkaWorkloadReport domainReport = null;
+        if (report != null) {
+            if (!barrier.isEmpty()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "a workload report accompanies the final signal, not a barrier");
+            }
+            if (!run.plan.readsReport()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "no assertion of this run reads a workload report, so it is not accepted");
+            }
+            domainReport = RemoteScenarios.report(report);
+        }
+        if (barrier.isEmpty()) {
+            run.signalFinal(report, domainReport);
+        } else if (run.plan.barriers().contains(barrier)) {
+            run.signalBarrier(barrier);
+        } else {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "the run's definition awaits no external barrier named '" + barrier + "' (it awaits " + run.plan.barriers() + ")");
+        }
         return run.snapshot();
     }
 
@@ -169,26 +272,39 @@ final class HostRuns {
         if (!run.beginRunning(Thread.currentThread())) {
             return;
         }
-        RemoteProto.RunOutcome outcome;
+        ScenarioResult result;
         try {
-            WorkloadDriver driver = endpoints -> {
-                run.publish(endpoints.addresses());
-                run.awaitSignal();
-                return new ExternalWorkloadDone();
+            WorkloadDriver driver = new WorkloadDriver() {
+                @Override
+                public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() {
+                    // The client the caller declared: a claim, which a client requirement is evaluated against and never evidence.
+                    return run.plan.scenario().compatibility().client();
+                }
+
+                @Override
+                public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
+                    run.publish(endpoints.addresses());
+                    run.awaitSignal();
+                    // What the caller reported, if it reported: client reported evidence, never a broker witness.
+                    KafkaWorkloadReport reported = run.workloadReport();
+                    return reported != null ? reported : new ExternalWorkloadDone();
+                }
             };
+            ExternalSignals signals = (name, max) -> run.awaitBarrier(name, max);
             ExecuteScenario executing = run.plan.externalWorkload()
-                    ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver)
+                    ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver, signals)
                     : KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options());
-            outcome = RemoteScenarios.toWire(executing.run(run.plan.scenario()).outcome());
+            result = executing.run(run.plan.scenario(), run.progress);
         } catch (IllegalArgumentException refused) {
             // The registry or the backend refused its name or options: nothing ran, and the definition is what is wrong.
-            outcome = RemoteScenarios.toWire(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()));
+            result = new ScenarioResult(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()), Optional.empty());
         } catch (BackendError.Closed closed) {
-            outcome = RemoteScenarios.toWire(new ScenarioOutcome.Cancelled("the host's registry closed: " + closed.getMessage()));
+            result = new ScenarioResult(new ScenarioOutcome.Cancelled("the host's registry closed: " + closed.getMessage()), Optional.empty());
         } catch (RuntimeException | Error failure) {
-            outcome = RemoteScenarios.infrastructure("the run failed unexpectedly (" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + ")");
+            result = new ScenarioResult(new ScenarioOutcome.InfrastructureError(
+                    "the run failed unexpectedly (" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + ")"), Optional.empty());
         }
-        run.finish(outcome);
+        run.finish(result);
         Thread.interrupted();
     }
 
@@ -220,20 +336,122 @@ final class HostRuns {
         private List<String> endpoints = List.of();
         private RemoteProto.RunOutcome outcome;
         private boolean signalled;
+        /** The report given with the final signal, as sent and as the domain reads it: a claim, recorded once. */
+        private RemoteProto.WorkloadReport report;
+        private KafkaWorkloadReport workloadReport;
+        private final java.util.TreeSet<String> barriers = new java.util.TreeSet<>();
         private Thread thread;
+        /** The retained window of the run's events, oldest first; the sequence of the last one issued. Guarded by this monitor. */
+        private final List<RemoteProto.RunEvent> events = new java.util.ArrayList<>();
+        private long lastSequence;
+        private int streams;
+        private RemoteProto.EvidenceReference finalEvidence;
+        private RemoteProto.RunVariantSelection finalSelection;
+        private byte[] exportDocument;
+        /** What becomes of each step; the engine writes it while the run goes. */
+        final StepProgress progress = StepProgress.create();
+        private List<StepResult> finalSteps = List.of();
 
         Run(String id, RemoteScenarios.Plan plan) {
             this.id = id;
             this.plan = plan;
+            progress.onChange(step -> append(RemoteProto.RunEvent.newBuilder()
+                    .setStepChanged(RemoteScenarios.stepsToWire(List.of(step)).get(0))));
+            append(RemoteProto.RunEvent.newBuilder()
+                    .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED)));
+        }
+
+        /** Records an event under the next sequence, dropping the oldest beyond the window. */
+        synchronized void append(RemoteProto.RunEvent.Builder event) {
+            events.add(event.setSequence(++lastSequence).build());
+            while (events.size() > limits.maxRunEvents()) {
+                events.remove(0);
+            }
+            notifyAll();
+        }
+
+        /**
+         * Admits a stream from {@code after} (events strictly after it; empty: from the first event): refused if the cursor is
+         * beyond the last event, older than the retained window, or the run already has its streams. Returns the sequence to
+         * read next.
+         */
+        synchronized long openStream(java.util.OptionalLong after) {
+            long next = after.isPresent() ? after.getAsLong() + 1 : 1;
+            if (after.isPresent() && after.getAsLong() > lastSequence) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "after_sequence " + after.getAsLong() + " is beyond the last event (" + lastSequence + "): no such cursor was issued");
+            }
+            long oldest = events.get(0).getSequence();
+            if (next < oldest) {
+                throw lost(after.orElse(0), oldest);
+            }
+            if (streams >= limits.maxStreamsPerRun()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED).setRetryable(true)
+                        .setHint("the run already has " + streams + " event streams open, the limit; retry once one has ended").build());
+            }
+            streams++;
+            return next;
+        }
+
+        synchronized void closeStream() {
+            streams--;
+        }
+
+        private io.grpc.StatusRuntimeException lost(long requested, long oldest) {
+            return RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                    .setKind(RemoteProto.ErrorKind.ERROR_KIND_OBSERVATION_LOST)
+                    .setRequestedCursor(com.google.protobuf.ByteString.copyFrom(java.nio.ByteBuffer.allocate(Long.BYTES).putLong(requested).array()))
+                    .setOldestRetainedCursor(com.google.protobuf.ByteString.copyFrom(java.nio.ByteBuffer.allocate(Long.BYTES).putLong(oldest).array()))
+                    .setHint("the run keeps its last " + limits.maxRunEvents() + " events and the cursor is older than the oldest of them; "
+                            + "events are never skipped silently").build());
+        }
+
+        /**
+         * The event with sequence {@code next}, waiting at most {@code millis} for it; null if none came yet. Throws if it has
+         * been dropped from the window meanwhile, and returns the end marker (an event with sequence 0) once the run is
+         * terminal and every event has been read.
+         */
+        synchronized RemoteProto.RunEvent awaitEvent(long next, long millis) throws InterruptedException {
+            long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            while (next > lastSequence) {
+                if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
+                    return RemoteProto.RunEvent.getDefaultInstance();
+                }
+                long remaining = limit - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            long oldest = events.get(0).getSequence();
+            if (next < oldest) {
+                throw lost(next - 1, oldest);
+            }
+            return events.get((int) (next - oldest));
+        }
+
+        /** The export of the finished run, or null while it goes. */
+        synchronized byte[] exportDocument() {
+            return exportDocument;
         }
 
         synchronized RemoteProto.Run snapshot() {
-            RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled);
+            RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
+                    .setProvenance(plan.provenance())
+                    .addAllSignalledBarriers(barriers)
+                    .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
                 run.addAllBootstrapServers(endpoints);
             }
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 run.setOutcome(outcome);
+                if (finalEvidence != null) {
+                    run.setEvidence(finalEvidence);
+                }
+                if (finalSelection != null) {
+                    run.setSelection(finalSelection);
+                }
             }
             return run.build();
         }
@@ -245,6 +463,8 @@ final class HostRuns {
             }
             state = RemoteProto.RunState.RUN_STATE_RUNNING;
             thread = runner;
+            append(RemoteProto.RunEvent.newBuilder()
+                    .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_RUNNING)));
             return true;
         }
 
@@ -261,6 +481,50 @@ final class HostRuns {
             }
         }
 
+        /** Gives the external barrier {@code name}; given once, it stays given. */
+        synchronized void signalBarrier(String name) {
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && barriers.add(name)) {
+                append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(name)));
+                notifyAll();
+            }
+        }
+
+        /** Waits at most {@code max} for the barrier; true once it has been given. An interrupt ends the wait. */
+        synchronized boolean awaitBarrier(String name, java.time.Duration max) throws InterruptedException {
+            long limit = System.nanoTime() + max.toNanos();
+            while (!barriers.contains(name)) {
+                long remaining = limit - System.nanoTime();
+                if (remaining <= 0) {
+                    return false;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            return true;
+        }
+
+        /**
+         * The final signal, with the workload's report if it gave one. A signal and its report are recorded together and once:
+         * the same again is idempotent, a different report (or one that comes after a signal given without it) is refused.
+         */
+        synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain) {
+            if (given != null) {
+                if (report != null ? !report.equals(given) : signalled) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS, report != null
+                            ? "the run already recorded a different workload report; a report is recorded once"
+                            : "the final signal was already given without a report; a report cannot be added after it");
+                }
+                if (report == null && state != RemoteProto.RunState.RUN_STATE_TERMINAL) {
+                    report = given;
+                    workloadReport = domain;
+                }
+            }
+            signal();
+        }
+
+        synchronized KafkaWorkloadReport workloadReport() {
+            return workloadReport;
+        }
+
         synchronized void signal() {
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && !signalled) {
                 signalled = true;
@@ -268,8 +532,8 @@ final class HostRuns {
             }
         }
 
-        /** Ends the run once, with its outcome; a second call changes nothing. */
-        void finish(RemoteProto.RunOutcome result) {
+        /** Ends the run once, with its result (the outcome and the variant it took, if any); a second call changes nothing. */
+        void finish(ScenarioResult result) {
             // The slot is released in the same critical section that makes the run terminal, so a reader that sees the run
             // as terminal can never find its slot still taken. The host's lock is taken first and the run's monitor second,
             // the order shutdown() already uses, so the two can never wait for each other.
@@ -282,14 +546,31 @@ final class HostRuns {
             }
         }
 
-        private boolean finishLocked(RemoteProto.RunOutcome result) {
+        private boolean finishLocked(ScenarioResult result) {
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 return false;
             }
             state = RemoteProto.RunState.RUN_STATE_TERMINAL;
-            outcome = result;
+            RemoteProto.RunOutcome wire = RemoteScenarios.toWire(result.outcome());
+            outcome = wire;
+            finalSelection = result.selection().map(chosen -> RemoteScenarios.selectionToWire(chosen, plan)).orElse(null);
+            // What the steps came to is as final as the outcome: a step still pending was never reached.
+            progress.finish();
+            finalSteps = progress.snapshot();
+            finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
+            // The export is made once, here, from the same things the run now states: it can never disagree with them or change.
+            exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()))
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             endpoints = List.of();
             thread = null;
+            RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(wire);
+            if (finalEvidence != null) {
+                terminal.setEvidence(finalEvidence);
+            }
+            if (finalSelection != null) {
+                terminal.setSelection(finalSelection);
+            }
+            append(RemoteProto.RunEvent.newBuilder().setTerminal(terminal));
             notifyAll();
             return true;
         }
@@ -305,10 +586,7 @@ final class HostRuns {
                         thread.interrupt();
                     } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {
                         // Decided under the same monitor that starts a run, so a run is either cancelled or started, never both.
-                        if (finishLocked(RemoteProto.RunOutcome.newBuilder()
-                                .setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED)
-                                .setDetail("cancelled before the run started")
-                                .build())) {
+                        if (finishLocked(new ScenarioResult(new ScenarioOutcome.Cancelled("cancelled before the run started"), Optional.empty()))) {
                             active--;
                         }
                     }

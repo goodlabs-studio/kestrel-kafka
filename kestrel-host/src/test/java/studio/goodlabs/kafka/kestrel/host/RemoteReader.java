@@ -129,6 +129,7 @@ final class RemoteReader {
         switch (witness.getAnswerCase()) {
             case PRESENT:
                 return witness.getPresent().getValueCase() == RemoteProto.StateValue.ValueCase.VALUE_NOT_SET
+                        || !consistent(witness.getPresent())
                         ? WitnessReading.UNRECOGNISED
                         : WitnessReading.PRESENT;
             case UNSUPPORTED:
@@ -138,6 +139,30 @@ final class RemoteReader {
             default:
                 return WitnessReading.UNRECOGNISED;
         }
+    }
+
+    /**
+     * Tier 2 for the group and topology values: a group that exists states its state, one that does not has nothing else; a topic
+     * that exists has an id and partitions, one that does not has nothing else. A contradiction is never an empty group or topic.
+     */
+    private static boolean consistent(RemoteProto.StateValue value) {
+        if (value.getValueCase() == RemoteProto.StateValue.ValueCase.GROUP_STATE) {
+            RemoteProto.GroupStateValue group = value.getGroupState();
+            return group.getExists()
+                    ? group.hasState()
+                    : !group.hasState() && !group.hasEpoch() && !group.hasProtocol() && group.getMembersCount() == 0;
+        }
+        if (value.getValueCase() == RemoteProto.StateValue.ValueCase.TOPOLOGY) {
+            for (RemoteProto.TopologyValue.Topic topic : value.getTopology().getTopicsList()) {
+                boolean ok = topic.getExists()
+                        ? topic.hasTopicId() && topic.getPartitionsCount() > 0
+                        : !topic.hasTopicId() && !topic.hasReplicationFactor() && topic.getPartitionsCount() == 0;
+                if (!ok) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static boolean knownGuarantee(RemoteProto.StateGuarantee guarantee) {
@@ -175,6 +200,56 @@ final class RemoteReader {
                 return FaultWaitReading.OBSERVATION_FAILED;
             default:
                 return FaultWaitReading.UNRECOGNISED;
+        }
+    }
+
+    /** What a consumer concludes from a wait on a connection rule: only a refused connection recorded is a refusal. */
+    enum ConnectionWaitReading {
+        REFUSED,
+        TIMED_OUT,
+        RELEASED,
+        OBSERVATION_FAILED,
+        UNRECOGNISED
+    }
+
+    /**
+     * A refused result is a refusal only when it carries a connection close whose reason is a known {@code REFUSED}; an unset
+     * result, one of a newer schema, an event that is no close and a close for another reason are unrecognised, never a refusal.
+     */
+    ConnectionWaitReading connectionWait(RemoteProto.WaitConnectionRuleResponse response) {
+        switch (response.getResultCase()) {
+            case REFUSED:
+                RemoteProto.ObservedEvent event = response.getRefused();
+                return event.getBodyCase() == RemoteProto.ObservedEvent.BodyCase.CONNECTION_CLOSED
+                                && event.getConnectionClosed().getReason() == RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED
+                        ? ConnectionWaitReading.REFUSED
+                        : ConnectionWaitReading.UNRECOGNISED;
+            case TIMED_OUT:
+                return ConnectionWaitReading.TIMED_OUT;
+            case RELEASED:
+                return ConnectionWaitReading.RELEASED;
+            case OBSERVATION_FAILED:
+                return ConnectionWaitReading.OBSERVATION_FAILED;
+            default:
+                return ConnectionWaitReading.UNRECOGNISED;
+        }
+    }
+
+    enum ConnectionRuleReading {
+        ARMED,
+        DISARMED,
+        UNRECOGNISED
+    }
+
+    /** An unspecified or unknown state is never read as armed (nor as disarmed). */
+    ConnectionRuleReading connectionRuleState(RemoteProto.ConnectionRuleStatus status) {
+        switch (status.getState()) {
+            case CONNECTION_RULE_STATE_ARMED:
+                return ConnectionRuleReading.ARMED;
+            case CONNECTION_RULE_STATE_DISARMED:
+                return ConnectionRuleReading.DISARMED;
+            default:
+                return ConnectionRuleReading.UNRECOGNISED;
         }
     }
 
@@ -331,6 +406,9 @@ final class RemoteReader {
 
     /** Tier 2: a state or an outcome kind this reader does not know is unrecognised, never terminal and never a pass. */
     RunReading run(RemoteProto.Run run) {
+        if (!stepsReadable(run)) {
+            return RunReading.UNRECOGNISED;
+        }
         switch (run.getState()) {
             case RUN_STATE_CREATED:
                 return RunReading.CREATED;
@@ -355,6 +433,120 @@ final class RemoteReader {
             default:
                 return RunReading.UNRECOGNISED;
         }
+    }
+
+    // ---- the run event stream (D9-09, D9-10; Proposed) ------------------------------------------------------------------
+
+    /** What a consumer concludes about the events of a run stream it has read. */
+    enum RunStreamResult {
+        /** Gap free, ending in a terminal event this reader can read: the only way a stream tells a reader how the run did. */
+        TERMINAL,
+        /** Gap free but it ended without a terminal event: no result, whatever the events before it said. */
+        INCOMPLETE,
+        /** A skipped or repeated sequence, or an event after the terminal one: lost evidence. */
+        GAP,
+        /** A terminal event with no outcome, or one of a kind this reader does not know: fails closed. */
+        UNREADABLE_TERMINAL
+    }
+
+    record RunStreamReading(RunStreamResult result, RemoteProto.RunOutcome outcome, int ignored) {}
+
+    /**
+     * Tier 1: an event whose body this reader does not know is ignored and counted. Tier 2: a terminal event it cannot read
+     * fails closed. The sequence is gap free from the first event the reader holds, and nothing follows a terminal event.
+     */
+    RunStreamReading runStream(java.util.List<RemoteProto.RunEvent> events) {
+        int ignored = 0;
+        long expected = events.isEmpty() ? 0 : events.get(0).getSequence();
+        RemoteProto.RunOutcome outcome = null;
+        for (RemoteProto.RunEvent event : events) {
+            if (event.getSequence() != expected || outcome != null) {
+                return new RunStreamReading(RunStreamResult.GAP, null, ignored);
+            }
+            expected++;
+            switch (event.getBodyCase()) {
+                case STATE_CHANGED:
+                case STEP_CHANGED:
+                case BARRIER_SIGNALLED:
+                    break;
+                case TERMINAL:
+                    if (!event.getTerminal().hasOutcome() || run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                            .setOutcome(event.getTerminal().getOutcome()).build()) != RunReading.TERMINAL) {
+                        return new RunStreamReading(RunStreamResult.UNREADABLE_TERMINAL, null, ignored);
+                    }
+                    outcome = event.getTerminal().getOutcome();
+                    break;
+                default:
+                    ignored++;
+                    break;
+            }
+        }
+        return new RunStreamReading(outcome == null ? RunStreamResult.INCOMPLETE : RunStreamResult.TERMINAL, outcome, ignored);
+    }
+
+    /** Tier 2: an unset or unknown answer of a witness reference is never read as a state. */
+    WitnessReading witnessAnswer(RemoteProto.WitnessReference witness) {
+        switch (witness.getAnswer()) {
+            case WITNESS_ANSWER_KIND_PRESENT:
+                return WitnessReading.PRESENT;
+            case WITNESS_ANSWER_KIND_UNSUPPORTED:
+                return WitnessReading.UNSUPPORTED;
+            case WITNESS_ANSWER_KIND_UNAVAILABLE:
+                return WitnessReading.UNAVAILABLE;
+            default:
+                return WitnessReading.UNRECOGNISED;
+        }
+    }
+
+    /** What a consumer concludes about one step of a run (D9-06, S9b): a state this reader does not know is never completed. */
+    enum StepReading {
+        PENDING,
+        RUNNING,
+        COMPLETED,
+        FAILED,
+        CANCELLED,
+        SKIPPED,
+        NOT_REACHED,
+        UNRECOGNISED
+    }
+
+    StepReading step(RemoteProto.StepStatus step) {
+        switch (step.getState()) {
+            case STEP_STATE_PENDING:
+                return StepReading.PENDING;
+            case STEP_STATE_RUNNING:
+                return StepReading.RUNNING;
+            case STEP_STATE_COMPLETED:
+                return StepReading.COMPLETED;
+            case STEP_STATE_FAILED:
+                return StepReading.FAILED;
+            case STEP_STATE_CANCELLED:
+                return StepReading.CANCELLED;
+            case STEP_STATE_SKIPPED:
+                return StepReading.SKIPPED;
+            case STEP_STATE_NOT_REACHED:
+                return StepReading.NOT_REACHED;
+            default:
+                return StepReading.UNRECOGNISED;
+        }
+    }
+
+    /**
+     * Tier 2: every step of a run states a state this reader knows, and a terminal run has no step still pending or running (the
+     * host ends every step with the run, so one that did not is a contradiction, never a completed run).
+     */
+    boolean stepsReadable(RemoteProto.Run run) {
+        for (RemoteProto.StepStatus step : run.getStepsList()) {
+            StepReading reading = step(step);
+            if (reading == StepReading.UNRECOGNISED) {
+                return false;
+            }
+            if (run.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL
+                    && (reading == StepReading.PENDING || reading == StepReading.RUNNING)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

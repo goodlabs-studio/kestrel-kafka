@@ -26,6 +26,7 @@ func TestIdsFollowTheJavaSchemeWithNumericKafkaIds(t *testing.T) {
 		ErrorID(PhaseBeforeApply, 0, 7):   "fault.before-apply.error.api-0.code-7",
 		ErrorID(PhaseBeforeApply, 0, -1):  "fault.before-apply.error.api-0.code-neg1",
 		DisconnectID(PhaseBeforeApply, 0): "fault.before-apply.disconnect.api-0",
+		ResetID(PhaseAfterApply, 0):     "fault.after-apply-before-response.reset.api-0",
 		ObserveID(0):                      "fault.observe.api-0",
 	}
 	for got, want := range cases {
@@ -91,7 +92,7 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 	for _, id := range Advertised() {
 		got[id] = true
 	}
-	for _, api := range []int16{ProduceAPI, OffsetCommitAPI} {
+	for _, api := range []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI} {
 		for _, id := range []string{HoldID(api), WithholdID(api)} {
 			if !got[id] {
 				t.Errorf("%s is proven by the hold contract and must be advertised", id)
@@ -113,10 +114,18 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 			t.Errorf("%s is recorded by the holds and must be advertised with them", id)
 		}
 	}
-	// No timed release and no hold at another phase: only what the contract drives.
+	// Release on signal and after a bound (D2-09, D2-10) are the releases the contract drives, and no hold at another phase.
+	for _, api := range []int16{ProduceAPI, OffsetCommitAPI} {
+		for _, id := range []string{HoldBoundID(api), WithholdBoundID(api)} {
+			if !got[id] {
+				t.Errorf("%s is proven by the hold contract and must be advertised", id)
+			}
+		}
+	}
 	for id := range got {
-		if strings.Contains(id, ".hold.") && !strings.HasSuffix(id, ".signal") || strings.Contains(id, ".withhold.") && !strings.HasSuffix(id, ".signal") {
-			t.Errorf("%s: only release on signal is proven", id)
+		held := strings.Contains(id, ".hold.") || strings.Contains(id, ".withhold.")
+		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") {
+			t.Errorf("%s: only release on signal or after a bound is proven", id)
 		}
 	}
 }

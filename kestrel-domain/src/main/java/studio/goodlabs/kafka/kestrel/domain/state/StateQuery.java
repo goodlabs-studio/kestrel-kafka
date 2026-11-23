@@ -84,6 +84,34 @@ public sealed interface StateQuery {
     }
 
     /**
+     * The topology the backend holds (D1-11): the brokers there are, and for each named topic its identity and the
+     * leader of each partition, and for each named group the broker that coordinates it. What is asked for is named,
+     * because a backend cannot be asked to list everything it has ever seen; a topic that does not exist is a
+     * different answer from one with partitions.
+     */
+    record Topology(Set<String> topics, Set<String> groups) implements StateQuery {
+        public Topology {
+            topics = Set.copyOf(topics);
+            groups = Set.copyOf(groups);
+            if (topics.isEmpty() && groups.isEmpty()) {
+                throw new IllegalArgumentException("a topology query names at least one topic or group");
+            }
+            if (topics.stream().anyMatch(String::isBlank) || groups.stream().anyMatch(String::isBlank)) {
+                throw new IllegalArgumentException("topic and group names are not blank");
+            }
+        }
+
+        public static Topology ofTopics(String... topics) {
+            return new Topology(Set.of(topics), Set.of());
+        }
+
+        @Override
+        public String kind() {
+            return "topology";
+        }
+    }
+
+    /**
      * The state of one consumer group as the backend holds it (D4-02, D4-16): its state, its generation (a classic
      * group) or epoch (a Consumer-protocol group), its members and what each is assigned. A group that does not
      * exist is a different answer from an empty one (a group with no members), so the answer says which.

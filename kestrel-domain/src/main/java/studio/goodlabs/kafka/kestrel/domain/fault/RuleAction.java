@@ -2,7 +2,9 @@ package studio.goodlabs.kafka.kestrel.domain.fault;
 
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import java.time.Duration;
 import java.util.Objects;
+import java.util.Optional;
 
 /** What a matched rule does. Add variants when a scenario needs them. */
 public sealed interface RuleAction {
@@ -18,6 +20,15 @@ public sealed interface RuleAction {
     record DisconnectConnection() implements RuleAction {}
 
     /**
+     * Close the connection the request arrived on abruptly, with a TCP reset (RST) instead of an orderly close (FIN),
+     * so the peer sees "connection reset" and not a clean end of stream (ADR-0015 section 11, D2-03). Same phases
+     * as {@link DisconnectConnection}; at {@code AFTER_APPLY_BEFORE_RESPONSE} the request is applied and its
+     * acknowledgment is lost. Capability {@code fault.<phase>.reset.<api>}. A backend that cannot reset a
+     * connection refuses the rule; it never substitutes an orderly close.
+     */
+    record ResetConnection() implements RuleAction {}
+
+    /**
      * Do nothing but be counted. The rule still matches (ADR-0005) and the backend still records
      * {@code RuleMatched}; no fault is applied, so there is no {@code FaultApplied}. This is the
      * backend-side trigger behind {@code WaitFor}: its {@code RuleMatched} event is the barrier,
@@ -31,8 +42,29 @@ public sealed interface RuleAction {
      * session closes (ADR-0015 section 3a). Valid only at {@code BEFORE_APPLY}: nothing has changed broker state. A
      * hold resolves exactly once; releasing it is not the same as the request having taken effect. Capability
      * {@code fault.before-apply.hold.<api>.signal}.
+     *
+     * <p>With a {@code releaseAfter} bound the hold also ends by itself, released (cause {@code BOUND_EXPIRED}) once
+     * the bound has passed since it was established, if nothing else resolved it first (D2-09, D2-10; ADR-0015
+     * section 3, "after a bound"): a delay of the request's processing. The bound is a clock, so a contract asserts
+     * bounds and never an exact interleaving. Capability {@code fault.before-apply.hold.<api>.bound}; an explicit
+     * release still works.
      */
-    record HoldRequest() implements RuleAction {}
+    record HoldRequest(Optional<Duration> releaseAfter) implements RuleAction {
+        public HoldRequest {
+            Objects.requireNonNull(releaseAfter, "releaseAfter");
+            releaseAfter.ifPresent(RuleAction::checkBound);
+        }
+
+        /** A hold released only on signal. */
+        public HoldRequest() {
+            this(Optional.empty());
+        }
+
+        /** A hold released on signal or when {@code bound} has passed. */
+        public static HoldRequest after(Duration bound) {
+            return new HoldRequest(Optional.of(bound));
+        }
+    }
 
     /**
      * Let the matched request be processed and retain its genuine response until it is released on signal, or drop it
@@ -40,8 +72,39 @@ public sealed interface RuleAction {
      * sections 3 and 7). Valid only at {@code BEFORE_SEND}. A withheld response blocks later responses on the same
      * connection, as on a real broker; a scenario that needs a request to overtake it uses another connection.
      * Capability {@code fault.before-send.withhold.<api>.signal}.
+     *
+     * <p>With a {@code releaseAfter} bound the response is written once the bound has passed since it was withheld,
+     * if nothing else resolved the hold first (cause {@code BOUND_EXPIRED}): a bounded latency of the response
+     * (D2-09, D2-10). Capability {@code fault.before-send.withhold.<api>.bound}.
      */
-    record WithholdResponse() implements RuleAction {}
+    record WithholdResponse(Optional<Duration> releaseAfter) implements RuleAction {
+        public WithholdResponse {
+            Objects.requireNonNull(releaseAfter, "releaseAfter");
+            releaseAfter.ifPresent(RuleAction::checkBound);
+        }
+
+        /** A response released only on signal. */
+        public WithholdResponse() {
+            this(Optional.empty());
+        }
+
+        /** A response released on signal or when {@code bound} has passed. */
+        public static WithholdResponse after(Duration bound) {
+            return new WithholdResponse(Optional.of(bound));
+        }
+    }
+
+    /** The longest bound a timed release may have: a bound is a delay, never a way to hold for the whole session. */
+    Duration MAX_RELEASE_AFTER = Duration.ofMinutes(10);
+
+    private static void checkBound(Duration bound) {
+        Objects.requireNonNull(bound, "releaseAfter");
+        if (bound.isNegative() || bound.isZero() || bound.compareTo(MAX_RELEASE_AFTER) > 0
+                || bound.toMillis() < 1) {
+            throw new IllegalArgumentException("a release bound is at least 1 ms and at most " + MAX_RELEASE_AFTER
+                    + ": " + bound);
+        }
+    }
 
     /** Apply a cluster mutation. */
     record ApplyMutation(ClusterMutation mutation) implements RuleAction {

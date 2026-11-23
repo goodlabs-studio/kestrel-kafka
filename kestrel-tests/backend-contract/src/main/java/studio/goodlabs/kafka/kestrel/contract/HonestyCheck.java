@@ -49,16 +49,18 @@ public final class HonestyCheck {
         // A fault is advertisable only together with the evidence that makes it attributable (ADR-0015 section 6): a
         // hold needs the event that records it, the connection of a request, and the fault event it is caused by.
         for (CapabilityId capability : backend.capabilities().supported()) {
-            java.util.regex.Matcher request = HoldContract.REQUEST_HOLD.matcher(capability.value());
-            java.util.regex.Matcher response = HoldContract.RESPONSE_HOLD.matcher(capability.value());
-            if (!request.matches() && !response.matches()) {
+            boolean requestHold = HoldContract.REQUEST_HOLD.matcher(capability.value()).matches()
+                    || HoldContract.REQUEST_HOLD_BOUND.matcher(capability.value()).matches();
+            boolean responseHold = HoldContract.RESPONSE_HOLD.matcher(capability.value()).matches()
+                    || HoldContract.RESPONSE_HOLD_BOUND.matcher(capability.value()).matches();
+            if (!requestHold && !responseHold) {
                 continue;
             }
             List<CapabilityId> evidence = new ArrayList<>(List.of(
                     CoreCapabilities.OBSERVATION,
                     ObservationCapabilities.FAULT_APPLIED,
                     ObservationCapabilities.REQUEST_CONNECTION));
-            if (request.matches()) {
+            if (requestHold) {
                 evidence.add(ObservationCapabilities.REQUEST_HOLD_RESOLVED);
             } else {
                 evidence.add(ObservationCapabilities.RESPONSE_WITHHELD);

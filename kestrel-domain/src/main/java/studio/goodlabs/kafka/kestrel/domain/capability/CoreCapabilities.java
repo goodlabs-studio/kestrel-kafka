@@ -34,5 +34,19 @@ public final class CoreCapabilities {
     /** A request for an unknown topic creates it (#84). Derived from an enabled {@code TopicAutoCreation}. */
     public static final CapabilityId TOPIC_AUTO_CREATE = new CapabilityId("cluster.topic.auto-create");
 
+    /**
+     * The data-plane endpoints speak TLS with the certificate the caller supplied (D6-07). Derived from a
+     * {@code ClusterSpecification.security()} with TLS settings.
+     */
+    public static final CapabilityId CLUSTER_TLS = new CapabilityId("cluster.security.tls");
+
+    /**
+     * ACL checks are enforced and a user that is not a superuser is denied what its entries do not allow (D6-11).
+     * Derived from {@code SaslSettings.authorisation()}. The authentication ids are
+     * {@code cluster.security.sasl.<mechanism>}, one per mechanism a user has
+     * ({@code SaslMechanism.capability()}).
+     */
+    public static final CapabilityId CLUSTER_AUTHORISATION = new CapabilityId("cluster.security.authorisation");
+
     private CoreCapabilities() {}
 }

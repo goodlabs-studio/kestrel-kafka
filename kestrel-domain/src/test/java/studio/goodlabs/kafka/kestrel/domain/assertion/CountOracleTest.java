@@ -1,0 +1,98 @@
+package studio.goodlabs.kafka.kestrel.domain.assertion;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+
+/** D7-10: request and response counts of an API over the complete trace, exact, at least and at most. */
+class CountOracleTest {
+
+    private static final Instant T0 = Instant.parse("2026-11-20T10:00:00Z");
+
+    private static List<ScenarioEvent> trace(int produceRequests, int produceResponses, int fetchRequests) {
+        List<ScenarioEvent> events = new ArrayList<>();
+        for (int i = 0; i < produceRequests; i++) {
+            events.add(request("p" + i, KnownKafkaIds.PRODUCE, events.size() + 1));
+        }
+        for (int i = 0; i < fetchRequests; i++) {
+            events.add(request("f" + i, KnownKafkaIds.FETCH, events.size() + 1));
+        }
+        for (int i = 0; i < produceResponses; i++) {
+            events.add(response("p" + i, events.size() + 1));
+        }
+        return events;
+    }
+
+    private static ScenarioEvent request(String id, KafkaApiKey api, long seq) {
+        return new ScenarioEvent.RequestObserved(new EventId("e" + seq), seq, T0, new RequestId(id), api, (short) 9, 0, List.of(), false,
+                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, Optional.empty());
+    }
+
+    private static ScenarioEvent response(String request, long seq) {
+        return new ScenarioEvent.ResponseWritten(new EventId("e" + seq), seq, T0, new RequestId(request), Optional.empty(), Optional.empty(),
+                Optional.of(new EventId("e1")));
+    }
+
+    private static AssertionResult run(CountOracle oracle, List<ScenarioEvent> trace) {
+        return oracle.evaluate(new Evidence(trace, java.util.Map.of(), Optional.empty()));
+    }
+
+    @Test
+    void requestsOfAnApiAreCountedExactlyAtLeastAndAtMostAndOtherApisAreNotCounted() {
+        List<ScenarioEvent> trace = trace(3, 0, 2);
+
+        assertThat(run(new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 3), trace).passed()).isTrue();
+        assertThat(run(new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.AT_LEAST, 4), trace).passed()).isFalse();
+        assertThat(run(new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.AT_MOST, 3), trace).passed()).isTrue();
+        AssertionResult failed = run(new CountOracle(KnownKafkaIds.FETCH, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 3), trace);
+        assertThat(failed.passed()).isFalse();
+        assertThat(failed.detail()).contains("2").contains("3");
+    }
+
+    @Test
+    void noneIsARealCountOverACompleteTrace() {
+        assertThat(run(new CountOracle(KnownKafkaIds.FETCH, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 0), trace(2, 0, 0)).passed()).isTrue();
+    }
+
+    @Test
+    void responsesAreCountedByTheApiOfTheRequestTheyAnswer() {
+        List<ScenarioEvent> trace = trace(3, 2, 1);
+
+        assertThat(run(new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.RESPONSES, Comparison.EXACTLY, 2), trace).passed()).isTrue();
+        assertThat(run(new CountOracle(KnownKafkaIds.FETCH, CountOracle.Target.RESPONSES, Comparison.EXACTLY, 0), trace).passed()).isTrue();
+    }
+
+    @Test
+    void aResponseToARequestTheTraceNeverObservedCannotBeAttributedAndTheCountCannotBeDecided() {
+        List<ScenarioEvent> trace = new ArrayList<>(trace(1, 1, 0));
+        trace.add(response("ghost", 3));
+
+        assertThatThrownBy(() -> run(new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.RESPONSES, Comparison.EXACTLY, 1), trace))
+                .isInstanceOf(AssertionEvidenceException.class).hasMessageContaining("ghost");
+    }
+
+    @Test
+    void theOracleRequiresObservationAndForResponsesTheResponseEventAndHasANameThatSaysWhatItCounts() {
+        CountOracle requests = new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.AT_LEAST, 2);
+        CountOracle responses = new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.RESPONSES, Comparison.AT_LEAST, 2);
+
+        assertThat(requests.requires()).extracting(r -> r.id().value()).contains("observation.events", "observation.event.request-observed")
+                .doesNotContain("observation.event.response-written");
+        assertThat(responses.requires()).extracting(r -> r.id().value()).contains("observation.event.response-written");
+        assertThat(requests.name()).contains("request").contains("API 0").contains("2");
+        assertThat(responses.name()).contains("response");
+        assertThatThrownBy(() -> new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.EXACTLY, -1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+}

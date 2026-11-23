@@ -63,6 +63,12 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		if err == nil {
 			value = groupValue(group, g)
 		}
+	case capability.StateTopology:
+		var topology cluster.Topology
+		topology, at, err = sess.Topology(query.GetTopology().GetTopics(), query.GetTopology().GetGroups())
+		if err == nil {
+			value = topologyValue(topology)
+		}
 	case capability.StatePartitionOffsets:
 		var offsets map[cluster.Partition]cluster.PartitionOffsets
 		offsets, at, err = sess.PartitionOffsets(partitions)
@@ -110,6 +116,17 @@ func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition
 			return "", nil, "", errors.New("a group state query names its group")
 		}
 		return capability.StateGroupState, nil, q.GetGroupState().GetGroup(), nil
+	case q.GetTopology() != nil:
+		t := q.GetTopology()
+		if len(t.GetTopics())+len(t.GetGroups()) == 0 {
+			return "", nil, "", errors.New("a topology query names at least one topic or group")
+		}
+		for _, n := range append(append([]string(nil), t.GetTopics()...), t.GetGroups()...) {
+			if n == "" {
+				return "", nil, "", errors.New("a topology query names no blank topic or group")
+			}
+		}
+		return capability.StateTopology, nil, "", nil
 	case q.GetPartitionOffsets() != nil:
 		p := q.GetPartitionOffsets()
 		if len(p.GetPartitions()) == 0 {
@@ -153,8 +170,27 @@ func committedValue(offsets map[cluster.Partition]int64) *wire.StateValue {
 	return &wire.StateValue{Value: &wire.StateValue_CommittedOffsets{CommittedOffsets: body}}
 }
 
+func topologyValue(t cluster.Topology) *wire.StateValue {
+	body := &wire.TopologyValue{Brokers: t.Brokers}
+	for _, topic := range t.Topics {
+		entry := &wire.TopicTopologyEntry{Topic: topic.Topic, Exists: topic.Exists, TopicId: topic.TopicID, ReplicationFactor: topic.ReplicationFactor}
+		for _, p := range topic.Partitions {
+			epoch := p.LeaderEpoch
+			entry.Partitions = append(entry.Partitions, &wire.PartitionLeaderEntry{Partition: p.Partition, Leader: p.Leader, LeaderEpoch: &epoch})
+		}
+		body.Topics = append(body.Topics, entry)
+	}
+	for _, c := range t.Coordinators {
+		body.Coordinators = append(body.Coordinators, &wire.GroupCoordinatorEntry{Group: c.Group, Coordinator: c.Coordinator})
+	}
+	return &wire.StateValue{Value: &wire.StateValue_Topology{Topology: body}}
+}
+
 func groupValue(name string, g cluster.Group) *wire.StateValue {
 	body := &wire.GroupStateValue{Group: name, Exists: g.Exists, State: g.State, Epoch: g.Epoch}
+	if g.Protocol != "" {
+		body.Protocol = &g.Protocol
+	}
 	for _, m := range g.Members {
 		entry := &wire.GroupMemberEntry{MemberId: m.MemberID, InstanceId: m.InstanceID}
 		topics := make([]string, 0, len(m.Assignment))

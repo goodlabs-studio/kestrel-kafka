@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
@@ -37,6 +38,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 	h := s.holds.BeginLost(p.rule, p.gen, p.request, target.Connection, hold.KindRequest, target.Lost)
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched, p.gen)
 	h.Establish(applied)
+	startBound(h, p.after)
 	go func() {
 		select {
 		case <-target.Lost:
@@ -66,6 +68,7 @@ func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn s
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
 	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
 	h.Establish(withheld)
+	startBound(h, p.after)
 	select {
 	case <-h.Done():
 	case <-lost:
@@ -74,6 +77,25 @@ func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn s
 	}
 	res, _ := h.Current()
 	return res.State == hold.Released
+}
+
+// startBound releases a timed hold by itself once its bound has passed (D2-09, D2-10), unless something else
+// resolved it first. It is one more racer for the compare-and-set of package hold, so it wins or loses like a
+// release: a lost connection or a closed session that came first still discards (Resolve), and the timer never
+// runs past the hold. A bound of 0 is no timer.
+func startBound(h *hold.Hold, after time.Duration) {
+	if after <= 0 {
+		return
+	}
+	timer := time.NewTimer(after)
+	go func() {
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			h.Resolve(hold.Released, hold.CauseBoundExpired)
+		case <-h.Done():
+		}
+	}()
 }
 
 // holdResolved records a resolution, once, before the hold's waiters wake.

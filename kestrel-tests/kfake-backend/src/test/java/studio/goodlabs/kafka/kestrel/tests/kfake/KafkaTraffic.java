@@ -61,6 +61,7 @@ final class KafkaTraffic
                 HeartbeatFaultContract.HeartbeatTraffic,
                 InitProducerIdFaultContract.InitProducerIdTraffic,
                 TransactionFaultContract.TransactionTraffic,
+                studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic,
                 FetchFaultContract.FetchTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
@@ -878,7 +879,17 @@ final class KafkaTraffic
      */
     @Override
     public PendingRequest start(ClusterSession session, Api api) {
-        HeldClient client = api == Api.PRODUCE ? new HeldProduce(session) : new HeldCommit(session);
+        HeldClient client;
+        switch (api) {
+            case PRODUCE:
+                client = new HeldProduce(session);
+                break;
+            case END_TXN:
+                client = new HeldEndTxn(session);
+                break;
+            default:
+                client = new HeldCommit(session);
+        }
         heldClients.add(client);
         client.begin();
         return client;
@@ -985,6 +996,182 @@ final class KafkaTraffic
         void terminate() {
             // Zero patience: pending sends fail and the connections are closed, which is the client going away.
             producer.close(java.time.Duration.ZERO);
+        }
+    }
+
+    // --- transaction visibility (D5b-03, D3-13, D5b-10) ---
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction begin(ClusterSession session, int records) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "kestrel-visibility-" + System.nanoTime());
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 30_000);
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 60_000);
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 30_000);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config);
+        try {
+            producer.initTransactions();
+            producer.beginTransaction();
+            for (int i = 0; i < records; i++) {
+                producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(30, TimeUnit.SECONDS);
+            }
+        } catch (Exception e) {
+            producer.close(java.time.Duration.ZERO);
+            throw new AssertionError("the transaction could not be opened", e);
+        }
+        return new studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction() {
+            @Override
+            public void commit() {
+                producer.commitTransaction();
+            }
+
+            @Override
+            public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.CommitResult tryCommit() {
+                try {
+                    producer.commitTransaction();
+                    return studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.CommitResult.ACKNOWLEDGED;
+                } catch (RuntimeException e) {
+                    Errors errors = Errors.forException(e);
+                    return studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.CommitResult.failed(
+                            errors == Errors.UNKNOWN_SERVER_ERROR ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(errors.code()));
+                }
+            }
+
+            @Override
+            public void abort() {
+                producer.abortTransaction();
+            }
+
+            @Override
+            public void close() {
+                producer.close(java.time.Duration.ofSeconds(2));
+            }
+        };
+    }
+
+    @Override
+    public void produce(ClusterSession session, int records) {
+        produceKeyed(session, java.util.stream.IntStream.range(0, records).mapToObj(i -> "k" + i).toList());
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.IsolationView view(ClusterSession session, boolean readCommitted) {
+        return new studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.IsolationView() {
+            private KafkaConsumer<byte[], byte[]> consumer() {
+                Properties config = new Properties();
+                config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+                config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, readCommitted ? "read_committed" : "read_uncommitted");
+                config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+                config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+                config.put(ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 30_000);
+                config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+                config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+                KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config);
+                consumer.assign(List.of(new org.apache.kafka.common.TopicPartition("contract-topic", 0)));
+                return consumer;
+            }
+
+            @Override
+            public long endOffset() {
+                org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
+                try (KafkaConsumer<byte[], byte[]> consumer = consumer()) {
+                    return consumer.endOffsets(List.of(partition)).get(partition);
+                }
+            }
+
+            @Override
+            public int visibleRecords() {
+                try (KafkaConsumer<byte[], byte[]> consumer = consumer()) {
+                    int seen = 0;
+                    int empty = 0;
+                    while (empty < 2) {
+                        int n = consumer.poll(java.time.Duration.ofMillis(1000)).count();
+                        seen += n;
+                        empty = n == 0 ? empty + 1 : 0;
+                    }
+                    return seen;
+                }
+            }
+        };
+    }
+
+    /**
+     * An unmodified transactional producer that begins a transaction, has one record acknowledged and then commits:
+     * the commit is the EndTxn a hold holds (D3-12). Everything before it runs in {@link #begin()}.
+     */
+    private static final class HeldEndTxn extends HeldClient {
+        private static final java.util.concurrent.atomic.AtomicInteger IDS = new java.util.concurrent.atomic.AtomicInteger();
+        private final KafkaProducer<byte[], byte[]> producer;
+        private final java.util.concurrent.CompletableFuture<Void> result = new java.util.concurrent.CompletableFuture<>();
+        private Thread thread;
+
+        HeldEndTxn(ClusterSession session) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "kestrel-hold-" + IDS.incrementAndGet() + "-" + System.nanoTime());
+            config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 120_000);
+            config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 130_000);
+            config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 120_000);
+            config.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, 120_000);
+            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            this.producer = new KafkaProducer<>(config);
+        }
+
+        @Override
+        void begin() {
+            try {
+                producer.initTransactions();
+                producer.beginTransaction();
+                producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(30, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                producer.close(java.time.Duration.ZERO);
+                throw new AssertionError("the transaction could not be begun before its commit", e);
+            }
+            thread = new Thread(() -> {
+                try {
+                    producer.commitTransaction();
+                    result.complete(null);
+                } catch (Throwable t) {
+                    result.completeExceptionally(t);
+                } finally {
+                    producer.close(java.time.Duration.ZERO);
+                }
+            }, "held-end-txn");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        @Override
+        boolean done() {
+            return result.isDone();
+        }
+
+        @Override
+        Throwable result() {
+            try {
+                result.join();
+                return null;
+            } catch (java.util.concurrent.CompletionException e) {
+                return e.getCause();
+            }
+        }
+
+        @Override
+        void terminate() {
+            // Zero patience: the commit fails and the connections are closed, which is the client going away.
+            producer.close(java.time.Duration.ZERO);
+            try {
+                thread.join(15_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (thread.isAlive()) {
+                throw new AssertionError("the committing producer did not give up its connections");
+            }
         }
     }
 

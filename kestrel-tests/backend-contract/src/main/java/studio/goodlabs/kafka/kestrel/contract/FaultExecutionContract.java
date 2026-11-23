@@ -49,7 +49,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 public interface FaultExecutionContract extends ObservationFixture {
 
     Pattern ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-(\\d+)\\.code-(neg)?(\\d+)");
-    Pattern DISCONNECT = Pattern.compile("fault\\.([a-z-]+)\\.disconnect\\.api-(\\d+)");
+    /** A lost connection: an orderly close ({@code disconnect}) or a TCP reset ({@code reset}, D2-03). */
+    Pattern DISCONNECT = Pattern.compile("fault\\.([a-z-]+)\\.(disconnect|reset)\\.api-(\\d+)");
     Pattern OBSERVE = Pattern.compile("fault\\.observe\\.api-(\\d+)");
 
     /** Whether {@code capability} is a member of the qualified fault family. */
@@ -90,8 +91,10 @@ public interface FaultExecutionContract extends ObservationFixture {
         }
         Matcher disconnect = DISCONNECT.matcher(id);
         if (disconnect.matches()) {
-            return rule("exec-" + id, phase(disconnect.group(1)), Integer.parseInt(disconnect.group(2)),
-                    new RuleAction.DisconnectConnection());
+            return rule("exec-" + id, phase(disconnect.group(1)), Integer.parseInt(disconnect.group(3)),
+                    disconnect.group(2).equals("reset")
+                            ? new RuleAction.ResetConnection()
+                            : new RuleAction.DisconnectConnection());
         }
         Matcher observe = OBSERVE.matcher(id);
         if (observe.matches()) {
@@ -114,9 +117,13 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !GroupJoinFaultContract.isGroupJoinId(id))
                 .filter(id -> !InitProducerIdFaultContract.isInitProducerIdId(id))
                 .filter(id -> !TransactionFaultContract.isTransactionId(id))
+                // The loss of an EndTxn acknowledgment is proven by driving a transaction to its commit.
+                .filter(id -> !TransactionAmbiguityContract.isEndTxnAfterApplyId(id))
                 .filter(id -> !FetchFaultContract.isFetchId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
+                // A connection rule acts on a connection, not a request: its own contract drives it.
+                .filter(id -> !ConnectionFaultContract.isConnectionFaultId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
     }
@@ -150,7 +157,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 if (rule.action() instanceof RuleAction.ReturnError error) {
                     assertThat(first.errorCode()).as("%s: what the client was told", id).hasValue(error.error().value());
                     assertFaultRecorded(probe, rule, id);
-                } else if (rule.action() instanceof RuleAction.DisconnectConnection) {
+                } else if (rule.action() instanceof RuleAction.DisconnectConnection
+                        || rule.action() instanceof RuleAction.ResetConnection) {
                     assertThat(first.connectionLost()).as("%s: the client's connection is lost", id).isTrue();
                     assertFaultRecorded(probe, rule, id);
                 } else {
@@ -172,6 +180,12 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
         assertThat(applied.ruleId()).as("%s: the fault names its rule", id).isEqualTo(rule.id());
         assertThat(applied.phase()).as("%s: the fault names its phase", id).isEqualTo(rule.phase());
+        if (rule.action() instanceof RuleAction.ResetConnection) {
+            // A reset is not recorded as an orderly close: the record says which of the two happened (D2-03).
+            assertThat(applied.actionKind().toLowerCase(Locale.ROOT))
+                    .as("%s: the fault is recorded as a reset", id)
+                    .contains("reset");
+        }
         ObservationAsserts.assertOrderAndCausality(probe.events());
     }
 }

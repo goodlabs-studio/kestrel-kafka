@@ -1,10 +1,16 @@
 package cluster
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
+
+	"github.com/twmb/franz-go/pkg/kmsg"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
 )
 
 // ErrUnavailable is returned when the cluster could not answer a state read in time: the state exists and
@@ -91,6 +97,45 @@ type Group struct {
 	State   string
 	Epoch   int64
 	Members []GroupMember
+	// Protocol is "classic" or "consumer", from the join requests this cluster saw for the group; empty when none was seen,
+	// which is not a default: kfake does not say which protocol a group uses, so it is learned only from traffic.
+	Protocol string
+}
+
+// groupProtocols learns which protocol a group uses from the requests that reach the cluster, because kfake does not
+// say. A request that carries a member epoch (ConsumerGroupHeartbeat) is the consumer protocol; JoinGroup, SyncGroup,
+// Heartbeat and LeaveGroup are the classic one. The latest wins, since an empty group may change protocol; a group
+// no member ever joined has none, and that is reported as unknown.
+type groupProtocols struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func (g *groupProtocols) note(r requestmatch.Request) {
+	if r.Group == nil || r.Group.Group == "" {
+		return
+	}
+	var protocol string
+	switch kmsg.Key(r.API) {
+	case kmsg.ConsumerGroupHeartbeat:
+		protocol = "consumer"
+	case kmsg.JoinGroup, kmsg.SyncGroup, kmsg.Heartbeat, kmsg.LeaveGroup:
+		protocol = "classic"
+	default:
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.m == nil {
+		g.m = map[string]string{}
+	}
+	g.m[r.Group.Group] = protocol
+}
+
+func (g *groupProtocols) of(group string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.m[group]
 }
 
 // GroupState reads the state of a group. A group kfake does not know is Exists == false, never an empty group.
@@ -101,7 +146,7 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		if gi == nil {
 			return
 		}
-		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch)}
+		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch), Protocol: c.protocols.of(group)}
 		for _, m := range gi.Members {
 			out.Members = append(out.Members, GroupMember{MemberID: m.MemberID, InstanceID: m.InstanceID, Assignment: m.Assignment})
 		}
@@ -109,6 +154,75 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		return Group{}, err
 	}
 	return out, nil
+}
+
+// PartitionLeader is the leader of one partition. LeaderEpoch is how many times kfake moved the partition to another
+// leader (its partition epoch).
+type PartitionLeader struct {
+	Partition   int32
+	Leader      int32
+	LeaderEpoch int32
+}
+
+// TopicTopology is one topic. Exists is false for a topic kfake does not have; then nothing else is set.
+type TopicTopology struct {
+	Topic             string
+	Exists            bool
+	TopicID           string
+	ReplicationFactor int32
+	Partitions        []PartitionLeader
+}
+
+// GroupCoordinator is the broker that coordinates a group.
+type GroupCoordinator struct {
+	Group       string
+	Coordinator int32
+}
+
+// Topology is the brokers there are, in id order, and the topics and group coordinators that were asked for, in name
+// order.
+type Topology struct {
+	Brokers      []int32
+	Topics       []TopicTopology
+	Coordinators []GroupCoordinator
+}
+
+// Topology reads the topology: the brokers the cluster has now (from its own bookkeeping, which kfake mirrors), and
+// the named topics and groups from kfake. A topic kfake does not have is Exists == false.
+func (c *Cluster) Topology(topics, groups []string) (Topology, error) {
+	topics = sortedCopy(topics)
+	groups = sortedCopy(groups)
+	var out Topology
+	c.mu.Lock()
+	out.Brokers = append(out.Brokers, c.sortedIDs()...)
+	c.mu.Unlock()
+	if err := c.read(func() {
+		for _, name := range topics {
+			info := c.c.TopicInfo(name)
+			if info == nil {
+				out.Topics = append(out.Topics, TopicTopology{Topic: name})
+				continue
+			}
+			entry := TopicTopology{Topic: name, Exists: true, TopicID: hex.EncodeToString(info.TopicID[:]), ReplicationFactor: int32(info.NumReplicas)}
+			for _, p := range c.c.PartitionInfos(name) {
+				entry.Partitions = append(entry.Partitions, PartitionLeader{Partition: p.Partition, Leader: p.Leader, LeaderEpoch: p.Epoch})
+			}
+			sort.Slice(entry.Partitions, func(i, j int) bool { return entry.Partitions[i].Partition < entry.Partitions[j].Partition })
+			out.Topics = append(out.Topics, entry)
+		}
+		for _, g := range groups {
+			out.Coordinators = append(out.Coordinators, GroupCoordinator{Group: g, Coordinator: c.c.CoordinatorFor(g)})
+		}
+	}); err != nil {
+		return Topology{}, err
+	}
+	return out, nil
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
 }
 
 type groupCommits struct{ commits map[Partition]int64 }

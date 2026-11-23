@@ -38,7 +38,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
  */
 public interface AfterApplyFaultContract extends FaultExecutionContract {
 
-    /** Whether {@code capability} is a disconnect at a phase after the request was applied. */
+    /** Whether {@code capability} is a disconnect or a reset at a phase after the request was applied. */
     static boolean isAfterApplyId(CapabilityId capability) {
         Matcher m = DISCONNECT.matcher(capability.value());
         return m.matches() && !m.group(1).equals("before-apply");
@@ -48,6 +48,7 @@ public interface AfterApplyFaultContract extends FaultExecutionContract {
     default void everyAdvertisedAfterApplyFaultAppliesTheRequestAndLosesOnlyItsAcknowledgment() {
         List<CapabilityId> advertised = createBackend().capabilities().supported().stream()
                 .filter(AfterApplyFaultContract::isAfterApplyId)
+                .filter(id -> !TransactionAmbiguityContract.isEndTxnAfterApplyId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
         Assumptions.assumeFalse(advertised.isEmpty(), "no after-apply fault is advertised");
@@ -78,6 +79,11 @@ public interface AfterApplyFaultContract extends FaultExecutionContract {
                                 .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
                 assertThat(applied.ruleId()).as("%s: the fault names its rule", id).isEqualTo(rule.id());
                 assertThat(applied.phase()).as("%s: the fault names its phase", id).isEqualTo(rule.phase());
+                if (id.contains(".reset.")) {
+                    assertThat(applied.actionKind().toLowerCase(java.util.Locale.ROOT))
+                            .as("%s: the fault is recorded as a reset", id)
+                            .contains("reset");
+                }
 
                 if (createBackend().capabilities().supports(ObservationCapabilities.CONNECTION_CLOSED)) {
                     ScenarioEvent.ConnectionClosed closed =
