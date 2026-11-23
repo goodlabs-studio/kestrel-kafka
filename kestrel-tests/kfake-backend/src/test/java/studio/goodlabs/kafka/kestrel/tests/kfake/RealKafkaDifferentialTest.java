@@ -63,7 +63,10 @@ class RealKafkaDifferentialTest {
     private static final String TOPIC = "conformance-topic";
     private static final int RECORDS = 10;
     private static final String RELEASE = "3.9.0";
-    private static final Set<String> INVARIANTS = Set.of("acked", "readable", "end-offset", "physical-scan");
+    private static final Comparison.Contract CONTRACT = new Comparison.Contract(
+            Set.of("acked", "readable", "end-offset", "physical-scan"),
+            Map.of("acked", "10", "readable", "v0,v1,v2,v3,v4,v5,v6,v7,v8,v9", "end-offset", "10",
+                    "physical-scan", "complete=true;unique=ESTABLISHED;no-loss=ESTABLISHED"));
     private static final Map<String, String> CLIENT_CONFIG = Map.of(
             "acks", "all", "enable.idempotence", "true", "isolation.level", "read_committed", "max.in.flight.requests.per.connection", "5");
 
@@ -90,7 +93,7 @@ class RealKafkaDifferentialTest {
     void theAcknowledgedRecordsAreDurableAndReadableOnceInOrderOnBothSides() {
         RunRecord referenceRun = runReference();
         RunRecord subjectRun = runSubject();
-        Comparison.Result result = Comparison.compare(referenceRun, subjectRun, INVARIANTS);
+        Comparison.Result result = Comparison.compare(referenceRun, subjectRun, CONTRACT);
         Path written = ConformanceReport.write(Path.of("build", "conformance"), referenceRun, subjectRun, result);
 
         assertThat(result.conforms())
