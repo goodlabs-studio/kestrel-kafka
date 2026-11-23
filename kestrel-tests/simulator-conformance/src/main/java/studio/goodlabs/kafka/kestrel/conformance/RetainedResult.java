@@ -1,14 +1,12 @@
 package studio.goodlabs.kafka.kestrel.conformance;
 
-import java.util.HashMap;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.TreeMap;
 
 /**
- * A retained {@code kestrel.conformance-result.v1} document, read back whole so that a catalogue claim can be checked
- * against what the result is about, not only against its verdict. {@link ConformanceReport} writes the format, with one
- * field per line, and this reads exactly that; a document that does not have the expected shape is not a result.
+ * A retained {@code kestrel.conformance-result.v1} document, read back whole as a structure so that a catalogue claim can
+ * be checked against what the result is about: the roles and backends of its two sides, the scenario variant, the exact
+ * client configuration, the outcomes and the provenance, not only the verdict. {@link ConformanceReport} writes the format.
  */
 public record RetainedResult(
         String schema,
@@ -32,53 +30,48 @@ public record RetainedResult(
             String kafkaRelease,
             String effectiveProfile,
             String client,
+            Map<String, String> clientConfig,
             Map<String, String> observables) {}
 
+    /** @throws IllegalArgumentException when the text is not a result of the expected shape */
     public static RetainedResult parse(String json) {
-        int refAt = json.indexOf("\"reference\": {");
-        int subAt = json.indexOf("\"subject\": {");
-        if (refAt < 0 || subAt < 0 || subAt < refAt) {
-            throw new IllegalArgumentException("not a conformance result: no reference and subject");
-        }
-        String head = json.substring(0, refAt);
+        Map<String, Object> root = Json.object(Json.parse(json), "the document");
         return new RetainedResult(
-                text(head, "schema"), text(head, "scenario"), text(head, "variant"), text(head, "fidelity"),
-                Boolean.parseBoolean(raw(head, "conforms")),
-                side(json.substring(refAt, subAt)), side(json.substring(subAt)));
+                text(root, "schema"), text(root, "scenario"), text(root, "variant"), text(root, "fidelity"),
+                bool(root, "conforms"),
+                side(Json.object(root.get("reference"), "reference")), side(Json.object(root.get("subject"), "subject")));
     }
 
-    private static Side side(String block) {
-        return new Side(text(block, "role"), text(block, "outcome"), Boolean.parseBoolean(raw(block, "traceComplete")),
-                text(block, "faultEvidence"), text(block, "mechanism"), text(block, "backend"), text(block, "backendVersion"),
-                text(block, "kestrelVersion"), text(block, "kafkaRelease"), text(block, "effectiveProfile"), text(block, "client"),
-                observables(block));
+    private static Side side(Map<String, Object> o) {
+        return new Side(text(o, "role"), text(o, "outcome"), bool(o, "traceComplete"), text(o, "faultEvidence"),
+                text(o, "mechanism"), text(o, "backend"), text(o, "backendVersion"), text(o, "kestrelVersion"),
+                text(o, "kafkaRelease"), text(o, "effectiveProfile"), text(o, "client"),
+                strings(o, "clientConfig"), strings(o, "observables"));
     }
 
-    private static String text(String block, String key) {
-        Matcher m = Pattern.compile("\"" + key + "\": \"((?:[^\"\\\\]|\\\\.)*)\"").matcher(block);
-        if (!m.find()) {
-            throw new IllegalArgumentException("not a conformance result: no " + key);
+    private static String text(Map<String, Object> o, String key) {
+        if (!(o.get(key) instanceof String)) {
+            throw new IllegalArgumentException("not a conformance result: " + key + " is missing or not a string");
         }
-        return m.group(1);
+        return (String) o.get(key);
     }
 
-    private static String raw(String block, String key) {
-        Matcher m = Pattern.compile("\"" + key + "\": (true|false)").matcher(block);
-        if (!m.find()) {
-            throw new IllegalArgumentException("not a conformance result: no " + key);
+    private static boolean bool(Map<String, Object> o, String key) {
+        if (!(o.get(key) instanceof Boolean)) {
+            throw new IllegalArgumentException("not a conformance result: " + key + " is missing or not a boolean");
         }
-        return m.group(1);
+        return (Boolean) o.get(key);
     }
 
-    private static Map<String, String> observables(String block) {
-        Matcher outer = Pattern.compile("\"observables\": \\{([^\\n]*)\\}").matcher(block);
-        Map<String, String> out = new HashMap<>();
-        if (outer.find()) {
-            Matcher pair = Pattern.compile("\"([^\"]+)\": \"((?:[^\"\\\\]|\\\\.)*)\"").matcher(outer.group(1));
-            while (pair.find()) {
-                out.put(pair.group(1), pair.group(2));
+    private static Map<String, String> strings(Map<String, Object> o, String key) {
+        Map<String, Object> raw = Json.object(o.get(key), key);
+        Map<String, String> out = new TreeMap<>();
+        raw.forEach((k, v) -> {
+            if (!(v instanceof String)) {
+                throw new IllegalArgumentException("not a conformance result: " + key + "." + k + " is not a string");
             }
-        }
+            out.put(k, (String) v);
+        });
         return out;
     }
 }
