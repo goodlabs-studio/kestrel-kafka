@@ -99,6 +99,46 @@ class FidelityCatalogueTest {
     }
 
     @Test
+    void aResultWhoseReferenceIsNotTheRealKafkaReferenceIsRefused() throws IOException {
+        // both sides kfake: nothing was compared with real Kafka
+        assertThat(withRetained("\"backend\": \"apache-kafka\"", "\"backend\": \"kfake\""))
+                .anyMatch(p -> p.contains("not the real-Kafka reference apache-kafka"));
+    }
+
+    @Test
+    void aResultWhoseSidesHaveTheWrongRolesIsRefused() throws IOException {
+        assertThat(withRetained("\"role\": \"REFERENCE\"", "\"role\": \"SUBJECT\""))
+                .anyMatch(p -> p.contains("reference side whose role is SUBJECT"));
+        assertThat(withRetained("\"role\": \"SUBJECT\"", "\"role\": \"REFERENCE\""))
+                .anyMatch(p -> p.contains("subject side whose role is REFERENCE"));
+    }
+
+    @Test
+    void aResultForAnotherVariantIsRefused() throws IOException {
+        assertThat(withRetained("\"variant\": \"default\"", "\"variant\": \"strict\""))
+                .anyMatch(p -> p.contains("is for variant strict, not the claimed default"));
+    }
+
+    @Test
+    void aResultThatRanWithAnotherClientConfigurationIsRefused() throws IOException {
+        // acks=0 changes what "acknowledged" means: the evidence no longer supports the claim
+        assertThat(withRetained("\"acks\": \"all\"", "\"acks\": \"0\""))
+                .anyMatch(p -> p.contains("ran with client configuration") && p.contains("acks=0"));
+    }
+
+    @Test
+    void aResultThatIsNotWellFormedJsonIsRefusedNotMatchedByPattern() throws IOException {
+        List<String> lines = catalogue();
+        String path = lines.get(1).split("\t", -1)[11];
+        String document = retained(path);
+        // a field smuggled in outside its place must not satisfy the reader
+        String misplaced = "{\"schema\": \"kestrel.conformance-result.v1\"} " + document;
+        assertThat(FidelityCatalogue.problems(lines, advertised(), p -> misplaced)).anyMatch(p -> p.contains("not readable"));
+        assertThat(FidelityCatalogue.problems(lines, advertised(), p -> document.replace("\"conforms\": true", "\"conforms\": \"true\"")))
+                .anyMatch(p -> p.contains("not readable"));
+    }
+
+    @Test
     void aRetainedResultWhoseRunsDidNotPassOrWhoseVerdictDoesNotConformIsRefused() throws IOException {
         assertThat(withRetained("\"outcome\": \"PASSED\"", "\"outcome\": \"FAILED\"")).anyMatch(p -> p.contains("did not pass with a complete trace"));
         assertThat(withRetained("\"conforms\": true", "\"conforms\": false")).anyMatch(p -> p.contains("conforms=false"));
@@ -133,7 +173,7 @@ class FidelityCatalogueTest {
     @Test
     void withNoRetainedResultsEveryNonUnverifiedClaimFails() throws IOException {
         List<String> claimed = new ArrayList<>(catalogue());
-        claimed.set(1, String.join("\t", claimed.get(1).split("\t", -1)[0], "c", "baseline", "kfake", "-", "3.9", "kafka-clients", "none", "w", "i", "Divergent", "x.json", "-"));
+        claimed.set(1, String.join("\t", claimed.get(1).split("\t", -1)[0], "c", "baseline", "kfake", "-", "3.9", "kafka-clients", "none", "w", "i", "Divergent", "x.json", "-", "default", "-"));
         assertThat(FidelityCatalogue.problems(claimed, advertised(), NONE)).anyMatch(p -> p.contains("no retained result"));
     }
 }
