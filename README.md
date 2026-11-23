@@ -131,7 +131,7 @@ The harness owns the system under test; KESTREL owns scenario control and eviden
 |  +-----------------------+  |
 +-----------------------------+
 
-* A versioned external gRPC API is proposed, not implemented.
+* A versioned external gRPC API (`kestrel.remote.v1`, ADR-0017) is accepted as an Experimental, pre-1.0 API and implemented by `kestrel-host`, which is not published.
 ```
 
 The module dependency diagram is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
