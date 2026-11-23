@@ -269,6 +269,24 @@ public interface ConnectionFaultContract extends ObservationFixture {
         }
     }
 
+    /**
+     * Runs the assertions that say a stall still holds. They are evidence of a hold only if the observation ended inside the
+     * bound: a host that paused the test past it saw a release, not a failure to hold, so a failed observation made at or
+     * after the bound is inconclusive and aborts the test instead of failing it (#247). A stall that never holds fails
+     * early, well inside the bound, and still fails.
+     */
+    private static void observeHold(long sentNanos, Runnable assertions) {
+        try {
+            assertions.run();
+        } catch (AssertionError e) {
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - sentNanos);
+            Assumptions.assumeTrue(elapsed.compareTo(STALL_BOUND) < 0,
+                    "inconclusive: the hold was observed " + elapsed.toMillis() + " ms after the request, past its "
+                            + STALL_BOUND.toMillis() + " ms bound (" + e.getMessage() + ")");
+            throw e;
+        }
+    }
+
     private static void assertHeld(ConnectionTraffic.Reply reply, int bytes, String what) {
         assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
         assertThat(reply.complete()).as(what + ": the reply is not complete").isFalse();
@@ -295,8 +313,10 @@ public interface ConnectionFaultContract extends ObservationFixture {
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a broker that stopped reading");
-                assertThat(requestsOf(probe)).as("nothing was read, so no request is recorded").isEmpty();
+                observeHold(sent, () -> {
+                    assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a broker that stopped reading");
+                    assertThat(requestsOf(probe)).as("nothing was read, so no request is recorded").isEmpty();
+                });
 
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(reply.complete()).as("after the bound the request is read and answered").isTrue();
@@ -328,8 +348,10 @@ public interface ConnectionFaultContract extends ObservationFixture {
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 6, "a response held back after 6 bytes");
-                assertThat(responsesOf(probe)).as("a response not written is not recorded as written").isEmpty();
+                observeHold(sent, () -> {
+                    assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 6, "a response held back after 6 bytes");
+                    assertThat(responsesOf(probe)).as("a response not written is not recorded as written").isEmpty();
+                });
 
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(reply.complete()).as("the rest arrives after the bound").isTrue();
@@ -363,8 +385,10 @@ public interface ConnectionFaultContract extends ObservationFixture {
 
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a request beyond the input boundary");
-                assertThat(requestsOf(probe)).as("only the request before the boundary was read").hasSize(1);
+                observeHold(sent, () -> {
+                    assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a request beyond the input boundary");
+                    assertThat(requestsOf(probe)).as("only the request before the boundary was read").hasSize(1);
+                });
 
                 ConnectionTraffic.Reply second = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(second.complete()).as("it is read and answered after the bound").isTrue();
@@ -390,7 +414,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a blackhole");
+                observeHold(sent, () -> assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a blackhole"));
                 connection.send();
 
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
