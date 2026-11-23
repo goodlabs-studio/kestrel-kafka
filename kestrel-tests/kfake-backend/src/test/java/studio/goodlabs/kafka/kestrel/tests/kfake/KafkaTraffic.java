@@ -31,6 +31,7 @@ import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.ResponsesRecorded;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
@@ -582,8 +583,26 @@ final class KafkaTraffic
 
     @Override
     public void prepare(ClusterSession session) {
+        ResponsesRecorded.Watch watch = watchRecorded(session);
         lister(session);
         list(session);
+        awaitRecorded(watch);
+    }
+
+    /**
+     * Returns once every request the session has recorded has its response in the observed trace (ADR-0006,
+     * completion-boundary synchronisation, {@link ResponsesRecorded}). The transport records a response after it has
+     * written it, so the response to the last request of a preparation can be recorded after the client has read it,
+     * and so after the contract arms its rule and fixes the replay cursor. A preparation that does not settle within
+     * the bound fails the fixture; it is never taken as settled. The preparation is watched live from before its
+     * first request, because the session keeps a bounded trace and its start may be gone by the end.
+     */
+    private ResponsesRecorded.Watch watchRecorded(ClusterSession session) {
+        return ResponsesRecorded.watch(session, () -> sidecar.lastRecordedSequence(session.id().value()));
+    }
+
+    private void awaitRecorded(ResponsesRecorded.Watch watch) {
+        watch.await(java.time.Duration.ofSeconds(10));
     }
 
     private KafkaConsumer<byte[], byte[]> lister(ClusterSession session) {
@@ -644,7 +663,9 @@ final class KafkaTraffic
 
     @Override
     public void prepare(ClusterSession session, String group) {
+        ResponsesRecorded.Watch watch = watchRecorded(session);
         fetcher(session, group);
+        awaitRecorded(watch);
     }
 
     private KafkaConsumer<byte[], byte[]> fetcher(ClusterSession session, String group) {
