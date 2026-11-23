@@ -10,8 +10,11 @@ protobuf-plugin = "0.9.4"
 annotations-api = "6.0.53"
 snakeyaml = "2.3"
 apiguardian = "1.1.2"
+# 1.21.4 is the first line whose Docker client speaks the API version Docker Engine 29 requires
+testcontainers = "1.21.4"
 
 [libraries]
+testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-jupiter-api = { module = "org.junit.jupiter:junit-jupiter-api", version.ref = "junit" }

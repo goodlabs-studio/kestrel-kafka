@@ -195,6 +195,17 @@ Development conventions, other commands and module rules are in [AGENTS.md](AGEN
 - [Releasing](docs/RELEASING.md) and the [changelog](CHANGELOG.md)
 - [kfake feasibility report](docs/spikes/kfake-feasibility.md)
 
+### Building the documentation site
+
+The Java API reference (Javadoc) and the protobuf reference are generated from source.
+
+```bash
+./gradlew docs          # builds the site into kestrel-docs/build/docs/site (open site/index.html)
+./gradlew docsPreview   # serves it on http://127.0.0.1:8000
+```
+
+Needs a JDK, Go and Python 3.9 or later; MkDocs and the protobuf tools are installed under `kestrel-docs/build`, not globally. Details, checks and output layout: [kestrel-docs/README.md](kestrel-docs/README.md).
+
 ## Contributing
 
 KESTREL is at the architecture-validation stage.

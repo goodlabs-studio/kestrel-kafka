@@ -5,6 +5,8 @@ dependencies {
     testImplementation(project(":kestrel-adapters:grpc"))
     testImplementation(project(":kestrel-bootstrap"))
     testImplementation(project(":kestrel-tests:backend-contract"))
+    // The comparison model and the real-Kafka reference fixture (#26); the differential test is opt-in, see realKafkaConformance.
+    testImplementation(project(":kestrel-tests:simulator-conformance"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
     // The cross-client run (CrossClientScenarioTest) starts the remote host over the real sidecar, as the Go suite does.
     testImplementation(project(":kestrel-host"))
@@ -20,7 +22,7 @@ val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar"
 
 tasks.test {
     // The Docker-network witness needs a Docker daemon, so it is opt-in (see dockerWitness below).
-    useJUnitPlatform { excludeTags("docker") }
+    useJUnitPlatform { excludeTags("docker", "real-kafka") }
     dependsOn(buildSidecar)
     // Resolved when the task runs, so configuring the build never needs Go.
     jvmArgumentProviders.add(
@@ -90,6 +92,30 @@ val dockerWitness by tasks.registering(Test::class) {
         },
     )
     // never up to date: whether Docker answers is not an input Gradle can see
+    outputs.upToDateWhen { false }
+    testLogging { events("passed", "failed") }
+}
+
+// The differential comparison against real Apache Kafka (#26, ADR-0009) needs a Docker daemon, so it is not part of
+// `test` or `build`: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` runs it, it fails, never skips,
+// without Docker, and it writes its structured result to build/conformance whether it passes or not.
+val realKafkaConformance by tasks.registering(Test::class) {
+    description = "Runs the kfake-versus-real-Kafka differential comparison (needs a Docker daemon; fails without one)."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform { includeTags("real-kafka") }
+    dependsOn(buildSidecar)
+    inputs.files(buildSidecar.get().outputs.files)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath,
+                "-Dkestrel.version=" + project.version,
+            )
+        },
+    )
+    // never up to date: whether Docker answers, and what real Kafka does, are not inputs Gradle can see
     outputs.upToDateWhen { false }
     testLogging { events("passed", "failed") }
 }
