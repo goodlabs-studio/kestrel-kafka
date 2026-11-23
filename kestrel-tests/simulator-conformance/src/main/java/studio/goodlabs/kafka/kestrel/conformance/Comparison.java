@@ -2,6 +2,7 @@ package studio.goodlabs.kafka.kestrel.conformance;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -30,7 +31,35 @@ public final class Comparison {
         SUBJECT_UNSUPPORTED,
         SUBJECT_FAILED_WHERE_REFERENCE_PASSED,
         INVARIANT_NOT_OBSERVED,
-        INVARIANT_DIFFERS
+        INVARIANT_DIFFERS,
+        /** The reference passed its own run but did not show the behaviour the scenario requires of any correct Kafka. */
+        REFERENCE_EXPECTATION_NOT_MET,
+        /** The subject passed its own run but did not show the behaviour the scenario requires. */
+        SUBJECT_EXPECTATION_NOT_MET
+    }
+
+    /**
+     * What a scenario asks of a comparison.
+     *
+     * @param agreed the invariants that must be observed on both sides and be equal
+     * @param expected what each side must observe, on its own, for the run to count as correct at all. Two runs that
+     *     agree with each other on a wrong answer are not a conformance, and a scan that did not complete cannot agree
+     *     with a complete expectation. Every key must be one of the agreed invariants, and at least one is required.
+     */
+    public record Contract(Set<String> agreed, Map<String, String> expected) {
+        public Contract {
+            agreed = Set.copyOf(agreed);
+            expected = Map.copyOf(expected);
+            if (agreed.isEmpty()) {
+                throw new IllegalArgumentException("a comparison with no invariants compares nothing");
+            }
+            if (expected.isEmpty()) {
+                throw new IllegalArgumentException("a comparison must state what a correct run observes, independently of the other side");
+            }
+            if (!agreed.containsAll(expected.keySet())) {
+                throw new IllegalArgumentException("an expectation for an invariant that is not compared: " + expected.keySet());
+            }
+        }
     }
 
     public record Result(FidelityClass fidelity, Cause cause, List<String> details) {
@@ -44,12 +73,10 @@ public final class Comparison {
         }
     }
 
-    public static Result compare(RunRecord reference, RunRecord subject, Set<String> requiredInvariants) {
+    public static Result compare(RunRecord reference, RunRecord subject, Contract contract) {
+        Set<String> requiredInvariants = contract.agreed();
         if (reference.role() != RunRecord.Role.REFERENCE || subject.role() != RunRecord.Role.SUBJECT) {
             throw new IllegalArgumentException("a comparison takes a reference run and a subject run, in that order");
-        }
-        if (requiredInvariants.isEmpty()) {
-            throw new IllegalArgumentException("a comparison with no invariants compares nothing");
         }
         if (reference.outcome() == RunRecord.Outcome.INAPPLICABLE || subject.outcome() == RunRecord.Outcome.INAPPLICABLE) {
             return result(FidelityClass.INAPPLICABLE, Cause.NOT_APPLICABLE, "the target cannot run the scenario");
@@ -68,6 +95,11 @@ public final class Comparison {
         if (reference.outcome() == RunRecord.Outcome.UNSUPPORTED) {
             return result(FidelityClass.INCONCLUSIVE, Cause.REFERENCE_UNSUPPORTED,
                     "the reference could not establish a valid comparison (for example it cannot induce the fault): not a simulator gap");
+        }
+        Result referenceMet = expectation(reference, contract, Cause.REFERENCE_EXPECTATION_NOT_MET, FidelityClass.INCONCLUSIVE,
+                "the reference did not show the behaviour the scenario requires of any correct Kafka, so the scenario or the reference setup is wrong: no verdict about the simulator");
+        if (referenceMet != null) {
+            return referenceMet;
         }
         if (!reference.provenance().complete() || !subject.provenance().complete()) {
             return result(FidelityClass.INCONCLUSIVE, Cause.MISSING_PROVENANCE,
@@ -108,6 +140,11 @@ public final class Comparison {
             return result(FidelityClass.DIVERGENT, Cause.SUBJECT_FAILED_WHERE_REFERENCE_PASSED,
                     "a valid reference passed and the subject did not");
         }
+        Result subjectMet = expectation(subject, contract, Cause.SUBJECT_EXPECTATION_NOT_MET, FidelityClass.DIVERGENT,
+                "the subject passed its own run without showing the behaviour the scenario requires");
+        if (subjectMet != null) {
+            return subjectMet;
+        }
         if (subject.faultEvidence() == RunRecord.FaultEvidence.NOT_ESTABLISHED) {
             return result(FidelityClass.INCONCLUSIVE, Cause.FAULT_NOT_ESTABLISHED_ON_SUBJECT,
                     "the subject passed, but nothing shows its fault happened");
@@ -133,6 +170,29 @@ public final class Comparison {
                 ? FidelityClass.REPRODUCED
                 : FidelityClass.SEMANTICALLY_EQUIVALENT;
         return result(agreed, Cause.NONE, "every named invariant agrees");
+    }
+
+    /** Null when the run showed what the contract expects of it; otherwise why not. Unobserved is not the same as wrong. */
+    private static Result expectation(RunRecord run, Contract contract, Cause violated, FidelityClass whenViolated, String why) {
+        List<String> unobserved = new ArrayList<>();
+        List<String> wrong = new ArrayList<>();
+        for (Map.Entry<String, String> e : new java.util.TreeMap<>(contract.expected()).entrySet()) {
+            String seen = run.observables().get(e.getKey());
+            if (seen == null) {
+                unobserved.add(e.getKey() + " (" + run.role() + ")");
+            } else if (!seen.equals(e.getValue())) {
+                wrong.add(e.getKey() + ": expected " + e.getValue() + ", " + run.role() + " observed " + seen);
+            }
+        }
+        if (!wrong.isEmpty()) {
+            List<String> details = new ArrayList<>(wrong);
+            details.add(0, why);
+            return new Result(whenViolated, violated, details);
+        }
+        if (!unobserved.isEmpty()) {
+            return new Result(FidelityClass.INCONCLUSIVE, Cause.INVARIANT_NOT_OBSERVED, unobserved);
+        }
+        return null;
     }
 
     private static Result result(FidelityClass fidelity, Cause cause, String detail) {

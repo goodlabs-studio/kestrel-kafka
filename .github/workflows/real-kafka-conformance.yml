@@ -1,0 +1,35 @@
+name: real-kafka-conformance
+
+# The differential comparison against real Apache Kafka (#26, ADR-0009). It is opt-in: it never runs on its own for a
+# push or an ordinary pull request. Start it by hand (Actions, "Run workflow"), or label a pull request
+# `real-kafka-conformance`. It needs a Docker daemon (the runner has one), fails, never skips, without it, and keeps its
+# structured results as an artifact whether it passes or not. Read-only like every other workflow; no secret.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  real-kafka-conformance:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'real-kafka-conformance' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:realKafkaConformance
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: conformance-results
+          path: kestrel-tests/kfake-backend/build/conformance/
+          if-no-files-found: warn
