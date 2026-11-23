@@ -26,7 +26,6 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
@@ -93,17 +92,47 @@ class RealKafkaDifferentialTest {
                             "scan-complete", "committed=true;physical=true")),
             RealKafkaDifferentialTest::transactionVisibility);
 
-    private static SidecarProcess sidecar;
+    // The reference and the sidecar are started on first use, inside the run of the side that needs them, so that a
+    // container that does not start or a sidecar that does not launch is that side's INFRASTRUCTURE_ERROR record and
+    // the comparison still writes its structured result. A failure is remembered, not retried: the second scenario
+    // reports the same cause at once.
     private static RealKafkaFixture reference;
+    private static RuntimeException referenceFailure;
+    private static SidecarProcess sidecar;
+    private static RuntimeException sidecarFailure;
 
-    @BeforeAll
-    static void start() {
-        reference = RealKafkaFixture.start();
-        sidecar = new SidecarProcess(0);
+    private static synchronized RealKafkaFixture reference() {
+        if (referenceFailure != null) {
+            throw referenceFailure;
+        }
+        if (reference == null) {
+            try {
+                reference = RealKafkaFixture.start();
+            } catch (RuntimeException e) {
+                referenceFailure = new IllegalStateException("the real-Kafka reference did not start", e);
+                throw referenceFailure;
+            }
+        }
+        return reference;
+    }
+
+    private static synchronized SidecarProcess sidecar() {
+        if (sidecarFailure != null) {
+            throw sidecarFailure;
+        }
+        if (sidecar == null) {
+            try {
+                sidecar = new SidecarProcess(0);
+            } catch (RuntimeException e) {
+                sidecarFailure = new IllegalStateException("the kfake sidecar did not start", e);
+                throw sidecarFailure;
+            }
+        }
+        return sidecar;
     }
 
     @AfterAll
-    static void stop() {
+    static synchronized void stop() {
         if (sidecar != null) {
             sidecar.close();
         }
@@ -145,27 +174,29 @@ class RealKafkaDifferentialTest {
 
     private static RunRecord runReference(Scenario scenario) {
         return SideRunner.run(identity(Role.REFERENCE, scenario),
-                () -> provenance(scenario, "apache-kafka", RealKafkaFixture.IMAGE, reference.effectiveProfile()),
+                () -> provenance(scenario, "apache-kafka", RealKafkaFixture.IMAGE, reference().effectiveProfile()),
                 () -> {
-                    createTopic(reference.bootstrapServers(), scenario.topic());
-                    return scenario.workload().apply(reference.bootstrapServers());
+                    createTopic(reference().bootstrapServers(), scenario.topic());
+                    return scenario.workload().apply(reference().bootstrapServers());
                 });
     }
 
     private static RunRecord runSubject(Scenario scenario) {
         ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(scenario.topic(), 1)), KafkaTarget.of(3, 9));
-        try (ClusterSession session = GrpcClusterBackend.connect(sidecar.channel()).start(spec)) {
+        ClusterSession[] opened = new ClusterSession[1];
+        try {
             return SideRunner.run(identity(Role.SUBJECT, scenario),
-                    () -> provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"),
-                            "kfake; effective=" + session.effectiveCompatibility().map(Object::toString).orElse("unreported")),
-                    () -> scenario.workload().apply(KafkaTraffic.bootstrap(session)));
-        } catch (RuntimeException e) {
-            // the session itself could not start: still a record, never a lost report
-            return SideRunner.run(identity(Role.SUBJECT, scenario),
-                    () -> provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"), "not started"),
                     () -> {
-                        throw e;
-                    });
+                        // the sidecar and the session are part of the subject's run: failing here is a record, not a lost report
+                        opened[0] = GrpcClusterBackend.connect(sidecar().channel()).start(spec);
+                        return provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"),
+                                "kfake; effective=" + opened[0].effectiveCompatibility().map(Object::toString).orElse("unreported"));
+                    },
+                    () -> scenario.workload().apply(KafkaTraffic.bootstrap(opened[0])));
+        } finally {
+            if (opened[0] != null) {
+                opened[0].close();
+            }
         }
     }
 
