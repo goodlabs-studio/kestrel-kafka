@@ -104,6 +104,8 @@ const (
 	ResponseErrors   = "observation.field.response-written.errors"
 	RequestBytes     = "observation.field.request-observed.bytes"
 	ResponseBytes    = "observation.field.response-written.bytes"
+	// ProduceAcks is the acknowledgment mode (-1, 0, 1) a Produce request carried, decoded from the received request.
+	ProduceAcks = "observation.field.request-observed.produce-acks"
 
 	// The connection an event concerns (#120): an opaque id minted at accept, never reused in a session.
 	RequestConnection        = "observation.field.request-observed.connection"
@@ -266,7 +268,7 @@ func Advertised() []string {
 		AdvanceLogStart, RehashCoordinators,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
-		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
+		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes, ProduceAcks,
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		ObserveID(OffsetCommitAPI),

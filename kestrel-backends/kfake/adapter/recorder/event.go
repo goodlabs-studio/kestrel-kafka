@@ -228,6 +228,9 @@ type Event struct {
 	// small and fixed in size apart from their identifiers, which are never shortened.
 	FetchSession *FetchSessionRef
 	Group        *GroupRef
+	// ProduceAcks is the acknowledgment mode a Produce carried (-1, 0, 1), nil for any other request or when not
+	// reported.
+	ProduceAcks *int16
 	// Errors is what a ResponseWritten response reported, nil when none was reported.
 	Errors *ResponseErrorsRef
 	// Bytes is the size of the frame without its 4-byte length prefix: the request frame of a
@@ -280,6 +283,10 @@ func (e Event) clone() Event {
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
+	}
+	if e.ProduceAcks != nil {
+		a := *e.ProduceAcks
+		e.ProduceAcks = &a
 	}
 	return e
 }
@@ -402,6 +409,10 @@ func bound(e Event, maxBytes int) Event {
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
+	}
+	if e.ProduceAcks != nil {
+		a := *e.ProduceAcks
+		e.ProduceAcks = &a
 	}
 	if e.Bytes != nil {
 		n := *e.Bytes

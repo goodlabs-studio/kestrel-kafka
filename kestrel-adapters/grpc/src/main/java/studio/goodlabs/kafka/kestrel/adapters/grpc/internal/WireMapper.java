@@ -938,6 +938,7 @@ public final class WireMapper {
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
+            e.produceAcks().ifPresent(observed::setProduceAcks);
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             ControlProto.ScenarioEvent.RuleMatched.Builder matched = ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -1205,6 +1206,7 @@ public final class WireMapper {
                             e.hasRequestBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getRequestBytes())) : java.util.OptionalInt.empty(),
                             e.getResponseAttributionUnknown(),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
+                            e.hasProduceAcks() ? java.util.OptionalInt.of(e.getProduceAcks()) : java.util.OptionalInt.empty(),
                             causedBy);
                 }
                 case RULE_MATCHED: {

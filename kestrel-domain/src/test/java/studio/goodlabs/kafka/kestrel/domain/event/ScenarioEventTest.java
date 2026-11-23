@@ -140,6 +140,40 @@ class ScenarioEventTest {
                 Optional.empty());
     }
 
+    private static ScenarioEvent.RequestObserved withAcks(
+            studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey api, java.util.OptionalInt acks) {
+        return new ScenarioEvent.RequestObserved(
+                new EventId("e1"), 1, NOW, new RequestId("req-1"), api, (short) 9, 1, java.util.List.of(), false,
+                Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(),
+                acks, Optional.empty());
+    }
+
+    @Test
+    void aProduceMayReportTheAcknowledgmentModeItCarriedIncludingZeroAndMinusOne() {
+        for (int acks : new int[] {-1, 0, 1}) {
+            assertThat(withAcks(studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE, java.util.OptionalInt.of(acks))
+                            .produceAcks())
+                    .hasValue(acks);
+        }
+    }
+
+    @Test
+    void anEventBuiltTheOldWayReportsNoAcknowledgmentModeNotZero() {
+        assertThat(observed(java.util.List.of(), false).produceAcks()).isEmpty();
+        assertThat(withAcks(studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE, java.util.OptionalInt.empty())
+                        .produceAcks())
+                .isEmpty();
+    }
+
+    @Test
+    void onlyAProduceCanCarryAnAcknowledgmentModeAndItIsA16BitValue() {
+        assertThatThrownBy(() -> withAcks(studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.FETCH, java.util.OptionalInt.of(1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Produce");
+        assertThatThrownBy(() -> withAcks(studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE, java.util.OptionalInt.of(70_000)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void requestObservedKeepsAnImmutableCopyOfItsPartitions() {
         java.util.List<PartitionReference> partitions =

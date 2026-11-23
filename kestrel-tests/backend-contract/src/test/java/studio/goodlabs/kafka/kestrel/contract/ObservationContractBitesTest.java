@@ -28,7 +28,7 @@ class ObservationContractBitesTest {
     private abstract static class AllContracts implements CoreBackendContract, FaultArmingContract, ObservationContract,
             RuleArmedEventContract, RequestObservedEventContract, RuleMatchedEventContract, FaultAppliedEventContract,
             ResponseWrittenEventContract, ConnectionClosedEventContract, ProducerIdentityContract, FetchSessionContract,
-            GroupMemberContract, ResponseErrorsContract, FrameBytesContract, ConnectionIdentityContract {}
+            GroupMemberContract, ResponseErrorsContract, FrameBytesContract, ProduceAcksContract, ConnectionIdentityContract {}
 
     private static AllContracts contractsFor(ObservingBackend.Flaw flaw) {
         ObservingBackend backend = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, flaw);
@@ -84,7 +84,7 @@ class ObservationContractBitesTest {
     @ParameterizedTest
     @EnumSource(
             value = ObservingBackend.Flaw.class,
-            names = {"NONE", "CONNECTION_NAMED_WITHOUT_CAPABILITY"}, // the latter needs a backend that does not advertise: see its own test
+            names = {"NONE", "CONNECTION_NAMED_WITHOUT_CAPABILITY", "ACKS_NAMED_WITHOUT_CAPABILITY"}, // the latter needs a backend that does not advertise: see its own test
             mode = EnumSource.Mode.EXCLUDE)
     void eachDeliberateFlawIsCaughtByAContractTest(ObservingBackend.Flaw flaw) throws Exception {
         assertThat(failures(flaw)).as("contract tests that fail for %s", flaw).isNotEmpty();
@@ -122,6 +122,40 @@ class ObservationContractBitesTest {
 
         org.junit.jupiter.api.Assertions.assertThrows(
                 AssertionError.class, contract::whereRequestsDoNotAdvertiseConnectionIdentityNoRequestNamesOne);
+    }
+
+    @Test
+    void aBackendThatReportsAnAcknowledgmentModeItDoesNotAdvertiseIsCaughtByTheAbsenceContract() {
+        ObservingBackend leaky = new ObservingBackend(
+                java.util.Set.of(
+                        studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.OBSERVATION,
+                        studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities.REQUEST_OBSERVED),
+                RETENTION,
+                ObservingBackend.Flaw.ACKS_NAMED_WITHOUT_CAPABILITY);
+        ProduceAcksContract contract = new ProduceAcksContract() {
+            @Override
+            public ClusterBackend createBackend() {
+                return leaky;
+            }
+
+            @Override
+            public int observationRetention() {
+                return RETENTION;
+            }
+
+            @Override
+            public Optional<ObservationTraffic> observationTraffic() {
+                return Optional.of(leaky.traffic());
+            }
+
+            @Override
+            public Duration observationTimeout() {
+                return Duration.ofMillis(400);
+            }
+        };
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                AssertionError.class, contract::whereProduceAcksAreNotAdvertisedNoRequestReportsOne);
     }
 
     @Test

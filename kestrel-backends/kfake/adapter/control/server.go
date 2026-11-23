@@ -746,6 +746,10 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			n := uint32(*e.Bytes)
 			ro.RequestBytes = &n
 		}
+		if e.ProduceAcks != nil {
+			acks := int32(*e.ProduceAcks)
+			ro.ProduceAcks = &acks
+		}
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:
 		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{
