@@ -40,10 +40,16 @@ val javadocClasspath: Configuration by configurations.creating {
     }
 }
 
-val sourceModules = listOf(
-    ":kestrel-domain", ":kestrel-application", ":kestrel-bootstrap", ":kestrel-host",
-    ":kestrel-adapters:compatibility-registry", ":kestrel-adapters:grpc", ":kestrel-adapters:junit5",
-)
+// Every production Java module, discovered from the project graph (the rule the architecture tests use: a leaf project
+// with the Java library plugin, outside :kestrel-tests, :kestrel-dist and :kestrel-spikes), so a new module with
+// classified public packages is documented, or fails the build as an unassigned package, and is never silently left out.
+val sourceModules: List<String> = rootProject.subprojects
+    .filter { module ->
+        module !== project && module.childProjects.isEmpty() && module.plugins.hasPlugin("java-library") &&
+            listOf(":kestrel-tests", ":kestrel-dist", ":kestrel-spikes").none { module.path == it || module.path.startsWith("$it:") }
+    }
+    .map { it.path }
+    .sorted()
 
 dependencies {
     sourceModules.forEach { javadocClasspath(project(it)) }
@@ -320,11 +326,8 @@ val docsVenv by tasks.registering(Exec::class) {
     group = "documentation"
     description = "Creates build/docs/venv with a CPython that has binary wheels."
     inputs.property("python", pythonCommand)
-    // Not the venv directory itself: installing into it changes it, and that must not rebuild it.
-    val created = docsBuild.map { it.file("venv.created") }
-    outputs.file(created)
-    outputs.upToDateWhen { venv.get().asFile.isDirectory }
-    doLast { created.get().asFile.writeText("created\n") }
+    // The outputs live INSIDE the environment: deleting it makes this task, and the installation after it, run again.
+    outputs.file(venv.map { it.file("pyvenv.cfg") })
     doFirst {
         val probe = providers.exec {
             commandLine(pythonCommand.get(), "-c", "import sys,sysconfig; print(sys.version_info >= (3, 9) and not sysconfig.get_platform().startswith('mingw'))")
@@ -346,9 +349,8 @@ val docsPython by tasks.registering(Exec::class) {
     dependsOn(docsVenv)
     val requirements = layout.projectDirectory.file("requirements.txt")
     inputs.file(requirements)
-    val marker = docsBuild.map { it.file("venv.installed") }
+    val marker = venv.map { it.file(".kestrel-requirements-installed") }
     outputs.file(marker)
-    outputs.upToDateWhen { venv.get().asFile.isDirectory }
     doFirst {
         commandLine(
             venvExecutable("python"), "-m", "pip", "install", "--disable-pip-version-check", "--no-input",

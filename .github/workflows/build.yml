@@ -138,6 +138,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: bash .github/scripts/gradle-retry.sh docs
+      - run: bash .github/scripts/docs-venv-recovery.sh
       - run: bash .github/scripts/docs-reproducibility.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}

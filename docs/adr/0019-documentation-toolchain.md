@@ -1,6 +1,6 @@
 # ADR-0019: The documentation toolchain
 
-**Status:** Proposed (#242). It records the toolchain chosen for the unified documentation site and the rules that keep the generated references honest. It does not change any API, schema or other ADR, and it decides nothing about where the site is hosted.
+**Status:** Accepted (#242, owner review of PR #243). It records the toolchain chosen for the unified documentation site and the rules that keep the generated references honest. It does not change any API, schema or other ADR, and it decides nothing about where the site is hosted.
 
 **Implementation:** Implemented (#242). `./gradlew docs` builds the site locally; the `docs` job of `.github/workflows/build.yml` builds, checks and uploads it. Not built: publication of any kind (the repository is private), versioned documentation per release, and executable examples.
 
