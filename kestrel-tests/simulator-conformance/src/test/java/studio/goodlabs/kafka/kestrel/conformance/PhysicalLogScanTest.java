@@ -32,7 +32,7 @@ class PhysicalLogScanTest {
         assertThat(scan.complete()).isTrue();
         assertThat(scan.uniqueness()).isEqualTo(Verdict.ESTABLISHED);
         assertThat(scan.noLoss(List.of("a", "b", "c"))).isEqualTo(Verdict.ESTABLISHED);
-        assertThat(scan.orderedWithinPartitions()).isEqualTo(Verdict.ESTABLISHED);
+        assertThat(scan.offsetsStrictlyIncreasing()).isEqualTo(Verdict.ESTABLISHED);
     }
 
     @Test
@@ -43,7 +43,7 @@ class PhysicalLogScanTest {
         assertThat(scan.diagnostics()).singleElement().asString().contains("t-0").contains("[2, 5)");
         assertThat(scan.uniqueness()).isEqualTo(Verdict.UNDECIDED);
         assertThat(scan.noLoss(List.of("a", "b"))).isEqualTo(Verdict.UNDECIDED);
-        assertThat(scan.orderedWithinPartitions()).isEqualTo(Verdict.UNDECIDED);
+        assertThat(scan.offsetsStrictlyIncreasing()).isEqualTo(Verdict.UNDECIDED);
     }
 
     @Test
@@ -88,7 +88,28 @@ class PhysicalLogScanTest {
     @Test
     void anOutOfOrderOffsetIsViolated() {
         Result scan = result(3, 3, entry(0, "a"), entry(2, "b"), entry(1, "c"));
-        assertThat(scan.orderedWithinPartitions()).isEqualTo(Verdict.VIOLATED);
+        assertThat(scan.offsetsStrictlyIncreasing()).isEqualTo(Verdict.VIOLATED);
+    }
+
+    @Test
+    void increasingOffsetsDoNotShowThatTheLogicalRecordsWereAppendedInTheirOrder() {
+        // the scan is perfectly ordered by offset, but the records are c, b, a: the reverse of what was sent
+        Result scan = result(3, 3, entry(0, "c"), entry(1, "b"), entry(2, "a"));
+        assertThat(scan.offsetsStrictlyIncreasing()).isEqualTo(Verdict.ESTABLISHED);
+        assertThat(scan.logicalOrder("t", 0, List.of("a", "b", "c"))).isEqualTo(Verdict.VIOLATED);
+    }
+
+    @Test
+    void theLogicalOrderIsEstablishedForTheExpectedSequenceAndIgnoresWhatIsMissingOrNotExpected() {
+        Result scan = result(5, 5, entry(0, "a"), entry(1, "x"), entry(2, "c"), entry(4, "d"));
+        assertThat(scan.logicalOrder("t", 0, List.of("a", "b", "c", "d"))).isEqualTo(Verdict.ESTABLISHED);
+        assertThat(scan.noLoss(List.of("a", "b", "c", "d"))).isEqualTo(Verdict.VIOLATED);
+    }
+
+    @Test
+    void theLogicalOrderOfAPartialScanIsUndecided() {
+        Result scan = result(2, 5, entry(0, "b"), entry(1, "a"));
+        assertThat(scan.logicalOrder("t", 0, List.of("a", "b"))).isEqualTo(Verdict.UNDECIDED);
     }
 
     @Test
