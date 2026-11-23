@@ -2190,9 +2190,15 @@ message RunOutcome {
   string detail = 2;
   // UNSUPPORTED: what the backend lacks.
   repeated string missing_capability_ids = 3;
-  // The assertions that were evaluated: the verdict for PASSED and FAILED; for CANCELLED and INFRASTRUCTURE_ERROR a
-  // diagnostic only (what had been decided when the run ended, never a verdict, and empty when nothing had been).
+  // The VERDICT assertions (Proposed, #205): the assertions that were evaluated on a trace the backend completed, and so the
+  // reasoning of a PASSED or FAILED outcome. Empty for every other kind: a consumer that reads a verdict reads only this field.
   repeated AssertionOutcome assertions = 4;
+  // DIAGNOSTIC assertions (Proposed, #205): what had been decided when a CANCELLED run or an INFRASTRUCTURE_ERROR run ended,
+  // never a verdict and never evidence that the run would have passed or failed. Empty when nothing had been decided: an
+  // assertion that never ran is absent, never reported as `passed = false`. UNSUPPORTED, INAPPLICABLE and INVALID carry neither
+  // field (nothing was judged). Before #205 these were carried in `assertions`; a reader of the earlier surface must not read
+  // them as a verdict.
+  repeated AssertionOutcome diagnostic_assertions = 5;
 }
 
 message AssertionOutcome {

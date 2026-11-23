@@ -64,6 +64,34 @@ class RemoteScenariosTest {
         assertThat(RemoteScenarios.toWire(all.get(0)).getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName).containsExactly("a");
     }
 
+    @Test
+    void anOutcomeThatEndedBeforeItsVerdictCarriesWhatWasDecidedOnlyAsDiagnosticsAndTheKindsThatJudgedNothingCarryNeither() {
+        AssertionResult decided = AssertionResult.pass("decided");
+        RemoteProto.RunOutcome cancelled = RemoteScenarios.toWire(new ScenarioOutcome.Cancelled("stopped", List.of(decided)));
+        RemoteProto.RunOutcome broke = RemoteScenarios.toWire(new ScenarioOutcome.InfrastructureError("broke", List.of(decided)));
+        RemoteProto.RunOutcome passed = RemoteScenarios.toWire(new ScenarioOutcome.Passed(List.of(decided)));
+        RemoteProto.RunOutcome failed = RemoteScenarios.toWire(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,
+                List.of(AssertionResult.fail("b", "no")), "an assertion failed"));
+
+        for (RemoteProto.RunOutcome diagnostic : List.of(cancelled, broke)) {
+            assertThat(diagnostic.getAssertionsList()).as("never a verdict").isEmpty();
+            assertThat(diagnostic.getDiagnosticAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName).containsExactly("decided");
+            assertThat(diagnostic.getDiagnosticAssertionsList()).extracting(RemoteProto.AssertionOutcome::getPassed).containsExactly(true);
+        }
+        for (RemoteProto.RunOutcome verdict : List.of(passed, failed)) {
+            assertThat(verdict.getAssertionsList()).isNotEmpty();
+            assertThat(verdict.getDiagnosticAssertionsList()).isEmpty();
+        }
+        for (ScenarioOutcome none : List.of(
+                new ScenarioOutcome.Unsupported(Set.of(new CapabilityId("x")), UnsupportedStage.PREFLIGHT, "missing"),
+                new ScenarioOutcome.Inapplicable("not here", List.of()), new ScenarioOutcome.Invalid("wrong"),
+                new ScenarioOutcome.Cancelled("early"), new ScenarioOutcome.InfrastructureError("early"))) {
+            RemoteProto.RunOutcome wire = RemoteScenarios.toWire(none);
+            assertThat(wire.getAssertionsList()).as(none.toString()).isEmpty();
+            assertThat(wire.getDiagnosticAssertionsList()).as(none.toString()).isEmpty();
+        }
+    }
+
     private static RemoteProto.ScenarioDefinition.Builder definition() {
         return RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("n")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))

@@ -828,7 +828,9 @@ final class RemoteScenarios {
             ScenarioOutcome.InfrastructureError.class, RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
 
     /**
-     * The wire outcome. An outcome of a kind this mapping does not know is never mapped to anything but an infrastructure
+     * The wire outcome. The assertions of a pass or a conclusive failure are its verdict ({@code assertions}); what had been
+     * decided when a cancelled or an infrastructure-error run ended is a diagnostic only ({@code diagnostic_assertions}), so a
+     * reader that reads the verdict field never takes it for one, and an assertion that never ran is never invented. An outcome of a kind this mapping does not know is never mapped to anything but an infrastructure
      * error that says so: it is not a pass and not silently another kind.
      */
     static RemoteProto.RunOutcome toWire(ScenarioOutcome outcome) {
@@ -854,10 +856,10 @@ final class RemoteScenarios {
             wire.setDetail(invalid.detail());
         } else if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
             wire.setDetail(cancelled.detail());
-            cancelled.assertions().forEach(result -> wire.addAssertions(assertion(result)));
+            cancelled.assertions().forEach(result -> wire.addDiagnosticAssertions(assertion(result)));
         } else if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
             wire.setDetail(error.detail());
-            error.assertions().forEach(result -> wire.addAssertions(assertion(result)));
+            error.assertions().forEach(result -> wire.addDiagnosticAssertions(assertion(result)));
         }
         return wire.build();
     }

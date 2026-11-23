@@ -3548,6 +3548,59 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
     }
 
+    // ---- C135, C136: verdict assertions and diagnostic assertions (#205, Proposed) -----------------------------------------------
+
+    @Test
+    void c135_aRunOutcomeCarriesItsVerdictAssertionsOnlyForAPassOrAFailureAndWhatWasDecidedBeforeACancellationOrAnInfrastructureErrorOnlyAsDiagnostics() {
+        scriptPartitionEnd(1);
+        RemoteProto.ScenarioDefinition passing = definition("c135").addSteps(witnessAfter("ends", "t", 0))
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+        RemoteProto.Run passed = runToEnd("k1", passing);
+        RemoteProto.Run failed = runToEnd("k2", definition("c135b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build());
+        String waiting = runIdOf(createRun("k3", definition("c135c").addSteps(awaitSignalStep("go")).build()));
+        awaitPublished(waiting);
+        RemoteProto.Run cancelledBefore = cancel(waiting);
+
+        assertThat(passed.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
+        assertThat(passed.getOutcome().getAssertionsList()).as("a pass is its verdict").isNotEmpty();
+        assertThat(passed.getOutcome().getDiagnosticAssertionsList()).isEmpty();
+        assertThat(failed.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(failed.getOutcome().getAssertionsList()).as("a conclusive failure is its verdict").anyMatch(a -> !a.getPassed());
+        assertThat(failed.getOutcome().getDiagnosticAssertionsList()).isEmpty();
+        assertThat(cancelledBefore.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(cancelledBefore.getOutcome().getAssertionsList()).as("nothing was decided, so nothing is invented").isEmpty();
+        assertThat(cancelledBefore.getOutcome().getDiagnosticAssertionsList()).isEmpty();
+
+        // The terminal event of the stream says the same as the run.
+        List<RemoteProto.RunEvent> events = streamAll(runIdOf(createRun("k2", definition("c135b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build())), null);
+        assertThat(events.get(events.size() - 1).getTerminal().getOutcome()).isEqualTo(failed.getOutcome());
+    }
+
+    @Test
+    void c136_aConsumerNeverReadsADiagnosticAssertionAsAVerdictNorAnOutcomeThatCarriesOnlyDiagnosticsAsAPass() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.AssertionOutcome ok = RemoteProto.AssertionOutcome.newBuilder().setName("a").setPassed(true).build();
+        java.util.function.Function<RemoteProto.RunOutcomeKind, RemoteProto.Run> onlyDiagnostics = kind -> RemoteProto.Run.newBuilder()
+                .setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                .setOutcome(RemoteProto.RunOutcome.newBuilder().setKind(kind).addDiagnosticAssertions(ok)).build();
+
+        assertThat(reader.isRunPass(onlyDiagnostics.apply(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED)))
+                .as("a pass whose only assertions are diagnostics decided nothing").isFalse();
+        for (RemoteProto.RunOutcomeKind kind : RemoteProto.RunOutcomeKind.values()) {
+            if (kind != RemoteProto.RunOutcomeKind.UNRECOGNIZED) {
+                assertThat(reader.isRunPass(onlyDiagnostics.apply(kind))).as(kind.toString()).isFalse();
+            }
+        }
+        assertThat(reader.isRunPass(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                .setOutcome(RemoteProto.RunOutcome.newBuilder().setKind(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED)
+                        .addAssertions(ok).addDiagnosticAssertions(RemoteProto.AssertionOutcome.newBuilder().setName("d").setPassed(false)))
+                .build())).as("a diagnostic is not a verdict either way").isTrue();
+        assertThat(reader.run(onlyDiagnostics.apply(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED))).isEqualTo(RemoteReader.RunReading.TERMINAL);
+        assertThat(reader.run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)
+                .setOutcome(RemoteProto.RunOutcome.newBuilder().setKindValue(77).addDiagnosticAssertions(ok)).build()))
+                .as("an unknown kind stays unrecognised whatever it carries").isEqualTo(RemoteReader.RunReading.UNRECOGNISED);
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test
