@@ -314,7 +314,52 @@ val protoGenerationTasks = protoApis.map { api ->
 // ---------------------------------------------------------------------------------------------------------
 
 val venv = docsBuild.map { it.dir("venv") }
-val pythonCommand = providers.gradleProperty("kestrel.docs.python").orElse(if (isWindows) "python" else "python3")
+// A CPython 3.9 or later with binary wheels. The first command on the PATH is often the wrong one (MSYS2 and MinGW ship a
+// Python that has no wheels for the pinned packages, and the Microsoft Store alias is not a Python at all), so the
+// candidates are probed in turn rather than trusting the name: an explicit -Pkestrel.docs.python, then the Windows
+// launcher, then the usual names, then the interpreter uv would use. The first one that passes the probe is used.
+val pythonProbe = "import sys,sysconfig; print(sys.version_info >= (3, 9) and not sysconfig.get_platform().startswith('mingw'))"
+
+fun runQuietly(command: List<String>): String? = try {
+    val result = providers.exec {
+        commandLine(command)
+        isIgnoreExitValue = true
+    }
+    if (result.result.get().exitValue == 0) result.standardOutput.asText.get().trim() else null
+} catch (e: Exception) {
+    null
+}
+
+fun usablePython(command: List<String>): Boolean = runQuietly(command + listOf("-c", pythonProbe)) == "True"
+
+/** The candidates, most specific first; each is a command line to which "-c ..." or "-m venv ..." can be appended. */
+fun pythonCandidates(): List<List<String>> {
+    val explicit = providers.gradleProperty("kestrel.docs.python").orNull
+    if (explicit != null) {
+        return listOf(listOf(explicit))
+    }
+    val found = mutableListOf<List<String>>()
+    if (isWindows) {
+        found += listOf("py", "-3")
+    }
+    found += listOf("python3")
+    found += listOf("python")
+    // uv prints the path of an interpreter it manages (`uv python install 3.11` puts one there).
+    runQuietly(listOf("uv", "python", "find", "--no-project", ">=3.9"))?.lines()?.firstOrNull { it.isNotBlank() }?.let { found += listOf(it.trim()) }
+    return found
+}
+
+fun resolvePython(): List<String> {
+    val candidates = pythonCandidates()
+    return candidates.firstOrNull { usablePython(it) }
+        ?: throw GradleException(
+            "kestrel-docs: no usable Python. It needs CPython 3.9 or later with binary wheels (an MSYS2/MinGW Python has none " +
+                "for the pinned packages, and the Microsoft Store alias is not one). Tried: " +
+                candidates.joinToString("; ") { it.joinToString(" ") } + ". " +
+                "Install one (python.org, or `uv python install 3.11`) and either put it first on the PATH or pass " +
+                "-Pkestrel.docs.python=<path to python> (put the property in ~/.gradle/gradle.properties to keep it).",
+        )
+}
 
 fun venvExecutable(name: String): String {
     val base = venv.get().asFile
@@ -325,21 +370,13 @@ fun venvExecutable(name: String): String {
 val docsVenv by tasks.registering(Exec::class) {
     group = "documentation"
     description = "Creates build/docs/venv with a CPython that has binary wheels."
-    inputs.property("python", pythonCommand)
+    inputs.property("python", providers.gradleProperty("kestrel.docs.python").orElse("(discovered)"))
     // The outputs live INSIDE the environment: deleting it makes this task, and the installation after it, run again.
     outputs.file(venv.map { it.file("pyvenv.cfg") })
     doFirst {
-        val probe = providers.exec {
-            commandLine(pythonCommand.get(), "-c", "import sys,sysconfig; print(sys.version_info >= (3, 9) and not sysconfig.get_platform().startswith('mingw'))")
-        }.standardOutput.asText.get().trim()
-        if (probe != "True") {
-            throw GradleException(
-                "kestrel-docs: '${pythonCommand.get()}' is not usable: it needs CPython 3.9 or later with binary wheels " +
-                    "(an MSYS2/MinGW Python has none for the pinned packages). Pass -Pkestrel.docs.python=<path to python>.",
-            )
-        }
+        val python = resolvePython()
         venv.get().asFile.deleteRecursively()
-        commandLine(pythonCommand.get(), "-m", "venv", venv.get().asFile.absolutePath)
+        commandLine(python + listOf("-m", "venv", venv.get().asFile.absolutePath))
     }
 }
 

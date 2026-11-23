@@ -10,7 +10,7 @@ Builds the documentation site: the repository's own Markdown (`docs/`) plus refe
 ./gradlew :kestrel-docs:javadocGaps   # only the report of public Java elements with no Javadoc comment
 ```
 
-Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **Python 3.9 or later**. Nothing is installed globally: Buf and protoc-gen-doc are built from `tools/go.mod` and `go.sum`, and MkDocs Material is installed into `kestrel-docs/build/docs/venv` from the hash-pinned `requirements.txt`. The first run downloads those modules and wheels; later runs are incremental. Another interpreter: `-Pkestrel.docs.python=<command>`.
+Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **Python 3.9 or later**. Nothing is installed globally: Buf and protoc-gen-doc are built from `tools/go.mod` and `go.sum`, and MkDocs Material is installed into `kestrel-docs/build/docs/venv` from the hash-pinned `requirements.txt`. The first run downloads those modules and wheels; later runs are incremental. The build looks for a usable interpreter itself (`py -3`, `python3`, `python`, then the one `uv` manages) and skips any that is not CPython 3.9 or later with binary wheels: on Windows the first `python` in Git Bash is often the MSYS2 one, which is not. If none is found it says what it tried; install one (python.org, or `uv python install 3.11`) or name one with `-Pkestrel.docs.python=<path to python>`, which can live in `~/.gradle/gradle.properties`.
 
 `docs` fails on:
 
