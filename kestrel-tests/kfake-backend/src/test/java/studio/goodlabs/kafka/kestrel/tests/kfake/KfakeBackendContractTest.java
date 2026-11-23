@@ -15,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.contract.FetchFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupJoinFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
+import studio.goodlabs.kafka.kestrel.contract.TransactionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
@@ -76,6 +77,7 @@ class KfakeBackendContractTest
                 HeartbeatFaultContract,
                 GroupJoinFaultContract,
                 InitProducerIdFaultContract,
+                TransactionFaultContract,
                 FetchFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
@@ -163,6 +165,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<FetchFaultContract.FetchTraffic> fetchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<TransactionFaultContract.TransactionTraffic> transactionTraffic() {
         return Optional.of(traffic());
     }
 
@@ -286,6 +293,15 @@ class KfakeBackendContractTest
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51")
                 .doesNotContain("fault.before-apply.error.api-22.code-31");
+    }
+
+    /** D3-09..12: the transaction API errors are targets of kfake, a positive claim. */
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesTheTransactionApiErrors() {
+        var advertised = createBackend().capabilities();
+        org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
+                .contains("fault.before-apply.error.api-24.code-51", "fault.before-apply.error.api-25.code-15",
+                        "fault.before-apply.error.api-26.code-90", "fault.before-apply.error.api-28.code-15");
     }
 
     /** D4-07: JoinGroup and SyncGroup errors are targets of kfake, a positive claim. */
