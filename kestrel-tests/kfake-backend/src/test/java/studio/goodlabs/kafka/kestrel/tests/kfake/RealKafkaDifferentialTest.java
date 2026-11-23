@@ -37,9 +37,9 @@ import studio.goodlabs.kafka.kestrel.conformance.PhysicalLogScan;
 import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord.FaultEvidence;
-import studio.goodlabs.kafka.kestrel.conformance.RunRecord.Outcome;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord.Provenance;
 import studio.goodlabs.kafka.kestrel.conformance.RunRecord.Role;
+import studio.goodlabs.kafka.kestrel.conformance.SideRunner;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -67,21 +67,30 @@ class RealKafkaDifferentialTest {
     private static final String RELEASE = "3.9.0";
 
     /** A scenario: its identity, the topic it needs, what its workload reports, and which of that must agree. */
-    private record Scenario(String id, String topic, Map<String, String> clientConfig, Set<String> invariants,
+    private record Scenario(String id, String topic, Map<String, String> clientConfig, Comparison.Contract contract,
             Function<String, Map<String, String>> workload) {}
+
+    private static final List<String> ACKED_VALUES = java.util.stream.IntStream.range(0, 10).mapToObj(i -> "v" + i).toList();
 
     private static final Scenario ACKED_DURABLE = new Scenario(
             "produce.acked-durable", "conformance-topic",
             Map.of("acks", "all", "enable.idempotence", "true", "isolation.level", "read_committed",
                     "max.in.flight.requests.per.connection", "5"),
-            Set.of("acked", "readable", "end-offset", "physical-scan"),
+            new Comparison.Contract(
+                    Set.of("acked", "readable", "end-offset", "physical-scan", "logical-order"),
+                    Map.of("acked", "10", "readable", String.join(",", ACKED_VALUES), "end-offset", "10",
+                            "physical-scan", "complete=true;unique=ESTABLISHED;no-loss=ESTABLISHED",
+                            "logical-order", "ESTABLISHED")),
             RealKafkaDifferentialTest::ackedDurable);
 
     private static final Scenario TRANSACTION_VISIBILITY = new Scenario(
             "txn.commit-abort-visibility", "conformance-txn-topic",
             Map.of("acks", "all", "enable.idempotence", "true", "transactional.id", "conformance-txn",
                     "isolation.level", "read_committed"),
-            Set.of("committed-visible", "physical-append", "scan-complete"),
+            new Comparison.Contract(
+                    Set.of("committed-visible", "physical-append", "scan-complete"),
+                    Map.of("committed-visible", "a1,a2,c1", "physical-append", "a1,a2,b1,b2,c1",
+                            "scan-complete", "committed=true;physical=true")),
             RealKafkaDifferentialTest::transactionVisibility);
 
     private static SidecarProcess sidecar;
@@ -116,7 +125,8 @@ class RealKafkaDifferentialTest {
     private static void compare(Scenario scenario) {
         RunRecord referenceRun = runReference(scenario);
         RunRecord subjectRun = runSubject(scenario);
-        Comparison.Result result = Comparison.compare(referenceRun, subjectRun, scenario.invariants());
+        Comparison.Result result = Comparison.compare(referenceRun, subjectRun, scenario.contract());
+        // written whatever happened: a reference that could not run, a divergence and a conformance all leave their evidence
         Path written = ConformanceReport.write(Path.of("build", "conformance"), referenceRun, subjectRun, result);
         assertThat(result.conforms())
                 .as("%s: fidelity %s (%s): %s; the structured result is %s", scenario.id(), result.fidelity().label(),
@@ -129,24 +139,34 @@ class RealKafkaDifferentialTest {
                 effectiveProfile, "kafka-clients", org.apache.kafka.common.utils.AppInfoParser.getVersion(), scenario.clientConfig());
     }
 
+    private static SideRunner.Identity identity(Role role, Scenario scenario) {
+        return new SideRunner.Identity(role, scenario.id(), "default", "none", FaultEvidence.NOT_REQUIRED);
+    }
+
     private static RunRecord runReference(Scenario scenario) {
-        Provenance provenance = provenance(scenario, "apache-kafka", RealKafkaFixture.IMAGE, reference.effectiveProfile());
-        createTopic(reference.bootstrapServers(), scenario.topic());
-        return record(Role.REFERENCE, scenario, provenance, scenario.workload().apply(reference.bootstrapServers()));
+        return SideRunner.run(identity(Role.REFERENCE, scenario),
+                () -> provenance(scenario, "apache-kafka", RealKafkaFixture.IMAGE, reference.effectiveProfile()),
+                () -> {
+                    createTopic(reference.bootstrapServers(), scenario.topic());
+                    return scenario.workload().apply(reference.bootstrapServers());
+                });
     }
 
     private static RunRecord runSubject(Scenario scenario) {
         ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(scenario.topic(), 1)), KafkaTarget.of(3, 9));
         try (ClusterSession session = GrpcClusterBackend.connect(sidecar.channel()).start(spec)) {
-            String profile = "kfake; effective=" + session.effectiveCompatibility().map(Object::toString).orElse("unreported");
-            Provenance provenance = provenance(scenario, "kfake",
-                    "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"), profile);
-            return record(Role.SUBJECT, scenario, provenance, scenario.workload().apply(KafkaTraffic.bootstrap(session)));
+            return SideRunner.run(identity(Role.SUBJECT, scenario),
+                    () -> provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"),
+                            "kfake; effective=" + session.effectiveCompatibility().map(Object::toString).orElse("unreported")),
+                    () -> scenario.workload().apply(KafkaTraffic.bootstrap(session)));
+        } catch (RuntimeException e) {
+            // the session itself could not start: still a record, never a lost report
+            return SideRunner.run(identity(Role.SUBJECT, scenario),
+                    () -> provenance(scenario, "kfake", "kestrel-kfake " + System.getProperty("kestrel.version", "unknown"), "not started"),
+                    () -> {
+                        throw e;
+                    });
         }
-    }
-
-    private static RunRecord record(Role role, Scenario scenario, Provenance provenance, Map<String, String> observed) {
-        return new RunRecord(role, provenance, scenario.id(), "default", Outcome.PASSED, true, FaultEvidence.NOT_REQUIRED, "none", observed);
     }
 
     private static void createTopic(String bootstrap, String topic) {
@@ -222,6 +242,8 @@ class RealKafkaDifferentialTest {
         observed.put("end-offset", Long.toString(end));
         observed.put("physical-scan", "complete=" + physical.complete() + ";unique=" + physical.uniqueness()
                 + ";no-loss=" + physical.noLoss(expected));
+        // the records were appended in the order they were sent, not merely returned at increasing offsets
+        observed.put("logical-order", physical.logicalOrder(topic, 0, expected).toString());
         return observed;
     }
 
