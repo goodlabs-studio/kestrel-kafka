@@ -197,7 +197,7 @@ Development conventions, other commands and module rules are in [AGENTS.md](AGEN
 
 ### Building the documentation site
 
-The Java API reference (Javadoc) and the protobuf reference are generated from source, never written by hand, and combined with the Markdown in `docs/` into one static site. Nothing generated is committed and nothing is hosted.
+The Java API reference (Javadoc) and the protobuf reference are generated from source.
 
 ```bash
 ./gradlew docs          # builds the site into kestrel-docs/build/docs/site (open site/index.html)
