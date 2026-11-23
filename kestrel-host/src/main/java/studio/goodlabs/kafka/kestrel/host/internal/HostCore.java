@@ -107,8 +107,8 @@ public final class HostCore {
     static final String FEATURE_ASSERT_GROUP_RECOVERY = "scenario.assert.group-recovery.v1";
     /** The transaction visibility oracle, on offsets and counts only (D7-16; Proposed). */
     static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
-    /** The evidence export of a terminal run (D7-18; Proposed). */
-    static final String FEATURE_EXPORT = "scenario.export.v1";
+    /** The report of a terminal run (D7-18, #205; Proposed; before #205 the evidence export, scenario.export.v1). */
+    static final String FEATURE_REPORT = "scenario.report.v1";
     static final int PROTOCOL_MINOR = 0;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -178,7 +178,7 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_V2);
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
-            all.add(FEATURE_EXPORT);
+            all.add(FEATURE_REPORT);
         }
         return List.copyOf(all);
     }
@@ -276,6 +276,11 @@ public final class HostCore {
         }
         Verifier session = verifier(request.getSessionCredentialVerifier(), "session credential verifier");
         Verifier recovery = request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier(), "recovery verifier") : null;
+        if (recovery != null && recovery.sameAs(session)) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "the recovery verifier is the session credential verifier: a credential that reads the terminal record of a "
+                            + "session must not also be the one that has every right within it");
+        }
         if (!registry.names().contains(request.getBackend())) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "no backend named '" + request.getBackend() + "'; available: " + registry.names());
@@ -323,6 +328,14 @@ public final class HostCore {
      *
      * @throws IllegalArgumentException if it does not state a cluster (no Kafka release, no brokers, a bad topic)
      */
+    /** The domain's endpoints for the wire's; an empty message is the default (loopback). */
+    static BrokerEndpoints endpoints(RemoteProto.EndpointSpec wire) {
+        String bind = wire.getBindHost().isEmpty() ? BrokerEndpoints.LOOPBACK.bindHost() : wire.getBindHost();
+        String advertised = wire.getAdvertisedHost().isEmpty() ? bind : wire.getAdvertisedHost();
+        return new BrokerEndpoints(
+                bind, advertised, wire.getBasePort() == 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(wire.getBasePort()));
+    }
+
     static ClusterSpecification specification(RemoteProto.ClusterSpec spec) {
         if (!spec.hasKafkaRelease()) {
             throw new IllegalArgumentException("the cluster specification names no Kafka release");
@@ -333,14 +346,7 @@ public final class HostCore {
         }
         KafkaTarget target = new KafkaTarget(
                 new KafkaRelease(spec.getKafkaRelease().getMajor(), spec.getKafkaRelease().getMinor()), spec.getBrokerSettingsMap());
-        BrokerEndpoints endpoints = BrokerEndpoints.LOOPBACK;
-        if (spec.hasEndpoints()) {
-            RemoteProto.EndpointSpec wire = spec.getEndpoints();
-            String bind = wire.getBindHost().isEmpty() ? BrokerEndpoints.LOOPBACK.bindHost() : wire.getBindHost();
-            String advertised = wire.getAdvertisedHost().isEmpty() ? bind : wire.getAdvertisedHost();
-            endpoints = new BrokerEndpoints(
-                    bind, advertised, wire.getBasePort() == 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(wire.getBasePort()));
-        }
+        BrokerEndpoints endpoints = spec.hasEndpoints() ? endpoints(spec.getEndpoints()) : BrokerEndpoints.LOOPBACK;
         TopicAutoCreation auto = TopicAutoCreation.DISABLED;
         if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
             auto = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
@@ -597,6 +603,42 @@ public final class HostCore {
             }
             return record.operation();
         }
+    }
+
+    /**
+     * The session scope of {@code Operations.Get} (ADR-0017 section 5, #205): the session's own credential reads any of its
+     * records; the registered recovery credential reads only the retained terminal close or finish operation of a session
+     * that has ended, and nothing else. A session that does not exist, a credential that is neither, a recovery credential
+     * with nothing terminal to read and a record that is not a terminal lifecycle operation are all the same refusal.
+     */
+    public RemoteProto.Operation operationOfSessionOrRecovery(String sessionId, byte[] secret, String key) {
+        HostSession session;
+        synchronized (lock) {
+            session = sessions.get(sessionId);
+        }
+        Verifier none = Verifier.sha256Of(new byte[0]);
+        boolean owner = (session == null ? none : session.verifier()).accepts(secret);
+        boolean recovering = session != null && session.recovery() != null && session.recovery().accepts(secret);
+        if (session != null && owner) {
+            return operationOfSession(session, key);
+        }
+        if (session != null && recovering && session.ended()) {
+            synchronized (session) {
+                OperationRecord record = session.operations().get(key);
+                if (record != null && isTerminalLifecycle(record.operation())) {
+                    return record.operation();
+                }
+            }
+        }
+        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such session, or not yours");
+    }
+
+    private static boolean isTerminalLifecycle(RemoteProto.Operation operation) {
+        if (operation.getState() != RemoteProto.OperationState.SUCCEEDED) {
+            return false;
+        }
+        return operation.getResultCase() == RemoteProto.Operation.ResultCase.CLOSE_SESSION
+                || operation.getResultCase() == RemoteProto.Operation.ResultCase.FINISH_SESSION;
     }
 
     public RemoteProto.Operation operationOfSession(HostSession session, String key) {
@@ -1308,13 +1350,14 @@ public final class HostCore {
                     "the definition is " + definition.getSerializedSize() + " bytes, over the host limit of " + runLimits.maxDefinitionBytes()
                             + "; it is never truncated");
         }
-        return RemoteScenarios.toPlan(definition, registry.names(), holds);
+        return RemoteScenarios.toPlan(definition, holds);
     }
 
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
-        response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities());
+        response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
+                .setDefinitionDigest(plan.provenance().getDigest());
         return response.build();
     }
 
@@ -1322,14 +1365,26 @@ public final class HostCore {
         if (request.getIdempotencyKey().isBlank()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
         }
-        return runs.create(request.getIdempotencyKey(), plan(request.getDefinition()));
+        // The definition and the target are both validated before anything exists; the capabilities and the compatibility are
+        // negotiated when the run starts, so a backend that cannot run the definition is an UNSUPPORTED run, never an invalid one.
+        RemoteScenarios.Plan plan = plan(request.getDefinition());
+        RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
+        return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));
+    }
+
+    /** A read: the retained operation of a run creation by the principal's key (#205). Never creates or reruns a run. */
+    public RemoteProto.Operation operationOfRunCreation(String key) {
+        if (runs == null) {
+            throw RemoteErrors.unsupportedFeatures(List.of("scenario.v1"));
+        }
+        return runs.operationOfCreation(key);
     }
 
     public RemoteProto.Run getRun(String runId) {
         return runs.get(runId);
     }
 
-    public RemoteProto.RunEvidenceExport exportRunEvidence(String runId) {
+    public RemoteProto.RunReportExport exportRunReport(String runId) {
         return runs.export(runId);
     }
 

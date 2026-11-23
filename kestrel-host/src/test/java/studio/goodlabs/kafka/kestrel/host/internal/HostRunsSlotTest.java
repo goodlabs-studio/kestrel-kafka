@@ -20,16 +20,20 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  */
 class HostRunsSlotTest {
 
-    private static RemoteScenarios.Plan plan() {
+    /** A launch on a backend that is not registered, so the run ends at once as invalid. */
+    private static RemoteScenarios.Launch plan() {
         RemoteProto.ScenarioDefinition definition = RemoteProto.ScenarioDefinition.newBuilder()
-                .setSchemaVersion(1).setName("slot").setBackend("absent")
+                .setSchemaVersion(1).setName("slot")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)
                         .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
                 .setDeadlineMillis(1000)
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                         .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0).setAtLeast(1)))
                 .build();
-        return RemoteScenarios.toPlan(definition, Set.of("absent"), false);
+        RemoteProto.CreateRunRequest request = RemoteProto.CreateRunRequest.newBuilder().setDefinition(definition)
+                .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("absent")).build();
+        RemoteScenarios.Plan plan = RemoteScenarios.toPlan(definition, false);
+        return RemoteScenarios.launch(request, plan, RemoteScenarios.toTarget(request, Set.of("absent")));
     }
 
     /** How long a run that ends by itself may take; far above what it needs, so only a run that never ends reaches it. */
@@ -50,7 +54,7 @@ class HostRunsSlotTest {
     void aRunSeenTerminalHasAlreadyReleasedItsConcurrencySlot() {
         try (BackendRegistry registry = BackendRegistry.of(List.of())) {
             HostRuns runs = new HostRuns(registry, RunLimits.defaults().withMaxConcurrentRuns(1).withMaxRunsPerPrincipal(1_000_000), false);
-            RemoteScenarios.Plan plan = plan();
+            RemoteScenarios.Launch plan = plan();
             try {
                 for (int i = 0; i < 5000; i++) {
                     String first = runs.create("first-" + i, plan).getCreateRun().getRunId();

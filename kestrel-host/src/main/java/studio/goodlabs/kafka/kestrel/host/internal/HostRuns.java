@@ -76,7 +76,7 @@ final class HostRuns {
      * different definition under the key is refused; a refusal creates no record. The run is admitted and recorded, then
      * started: whatever happens to its execution is its own outcome, never a failure of the creation.
      */
-    RemoteProto.Operation create(String key, RemoteScenarios.Plan plan) {
+    RemoteProto.Operation create(String key, RemoteScenarios.Launch launch) {
         if (key.isBlank()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
         }
@@ -85,9 +85,9 @@ final class HostRuns {
         synchronized (lock) {
             OperationRecord existing = creations.get(key);
             if (existing != null) {
-                if (!existing.fingerprint().equals(plan.fingerprint())) {
+                if (!existing.fingerprint().equals(launch.fingerprint())) {
                     throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST,
-                            "the idempotency key '" + key + "' was used for a different scenario definition; nothing was changed");
+                            "the idempotency key '" + key + "' was used for a different scenario definition or execution target; nothing was changed");
                 }
                 return existing.operation();
             }
@@ -109,10 +109,10 @@ final class HostRuns {
                                 + "once one has ended")
                         .build());
             }
-            run = new Run("run-" + UUID.randomUUID(), plan);
+            run = new Run("run-" + UUID.randomUUID(), launch);
             runs.put(run.id, run);
             active++;
-            OperationRecord record = new OperationRecord(key, plan.fingerprint());
+            OperationRecord record = new OperationRecord(key, launch.fingerprint());
             operation = record.settle(RemoteProto.Operation.newBuilder()
                     .setIdempotencyKey(key)
                     .setState(RemoteProto.OperationState.SUCCEEDED)
@@ -129,6 +129,20 @@ final class HostRuns {
         return operation;
     }
 
+    /**
+     * The retained operation of a run creation (#205): a read that creates and reruns nothing. An unknown key is the one
+     * {@code NOT_FOUND} every unknown or unauthorised lookup gets; the caller has been authenticated as the principal before.
+     */
+    RemoteProto.Operation operationOfCreation(String key) {
+        synchronized (lock) {
+            OperationRecord record = creations.get(key);
+            if (record == null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such operation, or not yours");
+            }
+            return record.operation();
+        }
+    }
+
     // ---- reads and signals -------------------------------------------------------------------------------------------
 
     RemoteProto.Run get(String runId) {
@@ -139,14 +153,14 @@ final class HostRuns {
      * The evidence of a terminal run as one document (D7-18). A run still going exports nothing and says to retry: the document
      * is made when the run ends and never changes, so it can never be a view of something half done.
      */
-    RemoteProto.RunEvidenceExport export(String runId) {
+    RemoteProto.RunReportExport export(String runId) {
         byte[] document = find(runId).exportDocument();
         if (document == null) {
             throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
                     .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY).setRetryable(true)
                     .setHint("the run is not terminal; its evidence is exported once it has ended").build());
         }
-        return RemoteProto.RunEvidenceExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
+        return RemoteProto.RunReportExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
                 .setDocument(com.google.protobuf.ByteString.copyFrom(document)).build();
     }
 
@@ -292,9 +306,9 @@ final class HostRuns {
             };
             ExternalSignals signals = (name, max) -> run.awaitBarrier(name, max);
             ExecuteScenario executing = run.plan.externalWorkload()
-                    ? KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options(), driver, signals)
-                    : KestrelBootstrap.executeScenarioOn(registry, run.plan.backend(), run.plan.options());
-            result = executing.run(run.plan.scenario(), run.progress);
+                    ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), driver, signals)
+                    : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options());
+            result = executing.run(run.launch.scenario(), run.progress);
         } catch (IllegalArgumentException refused) {
             // The registry or the backend refused its name or options: nothing ran, and the definition is what is wrong.
             result = new ScenarioResult(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()), Optional.empty());
@@ -332,6 +346,7 @@ final class HostRuns {
     private final class Run {
         final String id;
         final RemoteScenarios.Plan plan;
+        final RemoteScenarios.Launch launch;
         private RemoteProto.RunState state = RemoteProto.RunState.RUN_STATE_CREATED;
         private List<String> endpoints = List.of();
         private RemoteProto.RunOutcome outcome;
@@ -352,9 +367,10 @@ final class HostRuns {
         final StepProgress progress = StepProgress.create();
         private List<StepResult> finalSteps = List.of();
 
-        Run(String id, RemoteScenarios.Plan plan) {
+        Run(String id, RemoteScenarios.Launch launch) {
             this.id = id;
-            this.plan = plan;
+            this.launch = launch;
+            this.plan = launch.plan();
             progress.onChange(step -> append(RemoteProto.RunEvent.newBuilder()
                     .setStepChanged(RemoteScenarios.stepsToWire(List.of(step)).get(0))));
             append(RemoteProto.RunEvent.newBuilder()
@@ -438,7 +454,7 @@ final class HostRuns {
 
         synchronized RemoteProto.Run snapshot() {
             RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
-                    .setProvenance(plan.provenance())
+                    .setProvenance(plan.provenance()).setExecution(launch.provenance())
                     .addAllSignalledBarriers(barriers)
                     .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
@@ -558,8 +574,13 @@ final class HostRuns {
             progress.finish();
             finalSteps = progress.snapshot();
             finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
-            // The export is made once, here, from the same things the run now states: it can never disagree with them or change.
-            exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()))
+            // The report is made once, here, from the same things the run now states: it can never disagree with them or change.
+            exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()),
+                            new EvidenceExport.Provenance(plan.provenance().getDigest(), plan.provenance().getSchemaVersion(),
+                                    plan.provenance().getName(), plan.provenance().getRevision(), plan.provenance().getParametersMap(),
+                                    plan.provenance().getRequiredCapabilityIdsList(), launch.provenance().getBackend(),
+                                    launch.provenance().hasImplementationVersion()
+                                            ? Optional.of(launch.provenance().getImplementationVersion()) : Optional.empty()))
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             endpoints = List.of();
             thread = null;

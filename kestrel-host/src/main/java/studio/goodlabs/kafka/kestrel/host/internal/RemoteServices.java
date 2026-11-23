@@ -231,8 +231,13 @@ public final class RemoteServices {
                     case CREATION_SCOPE:
                         core.authenticatePrincipal(secret());
                         return core.operationOfCreation(request.getIdempotencyKey());
+                    case RUN_CREATION_SCOPE:
+                        // A separate namespace from the session creation keys: the principal's credential authorises it, and
+                        // an unknown key and a key of the other namespace get the same refusal.
+                        core.authenticatePrincipal(secret());
+                        return core.operationOfRunCreation(request.getIdempotencyKey());
                     case SESSION_ID:
-                        return core.operationOfSession(core.authorised(request.getSessionId(), secret()), request.getIdempotencyKey());
+                        return core.operationOfSessionOrRecovery(request.getSessionId(), secret(), request.getIdempotencyKey());
                     default:
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "name a session or a creation scope");
                 }
@@ -303,10 +308,10 @@ public final class RemoteServices {
         }
 
         @Override
-        public void exportRunEvidence(RemoteProto.ExportRunEvidenceRequest request, StreamObserver<RemoteProto.RunEvidenceExport> out) {
+        public void exportRunReport(RemoteProto.ExportRunReportRequest request, StreamObserver<RemoteProto.RunReportExport> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.exportRunEvidence(request.getRunId());
+                return core.exportRunReport(request.getRunId());
             });
         }
 

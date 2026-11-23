@@ -26,7 +26,6 @@ func sharedScenario(t *testing.T) *remotev1.ScenarioDefinition {
 	if err := prototext.Unmarshal(text, d); err != nil {
 		t.Fatalf("the shared scenario does not parse: %v", err)
 	}
-	d.BackendOptions = backendOptions()
 	return d
 }
 

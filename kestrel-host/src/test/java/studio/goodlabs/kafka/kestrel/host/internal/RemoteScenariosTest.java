@@ -64,8 +64,36 @@ class RemoteScenariosTest {
         assertThat(RemoteScenarios.toWire(all.get(0)).getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName).containsExactly("a");
     }
 
+    @Test
+    void anOutcomeThatEndedBeforeItsVerdictCarriesWhatWasDecidedOnlyAsDiagnosticsAndTheKindsThatJudgedNothingCarryNeither() {
+        AssertionResult decided = AssertionResult.pass("decided");
+        RemoteProto.RunOutcome cancelled = RemoteScenarios.toWire(new ScenarioOutcome.Cancelled("stopped", List.of(decided)));
+        RemoteProto.RunOutcome broke = RemoteScenarios.toWire(new ScenarioOutcome.InfrastructureError("broke", List.of(decided)));
+        RemoteProto.RunOutcome passed = RemoteScenarios.toWire(new ScenarioOutcome.Passed(List.of(decided)));
+        RemoteProto.RunOutcome failed = RemoteScenarios.toWire(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,
+                List.of(AssertionResult.fail("b", "no")), "an assertion failed"));
+
+        for (RemoteProto.RunOutcome diagnostic : List.of(cancelled, broke)) {
+            assertThat(diagnostic.getAssertionsList()).as("never a verdict").isEmpty();
+            assertThat(diagnostic.getDiagnosticAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName).containsExactly("decided");
+            assertThat(diagnostic.getDiagnosticAssertionsList()).extracting(RemoteProto.AssertionOutcome::getPassed).containsExactly(true);
+        }
+        for (RemoteProto.RunOutcome verdict : List.of(passed, failed)) {
+            assertThat(verdict.getAssertionsList()).isNotEmpty();
+            assertThat(verdict.getDiagnosticAssertionsList()).isEmpty();
+        }
+        for (ScenarioOutcome none : List.of(
+                new ScenarioOutcome.Unsupported(Set.of(new CapabilityId("x")), UnsupportedStage.PREFLIGHT, "missing"),
+                new ScenarioOutcome.Inapplicable("not here", List.of()), new ScenarioOutcome.Invalid("wrong"),
+                new ScenarioOutcome.Cancelled("early"), new ScenarioOutcome.InfrastructureError("early"))) {
+            RemoteProto.RunOutcome wire = RemoteScenarios.toWire(none);
+            assertThat(wire.getAssertionsList()).as(none.toString()).isEmpty();
+            assertThat(wire.getDiagnosticAssertionsList()).as(none.toString()).isEmpty();
+        }
+    }
+
     private static RemoteProto.ScenarioDefinition.Builder definition() {
-        return RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("n").setBackend("b")
+        return RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("n")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
                 .setDeadlineMillis(1000)
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
@@ -80,26 +108,45 @@ class RemoteScenariosTest {
         RemoteProto.ScenarioStep release = RemoteProto.ScenarioStep.newBuilder()
                 .setReleaseHold(RemoteProto.ReleaseHoldStep.newBuilder().setRuleId("r")).build();
 
-        String base = Fingerprint.ofRun(definition().build());
+        String base = Fingerprint.ofDefinition(definition().build());
 
-        assertThat(Fingerprint.ofRun(definition().build())).isEqualTo(base);
-        assertThat(Fingerprint.ofRun(definition().putBackendOptions("a", "1").putBackendOptions("b", "2").build()))
+        assertThat(Fingerprint.ofDefinition(definition().build())).isEqualTo(base);
+        assertThat(Fingerprint.ofDefinition(definition().putArguments("a", "1").putArguments("b", "2").build()))
                 .as("the order of map entries is not part of the definition")
-                .isEqualTo(Fingerprint.ofRun(definition().putBackendOptions("b", "2").putBackendOptions("a", "1").build()));
-        assertThat(Fingerprint.ofRun(definition().setName("m").build())).isNotEqualTo(base);
-        assertThat(Fingerprint.ofRun(definition().setDeadlineMillis(1001).build())).isNotEqualTo(base);
-        assertThat(Fingerprint.ofRun(definition().setExternalWorkload(true).build())).isNotEqualTo(base);
-        assertThat(Fingerprint.ofRun(definition().putBackendOptions("a", "1").build())).isNotEqualTo(base);
-        assertThat(Fingerprint.ofRun(definition().addSteps(wait).addSteps(release).build()))
-                .as("the order of steps is meaning").isNotEqualTo(Fingerprint.ofRun(definition().addSteps(release).addSteps(wait).build()));
-        assertThat(Fingerprint.ofRun(definition().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+                .isEqualTo(Fingerprint.ofDefinition(definition().putArguments("b", "2").putArguments("a", "1").build()));
+        assertThat(Fingerprint.ofDefinition(definition().setName("m").build())).isNotEqualTo(base);
+        assertThat(Fingerprint.ofDefinition(definition().setDeadlineMillis(1001).build())).isNotEqualTo(base);
+        assertThat(Fingerprint.ofDefinition(definition().setExternalWorkload(true).build())).isNotEqualTo(base);
+        assertThat(Fingerprint.ofDefinition(definition().putArguments("a", "1").build())).isNotEqualTo(base);
+        assertThat(Fingerprint.ofDefinition(definition().addSteps(wait).addSteps(release).build()))
+                .as("the order of steps is meaning").isNotEqualTo(Fingerprint.ofDefinition(definition().addSteps(release).addSteps(wait).build()));
+        assertThat(Fingerprint.ofDefinition(definition().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                 .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r").setExactly(0))).build()))
-                .isNotEqualTo(Fingerprint.ofRun(definition().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+                .isNotEqualTo(Fingerprint.ofDefinition(definition().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                         .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r"))).build()));
-        assertThat(Fingerprint.ofRun(definition().clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
+        assertThat(Fingerprint.ofDefinition(definition().clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                 .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setAtLeast(1))).build()))
                 .as("an assertion about any API is not one about Produce").isNotEqualTo(base);
-        assertThat(Fingerprint.ofRun(definition().build())).as("a run is not a session creation").isNotEqualTo(
+        assertThat(Fingerprint.ofDefinition(definition().build())).as("a run is not a session creation").isNotEqualTo(
                 Fingerprint.ofCreate(RemoteProto.CreateSessionRequest.getDefaultInstance()));
+    }
+
+    @Test
+    void theDefinitionDigestIsOfTheDefinitionAloneAndTheRunCreationIdentityAddsTheTargetInItsOwnDomain() {
+        RemoteProto.ScenarioDefinition d = definition().build();
+        RemoteProto.ExecutionTarget a = RemoteProto.ExecutionTarget.newBuilder().setBackend("a").build();
+        RemoteProto.ExecutionTarget other = RemoteProto.ExecutionTarget.newBuilder().setBackend("b").putBackendOptions("x", "1")
+                .setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBasePort(9)).build();
+
+        assertThat(Fingerprint.ofDefinition(d)).as("no target is an input of the definition digest").isEqualTo(Fingerprint.ofDefinition(definition().build()));
+        assertThat(Fingerprint.ofRunCreation(d, a)).isNotEqualTo(Fingerprint.ofRunCreation(d, other));
+        assertThat(Fingerprint.ofRunCreation(d, a)).isEqualTo(Fingerprint.ofRunCreation(definition().build(), a));
+        assertThat(Fingerprint.ofRunCreation(d, a)).as("a different domain than the definition's").isNotEqualTo(Fingerprint.ofDefinition(d));
+        RemoteProto.ExecutionTarget keyed = a.toBuilder().setSecurity(RemoteProto.SecuritySpec.newBuilder().setSasl(RemoteProto.SaslSpec.newBuilder()
+                .addUsers(RemoteProto.SaslUserSpec.newBuilder().setName("u").setPassword("one")))).build();
+        RemoteProto.ExecutionTarget keyedOther = keyed.toBuilder().setSecurity(keyed.getSecurity().toBuilder().setSasl(keyed.getSecurity().getSasl().toBuilder()
+                .setUsers(0, keyed.getSecurity().getSasl().getUsers(0).toBuilder().setPassword("two")))).build();
+        assertThat(Fingerprint.ofRunCreation(d, keyed)).as("a password is an input, as a keyed digest").isNotEqualTo(Fingerprint.ofRunCreation(d, keyedOther));
+        assertThat(Fingerprint.ofRunCreation(d, keyed)).doesNotContain("one");
     }
 }

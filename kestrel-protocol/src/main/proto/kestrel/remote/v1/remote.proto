@@ -31,6 +31,7 @@ syntax = "proto3";
 
 package kestrel.remote.v1;
 
+import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
 option java_multiple_files = false;
@@ -139,10 +140,16 @@ service Operations {
 
 message GetOperationRequest {
   oneof scope {
-    // An operation inside a session; the session's credential authorises it.
+    // An operation inside a session; the session's credential authorises it. The session's registered recovery credential
+    // (CreateSessionRequest.recovery_verifier) authorises only the retained terminal close or finish operation of an ended session.
     string session_id = 1;
     // The principal's own creation key (host scoped); the principal's credential authorises it.
     string creation_scope = 2;
+    // The principal's own RUN creation key (Scenarios.CreateRun; Proposed, D9, #205). A separate namespace from `creation_scope`:
+    // a session creation key and a run creation key never name each other's record. The principal's credential authorises it.
+    // A read of the retained operation: it never creates or reruns a scenario, and an unknown key, a key of the other
+    // namespace and an unauthorised caller all get the same NOT_FOUND. The run itself is read through Scenarios.GetRun.
+    google.protobuf.Empty run_creation_scope = 6;
   }
   string idempotency_key = 3;
   repeated string required_features = 4;
@@ -179,8 +186,14 @@ message CreateSessionRequest {
   // REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
   // response loses nothing.
   CredentialVerifier session_credential_verifier = 8;
-  // Optional: a read-only credential for the terminal record after closure. Absent means none is registered.
-  // B1 registers it; reading a terminal record with it is not part of this slice.
+  // Optional: a read-only RECOVERY credential for the terminal record after closure (Proposed, #205). Absent means none is
+  // registered. With the secret it was made from, and only through Operations.Get in the session scope, it reads the retained
+  // terminal CloseSession or FinishSession operation of THIS session once the session has ended, so a lost close or finish
+  // acknowledgment is reconcilable by a client that holds nothing else. It authorises no mutation, inspection, state read,
+  // fault control, run operation or other operation, and nothing before the session ended. It must differ from
+  // `session_credential_verifier` (the same verifier for both is INVALID_ARGUMENT). A session that does not exist, a wrong
+  // secret, a session with no recovery verifier and a record that is not a terminal lifecycle operation all give the same
+  // NOT_FOUND. The verifier is write-only: no response returns it.
   CredentialVerifier recovery_verifier = 9;
   string host_instance_id = 10;
 }
@@ -1398,7 +1411,8 @@ message ConnectionWaitTimedOut {}
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
 // credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
 service Scenarios {
-  // A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+  // A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
+  // provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
   // An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
   rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
@@ -1417,21 +1431,29 @@ service Scenarios {
   // retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
   // event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
   rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
-  // A read of a TERMINAL run's evidence as one deterministic document (D7-18; Proposed, feature `scenario.export.v1`): the outcome and
-  // the reasoning of every assertion, what became of each step, the variant that ran and a summary of the evidence with its
-  // provenance. A summary, never evidence: no event bodies and no witness values. The same run exports the same bytes every time. A
-  // run that is not terminal is BUSY (retryable) and exports nothing; an unknown run is NOT_FOUND.
-  rpc ExportRunEvidence(ExportRunEvidenceRequest) returns (RunEvidenceExport);
+  // A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; Proposed, feature `scenario.report.v1`; before
+  // #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
+  // went: the terminal outcome, the verdict assertions and, separately, the diagnostic ones, what became of each step, the variant
+  // that was selected, the definition provenance (what was run) and the execution provenance (where; public, never a secret), and
+  // whether the evidence the run judged was complete, where it came from and a count and kind of its witnesses. It is NOT the
+  // evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
+  // what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
+  // evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
+  // State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
+  // and this host archives none after a run ends. The same run
+  // reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
+  // (retryable) and reports nothing; an unknown run is NOT_FOUND.
+  rpc ExportRunReport(ExportRunReportRequest) returns (RunReportExport);
 }
 
-message ExportRunEvidenceRequest {
+message ExportRunReportRequest {
   string run_id = 1;
   repeated string required_features = 2;
   string host_instance_id = 3;
 }
 
-message RunEvidenceExport {
-  // The schema of `document`, `kestrel.evidence.v1`. A reader that does not know the schema keeps the bytes and decides nothing from them.
+message RunReportExport {
+  // The schema of `document`, `kestrel.run-report.v1`. A reader that does not know the schema keeps the bytes and decides nothing from them.
   string schema = 1;
   // UTF-8 JSON. Bounded by construction (a count per event type, the steps of the definition, the witnesses it took), never shortened.
   bytes document = 2;
@@ -1484,8 +1506,9 @@ message RunVariantSelection {
 
 // What the run was a run of (D8-19): fixed when the run is created and as immutable as its id.
 message DefinitionProvenance {
-  // `sha-256:<hex>` of the definition's canonical meaning (the host's idempotency fingerprint): equal meanings have equal digests
-  // whatever order a set was written in, and any difference of meaning has a different one.
+  // `sha-256:<hex>` of the PORTABLE definition's canonical meaning alone (domain `definition/v1`; #205): equal meanings have equal
+  // digests whatever order a set was written in, and any difference of meaning has a different one. The execution target
+  // (backend, options, endpoints, security) never influences it, so one definition has one digest on every backend.
   string digest = 1;
   uint32 schema_version = 2;
   string name = 3;
@@ -1535,9 +1558,12 @@ message WitnessReference {
 message ScenarioDefinition {
   uint32 schema_version = 1;
   string name = 2;
-  // The backend to run on, by name, and its options (as CreateSessionRequest).
-  string backend = 3;
-  map<string, string> backend_options = 4;
+  // Removed (#205, breaking, still Proposed): the definition says WHAT is tested, never WHERE it runs (ADR-0004). The backend, its
+  // options, the endpoint settings and the session security are the run's ExecutionTarget (CreateRunRequest.target).
+  reserved 3, 4;
+  reserved "backend", "backend_options";
+  // The logical cluster under test. A portable definition states no endpoints and no security (they come with the target):
+  // a nondefault `cluster.endpoints` or any `cluster.security` is refused INVALID_ARGUMENT.
   ClusterSpec cluster = 5;
   repeated ScenarioStep steps = 6;
   repeated ScenarioAssertion assertions = 7;
@@ -2031,6 +2057,9 @@ message ValidateScenarioResponse {
   // For a definition with variants (D8-15): `required_capability_ids` is the union over all of them, and each variant's own is
   // here by name, in declaration order. Only a variant's own ids are what a run that selects it requires.
   repeated VariantCapabilities variants = 2;
+  // The definition digest a run of it would carry in `provenance.digest` (#205): of the portable definition alone, so it is the
+  // same whatever backend and target the run is created with. Validation needs no backend and provisions nothing.
+  string definition_digest = 3;
 }
 
 message VariantCapabilities {
@@ -2043,6 +2072,29 @@ message CreateRunRequest {
   ScenarioDefinition definition = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
+  ExecutionTarget target = 5;
+}
+
+// Where and how a definition runs (#205). Write-only secrets inside `security` follow SecuritySpec: never returned, echoed,
+// logged or exported, and kept in the request identity only as a keyed digest. The effective cluster is assembled when the run
+// executes from the immutable definition and this target; neither is ever mutated.
+message ExecutionTarget {
+  // A registered backend name (required).
+  string backend = 1;
+  map<string, string> backend_options = 2;
+  // Endpoint settings of the cluster the run opens. Not set is the default (loopback).
+  EndpointSpec endpoints = 3;
+  // What the data plane protects. Not set is plaintext with no authentication.
+  SecuritySpec security = 4;
+}
+
+// What the run executed on (#205): public, never a secret. Always set on a run this host created.
+message ExecutionProvenance {
+  // The backend name the target selected.
+  string backend = 1;
+  // The backend implementation's own version. NOT SET when it is not known (the host never invents one).
+  optional string implementation_version = 2;
 }
 
 message CreateRunResult {
@@ -2103,6 +2155,8 @@ message Run {
   DefinitionProvenance provenance = 9;
   // Set when the run is TERMINAL and a variant was selected (D8-15). Not set says nothing about variants.
   RunVariantSelection selection = 10;
+  // Where the run executed (#205). Always set on a run this host created.
+  ExecutionProvenance execution = 11;
 }
 
 enum StepState {
@@ -2144,9 +2198,15 @@ message RunOutcome {
   string detail = 2;
   // UNSUPPORTED: what the backend lacks.
   repeated string missing_capability_ids = 3;
-  // The assertions that were evaluated: the verdict for PASSED and FAILED; for CANCELLED and INFRASTRUCTURE_ERROR a
-  // diagnostic only (what had been decided when the run ended, never a verdict, and empty when nothing had been).
+  // The VERDICT assertions (Proposed, #205): the assertions that were evaluated on a trace the backend completed, and so the
+  // reasoning of a PASSED or FAILED outcome. Empty for every other kind: a consumer that reads a verdict reads only this field.
   repeated AssertionOutcome assertions = 4;
+  // DIAGNOSTIC assertions (Proposed, #205): what had been decided when a CANCELLED run or an INFRASTRUCTURE_ERROR run ended,
+  // never a verdict and never evidence that the run would have passed or failed. Empty when nothing had been decided: an
+  // assertion that never ran is absent, never reported as `passed = false`. UNSUPPORTED, INAPPLICABLE and INVALID carry neither
+  // field (nothing was judged). Before #205 these were carried in `assertions`; a reader of the earlier surface must not read
+  // them as a verdict.
+  repeated AssertionOutcome diagnostic_assertions = 5;
 }
 
 message AssertionOutcome {

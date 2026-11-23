@@ -71,8 +71,11 @@ final class RemoteScenarios {
 
     private RemoteScenarios() {}
 
-    /** A definition decoded and checked: what to run, where, and its identity for idempotency. */
-    record Plan(String backend, Map<String, String> options, Scenario scenario, boolean externalWorkload, String fingerprint,
+    /**
+     * A definition decoded and checked: what to run and its identity (the definition digest), and nothing about where. It
+     * needs no backend and provisions nothing, so validating one calls no backend.
+     */
+    record Plan(Scenario scenario, boolean externalWorkload, String digest,
             Set<String> barriers, RemoteProto.DefinitionProvenance provenance, List<RemoteProto.VariantCapabilities> variantCapabilities,
             boolean readsReport) {
 
@@ -89,13 +92,75 @@ final class RemoteScenarios {
     }
 
     /**
-     * Decodes a definition completely, or refuses it. Nothing here calls a backend: the backend's options are the backend's to
-     * accept when the run starts, and a run whose options it refuses ends {@code INVALID}.
+     * Where and how a run executes, decoded and checked (#205): the backend and its options, and the endpoint settings and
+     * security the cluster is opened with. The security is a write-only value of the domain; nothing keeps the wire message.
+     */
+    record Target(String backend, Map<String, String> options,
+            studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints endpoints,
+            Optional<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity> security) {}
+
+    /** A plan bound to a target: the effective scenario (the definition's with the target's cluster settings) and the creation identity. */
+    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint) {
+
+        RemoteProto.ExecutionProvenance provenance() {
+            // The Java ports do not report the backend implementation's version, and the host never invents one.
+            return RemoteProto.ExecutionProvenance.newBuilder().setBackend(target.backend()).build();
+        }
+    }
+
+    /**
+     * Decodes and checks a target: it is required, names a backend the registry knows, and its endpoints and security are
+     * valid. Nothing here calls a backend: the backend's options are the backend's to accept when the run starts, and a run
+     * whose options it refuses ends {@code INVALID}.
+     */
+    static Target toTarget(RemoteProto.CreateRunRequest request, Set<String> backends) {
+        if (!request.hasTarget()) {
+            throw invalid("the execution target is required: it names the backend the definition runs on (a definition never does)");
+        }
+        RemoteProto.ExecutionTarget wire = request.getTarget();
+        if (wire.getBackend().isBlank()) {
+            throw invalid("the execution target names no backend");
+        }
+        if (!backends.contains(wire.getBackend())) {
+            throw invalid("no backend named '" + wire.getBackend() + "'; available: " + backends);
+        }
+        try {
+            studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints endpoints = HostCore.endpoints(wire.getEndpoints());
+            Optional<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity> security = wire.hasSecurity()
+                    ? Optional.of(RemoteSecurity.toDomain(wire.getSecurity()))
+                    : Optional.empty();
+            return new Target(wire.getBackend(), new TreeMap<>(wire.getBackendOptionsMap()), endpoints, security);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            // The message of a security refusal never carries a secret (RemoteSecurity), and neither does any text built here.
+            throw invalid("the execution target is not valid: " + bad.getMessage());
+        }
+    }
+
+    /** Binds a plan to a target. The definition and the target are never changed: the effective scenario is a new value. */
+    static Launch launch(RemoteProto.CreateRunRequest request, Plan plan, Target target) {
+        Scenario base = plan.scenario();
+        Scenario effective;
+        try {
+            // The target's settings are checked with the definition's cluster, the combination a backend would be asked to open
+            // (two brokers from base port 65535 leave the port range): before any record or session exists.
+            studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification cluster = base.cluster().withEndpoints(target.endpoints());
+            if (target.security().isPresent()) {
+                cluster = cluster.withSecurity(target.security().get());
+            }
+            effective = new Scenario(base.name(), cluster, base.requirements(), base.steps(), base.assertions(), base.deadline(),
+                    base.compatibility(), base.variants(), base.premises(), base.resolvedFrom());
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the execution target is not valid with the definition's cluster: " + bad.getMessage());
+        }
+        return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget()));
+    }
+
+    /**
+     * Decodes a definition completely, or refuses it. Nothing here calls a backend and nothing names one.
      *
-     * @param backends the names the host's registry knows
      * @param holds whether this host serves the hold actions (a hold rule in an arm step is refused otherwise)
      */
-    static Plan toPlan(RemoteProto.ScenarioDefinition definition, Set<String> backends, boolean holds) {
+    static Plan toPlan(RemoteProto.ScenarioDefinition definition, boolean holds) {
         if (definition.getSchemaVersion() == 0) {
             throw invalid("schema_version is required; this host knows version " + SCHEMA_VERSION);
         }
@@ -104,9 +169,6 @@ final class RemoteScenarios {
         }
         if (definition.getName().isBlank()) {
             throw invalid("the scenario needs a name");
-        }
-        if (!backends.contains(definition.getBackend())) {
-            throw invalid("no backend named '" + definition.getBackend() + "'; available: " + backends);
         }
         if (definition.getDeadlineMillis() == 0) {
             throw invalid("deadline_millis is required and must be positive");
@@ -121,12 +183,13 @@ final class RemoteScenarios {
             }
             if (definition.getCluster().hasSecurity()) {
                 // A definition is retained, exported and echoed; a secret is write-only and must not be (ADR-0017, session security).
-                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
-                        .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
-                        .setHint("a scenario definition does not carry security: it is retained, exported and echoed, and a key or a "
-                                + "password is write-only. Create the session with security and drive it directly.")
-                        .addMissingCapabilityIds("scenario.cluster.security")
-                        .build());
+                // Security is where and how a run executes, not what it tests: it comes with the execution target (#205).
+                throw invalid("a portable definition carries no security: it is retained, exported and echoed, and a key or a password "
+                        + "is write-only. State it in the execution target of the run");
+            }
+            if (definition.getCluster().hasEndpoints()
+                    && !definition.getCluster().getEndpoints().equals(RemoteProto.EndpointSpec.getDefaultInstance())) {
+                throw invalid("a portable definition carries no endpoint settings: state them in the execution target of the run");
             }
             cluster = HostCore.specification(definition.getCluster());
         } catch (IllegalArgumentException | NullPointerException bad) {
@@ -202,13 +265,13 @@ final class RemoteScenarios {
         } else {
             union.addAll(capabilityIds(scenario));
         }
-        String fingerprint = Fingerprint.ofRun(definition);
+        String digest = Fingerprint.ofDefinition(definition);
         RemoteProto.DefinitionProvenance provenance = RemoteProto.DefinitionProvenance.newBuilder()
-                .setDigest("sha-256:" + fingerprint).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
+                .setDigest("sha-256:" + digest).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
                 .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union).build();
         return new Plan(
-                definition.getBackend(), new TreeMap<>(definition.getBackendOptionsMap()), scenario, definition.getExternalWorkload(),
-                fingerprint, barriers(allSteps(steps, variants)), provenance, variantCapabilities,
+                scenario, definition.getExternalWorkload(),
+                digest, barriers(allSteps(steps, variants)), provenance, variantCapabilities,
                 assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
     }
 
@@ -772,7 +835,9 @@ final class RemoteScenarios {
             ScenarioOutcome.InfrastructureError.class, RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
 
     /**
-     * The wire outcome. An outcome of a kind this mapping does not know is never mapped to anything but an infrastructure
+     * The wire outcome. The assertions of a pass or a conclusive failure are its verdict ({@code assertions}); what had been
+     * decided when a cancelled or an infrastructure-error run ended is a diagnostic only ({@code diagnostic_assertions}), so a
+     * reader that reads the verdict field never takes it for one, and an assertion that never ran is never invented. An outcome of a kind this mapping does not know is never mapped to anything but an infrastructure
      * error that says so: it is not a pass and not silently another kind.
      */
     static RemoteProto.RunOutcome toWire(ScenarioOutcome outcome) {
@@ -798,10 +863,10 @@ final class RemoteScenarios {
             wire.setDetail(invalid.detail());
         } else if (outcome instanceof ScenarioOutcome.Cancelled cancelled) {
             wire.setDetail(cancelled.detail());
-            cancelled.assertions().forEach(result -> wire.addAssertions(assertion(result)));
+            cancelled.assertions().forEach(result -> wire.addDiagnosticAssertions(assertion(result)));
         } else if (outcome instanceof ScenarioOutcome.InfrastructureError error) {
             wire.setDetail(error.detail());
-            error.assertions().forEach(result -> wire.addAssertions(assertion(result)));
+            error.assertions().forEach(result -> wire.addDiagnosticAssertions(assertion(result)));
         }
         return wire.build();
     }

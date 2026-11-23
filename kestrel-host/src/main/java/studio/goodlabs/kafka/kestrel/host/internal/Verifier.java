@@ -45,6 +45,11 @@ public record Verifier(String algorithm, byte[] digest) {
         return new Verifier(algorithm, digest);
     }
 
+    /** Whether the two verifiers would accept the same secret (same algorithm and digest), compared in constant time. */
+    public boolean sameAs(Verifier other) {
+        return algorithm.equals(other.algorithm) && MessageDigest.isEqual(digest, other.digest);
+    }
+
     /** Whether {@code secret} is the one this verifier was made from. */
     public boolean accepts(byte[] secret) {
         if (secret == null || !knows(algorithm)) {

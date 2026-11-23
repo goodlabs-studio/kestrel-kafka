@@ -61,6 +61,11 @@ final class Fingerprint {
 
     /** The canonical form of a cluster specification, shared by a session's creation and a scenario definition. */
     private static void clusterSpec(StringBuilder canonical, RemoteProto.ClusterSpec spec) {
+        clusterSpec(canonical, spec, false);
+    }
+
+    /** {@code portable}: the logical cluster alone, with no endpoints and no security (they belong to a run's target). */
+    private static void clusterSpec(StringBuilder canonical, RemoteProto.ClusterSpec spec, boolean portable) {
         field(canonical, "brokers", Integer.toString(spec.getBrokers()));
         List<String> topics = new ArrayList<>();
         for (RemoteProto.TopicSpec topic : spec.getTopicsList()) {
@@ -70,14 +75,26 @@ final class Fingerprint {
         field(canonical, "topics", framedAll(topics));
         field(canonical, "release", spec.getKafkaRelease().getMajor() + "." + spec.getKafkaRelease().getMinor());
         field(canonical, "settings", sorted(spec.getBrokerSettingsMap()));
-        // An absent endpoints message and an empty one are the same default.
-        RemoteProto.EndpointSpec endpoints = spec.getEndpoints();
-        String bind = endpoints.getBindHost();
-        field(canonical, "endpoints", framed(bind) + framed(endpoints.getAdvertisedHost().isEmpty() ? bind : endpoints.getAdvertisedHost())
-                + endpoints.getBasePort());
+        if (!portable) {
+            endpoints(canonical, spec.getEndpoints());
+        }
         RemoteProto.TopicAutoCreation auto = spec.getTopicAutoCreation();
         field(canonical, "auto", auto.getEnabled() ? "on#" + auto.getPartitions() : "off");
-        field(canonical, "security", security(spec.getSecurity()));
+        if (!portable) {
+            field(canonical, "security", security(spec.getSecurity()));
+        }
+    }
+
+    private static void endpoints(StringBuilder canonical, RemoteProto.EndpointSpec endpoints) {
+        // The identity is of the EFFECTIVE configuration, with the defaulting of HostCore.endpoints (an absent message, an empty
+        // one and the explicit defaults are one request). One that does not decode never opens anything, so it keeps its raw form.
+        try {
+            studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints effective = HostCore.endpoints(endpoints);
+            field(canonical, "endpoints", framed(effective.bindHost()) + framed(effective.advertisedHost()) + effective.basePort().orElse(0));
+        } catch (IllegalArgumentException invalid) {
+            field(canonical, "endpoints", "raw:" + framed(endpoints.getBindHost()) + framed(endpoints.getAdvertisedHost())
+                    + endpoints.getBasePort());
+        }
     }
 
     /**
@@ -204,13 +221,31 @@ final class Fingerprint {
      * that is not part of the definition. Never the serialised bytes, which differ across languages and library versions
      * and carry unknown fields. Versioned, so two versions never compare equal by accident.
      */
-    static String ofRun(RemoteProto.ScenarioDefinition definition) {
-        StringBuilder canonical = new StringBuilder("run/v3\n");
+    static String ofDefinition(RemoteProto.ScenarioDefinition definition) {
+        return sha256("definition/v1\n" + definitionBody(definition));
+    }
+
+    /**
+     * The identity of CREATING a run (#205): the portable definition and the execution target together, its own versioned domain
+     * (never the old {@code run/v3}, which folded a backend into the definition). It is what an idempotency key is compared
+     * with; the definition digest of the run's provenance is {@link #ofDefinition}, which no target influences. A write-only
+     * value of the target (a private key, a password) is kept only as the keyed digest.
+     */
+    static String ofRunCreation(RemoteProto.ScenarioDefinition definition, RemoteProto.ExecutionTarget target) {
+        StringBuilder canonical = new StringBuilder("run-creation/v1\n");
+        field(canonical, "definition", framed(definitionBody(definition)));
+        field(canonical, "backend", target.getBackend());
+        field(canonical, "options", sorted(target.getBackendOptionsMap()));
+        endpoints(canonical, target.getEndpoints());
+        field(canonical, "security", security(target.getSecurity()));
+        return sha256(canonical.toString());
+    }
+
+    private static String definitionBody(RemoteProto.ScenarioDefinition definition) {
+        StringBuilder canonical = new StringBuilder();
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
         field(canonical, "name", definition.getName());
-        field(canonical, "backend", definition.getBackend());
-        field(canonical, "options", sorted(definition.getBackendOptionsMap()));
-        clusterSpec(canonical, definition.getCluster());
+        clusterSpec(canonical, definition.getCluster(), true);
         field(canonical, "deadline", Integer.toUnsignedString(definition.getDeadlineMillis()));
         field(canonical, "external", definition.getExternalWorkload() ? "yes" : "no");
         List<String> steps = new ArrayList<>();
@@ -306,7 +341,7 @@ final class Fingerprint {
         } else {
             field(canonical, "client", "undeclared");
         }
-        return sha256(canonical.toString());
+        return canonical.toString();
     }
 
     private static java.util.TreeSet<String> sortedRequirements(List<RemoteProto.CompatibilityRequirementSpec> requirements) {
