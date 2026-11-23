@@ -127,6 +127,25 @@ class FidelityCatalogueTest {
     }
 
     @Test
+    void aResultWhoseObservationsContradictItsVerdictIsRefused() throws IOException {
+        // one side's recorded acked count no longer matches the other's or the expectation
+        assertThat(withRetained("\"acked\": \"10\"", "\"acked\": \"999\""))
+                .anyMatch(p -> p.contains("re-evaluate to") && p.contains("Reproduced"));
+    }
+
+    @Test
+    void aResultWhoseStoredCauseDoesNotFollowFromItsRunsIsRefused() throws IOException {
+        assertThat(withRetained("\"cause\": \"NONE\"", "\"cause\": \"REFERENCE_FAILED\""))
+                .anyMatch(p -> p.contains("records cause REFERENCE_FAILED"));
+    }
+
+    @Test
+    void aResultWithADuplicateMemberIsRefusedEvenWhenTheFirstValueIsNull() throws IOException {
+        assertThat(withRetained("\"scenario\": \"produce.acked-durable\",", "\"scenario\": null, \"scenario\": \"produce.acked-durable\","))
+                .anyMatch(p -> p.contains("duplicate member scenario"));
+    }
+
+    @Test
     void aResultThatIsNotWellFormedJsonIsRefusedNotMatchedByPattern() throws IOException {
         List<String> lines = catalogue();
         String path = lines.get(1).split("\t", -1)[11];
@@ -173,7 +192,7 @@ class FidelityCatalogueTest {
     @Test
     void withNoRetainedResultsEveryNonUnverifiedClaimFails() throws IOException {
         List<String> claimed = new ArrayList<>(catalogue());
-        claimed.set(1, String.join("\t", claimed.get(1).split("\t", -1)[0], "c", "baseline", "kfake", "-", "3.9", "kafka-clients", "none", "w", "i", "Divergent", "x.json", "-", "default", "-"));
+        claimed.set(1, String.join("\t", claimed.get(1).split("\t", -1)[0], "c", "baseline", "kfake", "-", "3.9", "kafka-clients", "none", "w", "i", "Divergent", "x.json", "-", "default", "-", "-"));
         assertThat(FidelityCatalogue.problems(claimed, advertised(), NONE)).anyMatch(p -> p.contains("no retained result"));
     }
 }

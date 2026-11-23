@@ -111,9 +111,10 @@ final class Json {
             space();
             expect(':');
             space();
-            if (out.put(key, value()) != null) {
+            if (out.containsKey(key)) {
                 throw error("duplicate member " + key);
             }
+            out.put(key, value());
             space();
             if (peek() == ',') {
                 at++;
