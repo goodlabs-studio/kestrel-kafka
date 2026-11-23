@@ -40,6 +40,6 @@ A complete behaviorally specified task is preferable to mechanical issue fragmen
 
 ## Definition of done
 
-A behavior change is done when its scenarios are executable, required positive and negative cases pass, relevant architecture/contract checks pass, observability supports the claimed result, documentation/ADR references are updated, and implementation status is accurately reported. **Only `Passed` is success**; other outcomes must be classified and handled according to their defined contract, never silently treated as success.
+A behavior change is done when its scenarios are executable, required positive and negative cases pass, relevant architecture/contract checks pass, observability supports the claimed result, documentation/ADR references are updated (the source comments of a changed public API or schema are true: the generated references are built from them), and implementation status is accurately reported. **Only `Passed` is success**; other outcomes must be classified and handled according to their defined contract, never silently treated as success.
 
 See the [ADR index](../adr/README.md) for the authoritative status of individual decisions.

@@ -1,0 +1,53 @@
+# kestrel-docs
+
+Builds the documentation site: the repository's own Markdown (`docs/`) plus references **generated from source**. Nothing generated is checked in, and no API signature, RPC or message field is written by hand. Policy: [`docs/development/ai-workflow.md`](../docs/development/ai-workflow.md).
+
+## Build
+
+```text
+./gradlew docs                        # THE build: everything below, into kestrel-docs/build/docs/
+./gradlew docsPreview                 # serve kestrel-docs/build/docs/site on http://127.0.0.1:8000 (Ctrl+C to stop)
+./gradlew :kestrel-docs:javadocGaps   # only the report of public Java elements with no Javadoc comment
+```
+
+Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **Python 3.9 or later**. Nothing is installed globally: Buf and protoc-gen-doc are built from `tools/go.mod` and `go.sum`, and MkDocs Material is installed into `kestrel-docs/build/docs/venv` from the hash-pinned `requirements.txt`. The first run downloads those modules and wheels; later runs are incremental. Another interpreter: `-Pkestrel.docs.python=<command>`.
+
+`docs` fails on:
+
+| Check | Where |
+| --- | --- |
+| a broken `{@link}`, a malformed Javadoc comment, any other Javadoc warning except a missing comment | `javadoc-*` tasks |
+| a public package that is assigned to no documentation surface, or to two | `build.gradle.kts` |
+| `buf lint` of the schemas | `protoLint` (rules in `kestrel-protocol/buf.yaml`) |
+| a wire-incompatible schema change against `main` | `protoBreaking` (`buf breaking`, `WIRE_JSON`; needs `origin/main`, or `-Pkestrel.docs.breakingAgainst=<buf input>`) |
+| a broken link, anchor or navigation entry | `docsSite` (`mkdocs build --strict`) |
+| a missing entry point, or a local link or resource of the built site that does not resolve | `docsVerify` |
+
+A deliberate, owner-approved break of a Proposed message is recorded as a reviewed `breaking.ignore_only` entry in `kestrel-protocol/buf.yaml`, in the same PR, with its reference.
+
+## Output
+
+| Path under `kestrel-docs/build/docs/` | What |
+| --- | --- |
+| `site/` | the static site; open `site/index.html`, no server or hosting needed (the search also works from a file system) |
+| `generated/java/{java-api,backend-spi,remote-host}/` | the three Javadoc trees, one per surface, never merged |
+| `generated/proto/{remote-v1,control-v1}/` | Markdown, JSON and the `.proto` of each versioned schema |
+| `reports/javadoc-gaps.txt` | public Java elements without a comment: a gap in the source, reported and never invented |
+| `site-manifest.txt` | SHA-256 of every file of the site |
+
+## Deterministic output
+
+Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with hashes, the JDK toolchain). Javadoc is run with no timestamp and no link to an external JDK documentation, MkDocs shows no build date, and no font or icon is fetched. Two clean builds are compared through `site-manifest.txt`: `.github/scripts/docs-reproducibility.sh` does that, and CI runs it.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `build.gradle.kts` | the tasks above |
+| `mkdocs.yml`, `hooks/` | the site; the hook points links to source files and directories at the repository |
+| `../docs/index.md`, `../docs/reference/` | the few authored pages that introduce the surfaces; they describe scope and point at the ADRs, and list no API element |
+| `tools/` | the Go module that pins Buf and protoc-gen-doc |
+| `requirements.in`, `requirements.txt` | the Python toolchain; `requirements.txt` is `uv pip compile --generate-hashes --universal --python-version 3.11 requirements.in` |
+| `scripts/` | the site verification and the manifest |
+
+Publication is not configured here: the site is built and uploaded as a CI artifact only.

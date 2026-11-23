@@ -29,6 +29,7 @@ Use the wrapper from the repo root (Git Bash or CI; it is committed with the exe
 ./gradlew :kestrel-tests:architecture:test        # ArchUnit rules only
 ./gradlew :kestrel-tests:backend-contract:test    # contract suite against the stub
 
+./gradlew docs                                    # the documentation site (#242, ADR-0019): Javadoc and the protobuf reference generated from source, Buf lint and compatibility against main, MkDocs --strict, an offline check of the site; into kestrel-docs/build/docs (needs Go and a CPython 3.9+; docsPreview serves it on 127.0.0.1:8000)
 ./gradlew :kestrel-dist:verifyDistribution                                        # the release dry run: publish to build/staging-repo (local) and verify; nothing is published
 ./gradlew :kestrel-backends:kfake:generateGoWire                                 # generated Go bindings (git-ignored); needed before go commands
 ./gradlew :kestrel-tests:kfake-backend:test                                       # the backend contract suite against the real Go sidecar
@@ -98,6 +99,7 @@ Only the kfake backend may import kfake or franz-go, and within it only `adapter
 
 ## Conventions
 
+- Documentation (#242, ADR-0019, `kestrel-docs/README.md`): the Java and protobuf references are **generated from source** by `./gradlew docs` and never written, copied or checked in by hand; a change to a public Java API or a versioned schema keeps its source comments true. A new public package is assigned to one documentation surface in `kestrel-docs/build.gradle.kts`, or the documentation build fails. `buf breaking` compares the schemas with `main`; an owner-approved break of a Proposed message is a reviewed `ignore_only` entry in `kestrel-protocol/buf.yaml`. The ADR index, not a generated reference, says what is Accepted and implemented.
 - Namespace: Java packages and Gradle group `studio.goodlabs.kafka.kestrel`; Go module `github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake`.
 - Line endings are LF everywhere via `.gitattributes` (CRLF only for `*.bat`, `*.cmd`, `*.ps1`); the repo is developed on Windows.
 - Work is tracked in GitHub issues on `goodlabs-studio/kestrel-kafka`; branches are named `<issue-number>-<slug>`. **Every commit message must link back to its parent issue** (`Refs #<n>`, or `Closes #<n>` on the commit that completes it).

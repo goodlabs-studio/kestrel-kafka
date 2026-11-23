@@ -1,0 +1,446 @@
+// The documentation build (#242). One entry point, `./gradlew docs`, and nothing generated is checked in:
+//
+//  * Java reference: Javadoc over the packages kestrel-dist/package-classification.txt designates public, split
+//    into three surfaces (the Java consumer API, the backend SPI, the Java remote host) that are never mixed.
+//  * Protobuf reference: protoc-gen-doc, driven by Buf, over the versioned .proto files (the remote consumer API
+//    and, separately, the internal sidecar protocol), as Markdown and JSON.
+//  * Site: MkDocs Material over the repository's own Markdown (docs/) plus the generated references.
+//
+// Buf and protoc-gen-doc are Go programs built from the versions pinned in tools/go.mod (checked by go.sum);
+// MkDocs and its dependencies are installed into build/docs/venv from the hash-pinned requirements.txt. Only
+// Go, Python 3 and a JDK are needed; nothing is installed globally. Everything lands under build/docs.
+plugins {
+    base
+    `java-base`
+}
+
+val javaRelease = providers.gradleProperty("kestrel.javaRelease").get().toInt()
+val isWindows = System.getProperty("os.name").lowercase().contains("win")
+val exe = if (isWindows) ".exe" else ""
+
+val docsBuild = layout.buildDirectory.dir("docs")
+val toolsOut = docsBuild.map { it.dir("tools") }
+val generated = docsBuild.map { it.dir("generated") }
+val stageDir = docsBuild.map { it.dir("stage") }
+val siteDir = docsBuild.map { it.dir("site") }
+val repoRoot = rootProject.layout.projectDirectory
+val protocolDir = repoRoot.dir("kestrel-protocol")
+val protoRoot = protocolDir.dir("src/main/proto")
+
+// ---------------------------------------------------------------------------------------------------------
+// Java reference
+// ---------------------------------------------------------------------------------------------------------
+
+val javadocClasspath: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+    }
+}
+
+// Every production Java module, discovered from the project graph (the rule the architecture tests use: a leaf project
+// with the Java library plugin, outside :kestrel-tests, :kestrel-dist and :kestrel-spikes), so a new module with
+// classified public packages is documented, or fails the build as an unassigned package, and is never silently left out.
+val sourceModules: List<String> = rootProject.subprojects
+    .filter { module ->
+        module !== project && module.childProjects.isEmpty() && module.plugins.hasPlugin("java-library") &&
+            listOf(":kestrel-tests", ":kestrel-dist", ":kestrel-spikes").none { module.path == it || module.path.startsWith("$it:") }
+    }
+    .map { it.path }
+    .sorted()
+
+dependencies {
+    sourceModules.forEach { javadocClasspath(project(it)) }
+    // JUnit's own annotations (@API) are compile-time only in its artifacts; Javadoc needs them to read the adapter.
+        javadocClasspath(libs.apiguardian)
+}
+
+// The classification is the one list of what is public API (ADR-0008, #114). It is read, never copied.
+val classification = repoRoot.file("kestrel-dist/package-classification.txt")
+
+fun parseClassification(): Pair<List<String>, List<String>> {
+    val publicPatterns = mutableListOf<String>()
+    val internalPatterns = mutableListOf<String>()
+    classification.asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach { line ->
+        val parts = line.split(Regex("\\s+"), limit = 2)
+        when (parts[0]) {
+            "public" -> publicPatterns += parts[1]
+            "internal" -> internalPatterns += parts[1]
+            else -> throw GradleException("package-classification.txt: unknown kind '${parts[0]}' in: $line")
+        }
+    }
+    return publicPatterns to internalPatterns
+}
+
+// The same meaning as the ArchUnit package patterns the architecture tests use: a name is that package,
+// `x..` is x and everything below it, and `..x..` is any package with a segment x.
+fun packageMatches(pkg: String, pattern: String): Boolean = when {
+    pattern.startsWith("..") && pattern.endsWith("..") ->
+        ".$pkg.".contains(".${pattern.removePrefix("..").removeSuffix("..")}.")
+    pattern.endsWith("..") -> pkg == pattern.removeSuffix("..") || pkg.startsWith(pattern.removeSuffix("..") + ".")
+    else -> pkg == pattern
+}
+
+class Surface(val id: String, val title: String, val patterns: List<String>)
+
+// Which public package belongs to which surface. The classification says what is public; this says what each
+// public package is FOR. A public package that is in none of the surfaces (or in two) fails the build, so a new
+// package is a decision taken here, in the same PR, exactly as it is in the classification.
+val rootPackage = "studio.goodlabs.kafka.kestrel"
+val surfaces = listOf(
+    Surface(
+        "java-api", "Java consumer API",
+        listOf(
+            "$rootPackage.domain..", "$rootPackage.application.port.in", "$rootPackage.bootstrap",
+            "$rootPackage.adapters.junit5",
+        ),
+    ),
+    Surface(
+        "backend-spi", "Backend SPI and adapters",
+        listOf("$rootPackage.application.port.out", "$rootPackage.adapters.compatibility", "$rootPackage.adapters.grpc"),
+    ),
+    Surface("remote-host", "Remote host (Java)", listOf("$rootPackage.host")),
+)
+
+fun publicSourcesBySurface(): Map<String, List<File>> {
+    val (publicPatterns, internalPatterns) = parseClassification()
+    val result = surfaces.associate { it.id to mutableListOf<File>() }
+    for (path in sourceModules) {
+        val dir = rootProject.project(path).projectDir.resolve("src/main/java")
+        if (!dir.isDirectory) continue
+        for (file in dir.walkTopDown().filter { it.isFile && it.extension == "java" }.sortedBy { it.path }) {
+            val pkg = file.parentFile.relativeTo(dir).path.replace(File.separatorChar, '.')
+            val isPublic = publicPatterns.any { packageMatches(pkg, it) } && internalPatterns.none { packageMatches(pkg, it) }
+            if (!isPublic) continue
+            val owners = surfaces.filter { s -> s.patterns.any { packageMatches(pkg, it) } }
+            if (owners.size != 1) {
+                throw GradleException(
+                    "kestrel-docs: public package '$pkg' belongs to ${owners.size} documentation surfaces " +
+                        "(${owners.map { it.id }}); it must belong to exactly one: assign it in kestrel-docs/build.gradle.kts",
+                )
+            }
+            result.getValue(owners.single().id) += file
+        }
+    }
+    return result
+}
+
+// Computed when a documentation task needs it, so a package that is in no surface fails the documentation build and
+// not every other Gradle invocation of the repository.
+val publicSources: Map<String, List<File>> by lazy { publicSourcesBySurface() }
+val javadocDir = generated.map { it.dir("java") }
+val consumerSurface = surfaces.first { it.id == "java-api" }
+
+fun registerJavadoc(surface: Surface): TaskProvider<Javadoc> =
+    tasks.register<Javadoc>("javadoc-${surface.id}") {
+        group = "documentation"
+        description = "Javadoc of the ${surface.title} (public packages by kestrel-dist/package-classification.txt)."
+        source(provider { publicSources.getValue(surface.id) })
+        classpath = javadocClasspath
+        setDestinationDir(javadocDir.get().dir(surface.id).asFile)
+        title = "KESTREL ${surface.title} ${project.version}"
+        javadocTool.set(javaToolchains.javadocToolFor { languageVersion.set(JavaLanguageVersion.of(javaRelease)) })
+        (options as StandardJavadocDocletOptions).apply {
+            encoding = "UTF-8"
+            docEncoding = "UTF-8"
+            charSet = "UTF-8"
+            windowTitle = "KESTREL ${surface.title}"
+            // No timestamp and no link to a published JDK documentation: the output depends on the sources and the
+            // pinned JDK only, never on the clock or the network.
+            addBooleanOption("notimestamp", true)
+            // Broken references and malformed comments fail the build; missing comments do not (the gap report lists
+            // them, nothing is invented).
+            addStringOption("Xdoclint:all,-missing", "-quiet")
+            addBooleanOption("Werror", true)
+            if (surface !== consumerSurface) {
+                // Relative, so the tree links to its sibling without a host name.
+                linksOffline("../${consumerSurface.id}", javadocDir.get().dir(consumerSurface.id).asFile.absolutePath)
+            }
+        }
+        if (surface !== consumerSurface) {
+            dependsOn("javadoc-${consumerSurface.id}")
+            inputs.dir(javadocDir.map { it.dir(consumerSurface.id) }).withPropertyName("linkedTree")
+        }
+    }
+
+val javadocTasks = surfaces.map { registerJavadoc(it) }
+
+val javadocExecutable = javaToolchains.javadocToolFor { languageVersion.set(JavaLanguageVersion.of(javaRelease)) }
+
+// The same Javadoc, asked only what has no comment. It is a plain process so that its (very long) output goes to a
+// file and is reduced to a report, instead of to the console.
+val javadocGaps by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Reports the public elements that have no Javadoc comment (a report only; nothing is invented or failed)."
+    val sourcesProvider = provider { publicSources.values.flatten().sortedBy { it.path } }
+    inputs.files(sourcesProvider).withPropertyName("sources")
+    inputs.files(javadocClasspath)
+    val report = docsBuild.map { it.file("reports/javadoc-gaps.txt") }
+    val raw = docsBuild.map { it.file("tmp/javadoc-gaps.log") }
+    outputs.file(report)
+    isIgnoreExitValue = true
+    doFirst {
+        fun quoted(f: File) = "\"" + f.absolutePath.replace(File.separatorChar, '/') + "\""
+        val argFile = docsBuild.get().file("tmp/javadoc-gaps.args").asFile
+        argFile.parentFile.mkdirs()
+        argFile.writeText(
+            (
+                listOf(
+                    "-encoding UTF-8", "-Xdoclint:missing", "-Xmaxwarns 100000", "-notimestamp", "-quiet",
+                    "-d " + quoted(docsBuild.get().dir("tmp/javadoc-gaps").asFile),
+                    "-cp " + "\"" + javadocClasspath.files.joinToString(File.pathSeparator) { it.absolutePath.replace(File.separatorChar, '/') } + "\"",
+                ) + sourcesProvider.get().map { quoted(it) }
+                ).joinToString("\n") + "\n",
+        )
+        raw.get().asFile.parentFile.mkdirs()
+        standardOutput = raw.get().asFile.outputStream()
+        errorOutput = standardOutput
+        commandLine(javadocExecutable.get().executablePath.asFile.absolutePath, "@" + argFile.absolutePath)
+    }
+    doLast {
+        val root = repoRoot.asFile.absolutePath.replace(File.separatorChar, '/')
+        // Each warning is followed by the source line it is about; both are kept, so an entry names its element.
+        val all = raw.get().asFile.readLines()
+        val lines = all.indices.filter { all[it].contains("warning: no comment") || all[it].contains("warning: no @") }
+            .map { i ->
+                val where = all[i].replace(File.separatorChar, '/').replace("$root/", "").replace(": warning: no comment", "").replace(": warning: ", ": ")
+                where + " | " + all.getOrElse(i + 1) { "" }.trim()
+            }
+            .distinct().sorted()
+        val file = report.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            "# Public Java elements without a Javadoc comment: ${lines.size} entries (generated by :kestrel-docs:javadocGaps).\n" +
+                "# A gap here is a gap in the source. Improve the source comment; never edit this report.\n" +
+                lines.joinToString("\n") + "\n",
+        )
+        logger.lifecycle("kestrel-docs: ${lines.size} public Java elements have no Javadoc comment ($file)")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Protobuf reference
+// ---------------------------------------------------------------------------------------------------------
+
+val goTools by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Builds buf and protoc-gen-doc at the versions pinned in tools/go.mod."
+    workingDir = layout.projectDirectory.dir("tools").asFile
+    inputs.files(layout.projectDirectory.file("tools/go.mod"), layout.projectDirectory.file("tools/go.sum"))
+    outputs.dir(toolsOut)
+    doFirst { toolsOut.get().asFile.mkdirs() }
+    commandLine(
+        "go", "build", "-trimpath", "-o", toolsOut.get().asFile.absolutePath + File.separator,
+        "github.com/bufbuild/buf/cmd/buf", "github.com/pseudomuto/protoc-gen-doc/cmd/protoc-gen-doc",
+    )
+}
+
+val buf = toolsOut.map { it.file("buf$exe").asFile.absolutePath }
+
+val protoLint by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "buf lint over the versioned protobuf schemas (rules and exceptions in kestrel-protocol/buf.yaml)."
+    dependsOn(goTools)
+    workingDir = protocolDir.asFile
+    inputs.dir(protoRoot)
+    inputs.file(protocolDir.file("buf.yaml"))
+    outputs.upToDateWhen { false }
+    doFirst { commandLine(buf.get(), "lint") }
+}
+
+// A baseline that cannot be read is a failure, never a skipped check: a compatibility check that does not run
+// protects nothing. The baseline is origin/main (a remote-tracking ref exists in a CI checkout, a local `main` may not), so a shallow clone must fetch it (CI does).
+val breakingBaseline = providers.gradleProperty("kestrel.docs.breakingAgainst")
+    .orElse("../.git#ref=refs/remotes/origin/main,subdir=kestrel-protocol/src/main/proto")
+
+val protoBreaking by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "buf breaking: the schemas against main (WIRE_JSON); override with -Pkestrel.docs.breakingAgainst=<buf input>."
+    dependsOn(goTools)
+    workingDir = protocolDir.asFile
+    inputs.dir(protoRoot)
+    inputs.file(protocolDir.file("buf.yaml"))
+    outputs.upToDateWhen { false }
+    doFirst { commandLine(buf.get(), "breaking", "--against", breakingBaseline.get()) }
+}
+
+// Each API gets its own output, so the remote consumer API and the internal sidecar protocol are never one page.
+class ProtoApi(val id: String, val path: String)
+val protoApis = listOf(
+    ProtoApi("remote-v1", "kestrel/remote/v1"),
+    ProtoApi("control-v1", "kestrel/control/v1"),
+)
+
+val protoOut = generated.map { it.dir("proto") }
+val protoGenerationTasks = protoApis.map { api ->
+    tasks.register<Exec>("generateProto-${api.id}") {
+        group = "documentation"
+        description = "protoc-gen-doc (through buf generate): Markdown and JSON reference of ${api.path}."
+        dependsOn(goTools, protoLint)
+        workingDir = protocolDir.asFile
+        inputs.dir(protoRoot.dir(api.path))
+        inputs.file(protocolDir.file("buf.yaml"))
+        inputs.file(layout.projectDirectory.file("tools/go.mod"))
+        val apiOut = protoOut.map { it.dir(api.id) }
+        outputs.dir(apiOut)
+        doFirst {
+            val outDir = apiOut.get().asFile
+            outDir.deleteRecursively()
+            outDir.mkdirs()
+            val plugin = toolsOut.get().file("protoc-gen-doc$exe").asFile.absolutePath.replace(File.separatorChar, '/')
+            val out = outDir.absolutePath.replace(File.separatorChar, '/')
+            // A file, not an argument: quoting a JSON argument is not portable to Windows.
+            val template = docsBuild.get().file("tmp/buf.gen.${api.id}.json").asFile
+            template.parentFile.mkdirs()
+            template.writeText(
+                "{\"version\":\"v2\",\"clean\":false,\"plugins\":[" +
+                    "{\"local\":\"$plugin\",\"out\":\"$out\",\"opt\":[\"markdown,${api.id}.md\"]}," +
+                    "{\"local\":\"$plugin\",\"out\":\"$out\",\"opt\":[\"json,${api.id}.json\"]}]}",
+            )
+            commandLine(buf.get(), "generate", "--path", "src/main/proto/${api.path}", "--template", template.absolutePath)
+        }
+        // The schema itself travels with its reference, so a reader (or an agent) has the source of truth beside it.
+        doLast {
+            protoRoot.dir(api.path).asFile.listFiles { f -> f.extension == "proto" }!!.sortedBy { it.name }
+                .forEach { it.copyTo(apiOut.get().asFile.resolve(it.name), overwrite = true) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The site
+// ---------------------------------------------------------------------------------------------------------
+
+val venv = docsBuild.map { it.dir("venv") }
+val pythonCommand = providers.gradleProperty("kestrel.docs.python").orElse(if (isWindows) "python" else "python3")
+
+fun venvExecutable(name: String): String {
+    val base = venv.get().asFile
+    val candidates = listOf(base.resolve("Scripts/$name.exe"), base.resolve("Scripts/$name"), base.resolve("bin/$name"))
+    return (candidates.firstOrNull { it.exists() } ?: candidates.last()).absolutePath
+}
+
+val docsVenv by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Creates build/docs/venv with a CPython that has binary wheels."
+    inputs.property("python", pythonCommand)
+    // The outputs live INSIDE the environment: deleting it makes this task, and the installation after it, run again.
+    outputs.file(venv.map { it.file("pyvenv.cfg") })
+    doFirst {
+        val probe = providers.exec {
+            commandLine(pythonCommand.get(), "-c", "import sys,sysconfig; print(sys.version_info >= (3, 9) and not sysconfig.get_platform().startswith('mingw'))")
+        }.standardOutput.asText.get().trim()
+        if (probe != "True") {
+            throw GradleException(
+                "kestrel-docs: '${pythonCommand.get()}' is not usable: it needs CPython 3.9 or later with binary wheels " +
+                    "(an MSYS2/MinGW Python has none for the pinned packages). Pass -Pkestrel.docs.python=<path to python>.",
+            )
+        }
+        venv.get().asFile.deleteRecursively()
+        commandLine(pythonCommand.get(), "-m", "venv", venv.get().asFile.absolutePath)
+    }
+}
+
+val docsPython by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Installs the hash-pinned MkDocs toolchain (requirements.txt) into build/docs/venv."
+    dependsOn(docsVenv)
+    val requirements = layout.projectDirectory.file("requirements.txt")
+    inputs.file(requirements)
+    val marker = venv.map { it.file(".kestrel-requirements-installed") }
+    outputs.file(marker)
+    doFirst {
+        commandLine(
+            venvExecutable("python"), "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+            "--require-hashes", "--only-binary", ":all:", "-r", requirements.asFile.absolutePath,
+        )
+    }
+    doLast { marker.get().asFile.writeText("installed from requirements.txt\n") }
+}
+
+val docsStage by tasks.registering(Sync::class) {
+    group = "documentation"
+    description = "Assembles the MkDocs source tree: the repository's own docs and the generated references."
+    // The authoritative documents are used where they are (docs/), never copied into the repository twice.
+    from(repoRoot.dir("docs"))
+    from(generated.map { it.dir("proto") }) { into("generated/proto") }
+    javadocTasks.forEach { task ->
+        from(task.map { it.destinationDir!! }) { into("generated/java/${task.name.removePrefix("javadoc-")}") }
+    }
+    from(docsBuild.map { it.file("reports/javadoc-gaps.txt") }) { into("generated") }
+    dependsOn(protoGenerationTasks, javadocGaps)
+    dependsOn(javadocTasks)
+    into(stageDir)
+}
+
+val docsSite by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "mkdocs build --strict over the staged tree into build/docs/site."
+    dependsOn(docsPython, docsStage)
+    inputs.dir(stageDir)
+    inputs.file(layout.projectDirectory.file("mkdocs.yml"))
+    inputs.dir(layout.projectDirectory.dir("hooks"))
+    outputs.dir(siteDir)
+    workingDir = layout.projectDirectory.asFile
+    // The hook reads the repository to resolve links to source files; the build date is shown nowhere.
+    environment("KESTREL_REPO_ROOT", repoRoot.asFile.absolutePath)
+    environment("PYTHONHASHSEED", "0")
+    environment("PYTHONDONTWRITEBYTECODE", "1")
+    doFirst {
+        siteDir.get().asFile.deleteRecursively()
+        commandLine(venvExecutable("mkdocs"), "build", "--strict", "--quiet", "--config-file", "mkdocs.yml")
+    }
+}
+
+val docsVerify by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Checks the built site: entry points, every local link and resource, the machine-readable references."
+    dependsOn(docsSite)
+    inputs.dir(siteDir)
+    inputs.file(layout.projectDirectory.file("scripts/verify_site.py"))
+    outputs.upToDateWhen { false }
+    doFirst {
+        commandLine(
+            venvExecutable("python"), layout.projectDirectory.file("scripts/verify_site.py").asFile.absolutePath,
+            siteDir.get().asFile.absolutePath,
+        )
+    }
+}
+
+val docsManifest by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Writes build/docs/site-manifest.txt (SHA-256 of every file of the site) to compare two builds."
+    dependsOn(docsVerify)
+    inputs.dir(siteDir)
+    val manifest = docsBuild.map { it.file("site-manifest.txt") }
+    outputs.file(manifest)
+    doFirst {
+        commandLine(
+            venvExecutable("python"), layout.projectDirectory.file("scripts/manifest.py").asFile.absolutePath,
+            siteDir.get().asFile.absolutePath, manifest.get().asFile.absolutePath,
+        )
+    }
+}
+
+tasks.register("docs") {
+    group = "documentation"
+    description = "THE documentation build: lint and check the schemas, generate Javadoc and the protobuf reference, build and verify the site."
+    dependsOn(protoLint, protoBreaking, docsVerify, docsManifest)
+    doLast {
+        logger.lifecycle("kestrel-docs: site at ${siteDir.get().asFile}/index.html; preview with ./gradlew docsPreview")
+    }
+}
+
+tasks.register<Exec>("docsPreview") {
+    group = "documentation"
+    description = "Serves the built site on http://127.0.0.1:8000 (no hosting involved); stop with Ctrl+C."
+    dependsOn(docsVerify)
+    doFirst {
+        commandLine(
+            venvExecutable("python"), "-m", "http.server", providers.gradleProperty("kestrel.docs.port").orElse("8000").get(),
+            "--bind", "127.0.0.1", "--directory", siteDir.get().asFile.absolutePath,
+        )
+    }
+}

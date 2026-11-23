@@ -1,0 +1,76 @@
+# KESTREL documentation site (#242). Built by `./gradlew docs`; see kestrel-docs/README.md.
+# docs_dir is the staged tree (the repository's docs/, the pages of kestrel-docs/site and the generated references),
+# so nothing generated is checked in and no authoritative document is copied.
+site_name: KESTREL
+site_description: Repeatable Kafka failure and recovery scenarios against replaceable cluster backends
+docs_dir: build/docs/stage
+site_dir: build/docs/site
+repo_url: https://github.com/goodlabs-studio/kestrel-kafka
+edit_uri: ""
+
+# Relative file URLs, so the built site opens from a file system, any static server or a CI artifact unchanged.
+use_directory_urls: false
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - toc.follow
+    - content.code.copy
+  # No external fonts or icons are fetched: the site must build and render without a network.
+  font: false
+
+plugins:
+  # `offline` makes the search work when the site is opened from a file system, not only over HTTP.
+  - search
+  - offline
+
+hooks:
+  - hooks/repo_links.py
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+
+validation:
+  omitted_files: info
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+# The generated references are static trees (Javadoc) and Markdown pages (the protobuf reference). Nothing here
+# lists an API element: only the entry points of the generated trees are named.
+nav:
+  - Home: index.md
+  - Reference:
+      - Overview: reference/index.md
+      - Java consumer API:
+          - Scope: reference/java-api.md
+      - Remote consumer API (kestrel.remote.v1):
+          - Scope and status: reference/remote-api.md
+          - Schema reference (generated): generated/proto/remote-v1/remote-v1.md
+      - Backend SPI and adapters:
+          - Scope: reference/backend-spi.md
+      - Remote host (Java):
+          - Scope: reference/remote-host.md
+      - Internal sidecar protocol (kestrel.control.v1):
+          - Scope and status: reference/sidecar-protocol.md
+          - Schema reference (generated): generated/proto/control-v1/control-v1.md
+  - Architecture:
+      - Overview: ARCHITECTURE.md
+      - Architecture decisions: adr/README.md
+  - Policy:
+      - Project principles: policy/PROJECT_PRINCIPLES.md
+      - Architecture policy: policy/ARCHITECTURE.md
+      - API design: policy/API_DESIGN.md
+      - Development method: policy/DEVELOPMENT_METHOD.md
+  - Development:
+      - AI-assisted workflow: development/ai-workflow.md
+      - Pinned consumption: development/pinned-consumption.md
+      - Releasing: RELEASING.md
