@@ -41,6 +41,7 @@ import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
+import studio.goodlabs.kafka.kestrel.contract.ProduceAcksContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
@@ -98,6 +99,7 @@ class KfakeBackendContractTest
                 GroupMemberContract,
                 ResponseErrorsContract,
                 FrameBytesContract,
+                ProduceAcksContract,
                 ConnectionIdentityContract,
                 AfterApplyFaultContract,
                 OffsetCommitFaultContract,

@@ -3627,6 +3627,35 @@ class HostContractTest {
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test
+    void c138_aProduceAcksIsATypedFieldReportedAsSentNeverDefaultedAndAReaderTreatsUnsetAsNotObserved() throws Exception {
+        String id = open("k1").getSessionId();
+        backend.last().request();
+        backend.last().requestWithAcks((short) -1);
+        backend.last().requestWithAcks((short) 0);
+        backend.last().requestWithAcks((short) 1);
+        RemoteClient.Stream stream = new RemoteClient.Stream();
+
+        session.eventsAsync.subscribe(
+                RemoteProto.SubscribeRequest.newBuilder().setSessionId(id).setFromStart(true).build(), stream.observer());
+
+        assertThat(stream.next(5000).getMessageCase()).isEqualTo(RemoteProto.SubscribeResponse.MessageCase.SUBSCRIBED);
+        RemoteProto.ObservedEvent none = stream.next(5000).getEvent();
+        RemoteProto.ObservedEvent all = stream.next(5000).getEvent();
+        RemoteProto.ObservedEvent zero = stream.next(5000).getEvent();
+        RemoteProto.ObservedEvent leader = stream.next(5000).getEvent();
+        assertThat(none.getRequestObserved().hasProduceAcks()).as("not reported: unset, never 0").isFalse();
+        assertThat(all.getRequestObserved().hasProduceAcks()).isTrue();
+        assertThat(all.getRequestObserved().getProduceAcks()).as("-1 is all in-sync replicas").isEqualTo(-1);
+        assertThat(zero.getRequestObserved().hasProduceAcks()).as("0 is a value, not the absence of one").isTrue();
+        assertThat(zero.getRequestObserved().getProduceAcks()).isZero();
+        assertThat(leader.getRequestObserved().getProduceAcks()).isEqualTo(1);
+
+        // The reader rule: an event of an older host has no such field, and that is NOT observed, never acks=0.
+        RemoteProto.ObservedEvent.RequestObserved older = none.getRequestObserved().toBuilder().build();
+        assertThat(older.hasProduceAcks() ? older.getProduceAcks() : null).isNull();
+    }
+
+    @Test
     void everyContractRowHasATestAndEveryTestARow() throws IOException {
         Set<String> rows = new TreeSet<>();
         for (String line : Files.readAllLines(Path.of(System.getProperty("kestrel.contractCatalogue")))) {

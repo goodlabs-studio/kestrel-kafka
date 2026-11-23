@@ -583,6 +583,11 @@ message ObservedEvent {
     optional uint32 request_bytes = 10;
     bool response_attribution_unknown = 11;
     optional string connection_id = 12;
+    // The acknowledgment mode of a Produce request (capability observation.field.request-observed.produce-acks): -1 (all
+    // in-sync replicas), 0 (none), 1 (the leader), decoded from the request the backend received, never inferred from
+    // client configuration. Set only for a Produce from a backend that advertises the capability; unset means NOT
+    // OBSERVED, never 0 (0 is a real value: acks=0). Additive to version 1.
+    optional int32 produce_acks = 13;
   }
   message RuleMatched {
     string rule_id = 1;

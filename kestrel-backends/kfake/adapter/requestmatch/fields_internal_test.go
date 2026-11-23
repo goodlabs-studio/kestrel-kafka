@@ -171,3 +171,20 @@ func TestAnOffsetCommitValueIsNeverClassifiedAsAGenerationOrAnEpoch(t *testing.T
 		}
 	}
 }
+
+func TestProduceAcksAreDecodedFromAProduceAndFromNothingElse(t *testing.T) {
+	for _, acks := range []int16{-1, 0, 1} {
+		req := kmsg.NewPtrProduceRequest()
+		req.Acks = acks
+		got := produceAcksOf(req)
+		if got == nil || *got != acks {
+			t.Fatalf("a Produce with acks=%d must report %d, got %v", acks, acks, got)
+		}
+	}
+	if got := produceAcksOf(kmsg.NewPtrFetchRequest()); got != nil {
+		t.Fatalf("a Fetch has no acknowledgment mode, got %d", *got)
+	}
+	if got := produceAcksOf(kmsg.NewPtrMetadataRequest()); got != nil {
+		t.Fatalf("a Metadata request has no acknowledgment mode, got %d", *got)
+	}
+}

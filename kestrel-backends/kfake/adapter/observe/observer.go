@@ -129,6 +129,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		FetchSession:      fetchSessionRef(req.FetchSession),
 		Group:             groupRef(req.Group),
 		Bytes:             req.Bytes,
+		ProduceAcks:       req.ProduceAcks,
 		ConnectionID:      deref(req.Connection),
 
 		ResponseAttributionUnknown: req.ResponseAttributionUnknown,

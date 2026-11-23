@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
+import studio.goodlabs.kafka.kestrel.contract.ProduceAcksContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
@@ -45,6 +46,7 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
+        ProduceAcksContract,
         ConnectionIdentityContract,
         StateWitnessContract,
         OffsetCommitFaultContract,
@@ -132,6 +134,7 @@ class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, Honest
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
+        ProduceAcksContract,
         ConnectionIdentityContract {
 
     private static final int RETENTION = 8;
@@ -233,6 +236,11 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
         direct.sendRequestWithPayload(hosted(session), payloadBytes);
+    }
+
+    @Override
+    public void sendProduceWithAcks(ClusterSession session, short acks) {
+        direct.sendProduceWithAcks(hosted(session), acks);
     }
 
     @Override

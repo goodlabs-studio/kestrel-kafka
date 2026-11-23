@@ -16,6 +16,7 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
+        ProduceAcksContract,
         ConnectionIdentityContract,
         RuleArmingContract,
         StateWitnessContract,
@@ -166,6 +167,7 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
         GroupMemberContract,
         ResponseErrorsContract,
         FrameBytesContract,
+        ProduceAcksContract,
         ConnectionIdentityContract,
         StateWitnessContract {
 

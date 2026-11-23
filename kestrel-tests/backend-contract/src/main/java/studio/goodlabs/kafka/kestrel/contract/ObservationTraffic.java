@@ -105,6 +105,16 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Sends one ordinary Produce like {@link #sendRequest} with the given {@code acks} (-1, 0 or 1) and returns once the
+     * backend has handled it (for {@code acks=0} the request was received and recorded, no response is awaited). The mode is
+     * set by the client, so it is independent of what the backend reports. Needed only by a backend that advertises
+     * {@code observation.field.request-observed.produce-acks}, and by the absence check of one that does not.
+     */
+    default void sendProduceWithAcks(ClusterSession session, short acks) {
+        throw new UnsupportedOperationException("this traffic driver cannot send a Produce with a given acks");
+    }
+
+    /**
      * Runs one member of {@code group} on the KIP-848 consumer protocol ({@code group.protocol=consumer}:
      * a consumer that subscribes to {@code contract-topic}, heartbeats until it is assigned the
      * partition, and stops) and returns once the backend has handled it. Needed only by a backend that

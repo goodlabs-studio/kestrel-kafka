@@ -235,6 +235,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	entities, _ := entitiesOf(e.c, r, func(id [16]byte, name string) { e.names.Store(id, name) })
 	producer := identityOf(e.c, r)
 	fetchSession := fetchSessionOf(r)
+	acks := produceAcksOf(r)
 	group := groupMemberOf(r)
 	groupID, _ := groupIDOf(r)
 	node := e.c.CurrentNode()
@@ -267,6 +268,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Entities:     entities,
 		Producer:     producer,
 		FetchSession: fetchSession,
+		ProduceAcks:  acks,
 		Group:        group,
 		GroupID:      groupID,
 		Bytes:        bytes,

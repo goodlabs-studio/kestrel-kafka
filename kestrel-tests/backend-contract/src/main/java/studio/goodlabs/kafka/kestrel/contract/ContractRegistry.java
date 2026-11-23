@@ -63,6 +63,7 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.RESPONSE_ERRORS, ResponseErrorsContract.class);
         contracts.put(ObservationCapabilities.REQUEST_BYTES, FrameBytesContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_BYTES, FrameBytesContract.class);
+        contracts.put(ObservationCapabilities.PRODUCE_ACKS, ProduceAcksContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMING, RuleArmingContract.class);
         contracts.put(ObservationCapabilities.REQUEST_CONNECTION, ConnectionIdentityContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_CONNECTION, ConnectionIdentityContract.class);
