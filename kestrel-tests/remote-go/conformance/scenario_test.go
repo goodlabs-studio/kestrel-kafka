@@ -33,8 +33,6 @@ func scenarioDefinition(name string) *remotev1.ScenarioDefinition {
 	return &remotev1.ScenarioDefinition{
 		SchemaVersion:    1,
 		Name:             name,
-		Backend:          "kfake",
-		BackendOptions:   backendOptions(),
 		Cluster:          &remotev1.ClusterSpec{Brokers: 1, Topics: []*remotev1.TopicSpec{{Name: "t", Partitions: 1}}, KafkaRelease: &remotev1.KafkaRelease{Major: 3, Minor: 7}},
 		Assertions:       []*remotev1.ScenarioAssertion{producesAtLeast(1)},
 		DeadlineMillis:   120000,
@@ -42,8 +40,17 @@ func scenarioDefinition(name string) *remotev1.ScenarioDefinition {
 	}
 }
 
+// kfakeTarget is where the runs of these tests execute (#205): the kfake backend, never part of a definition.
+func kfakeTarget() *remotev1.ExecutionTarget {
+	return &remotev1.ExecutionTarget{Backend: "kfake", BackendOptions: backendOptions()}
+}
+
 func (f *fixture) createRunRaw(key string, d *remotev1.ScenarioDefinition) (*remotev1.Operation, error) {
-	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d})
+	return f.createRunOn(key, d, kfakeTarget())
+}
+
+func (f *fixture) createRunOn(key string, d *remotev1.ScenarioDefinition, target *remotev1.ExecutionTarget) (*remotev1.Operation, error) {
+	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target})
 }
 
 func (f *fixture) createRun(t *testing.T, key string, d *remotev1.ScenarioDefinition) string {
@@ -136,7 +143,6 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 	invalid := map[string]*remotev1.ScenarioDefinition{
 		"no name":            with(func(d *remotev1.ScenarioDefinition) { d.Name = " " }),
 		"no schema version":  with(func(d *remotev1.ScenarioDefinition) { d.SchemaVersion = 0 }),
-		"unknown backend":    with(func(d *remotev1.ScenarioDefinition) { d.Backend = "nope" }),
 		"no cluster release": with(func(d *remotev1.ScenarioDefinition) { d.Cluster = &remotev1.ClusterSpec{Brokers: 1} }),
 		"no assertions":      with(func(d *remotev1.ScenarioDefinition) { d.Assertions = nil }),
 		"an unset step":      with(func(d *remotev1.ScenarioDefinition) { d.Steps = []*remotev1.ScenarioStep{{}} }),
@@ -492,7 +498,7 @@ func TestC83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutS
 			return err
 		},
 		"create": func(ctx context.Context, features []string, instance string) error {
-			_, err := f.scenarios().CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "k", Definition: d, RequiredFeatures: features, HostInstanceId: instance})
+			_, err := f.scenarios().CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "k", Definition: d, Target: kfakeTarget(), RequiredFeatures: features, HostInstanceId: instance})
 			return err
 		},
 		"get": func(ctx context.Context, features []string, instance string) error {
@@ -600,7 +606,7 @@ func TestAKilledHostNeverYieldsAPassedRunAndARestartedHostHasNoSuchRun(t *testin
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
 	_, err = g.scenarios().GetRun(g.h.principal(), &remotev1.GetRunRequest{RunId: id, HostInstanceId: deadInstance})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_HOST_RESTARTED)
-	_, err = g.scenarios().CreateRun(g.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k1", Definition: scenarioDefinition("killed"), HostInstanceId: deadInstance})
+	_, err = g.scenarios().CreateRun(g.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k1", Definition: scenarioDefinition("killed"), Target: kfakeTarget(), HostInstanceId: deadInstance})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_HOST_RESTARTED)
 }
 

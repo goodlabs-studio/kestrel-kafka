@@ -1,7 +1,7 @@
 # The one scenario that both clients run (kestrel.remote.v1 ScenarioDefinition, protobuf text format).
 #
 # The Go suite (conformance/crossclient_test.go, franz-go) and the Java suite (kestrel-tests/kfake-backend, an unmodified Apache
-# Kafka producer) each read THIS file, add only what is theirs (the sidecar executable in backend_options), run it against
+# Kafka producer) each read THIS file, add only what is theirs (the execution target: the backend and the sidecar executable in its options, never part of a definition), run it against
 # the real host and the real sidecar with an external workload, and require the same outcome from the same assertions: the run
 # PASSED, every assertion passed, and the same three assertions were judged. A change to what is asserted is a change here, so the
 # two clients cannot silently be held to different things.
@@ -11,7 +11,6 @@
 
 schema_version: 1
 name: "cross-client-retry-after-a-retriable-error"
-backend: "kfake"
 cluster {
   brokers: 1
   topics { name: "t" partitions: 1 }

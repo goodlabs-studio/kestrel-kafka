@@ -231,6 +231,11 @@ public final class RemoteServices {
                     case CREATION_SCOPE:
                         core.authenticatePrincipal(secret());
                         return core.operationOfCreation(request.getIdempotencyKey());
+                    case RUN_CREATION_SCOPE:
+                        // A separate namespace from the session creation keys: the principal's credential authorises it, and
+                        // an unknown key and a key of the other namespace get the same refusal.
+                        core.authenticatePrincipal(secret());
+                        return core.operationOfRunCreation(request.getIdempotencyKey());
                     case SESSION_ID:
                         return core.operationOfSession(core.authorised(request.getSessionId(), secret()), request.getIdempotencyKey());
                     default:

@@ -33,13 +33,13 @@ class RemoteAssertionsDecodingTest {
 
     private static RemoteProto.ScenarioDefinition.Builder definition() {
         return RemoteProto.ScenarioDefinition.newBuilder()
-                .setSchemaVersion(1).setName("decoding").setBackend("b")
+                .setSchemaVersion(1).setName("decoding")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
                 .setDeadlineMillis(1000).setExternalWorkload(true);
     }
 
     private static List<Assertion> assertionsOf(RemoteProto.ScenarioDefinition definition) {
-        return RemoteScenarios.toPlan(definition, Set.of("b"), true).scenario().assertions();
+        return RemoteScenarios.toPlan(definition, true).scenario().assertions();
     }
 
     @Test
@@ -84,7 +84,7 @@ class RemoteAssertionsDecodingTest {
                 .addSteps(step(RemoteProto.MutateStep.newBuilder().setRehashCoordinators(RemoteProto.RehashCoordinatorsMutation.getDefaultInstance())))
                 .build();
 
-        List<ClusterMutation> mutations = RemoteScenarios.toPlan(d, Set.of("b"), true).scenario().steps().stream()
+        List<ClusterMutation> mutations = RemoteScenarios.toPlan(d, true).scenario().steps().stream()
                 .map(s -> ((Step.Mutate) s).mutation()).toList();
 
         assertThat(mutations).extracting(ClusterMutation::kind).containsExactly("add-broker", "add-broker", "remove-broker", "move-leader",

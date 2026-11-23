@@ -323,6 +323,14 @@ public final class HostCore {
      *
      * @throws IllegalArgumentException if it does not state a cluster (no Kafka release, no brokers, a bad topic)
      */
+    /** The domain's endpoints for the wire's; an empty message is the default (loopback). */
+    static BrokerEndpoints endpoints(RemoteProto.EndpointSpec wire) {
+        String bind = wire.getBindHost().isEmpty() ? BrokerEndpoints.LOOPBACK.bindHost() : wire.getBindHost();
+        String advertised = wire.getAdvertisedHost().isEmpty() ? bind : wire.getAdvertisedHost();
+        return new BrokerEndpoints(
+                bind, advertised, wire.getBasePort() == 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(wire.getBasePort()));
+    }
+
     static ClusterSpecification specification(RemoteProto.ClusterSpec spec) {
         if (!spec.hasKafkaRelease()) {
             throw new IllegalArgumentException("the cluster specification names no Kafka release");
@@ -333,14 +341,7 @@ public final class HostCore {
         }
         KafkaTarget target = new KafkaTarget(
                 new KafkaRelease(spec.getKafkaRelease().getMajor(), spec.getKafkaRelease().getMinor()), spec.getBrokerSettingsMap());
-        BrokerEndpoints endpoints = BrokerEndpoints.LOOPBACK;
-        if (spec.hasEndpoints()) {
-            RemoteProto.EndpointSpec wire = spec.getEndpoints();
-            String bind = wire.getBindHost().isEmpty() ? BrokerEndpoints.LOOPBACK.bindHost() : wire.getBindHost();
-            String advertised = wire.getAdvertisedHost().isEmpty() ? bind : wire.getAdvertisedHost();
-            endpoints = new BrokerEndpoints(
-                    bind, advertised, wire.getBasePort() == 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(wire.getBasePort()));
-        }
+        BrokerEndpoints endpoints = spec.hasEndpoints() ? endpoints(spec.getEndpoints()) : BrokerEndpoints.LOOPBACK;
         TopicAutoCreation auto = TopicAutoCreation.DISABLED;
         if (spec.hasTopicAutoCreation() && spec.getTopicAutoCreation().getEnabled()) {
             auto = TopicAutoCreation.enabled(spec.getTopicAutoCreation().getPartitions());
@@ -1308,13 +1309,14 @@ public final class HostCore {
                     "the definition is " + definition.getSerializedSize() + " bytes, over the host limit of " + runLimits.maxDefinitionBytes()
                             + "; it is never truncated");
         }
-        return RemoteScenarios.toPlan(definition, registry.names(), holds);
+        return RemoteScenarios.toPlan(definition, holds);
     }
 
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
-        response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities());
+        response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
+                .setDefinitionDigest(plan.provenance().getDigest());
         return response.build();
     }
 
@@ -1322,7 +1324,19 @@ public final class HostCore {
         if (request.getIdempotencyKey().isBlank()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
         }
-        return runs.create(request.getIdempotencyKey(), plan(request.getDefinition()));
+        // The definition and the target are both validated before anything exists; the capabilities and the compatibility are
+        // negotiated when the run starts, so a backend that cannot run the definition is an UNSUPPORTED run, never an invalid one.
+        RemoteScenarios.Plan plan = plan(request.getDefinition());
+        RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
+        return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));
+    }
+
+    /** A read: the retained operation of a run creation by the principal's key (#205). Never creates or reruns a run. */
+    public RemoteProto.Operation operationOfRunCreation(String key) {
+        if (runs == null) {
+            throw RemoteErrors.unsupportedFeatures(List.of("scenario.v1"));
+        }
+        return runs.operationOfCreation(key);
     }
 
     public RemoteProto.Run getRun(String runId) {

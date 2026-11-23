@@ -44,7 +44,6 @@ class CrossClientScenarioTest {
         String text = Files.readString(Path.of("..", "remote-go", "contracts", "cross-client.textproto"), StandardCharsets.UTF_8);
         RemoteProto.ScenarioDefinition.Builder definition = RemoteProto.ScenarioDefinition.newBuilder();
         TextFormat.merge(text, definition);
-        definition.putBackendOptions("executable", System.getProperty("kestrel.sidecar"));
         return definition.build();
     }
 
@@ -82,7 +81,10 @@ class CrossClientScenarioTest {
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
 
                 RemoteProto.Operation created = scenarios.createRun(
-                        RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1").setDefinition(definition).build());
+                        RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1").setDefinition(definition)
+                                .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kfake")
+                                        .putBackendOptions("executable", System.getProperty("kestrel.sidecar")))
+                                .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
                 String runId = created.getCreateRun().getRunId();
                 RemoteProto.Run published = await(scenarios, runId,

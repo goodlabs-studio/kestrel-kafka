@@ -31,6 +31,7 @@ syntax = "proto3";
 
 package kestrel.remote.v1;
 
+import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
 option java_multiple_files = false;
@@ -143,6 +144,11 @@ message GetOperationRequest {
     string session_id = 1;
     // The principal's own creation key (host scoped); the principal's credential authorises it.
     string creation_scope = 2;
+    // The principal's own RUN creation key (Scenarios.CreateRun; Proposed, D9, #205). A separate namespace from `creation_scope`:
+    // a session creation key and a run creation key never name each other's record. The principal's credential authorises it.
+    // A read of the retained operation: it never creates or reruns a scenario, and an unknown key, a key of the other
+    // namespace and an unauthorised caller all get the same NOT_FOUND. The run itself is read through Scenarios.GetRun.
+    google.protobuf.Empty run_creation_scope = 6;
   }
   string idempotency_key = 3;
   repeated string required_features = 4;
@@ -1398,7 +1404,8 @@ message ConnectionWaitTimedOut {}
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
 // credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
 service Scenarios {
-  // A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+  // A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
+  // provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
   // An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
   rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
@@ -1484,8 +1491,9 @@ message RunVariantSelection {
 
 // What the run was a run of (D8-19): fixed when the run is created and as immutable as its id.
 message DefinitionProvenance {
-  // `sha-256:<hex>` of the definition's canonical meaning (the host's idempotency fingerprint): equal meanings have equal digests
-  // whatever order a set was written in, and any difference of meaning has a different one.
+  // `sha-256:<hex>` of the PORTABLE definition's canonical meaning alone (domain `definition/v1`; #205): equal meanings have equal
+  // digests whatever order a set was written in, and any difference of meaning has a different one. The execution target
+  // (backend, options, endpoints, security) never influences it, so one definition has one digest on every backend.
   string digest = 1;
   uint32 schema_version = 2;
   string name = 3;
@@ -1535,9 +1543,12 @@ message WitnessReference {
 message ScenarioDefinition {
   uint32 schema_version = 1;
   string name = 2;
-  // The backend to run on, by name, and its options (as CreateSessionRequest).
-  string backend = 3;
-  map<string, string> backend_options = 4;
+  // Removed (#205, breaking, still Proposed): the definition says WHAT is tested, never WHERE it runs (ADR-0004). The backend, its
+  // options, the endpoint settings and the session security are the run's ExecutionTarget (CreateRunRequest.target).
+  reserved 3, 4;
+  reserved "backend", "backend_options";
+  // The logical cluster under test. A portable definition states no endpoints and no security (they come with the target):
+  // a nondefault `cluster.endpoints` or any `cluster.security` is refused INVALID_ARGUMENT.
   ClusterSpec cluster = 5;
   repeated ScenarioStep steps = 6;
   repeated ScenarioAssertion assertions = 7;
@@ -2031,6 +2042,9 @@ message ValidateScenarioResponse {
   // For a definition with variants (D8-15): `required_capability_ids` is the union over all of them, and each variant's own is
   // here by name, in declaration order. Only a variant's own ids are what a run that selects it requires.
   repeated VariantCapabilities variants = 2;
+  // The definition digest a run of it would carry in `provenance.digest` (#205): of the portable definition alone, so it is the
+  // same whatever backend and target the run is created with. Validation needs no backend and provisions nothing.
+  string definition_digest = 3;
 }
 
 message VariantCapabilities {
@@ -2043,6 +2057,29 @@ message CreateRunRequest {
   ScenarioDefinition definition = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
+  ExecutionTarget target = 5;
+}
+
+// Where and how a definition runs (#205). Write-only secrets inside `security` follow SecuritySpec: never returned, echoed,
+// logged or exported, and kept in the request identity only as a keyed digest. The effective cluster is assembled when the run
+// executes from the immutable definition and this target; neither is ever mutated.
+message ExecutionTarget {
+  // A registered backend name (required).
+  string backend = 1;
+  map<string, string> backend_options = 2;
+  // Endpoint settings of the cluster the run opens. Not set is the default (loopback).
+  EndpointSpec endpoints = 3;
+  // What the data plane protects. Not set is plaintext with no authentication.
+  SecuritySpec security = 4;
+}
+
+// What the run executed on (#205): public, never a secret. Always set on a run this host created.
+message ExecutionProvenance {
+  // The backend name the target selected.
+  string backend = 1;
+  // The backend implementation's own version. NOT SET when it is not known (the host never invents one).
+  optional string implementation_version = 2;
 }
 
 message CreateRunResult {
@@ -2103,6 +2140,8 @@ message Run {
   DefinitionProvenance provenance = 9;
   // Set when the run is TERMINAL and a variant was selected (D8-15). Not set says nothing about variants.
   RunVariantSelection selection = 10;
+  // Where the run executed (#205). Always set on a run this host created.
+  ExecutionProvenance execution = 11;
 }
 
 enum StepState {

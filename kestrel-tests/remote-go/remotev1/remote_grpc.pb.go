@@ -1281,7 +1281,8 @@ const (
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
 // credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
 type ScenariosClient interface {
-	// A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+	// A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
+	// provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
 	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
 	ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
@@ -1402,7 +1403,8 @@ func (c *scenariosClient) ExportRunEvidence(ctx context.Context, in *ExportRunEv
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
 // credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
 type ScenariosServer interface {
-	// A read with no effect: decodes and checks the definition exactly as CreateRun would, starts nothing and records nothing.
+	// A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
+	// provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
 	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
 	ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.

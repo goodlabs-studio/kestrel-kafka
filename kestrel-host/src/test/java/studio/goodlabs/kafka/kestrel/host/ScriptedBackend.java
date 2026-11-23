@@ -179,9 +179,20 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile.ofRelease(spec.target().release()));
     }
 
+    private final String name;
+
+    ScriptedBackend() {
+        this("scripted");
+    }
+
+    /** Another backend under another name, with a capability set of its own (the same definition can then run on both). */
+    ScriptedBackend(String name) {
+        this.name = name;
+    }
+
     @Override
     public String name() {
-        return "scripted";
+        return name;
     }
 
     @Override

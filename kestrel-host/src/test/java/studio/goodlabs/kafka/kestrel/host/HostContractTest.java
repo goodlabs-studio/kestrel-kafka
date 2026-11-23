@@ -54,6 +54,8 @@ class HostContractTest {
     private static final String OTHER = "another-secret-for-tests-0123456789";
 
     private final ScriptedBackend backend = new ScriptedBackend();
+    /** A second backend under another name: the same portable definition runs on either (#205). */
+    private final ScriptedBackend capable = new ScriptedBackend("scripted-capable");
     private BackendRegistry registry;
     private KestrelHost host;
     private ManagedChannel channel;
@@ -82,7 +84,7 @@ class HostContractTest {
 
     private void startWith(HostLimits limits, boolean witnesses, boolean faults, boolean holds) throws IOException {
         stop();
-        registry = BackendRegistry.of(List.of(backend));
+        registry = BackendRegistry.of(List.of(backend, capable));
         host = KestrelHost.start(HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(limits)
                 .withWitnesses(witnesses).withFaults(faults).withHolds(holds)
                 .withScenarios(scenariosServed).withRunLimits(runLimits));
@@ -2754,7 +2756,6 @@ class HostContractTest {
         return RemoteProto.ScenarioDefinition.newBuilder()
                 .setSchemaVersion(1)
                 .setName(name)
-                .setBackend("scripted")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder()
                         .setBrokers(1)
                         .addTopics(RemoteProto.TopicSpec.newBuilder().setName("t").setPartitions(1))
@@ -2764,9 +2765,18 @@ class HostContractTest {
                 .addAssertions(produceAtLeast(1));
     }
 
+    /** Where a run executes (#205): the scripted backend, with no endpoint settings and no security. */
+    private static RemoteProto.ExecutionTarget.Builder target(String backendName) {
+        return RemoteProto.ExecutionTarget.newBuilder().setBackend(backendName);
+    }
+
     private RemoteProto.Operation createRun(String key, RemoteProto.ScenarioDefinition definition) {
+        return createRun(key, definition, target("scripted").build());
+    }
+
+    private RemoteProto.Operation createRun(String key, RemoteProto.ScenarioDefinition definition, RemoteProto.ExecutionTarget target) {
         return principal.scenarios.createRun(
-                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).build());
+                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target).build());
     }
 
     private String runIdOf(RemoteProto.Operation operation) {
@@ -2829,7 +2839,6 @@ class HostContractTest {
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
         invalid.put("no name", definition(" ").build());
         invalid.put("no schema version", definition("n").setSchemaVersion(0).build());
-        invalid.put("unknown backend", definition("n").setBackend("nope").build());
         invalid.put("no cluster release", definition("n").setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)).build());
         invalid.put("no assertions", definition("n").clearAssertions().build());
         invalid.put("an unset step", definition("n").addSteps(RemoteProto.ScenarioStep.getDefaultInstance()).build());
@@ -2911,15 +2920,15 @@ class HostContractTest {
         assertThat(runIdOf(retried)).isEqualTo(runIdOf(first));
         // An equal definition built another way (map entries in another order, an explicit default) is the same definition.
         // (The scripted backend accepts the option "ok" and refuses an unknown one, so "ok" is present in both.)
-        RemoteProto.ScenarioDefinition reordered = d.toBuilder().putBackendOptions("ok", "1").putBackendOptions("z", "2").build();
-        RemoteProto.ScenarioDefinition sameMeaning = d.toBuilder().putBackendOptions("z", "2").putBackendOptions("ok", "1").build();
-        assertThat(refusedWith(() -> createRun("k1", reordered))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        RemoteProto.ExecutionTarget reordered = target("scripted").putBackendOptions("ok", "1").putBackendOptions("z", "2").build();
+        RemoteProto.ExecutionTarget sameMeaning = target("scripted").putBackendOptions("z", "2").putBackendOptions("ok", "1").build();
+        assertThat(refusedWith(() -> createRun("k1", d, reordered))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
         assertThat(refusedWith(() -> createRun("k1", d.toBuilder().setName("another").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
         assertThat(runIdOf(createRun("k1", d))).isEqualTo(runIdOf(first));
         // The semantic comparison ignores the order of map entries.
-        RemoteProto.Operation other = createRun("k2", reordered);
-        assertThat(createRun("k2", sameMeaning)).isEqualTo(other);
+        RemoteProto.Operation other = createRun("k2", d, reordered);
+        assertThat(createRun("k2", d, sameMeaning)).isEqualTo(other);
         // Exactly one run per key: two keys spent two of the two slots, the retries spent none.
         assertThat(refusedWith(() -> createRun("k3", d))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
         awaitPublished(runIdOf(first));
@@ -3128,7 +3137,7 @@ class HostContractTest {
                 c -> () -> c.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d)
                         .addRequiredFeatures("scenario.v9").setHostInstanceId("").build()),
                 c -> () -> c.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d)
-                        .addRequiredFeatures("scenario.v9").build()),
+                        .setTarget(target("scripted")).addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.cancelRun(RemoteProto.CancelRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()));
@@ -3211,6 +3220,207 @@ class HostContractTest {
             }
             assertThat(backend.last().armedRules()).as("the run restored what it armed").isEmpty();
         }
+    }
+
+    // ---- C124 .. C131: the execution target and the reconciliation of a run creation (#205, Proposed) -----------------------------
+
+    private RemoteProto.Operation getRunCreation(String key) {
+        return principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey(key).build());
+    }
+
+    private RemoteProto.ScenarioDefinition armingDefinition(String name) {
+        return definition(name)
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .build();
+    }
+
+    @Test
+    void c124_aDefinitionIsValidatedWithNoBackendAndItsDigestIsTheSameOnEveryBackendAndForEveryTarget() {
+        RemoteProto.ScenarioDefinition d = definition("c124").build();
+
+        RemoteProto.ValidateScenarioResponse validated = principal.scenarios.validateScenario(validating(d));
+
+        assertThat(validated.getDefinitionDigest()).startsWith("sha-256:");
+        assertThat(backend.sessions).as("validating provisioned nothing").isEmpty();
+        assertThat(capable.sessions).isEmpty();
+        RemoteProto.ExecutionTarget protectedTarget = target("scripted").putBackendOptions("ok", "1")
+                .setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBindHost("127.0.0.1").setBasePort(19092))
+                .setSecurity(secured(PASSWORD_SECRET)).build();
+        Map<String, RemoteProto.ExecutionTarget> targets = new java.util.LinkedHashMap<>();
+        targets.put("k1", target("scripted").build());
+        targets.put("k2", target("scripted-capable").build());
+        targets.put("k3", protectedTarget);
+        for (Map.Entry<String, RemoteProto.ExecutionTarget> entry : targets.entrySet()) {
+            String runId = runIdOf(createRun(entry.getKey(), d, entry.getValue()));
+            RemoteProto.Run run = getRun(runId);
+            assertThat(run.getProvenance().getDigest()).as("the digest of " + entry.getKey()).isEqualTo(validated.getDefinitionDigest());
+            assertThat(run.getExecution().getBackend()).isEqualTo(entry.getValue().getBackend());
+            assertThat(run.getExecution().hasImplementationVersion()).as("a version nobody reported is not invented").isFalse();
+            cancel(runId);
+        }
+        assertThat(principal.scenarios.validateScenario(validating(d.toBuilder().setName("another").build())).getDefinitionDigest())
+                .as("a difference of meaning is a different digest").isNotEqualTo(validated.getDefinitionDigest());
+    }
+
+    @Test
+    void c125_theSameDefinitionRunsOnABackendThatCanAndIsUnsupportedOnOneThatCannotAndRunsUnmodifiedOnceTheBackendAdvertisesAndImplementsIt() {
+        RemoteProto.ScenarioDefinition d = armingDefinition("c125");
+        capable.faultsAdvertised = true;
+
+        RemoteProto.Run lacking = awaitTerminal(runIdOf(createRun("k1", d, target("scripted").build())));
+        assertThat(lacking.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(lacking.getOutcome().getMissingCapabilityIdsList()).contains("fault.arming");
+        assertThat(backend.sessions).as("refused at preflight, never provisioned").isEmpty();
+
+        String capableRun = runIdOf(createRun("k2", d, target("scripted-capable").build()));
+        assertThat(awaitPublished(capableRun).getBootstrapServersCount()).isPositive();
+        cancel(capableRun);
+
+        backend.faultsAdvertised = true;
+        String upgraded = runIdOf(createRun("k3", d, target("scripted").build()));
+        assertThat(awaitPublished(upgraded).getProvenance().getDigest())
+                .as("the same definition, unmodified").isEqualTo(getRun(capableRun).getProvenance().getDigest());
+        cancel(upgraded);
+    }
+
+    @Test
+    void c126_theRunCreationIdentityIsTheDefinitionAndTheTargetTogetherAChangedTargetUnderTheSameKeyIsRefusedAndAnEquivalentRetryReturnsTheOperation() {
+        RemoteProto.ScenarioDefinition d = definition("c126").build();
+        RemoteProto.ExecutionTarget one = target("scripted").putBackendOptions("ok", "1").build();
+        RemoteProto.Operation first = createRun("k1", d, one);
+
+        assertThat(createRun("k1", d, target("scripted").putBackendOptions("ok", "1").build())).as("an equivalent retry").isEqualTo(first);
+        Map<String, RemoteProto.ExecutionTarget> changed = new java.util.LinkedHashMap<>();
+        changed.put("the backend", target("scripted-capable").putBackendOptions("ok", "1").build());
+        changed.put("an option", target("scripted").putBackendOptions("ok", "2").build());
+        changed.put("the endpoints", one.toBuilder().setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBasePort(19092)).build());
+        changed.put("a security password", one.toBuilder().setSecurity(secured(PASSWORD_SECRET)).build());
+        for (Map.Entry<String, RemoteProto.ExecutionTarget> entry : changed.entrySet()) {
+            StatusRuntimeException refused = refusal(() -> createRun("k1", d, entry.getValue()));
+            assertThat(RemoteClient.kindOf(refused)).as(entry.getKey())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+            assertThat(String.valueOf(refused.getMessage()) + RemoteClient.detailOf(refused)).doesNotContain(PASSWORD_SECRET);
+        }
+        // Two secrets that differ only in the secret are two requests; the same secret is the same request.
+        RemoteProto.Operation withSecret = createRun("k2", d, one.toBuilder().setSecurity(secured(PASSWORD_SECRET)).build());
+        assertThat(createRun("k2", d, one.toBuilder().setSecurity(secured(PASSWORD_SECRET)).build())).isEqualTo(withSecret);
+        assertThat(refusedWith(() -> createRun("k2", d, one.toBuilder().setSecurity(secured("another-" + PASSWORD_SECRET)).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(getRunCreation("k1")).isEqualTo(first);
+    }
+
+    @Test
+    void c127_anInvalidTargetIsRefusedBeforeAnyRunRecordOrBackendSessionAndSpendsNothingOfTheCap() throws IOException {
+        startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
+        RemoteProto.ScenarioDefinition d = definition("c127").build();
+        Map<String, RemoteProto.CreateRunRequest> invalid = new java.util.LinkedHashMap<>();
+        RemoteProto.CreateRunRequest.Builder base = RemoteProto.CreateRunRequest.newBuilder().setDefinition(d);
+        invalid.put("no target", base.clone().setIdempotencyKey("a").build());
+        invalid.put("no backend", base.clone().setIdempotencyKey("b").setTarget(RemoteProto.ExecutionTarget.getDefaultInstance()).build());
+        invalid.put("an unknown backend", base.clone().setIdempotencyKey("c").setTarget(target("nope")).build());
+        invalid.put("an invalid security", base.clone().setIdempotencyKey("d").setTarget(target("scripted")
+                .setSecurity(RemoteProto.SecuritySpec.newBuilder().setSasl(RemoteProto.SaslSpec.getDefaultInstance()))).build());
+        for (Map.Entry<String, RemoteProto.CreateRunRequest> entry : invalid.entrySet()) {
+            assertThat(refusedWith(() -> principal.scenarios.createRun(entry.getValue()))).as(entry.getKey())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(refusedWith(() -> getRunCreation(entry.getValue().getIdempotencyKey()))).as("no record: " + entry.getKey())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        }
+        assertThat(backend.sessions).isEmpty();
+        assertThat(capable.sessions).isEmpty();
+        runIdOf(createRun("valid", d));
+    }
+
+    @Test
+    void c128_theSecurityOfATargetReachesTheBackendAndIsNeverReturnedInARunAnOperationAnErrorOrTheExport() {
+        backend.securityAdvertised = true;
+        RemoteProto.ScenarioDefinition d = definition("c128").build();
+        RemoteProto.ExecutionTarget protectedTarget = target("scripted").setSecurity(secured(PASSWORD_SECRET)).build();
+
+        RemoteProto.Operation created = createRun("k1", d, protectedTarget);
+        String runId = runIdOf(created);
+        RemoteProto.Run running = awaitPublished(runId);
+        assertThat(backend.specifications).hasSize(1);
+        var received = backend.specifications.get(0).security();
+        assertThat(received.tls()).isPresent();
+        assertThat(received.sasl().get().users()).extracting(u -> u.name()).containsExactly("alice", "root");
+        backend.last().request();
+        signal(runId);
+        RemoteProto.Run done = awaitTerminal(runId);
+        StringBuilder everything = new StringBuilder().append(created).append(getRunCreation("k1")).append(running).append(done)
+                .append(getRun(runId)).append(new String(export(runId).getDocument().toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+        StatusRuntimeException reused = refusal(() -> createRun("k1", d, target("scripted").setSecurity(secured("another-" + PASSWORD_SECRET)).build()));
+        everything.append(reused.getMessage()).append(RemoteClient.detailOf(reused));
+        assertThat(everything.toString()).doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET).doesNotContain("alice")
+                .doesNotContain("another-" + PASSWORD_SECRET);
+        assertThat(done.getProvenance().getDigest()).as("the digest is the definition alone")
+                .isEqualTo(principal.scenarios.validateScenario(validating(d)).getDefinitionDigest());
+    }
+
+    @Test
+    void c129_aRunCreationLostAcknowledgmentIsReconciledByItsKeyWithTheRetainedOperationAndNeverCreatesOrReruns() {
+        RemoteProto.ScenarioDefinition d = definition("c129").build();
+        RemoteProto.Operation created = createRun("k1", d);
+        String runId = runIdOf(created);
+        awaitPublished(runId);
+
+        RemoteProto.Operation reconciled = getRunCreation("k1");
+        assertThat(reconciled).as("the exact retained operation").isEqualTo(created);
+        assertThat(createRun("k1", d)).as("the retry is the same operation").isEqualTo(created);
+        assertThat(refusedWith(() -> createRun("k1", d.toBuilder().setName("different").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> getRunCreation("never-used"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+
+        assertThat(backend.sessions).as("one run, one cluster: the reads and the retries started nothing").hasSize(1);
+        assertThat(getRun(runId).getState()).as("the run is still there after the reconciliation").isEqualTo(RemoteProto.RunState.RUN_STATE_RUNNING);
+    }
+
+    @Test
+    void c130_aRunCreationKeyIsASeparateNamespaceFromSessionCreationKeysAndOnlyThePrincipalReadsIt() {
+        runIdOf(createRun("run-key", definition("c130").build()));
+        open("session-key");
+
+        // Each key answers only through its own scope.
+        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setCreationScope("principal").setIdempotencyKey("run-key").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> getRunCreation("session-key"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setCreationScope("principal").setIdempotencyKey("session-key").build()).getResultCase())
+                .isEqualTo(RemoteProto.Operation.ResultCase.CREATE_SESSION);
+
+        // A caller that is not the principal learns the same whether the key exists or not, and never the operation.
+        for (RemoteClient other : List.of(session, new RemoteClient(channel, OTHER), new RemoteClient(channel, null))) {
+            RemoteProto.ErrorKind ofExisting = refusedWith(() -> other.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                    .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey("run-key").build()));
+            RemoteProto.ErrorKind ofUnknown = refusedWith(() -> other.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                    .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey("never-used").build()));
+            assertThat(ofExisting).isEqualTo(ofUnknown).isNotEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSPECIFIED);
+        }
+        // The host's own admission applies as for the other scopes.
+        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey("run-key")
+                .setHostInstanceId("another-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey("run-key")
+                .addRequiredFeatures("scenario.v9").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    @Test
+    void c131_theCreationOperationStaysSucceededWhateverTheRunLaterEndsAs() {
+        RemoteProto.ScenarioDefinition fiveProduces = definition("c131").clearAssertions().addAssertions(produceAtLeast(5)).build();
+        String runId = runIdOf(createRun("k1", fiveProduces));
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        RemoteProto.Run done = awaitTerminal(runId);
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+
+        RemoteProto.Operation creation = getRunCreation("k1");
+
+        assertThat(creation.getState()).as("the creation succeeded; the verdict is the run's").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(creation.getCreateRun().getRunId()).isEqualTo(runId);
+        assertThat(getRun(runId)).isEqualTo(done);
     }
 
     // ---- the catalogue ------------------------------------------------------------------------------------------------
@@ -5062,10 +5272,12 @@ class HostContractTest {
     }
 
     @Test
-    void c122_aScenarioDefinitionThatCarriesSecurityIsRefusedBeforeAnyRunRecordBecauseADefinitionIsRetainedExportedAndEchoed() {
+    void c122_aPortableDefinitionThatCarriesSecurityOrEndpointSettingsIsRefusedInvalidBeforeAnyRunRecordBecauseTheyBelongToTheExecutionTarget() {
         backend.securityAdvertised = true;
         RemoteProto.ScenarioDefinition base = definition("c122").build();
         RemoteProto.ScenarioDefinition secure = base.toBuilder().setCluster(base.getCluster().toBuilder().setSecurity(secured(PASSWORD_SECRET))).build();
+        RemoteProto.ScenarioDefinition endpoints = base.toBuilder().setCluster(base.getCluster().toBuilder()
+                .setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBindHost("127.0.0.1").setBasePort(19092))).build();
 
         StatusRuntimeException refused = null;
         try {
@@ -5074,11 +5286,16 @@ class HostContractTest {
             refused = e;
         }
         assertThat(refused).isNotNull();
-        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(String.valueOf(refused.getMessage()) + RemoteClient.detailOf(refused)).doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
-        assertThat(refusedWith(() -> createRun("k1", secure))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
-        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
-                .setCreationScope("principal").setIdempotencyKey("k1").build()))).as("no run record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(endpoints)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> createRun("k1", secure))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> createRun("k2", endpoints))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : List.of("k1", "k2")) {
+            assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                    .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey(key).build())))
+                    .as("no run record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        }
         assertThat(backend.specifications).as("no cluster was provisioned").isEmpty();
     }
 

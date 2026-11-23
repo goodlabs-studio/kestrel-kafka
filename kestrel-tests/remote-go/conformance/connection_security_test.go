@@ -585,25 +585,29 @@ func TestC121_aSecretIsWriteOnlyItAppearsInNoOperationErrorTraceOrHostLogAndTheR
 	}
 }
 
-func TestC122_aScenarioDefinitionThatCarriesSecurityIsRefusedBeforeAnyRunRecordBecauseADefinitionIsRetainedExportedAndEchoed(t *testing.T) {
+func TestC122_aPortableScenarioDefinitionThatCarriesSecurityOrEndpointSettingsIsRefusedInvalidBeforeAnyRunRecordBecauseTheyBelongToTheExecutionTarget(t *testing.T) {
 	f := newFixture(t)
 	chain, key := selfSignedServer(t)
-	d := scenarioDefinition("c122")
-	d.Cluster.Security = securitySpec(chain, key)
+	secured := scenarioDefinition("c122")
+	secured.Cluster.Security = securitySpec(chain, key)
+	endpoints := scenarioDefinition("c122")
+	endpoints.Cluster.Endpoints = &remotev1.EndpointSpec{BindHost: "127.0.0.1", BasePort: 19092}
 
-	_, err := f.validate(d)
-	if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED {
-		t.Fatalf("validating: %v", err)
-	}
-	if strings.Contains(err.Error(), passwordSecret) {
-		t.Fatalf("the refusal echoes a secret: %v", err)
-	}
-	_, err = f.createRunRaw("k1", d)
-	if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED {
-		t.Fatalf("creating the run: %v", err)
-	}
-	if _, err := f.clients.ops.Get(f.h.principal(), &remotev1.GetOperationRequest{Scope: &remotev1.GetOperationRequest_CreationScope{CreationScope: "principal"}, IdempotencyKey: "k1"}); kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
-		t.Fatalf("no run record: %v", err)
+	for name, d := range map[string]*remotev1.ScenarioDefinition{"security": secured, "endpoints": endpoints} {
+		_, err := f.validate(d)
+		if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
+			t.Fatalf("validating a definition with %s: %v", name, err)
+		}
+		if strings.Contains(err.Error(), passwordSecret) {
+			t.Fatalf("the refusal echoes a secret: %v", err)
+		}
+		_, err = f.createRunRaw("k-"+name, d)
+		if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
+			t.Fatalf("creating the run with %s: %v", name, err)
+		}
+		if _, err := f.getRunCreation(f.h.principal(), "k-"+name); kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
+			t.Fatalf("no run record: %v", err)
+		}
 	}
 }
 
