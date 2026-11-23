@@ -1437,8 +1437,10 @@ service Scenarios {
   // that was selected, the definition provenance (what was run) and the execution provenance (where; public, never a secret), and
   // whether the evidence the run judged was complete, where it came from and a count and kind of its witnesses. It is NOT the
   // evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
-  // what it held, and a consumer must never treat it as an authoritative value. Evidence is retrieved on its own, from the session
-  // the run used (FinishSession's complete trace, State.ReadState); this host archives none after a run ends. The same run
+  // what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
+  // evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
+  // State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
+  // and this host archives none after a run ends. The same run
   // reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
   // (retryable) and reports nothing; an unknown run is NOT_FOUND.
   rpc ExportRunReport(ExportRunReportRequest) returns (RunReportExport);
