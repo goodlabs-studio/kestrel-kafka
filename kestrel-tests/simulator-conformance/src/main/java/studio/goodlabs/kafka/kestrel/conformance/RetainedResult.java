@@ -14,6 +14,7 @@ public record RetainedResult(
         String variant,
         String fidelity,
         boolean conforms,
+        String cause,
         Side reference,
         Side subject) {
 
@@ -31,14 +32,26 @@ public record RetainedResult(
             String effectiveProfile,
             String client,
             Map<String, String> clientConfig,
-            Map<String, String> observables) {}
+            Map<String, String> observables) {
+
+        /** The run as {@link Comparison} reads it, so a retained verdict can be recomputed rather than trusted. */
+        RunRecord toRunRecord(String scenario, String variant) {
+            String[] library = client.split(" ", 2);
+            return new RunRecord(
+                    RunRecord.Role.valueOf(role),
+                    new RunRecord.Provenance(kestrelVersion, backend, backendVersion, kafkaRelease, effectiveProfile,
+                            library[0], library.length > 1 ? library[1] : "", clientConfig),
+                    scenario, variant, RunRecord.Outcome.valueOf(outcome), traceComplete,
+                    RunRecord.FaultEvidence.valueOf(faultEvidence), mechanism, observables);
+        }
+    }
 
     /** @throws IllegalArgumentException when the text is not a result of the expected shape */
     public static RetainedResult parse(String json) {
         Map<String, Object> root = Json.object(Json.parse(json), "the document");
         return new RetainedResult(
                 text(root, "schema"), text(root, "scenario"), text(root, "variant"), text(root, "fidelity"),
-                bool(root, "conforms"),
+                bool(root, "conforms"), text(root, "cause"),
                 side(Json.object(root.get("reference"), "reference")), side(Json.object(root.get("subject"), "subject")));
     }
 
