@@ -62,7 +62,7 @@ public final class HostSession {
         return verifier;
     }
 
-    /** The registered read-only recovery verifier, or null. Reading a terminal record with it is not part of B1. */
+    /** The registered read-only recovery verifier, or null. It reads only the retained terminal close or finish operation of an ended session (HostCore.operationOfSessionOrRecovery). */
     Verifier recovery() {
         return recovery;
     }

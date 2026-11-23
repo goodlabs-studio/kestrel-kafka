@@ -2562,7 +2562,8 @@ type isGetOperationRequest_Scope interface {
 }
 
 type GetOperationRequest_SessionId struct {
-	// An operation inside a session; the session's credential authorises it.
+	// An operation inside a session; the session's credential authorises it. The session's registered recovery credential
+	// (CreateSessionRequest.recovery_verifier) authorises only the retained terminal close or finish operation of an ended session.
 	SessionId string `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3,oneof"`
 }
 
@@ -2651,8 +2652,14 @@ type CreateSessionRequest struct {
 	// REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
 	// response loses nothing.
 	SessionCredentialVerifier *CredentialVerifier `protobuf:"bytes,8,opt,name=session_credential_verifier,json=sessionCredentialVerifier,proto3" json:"session_credential_verifier,omitempty"`
-	// Optional: a read-only credential for the terminal record after closure. Absent means none is registered.
-	// B1 registers it; reading a terminal record with it is not part of this slice.
+	// Optional: a read-only RECOVERY credential for the terminal record after closure (Proposed, #205). Absent means none is
+	// registered. With the secret it was made from, and only through Operations.Get in the session scope, it reads the retained
+	// terminal CloseSession or FinishSession operation of THIS session once the session has ended, so a lost close or finish
+	// acknowledgment is reconcilable by a client that holds nothing else. It authorises no mutation, inspection, state read,
+	// fault control, run operation or other operation, and nothing before the session ended. It must differ from
+	// `session_credential_verifier` (the same verifier for both is INVALID_ARGUMENT). A session that does not exist, a wrong
+	// secret, a session with no recovery verifier and a record that is not a terminal lifecycle operation all give the same
+	// NOT_FOUND. The verifier is write-only: no response returns it.
 	RecoveryVerifier *CredentialVerifier `protobuf:"bytes,9,opt,name=recovery_verifier,json=recoveryVerifier,proto3" json:"recovery_verifier,omitempty"`
 	HostInstanceId   string              `protobuf:"bytes,10,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields

@@ -237,7 +237,7 @@ public final class RemoteServices {
                         core.authenticatePrincipal(secret());
                         return core.operationOfRunCreation(request.getIdempotencyKey());
                     case SESSION_ID:
-                        return core.operationOfSession(core.authorised(request.getSessionId(), secret()), request.getIdempotencyKey());
+                        return core.operationOfSessionOrRecovery(request.getSessionId(), secret(), request.getIdempotencyKey());
                     default:
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "name a session or a creation scope");
                 }

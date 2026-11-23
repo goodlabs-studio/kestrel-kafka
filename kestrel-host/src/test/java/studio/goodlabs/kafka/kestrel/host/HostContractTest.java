@@ -3423,6 +3423,131 @@ class HostContractTest {
         assertThat(getRun(runId)).isEqualTo(done);
     }
 
+    // ---- C132 .. C134: the recovery credential (#205, Proposed) ----------------------------------------------------------------
+
+    private static final String RECOVERY = "recovery-secret-for-tests-0123456789";
+
+    private RemoteProto.Opened openRecoverable(String key) {
+        RemoteProto.Operation operation = principal.sessions.createSession(RemoteClient.create(key, SESSION)
+                .setRecoveryVerifier(RemoteClient.verifierOf(RECOVERY)).build());
+        assertThat(operation.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        return operation.getCreateSession().getOpened();
+    }
+
+    private RemoteProto.Operation readAs(RemoteClient who, String sessionId, String key) {
+        return who.operations.get(RemoteProto.GetOperationRequest.newBuilder().setSessionId(sessionId).setIdempotencyKey(key).build());
+    }
+
+    private static RemoteProto.ErrorDetail detailOfRefusal(Runnable call) {
+        try {
+            call.run();
+        } catch (StatusRuntimeException e) {
+            return RemoteClient.detailOf(e);
+        }
+        throw new AssertionError("the call was not refused");
+    }
+
+    @Test
+    void c132_aRecoveryCredentialReadsTheRetainedTerminalCloseOrFinishOperationOfItsSessionAndNothingBeforeTheSessionEnded() {
+        RemoteClient recovery = new RemoteClient(channel, RECOVERY);
+        String closed = openRecoverable("k1").getSessionId();
+        String finished = openRecoverable("k2").getSessionId();
+        assertThat(refusedWith(() -> readAs(recovery, closed, "c1")))
+                .as("before the session ended there is no terminal operation to read").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+
+        RemoteProto.Operation closeAck = session.sessions.closeSession(
+                RemoteProto.CloseSessionRequest.newBuilder().setSessionId(closed).setIdempotencyKey("c1").build());
+        RemoteProto.Operation finishAck = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(finished).setIdempotencyKey("f1").build());
+
+        // The acknowledgments are discarded: the credential alone reconciles both, exactly as retained.
+        assertThat(readAs(recovery, closed, "c1")).isEqualTo(closeAck);
+        assertThat(readAs(recovery, finished, "f1")).isEqualTo(finishAck);
+        assertThat(readAs(recovery, finished, "f1").getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.FINISH_SESSION);
+        // The session credential keeps reading what it always read.
+        assertThat(readAs(session, closed, "c1")).isEqualTo(closeAck);
+        // The recovery credential of one session reads no key of another.
+        assertThat(refusedWith(() -> readAs(recovery, finished, "c1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> readAs(recovery, closed, "f1"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c133_aRecoveryCredentialAuthorisesNothingButThatReadAndWrongOrAbsentCredentialsCannotTellASessionFromNone() {
+        backend.faultsAdvertised = true;
+        RemoteClient recovery = new RemoteClient(channel, RECOVERY);
+        String id = openRecoverable("k1").getSessionId();
+        arm(id, "a1", returnsError("r1"));
+        String plain = open("k2").getSessionId();
+        session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(plain).setIdempotencyKey("c1").build());
+
+        // Not a mutation, an inspection, a fault control or an unrelated operation, while the session is open or after it ended.
+        for (int phase = 0; phase < 2; phase++) {
+            String stage = phase == 0 ? "while the session is open" : "after the session ended";
+            assertThat(refusedWith(() -> readAs(recovery, id, "a1"))).as("an unrelated fault mutation, " + stage)
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> recovery.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder()
+                    .setSessionId(id).setIdempotencyKey("rc").build()))).as("a close, " + stage).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> recovery.sessions.finishSession(RemoteProto.FinishSessionRequest.newBuilder()
+                    .setSessionId(id).setIdempotencyKey("rf").build()))).as("a finish, " + stage).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> recovery.faults.armFault(RemoteProto.ArmFaultRequest.newBuilder()
+                    .setSessionId(id).setIdempotencyKey("ra").setRule(returnsError("r2")).build()))).as("an arm, " + stage)
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> recovery.faults.disarmFault(RemoteProto.DisarmFaultRequest.newBuilder()
+                    .setSessionId(id).setIdempotencyKey("rd").setRuleId("r1").build()))).as("a disarm, " + stage)
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> recovery.faults.getFault(RemoteProto.GetFaultRequest.newBuilder()
+                    .setSessionId(id).setRuleId("r1").build()))).as("a fault status, " + stage).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(refusedWith(() -> recovery.events.await(RemoteProto.AwaitRequest.newBuilder().setSessionId(id).build())))
+                    .as("an await, " + stage).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+            assertThat(backend.sessions.get(0).isClosed()).as("the refused close released nothing, " + stage).isEqualTo(phase == 1);
+            if (phase == 0) {
+                session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c1").build());
+            }
+        }
+        assertThat(readAs(recovery, id, "c1").getResultCase()).as("the terminal close is the one thing it reads")
+                .isEqualTo(RemoteProto.Operation.ResultCase.CLOSE_SESSION);
+
+        // No recovery credential registered: no access with any secret; wrong credentials and no session answer the same.
+        RemoteProto.ErrorDetail ofWrongSecret = detailOfRefusal(() -> readAs(new RemoteClient(channel, OTHER), id, "c1"));
+        RemoteProto.ErrorDetail ofUnregistered = detailOfRefusal(() -> readAs(recovery, plain, "c1"));
+        RemoteProto.ErrorDetail ofUnknown = detailOfRefusal(() -> readAs(recovery, "no-such-session", "c1"));
+        assertThat(ofWrongSecret.getKind()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(ofUnregistered).isEqualTo(ofWrongSecret);
+        assertThat(ofUnknown).isEqualTo(ofWrongSecret);
+        assertThat(readAs(session, plain, "c1").getResultCase()).as("the session credential still reads its own session")
+                .isEqualTo(RemoteProto.Operation.ResultCase.CLOSE_SESSION);
+    }
+
+    @Test
+    void c134_oneVerifierCannotBeBothTheSessionCredentialAndTheRecoveryCredentialAndNoVerifierIsEverReturned() {
+        RemoteProto.CreateSessionRequest same = RemoteClient.create("k1", SESSION)
+                .setRecoveryVerifier(RemoteClient.verifierOf(SESSION)).build();
+
+        assertThat(refusedWith(() -> principal.sessions.createSession(same))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).as("nothing was opened").isEmpty();
+
+        RemoteProto.Operation created = principal.sessions.createSession(RemoteClient.create("k2", SESSION)
+                .setRecoveryVerifier(RemoteClient.verifierOf(RECOVERY)).build());
+        String id = created.getCreateSession().getOpened().getSessionId();
+        RemoteProto.Operation closed = session.sessions.closeSession(
+                RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c1").build());
+        RemoteProto.Operation read = readAs(new RemoteClient(channel, RECOVERY), id, "c1");
+        java.nio.charset.Charset raw = java.nio.charset.StandardCharsets.ISO_8859_1;
+        for (RemoteProto.Operation operation : List.of(created, closed, read)) {
+            String text = new String(operation.toByteArray(), raw);
+            assertThat(text)
+                    .doesNotContain(new String(RemoteClient.verifierOf(RECOVERY).getDigest().toByteArray(), raw))
+                    .doesNotContain(new String(RemoteClient.verifierOf(SESSION).getDigest().toByteArray(), raw))
+                    .doesNotContain(RECOVERY);
+        }
+        // The same request retried is the same operation, and a different recovery verifier under the key is a different request.
+        assertThat(principal.sessions.createSession(RemoteClient.create("k2", SESSION)
+                .setRecoveryVerifier(RemoteClient.verifierOf(RECOVERY)).build())).isEqualTo(created);
+        assertThat(refusedWith(() -> principal.sessions.createSession(RemoteClient.create("k2", SESSION)
+                .setRecoveryVerifier(RemoteClient.verifierOf(OTHER)).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+    }
+
     // ---- the catalogue ------------------------------------------------------------------------------------------------
 
     @Test

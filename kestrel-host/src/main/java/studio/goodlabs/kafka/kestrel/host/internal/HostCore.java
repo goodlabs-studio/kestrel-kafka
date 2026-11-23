@@ -276,6 +276,11 @@ public final class HostCore {
         }
         Verifier session = verifier(request.getSessionCredentialVerifier(), "session credential verifier");
         Verifier recovery = request.hasRecoveryVerifier() ? verifier(request.getRecoveryVerifier(), "recovery verifier") : null;
+        if (recovery != null && recovery.sameAs(session)) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "the recovery verifier is the session credential verifier: a credential that reads the terminal record of a "
+                            + "session must not also be the one that has every right within it");
+        }
         if (!registry.names().contains(request.getBackend())) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "no backend named '" + request.getBackend() + "'; available: " + registry.names());
@@ -598,6 +603,42 @@ public final class HostCore {
             }
             return record.operation();
         }
+    }
+
+    /**
+     * The session scope of {@code Operations.Get} (ADR-0017 section 5, #205): the session's own credential reads any of its
+     * records; the registered recovery credential reads only the retained terminal close or finish operation of a session
+     * that has ended, and nothing else. A session that does not exist, a credential that is neither, a recovery credential
+     * with nothing terminal to read and a record that is not a terminal lifecycle operation are all the same refusal.
+     */
+    public RemoteProto.Operation operationOfSessionOrRecovery(String sessionId, byte[] secret, String key) {
+        HostSession session;
+        synchronized (lock) {
+            session = sessions.get(sessionId);
+        }
+        Verifier none = Verifier.sha256Of(new byte[0]);
+        boolean owner = (session == null ? none : session.verifier()).accepts(secret);
+        boolean recovering = session != null && session.recovery() != null && session.recovery().accepts(secret);
+        if (session != null && owner) {
+            return operationOfSession(session, key);
+        }
+        if (session != null && recovering && session.ended()) {
+            synchronized (session) {
+                OperationRecord record = session.operations().get(key);
+                if (record != null && isTerminalLifecycle(record.operation())) {
+                    return record.operation();
+                }
+            }
+        }
+        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such session, or not yours");
+    }
+
+    private static boolean isTerminalLifecycle(RemoteProto.Operation operation) {
+        if (operation.getState() != RemoteProto.OperationState.SUCCEEDED) {
+            return false;
+        }
+        return operation.getResultCase() == RemoteProto.Operation.ResultCase.CLOSE_SESSION
+                || operation.getResultCase() == RemoteProto.Operation.ResultCase.FINISH_SESSION;
     }
 
     public RemoteProto.Operation operationOfSession(HostSession session, String key) {

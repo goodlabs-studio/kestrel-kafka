@@ -140,7 +140,8 @@ service Operations {
 
 message GetOperationRequest {
   oneof scope {
-    // An operation inside a session; the session's credential authorises it.
+    // An operation inside a session; the session's credential authorises it. The session's registered recovery credential
+    // (CreateSessionRequest.recovery_verifier) authorises only the retained terminal close or finish operation of an ended session.
     string session_id = 1;
     // The principal's own creation key (host scoped); the principal's credential authorises it.
     string creation_scope = 2;
@@ -185,8 +186,14 @@ message CreateSessionRequest {
   // REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
   // response loses nothing.
   CredentialVerifier session_credential_verifier = 8;
-  // Optional: a read-only credential for the terminal record after closure. Absent means none is registered.
-  // B1 registers it; reading a terminal record with it is not part of this slice.
+  // Optional: a read-only RECOVERY credential for the terminal record after closure (Proposed, #205). Absent means none is
+  // registered. With the secret it was made from, and only through Operations.Get in the session scope, it reads the retained
+  // terminal CloseSession or FinishSession operation of THIS session once the session has ended, so a lost close or finish
+  // acknowledgment is reconcilable by a client that holds nothing else. It authorises no mutation, inspection, state read,
+  // fault control, run operation or other operation, and nothing before the session ended. It must differ from
+  // `session_credential_verifier` (the same verifier for both is INVALID_ARGUMENT). A session that does not exist, a wrong
+  // secret, a session with no recovery verifier and a record that is not a terminal lifecycle operation all give the same
+  // NOT_FOUND. The verifier is write-only: no response returns it.
   CredentialVerifier recovery_verifier = 9;
   string host_instance_id = 10;
 }
