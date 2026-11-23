@@ -15,6 +15,8 @@ import studio.goodlabs.kafka.kestrel.conformance.RunRecord.Role;
 class ComparisonTest {
 
     private static final Set<String> INVARIANTS = Set.of("acked", "readable");
+    private static final Comparison.Contract CONTRACT =
+            new Comparison.Contract(INVARIANTS, Map.of("acked", "3", "readable", "a,b,c"));
     private static final Map<String, String> CONFIG = Map.of("acks", "all", "enable.idempotence", "true");
 
     private static Provenance provenance(String backend, String release) {
@@ -35,7 +37,7 @@ class ComparisonTest {
     }
 
     private static Comparison.Result compare(RunRecord reference, RunRecord subject) {
-        return Comparison.compare(reference, subject, INVARIANTS);
+        return Comparison.compare(reference, subject, CONTRACT);
     }
 
     @Test
@@ -62,10 +64,45 @@ class ComparisonTest {
 
     @Test
     void aDifferingInvariantIsDivergentEvenWhenBothPassed() {
+        // an agreed invariant that the expectation does not pin still has to agree between the sides
+        Comparison.Contract contract = new Comparison.Contract(Set.of("acked", "readable", "extra"), Map.of("acked", "3"));
+        RunRecord ref = run(Role.REFERENCE, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", Map.of("acked", "3", "readable", "a,b,c", "extra", "x"));
+        RunRecord sub = run(Role.SUBJECT, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", Map.of("acked", "3", "readable", "a,c,b", "extra", "x"));
+        Comparison.Result result = Comparison.compare(ref, sub, contract);
+        assertThat(result.fidelity()).isEqualTo(FidelityClass.DIVERGENT);
+        assertThat(result.cause()).isEqualTo(Comparison.Cause.INVARIANT_DIFFERS);
+        assertThat(result.details()).singleElement().asString().contains("readable").contains("a,b,c").contains("a,c,b");
+    }
+
+    @Test
+    void twoRunsThatAgreeOnTheSameWrongAnswerAreNotAConformance() {
+        Map<String, String> wrong = Map.of("acked", "3", "readable", "a,b");
+        RunRecord ref = run(Role.REFERENCE, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", wrong);
+        RunRecord sub = run(Role.SUBJECT, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", wrong);
+        Comparison.Result result = compare(ref, sub);
+        assertThat(result.conforms()).isFalse();
+        assertThat(result.fidelity()).isEqualTo(FidelityClass.INCONCLUSIVE);
+        assertThat(result.cause()).isEqualTo(Comparison.Cause.REFERENCE_EXPECTATION_NOT_MET);
+    }
+
+    @Test
+    void twoEquallyIncompleteScansAreNotAConformance() {
+        Comparison.Contract contract = new Comparison.Contract(Set.of("physical-scan"),
+                Map.of("physical-scan", "complete=true;unique=ESTABLISHED;no-loss=ESTABLISHED"));
+        Map<String, String> incomplete = Map.of("physical-scan", "complete=false;unique=UNDECIDED;no-loss=UNDECIDED");
+        RunRecord ref = run(Role.REFERENCE, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", incomplete);
+        RunRecord sub = run(Role.SUBJECT, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", incomplete);
+        Comparison.Result result = Comparison.compare(ref, sub, contract);
+        assertThat(result.conforms()).isFalse();
+        assertThat(result.fidelity()).isEqualTo(FidelityClass.INCONCLUSIVE);
+    }
+
+    @Test
+    void aSubjectThatPassedItsRunWithoutShowingTheRequiredBehaviourIsDivergentWhenTheReferenceDid() {
         RunRecord sub = run(Role.SUBJECT, Outcome.PASSED, FaultEvidence.NOT_REQUIRED, "none", Map.of("acked", "3", "readable", "a,c,b"));
         Comparison.Result result = compare(reference(Outcome.PASSED), sub);
         assertThat(result.fidelity()).isEqualTo(FidelityClass.DIVERGENT);
-        assertThat(result.details()).singleElement().asString().contains("readable").contains("a,b,c").contains("a,c,b");
+        assertThat(result.cause()).isEqualTo(Comparison.Cause.SUBJECT_EXPECTATION_NOT_MET);
     }
 
     @Test
@@ -163,10 +200,11 @@ class ComparisonTest {
 
     @Test
     void theArgumentsAreAReferenceThenASubjectAndAtLeastOneInvariant() {
-        assertThatThrownBy(() -> Comparison.compare(subject(Outcome.PASSED), reference(Outcome.PASSED), INVARIANTS))
+        assertThatThrownBy(() -> Comparison.compare(subject(Outcome.PASSED), reference(Outcome.PASSED), CONTRACT))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Comparison.compare(reference(Outcome.PASSED), subject(Outcome.PASSED), Set.of()))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Comparison.Contract(Set.of(), Map.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Comparison.Contract(INVARIANTS, Map.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Comparison.Contract(INVARIANTS, Map.of("other", "x"))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

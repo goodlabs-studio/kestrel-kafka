@@ -159,8 +159,12 @@ public final class PhysicalLogScan {
             return lost;
         }
 
-        /** Within each partition the offsets of the entries are strictly increasing and, per logical key, in the order given. */
-        public Verdict orderedWithinPartitions() {
+        /**
+         * The offsets the scan returned for each partition are strictly increasing. This is a property of the scan, not
+         * of the records: it says nothing about whether logical records were appended in the order they should have
+         * been. For that, see {@link #logicalOrder}.
+         */
+        public Verdict offsetsStrictlyIncreasing() {
             if (!complete()) {
                 return Verdict.UNDECIDED;
             }
@@ -171,6 +175,41 @@ public final class PhysicalLogScan {
                 if (before != null && before >= entry.offset()) {
                     return Verdict.VIOLATED;
                 }
+            }
+            return Verdict.ESTABLISHED;
+        }
+
+        /**
+         * The logical records of one partition were appended in the order given: read in offset order, the expected ids
+         * that are present occur in the order of {@code expectedSequence}, each as its first occurrence (a repeat is
+         * {@link #uniqueness}'s business). A record that is missing is {@link #noLoss}'s business, not an ordering fault.
+         */
+        public Verdict logicalOrder(String topic, int partition, List<String> expectedSequence) {
+            if (!complete()) {
+                return Verdict.UNDECIDED;
+            }
+            Map<String, Integer> rank = new HashMap<>();
+            for (int i = 0; i < expectedSequence.size(); i++) {
+                rank.putIfAbsent(expectedSequence.get(i), i);
+            }
+            List<Entry> ofPartition = new ArrayList<>();
+            for (Entry entry : inRange()) {
+                if (entry.topic().equals(topic) && entry.partition() == partition && rank.containsKey(entry.logicalId())) {
+                    ofPartition.add(entry);
+                }
+            }
+            ofPartition.sort(java.util.Comparator.comparingLong(Entry::offset));
+            Set<String> seen = new java.util.HashSet<>();
+            int highest = -1;
+            for (Entry entry : ofPartition) {
+                if (!seen.add(entry.logicalId())) {
+                    continue;
+                }
+                int r = rank.get(entry.logicalId());
+                if (r < highest) {
+                    return Verdict.VIOLATED;
+                }
+                highest = r;
             }
             return Verdict.ESTABLISHED;
         }
