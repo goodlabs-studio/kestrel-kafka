@@ -179,7 +179,7 @@ S5 (PR #190, merged) is **Proposed** (ADR-0017 "Decisions for review (D9 scenari
 | D9-12 / 13 isolation, ownership | exists (C73) for sessions | Partial |
 | D9-14 / 15 typed errors, version rejection | S5 | Verified for runs (Proposed; C74, C80, C83) |
 | D9-16 host failure semantics | exists (C71, C72) for sessions; a killed-host Go test for runs | Partial (no recorded terminal outcome survives a host) |
-| D9-17 / 18 retention, limits for runs | S5, S9c | Partial: limits Verified (caps C80, the retained event window and the streams open on a run, advertised: C92, C93); retention is the host's life and the run cap (never evicted), and **expiry is not built**: it would reverse the accepted-in-principle rule that a run is never evicted, which is the owner's decision (ADR-0017, D9 scenario runs) |
+| D9-17 / 18 retention, limits for runs | S5, S9c | Partial: limits Verified (caps C80, the retained event window and the streams open on a run, advertised: C92, C93); retention is the host's life and the run cap (never evicted), and **expiry is not built**: it would reverse the accepted-in-principle rule that a run is never evicted, which was the owner's decision: never-evict is retained for the current child host and expiry is deferred until long-lived or shared hosting has a result-retention and idempotency contract (decided 2026-11-22, ADR-0017 "Owner decisions of 2026-11-22") |
 | D9-19 external barrier | S5, S9b | Verified (Proposed; the final signal C75 and named barriers C85, C87) |
 | D9-21 durable run recovery | none | Deferred (E) |
 

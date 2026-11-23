@@ -978,7 +978,10 @@ service Faults {
   rpc ArmFault(ArmFaultRequest) returns (Operation);
   // Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
   rpc DisarmFault(DisarmFaultRequest) returns (Operation);
-  // Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+  // Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
+  // It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
+  // call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
+  // and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
   rpc DisarmAllFaults(DisarmAllFaultsRequest) returns (Operation);
   // A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
   rpc WaitFault(WaitFaultRequest) returns (WaitFaultResponse);
@@ -1109,6 +1112,8 @@ message DisarmAllFaultsRequest {
   string host_instance_id = 4;
 }
 
+// The report of DisarmAllFaults, which covers REQUEST rules only; a connection rule is neither listed in `disarmed` nor in
+// `residual` and stays armed (it is disarmed with DisarmConnectionRule or by the end of the session).
 // The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
 // "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
 // is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.

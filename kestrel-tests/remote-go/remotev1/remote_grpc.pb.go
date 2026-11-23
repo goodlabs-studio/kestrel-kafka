@@ -718,7 +718,10 @@ type FaultsClient interface {
 	ArmFault(ctx context.Context, in *ArmFaultRequest, opts ...grpc.CallOption) (*Operation, error)
 	// Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
 	DisarmFault(ctx context.Context, in *DisarmFaultRequest, opts ...grpc.CallOption) (*Operation, error)
-	// Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+	// Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
+	// It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
+	// call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
+	// and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
 	DisarmAllFaults(ctx context.Context, in *DisarmAllFaultsRequest, opts ...grpc.CallOption) (*Operation, error)
 	// A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
 	WaitFault(ctx context.Context, in *WaitFaultRequest, opts ...grpc.CallOption) (*WaitFaultResponse, error)
@@ -885,7 +888,10 @@ type FaultsServer interface {
 	ArmFault(context.Context, *ArmFaultRequest) (*Operation, error)
 	// Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
 	DisarmFault(context.Context, *DisarmFaultRequest) (*Operation, error)
-	// Removes every rule armed through this service, continuing past failures. A mutation; its result is the report.
+	// Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
+	// It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
+	// call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
+	// and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
 	DisarmAllFaults(context.Context, *DisarmAllFaultsRequest) (*Operation, error)
 	// A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
 	WaitFault(context.Context, *WaitFaultRequest) (*WaitFaultResponse, error)

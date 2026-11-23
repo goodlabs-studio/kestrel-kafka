@@ -51,12 +51,15 @@ The infeasible rows on the pinned kfake, each refused naming the exact capabilit
 - **Stale metadata views (D1-12, D5a-07)**: a hold on Metadata needs a contract of a new kind (the hold contract proves holds by the witness of their effect, and Metadata has none; what "stale" means is client behaviour). That is a design to review, recorded in the matrix, not a slice to rush.
 - **Flexible headers and protocol families across clients (D6-04, D6-05)**: not driven.
 
-## Decisions waiting for the owner
+## Decisions of the owner (2026-11-22)
 
-1. **Run expiry (D9-17)**: runs are never evicted (the accepted-in-principle rule), so a long-lived host fills its run cap and then refuses new runs. Expiry would reverse that rule. Choose: keep never-evict and size the cap, or accept expiry with a defined terminal-record contract.
-2. **The two designs written in the last round** (ADR-0017, "Decisions for review (connection rules and session security)"): connection rules as a family of their own on the `Faults` service with a ledger that `DisarmAllFaults` does not cover, and write-only secrets with an HMAC digest in the request identity and the trust anchor returned as public material. They were decided conservatively by the implementing agent and are Proposed; the owner may keep, change or reject them.
-3. **Acceptance of the Proposed remote surface as a whole** (ADR-0017): witnesses, faults, connection rules, scenario runs, composition, evidence, group and topology witnesses, security. None is accepted; the API-design policy asks for the review of the whole before any of it is called a stable API.
-4. **TLS on the host's own listener and the publication of the host**: Deferred, and a precondition of a shared or published host.
+These were the decisions waiting for the owner; the owner decided them on 2026-11-22 (ADR-0017, "Owner decisions of 2026-11-22"). **None accepts a contract.**
+
+1. **Run expiry (D9-17): never-evict is retained** for the current child host. The run cap and the explicit `RESOURCE_EXHAUSTED` stay. Expiry is deferred until long-lived or shared hosting has a coherent result-retention and idempotency contract.
+2. **Connection-rule wire design: the separate ledger is retained provisionally.** `DisarmAllFaults` covers request rules only and does not clean up connection rules (they stay armed until `DisarmConnectionRule` or the end of the session); the proto comments, ADR-0017 and this page say so, and row C116 proves it.
+3. **Session security: write-only credentials and per-host keyed HMAC fingerprints are the proposed design.** The redaction acceptance tests (rows C121, C123) are preserved.
+4. **ADR-0017 stays Proposed** until the accumulated API is reviewed coherently; merging implementations does not accept contracts. The API-design policy asks for the review of the whole before any of it is called a stable API.
+5. **TLS on the host's own listener is deferred** while the host is loopback-only and unpublished. An authenticated, encrypted transport is required before a non-loopback, shared or published host is permitted.
 
 ## How this was checked
 

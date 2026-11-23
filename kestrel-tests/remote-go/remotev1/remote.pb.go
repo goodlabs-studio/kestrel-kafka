@@ -7595,6 +7595,8 @@ func (x *DisarmAllFaultsRequest) GetHostInstanceId() string {
 	return ""
 }
 
+// The report of DisarmAllFaults, which covers REQUEST rules only; a connection rule is neither listed in `disarmed` nor in
+// `residual` and stays armed (it is disarmed with DisarmConnectionRule or by the end of the session).
 // The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
 // "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
 // is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.
