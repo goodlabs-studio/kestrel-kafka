@@ -63,6 +63,16 @@ func cloneString(s *string) *string {
 func strp(s string) *string { return &s }
 func i32p(i int32) *int32   { return &i }
 
+// produceAcksOf reads the acknowledgment mode of a Produce request as it was received, nil for any other request.
+func produceAcksOf(r kmsg.Request) *int16 {
+	req, ok := r.(*kmsg.ProduceRequest)
+	if !ok {
+		return nil
+	}
+	acks := req.Acks
+	return &acks
+}
+
 // fetchSessionOf reads the fetch session of a Fetch request, nil for any other request and for a
 // Fetch of a version that has no sessions.
 func fetchSessionOf(r kmsg.Request) *FetchSession {

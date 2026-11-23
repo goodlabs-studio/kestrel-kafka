@@ -37,6 +37,11 @@ public final class ObservationCapabilities {
     public static final CapabilityId RESPONSE_ERRORS = field("response-written.errors");
     public static final CapabilityId REQUEST_BYTES = field("request-observed.bytes");
     public static final CapabilityId RESPONSE_BYTES = field("response-written.bytes");
+    /**
+     * The acknowledgment mode ({@code acks}) of a Produce, decoded from the request the backend received, never inferred
+     * from a client setting.
+     */
+    public static final CapabilityId PRODUCE_ACKS = field("request-observed.produce-acks");
 
     /**
      * The connection an event concerns (#120): an opaque, session-scoped id minted when the

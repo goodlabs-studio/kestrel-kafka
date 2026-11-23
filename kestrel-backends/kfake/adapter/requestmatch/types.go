@@ -83,6 +83,9 @@ type Request struct {
 	// GroupID is the consumer group the request addresses, empty for a request that carries none. Unlike
 	// Group it is present in every version of the request kind (OffsetCommit version 0 has no member).
 	GroupID string
+	// ProduceAcks is the acknowledgment mode the Produce request carried (-1 all in-sync replicas, 0 none, 1 leader),
+	// nil for every other request. Decoded from the received request, never inferred from a client setting.
+	ProduceAcks *int16
 	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
 	// transport could not attribute a frame to the request. It is read from the wire, not computed.
 	Bytes *int
@@ -103,6 +106,10 @@ func (r Request) clone() Request {
 	if r.Connection != nil {
 		c := *r.Connection
 		r.Connection = &c
+	}
+	if r.ProduceAcks != nil {
+		a := *r.ProduceAcks
+		r.ProduceAcks = &a
 	}
 	if r.FetchSession != nil {
 		s := *r.FetchSession

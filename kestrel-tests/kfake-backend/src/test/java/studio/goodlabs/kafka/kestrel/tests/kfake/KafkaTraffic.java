@@ -167,7 +167,13 @@ final class KafkaTraffic
 
     /** A producer that does not retry on its own: the point is what the client is told. */
     static KafkaProducer<byte[], byte[]> producer(ClusterSession session) {
+        return producer(session, "all");
+    }
+
+    /** A producer whose {@code acks} the client chose, so what the backend reports can be compared with it. */
+    static KafkaProducer<byte[], byte[]> producer(ClusterSession session, String acks) {
         Properties config = new Properties();
+        config.put(ProducerConfig.ACKS_CONFIG, acks);
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
         config.put(ProducerConfig.RETRIES_CONFIG, 0);
         config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false);
@@ -262,6 +268,19 @@ final class KafkaTraffic
             }
         }
         waitForRecordedEvents(session);
+    }
+
+    /** One Produce with the given {@code acks} from a producer of its own, which is closed (and so flushed) afterwards. */
+    @Override
+    public void sendProduceWithAcks(ClusterSession session, short acks) {
+        try (KafkaProducer<byte[], byte[]> producer = producer(session, String.valueOf(acks))) {
+            producer.send(new ProducerRecord<>("contract-topic", 0, null, "value".getBytes())).get(15, TimeUnit.SECONDS);
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produce did not succeed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     /** One Produce whose value is the given number of bytes, from the session's producer. */

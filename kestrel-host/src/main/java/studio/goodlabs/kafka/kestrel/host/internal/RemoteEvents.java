@@ -112,6 +112,7 @@ final class RemoteEvents {
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
+            e.produceAcks().ifPresent(observed::setProduceAcks);
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             RemoteProto.ObservedEvent.RuleMatched.Builder matched = RemoteProto.ObservedEvent.RuleMatched.newBuilder()

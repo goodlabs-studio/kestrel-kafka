@@ -144,6 +144,14 @@ public final class ObservingBackend implements ClusterBackend {
         BYTES_REQUEST_CONSTANT,
         /** A response is reported with a size of 0. */
         BYTES_RESPONSE_ZERO,
+        /** Every Produce reports acks=1, whatever it carried. */
+        ACKS_CONSTANT,
+        /** A Produce with acks=0 reports no acknowledgment mode, as if 0 meant absent. */
+        ACKS_ZERO_IS_ABSENT,
+        /** A Produce reports acks=-1 as 1 (the sign is lost). */
+        ACKS_NEGATIVE_AS_LEADER,
+        /** The acknowledgment mode is reported although the backend does not advertise it. */
+        ACKS_NAMED_WITHOUT_CAPABILITY,
         /** Every request is reported on a connection of its own, so one connection's events do not share an identity. */
         CONNECTION_PER_REQUEST,
         /** Every client is reported on the same connection, so two clients are not told apart. */
@@ -377,6 +385,7 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_ERRORS,
             ObservationCapabilities.REQUEST_BYTES,
             ObservationCapabilities.RESPONSE_BYTES,
+            ObservationCapabilities.PRODUCE_ACKS,
             ObservationCapabilities.REQUEST_CONNECTION,
             ObservationCapabilities.RESPONSE_CONNECTION,
             ObservationCapabilities.CONNECTION_CLOSED_CONNECTION);
@@ -616,6 +625,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
                 ((Session) session).handleRequest(false, payloadBytes);
+            }
+
+            @Override
+            public void sendProduceWithAcks(ClusterSession session, short acks) {
+                ((Session) session).handleRequest(false, 5, acks);
             }
 
             @Override
@@ -1981,8 +1995,30 @@ public final class ObservingBackend implements ClusterBackend {
             handleRequest(idempotent, 5);
         }
 
+        /** What the double says about the acknowledgment mode of the Produce it just handled. */
+        private java.util.OptionalInt reportedAcks(short acks) {
+            if (!has(ObservationCapabilities.PRODUCE_ACKS)) {
+                return flaw == Flaw.ACKS_NAMED_WITHOUT_CAPABILITY ? java.util.OptionalInt.of(acks) : java.util.OptionalInt.empty();
+            }
+            if (flaw == Flaw.ACKS_CONSTANT) {
+                return java.util.OptionalInt.of(1);
+            }
+            if (flaw == Flaw.ACKS_ZERO_IS_ABSENT && acks == 0) {
+                return java.util.OptionalInt.empty();
+            }
+            if (flaw == Flaw.ACKS_NEGATIVE_AS_LEADER && acks == -1) {
+                return java.util.OptionalInt.of(1);
+            }
+            return java.util.OptionalInt.of(acks);
+        }
+
         /** A Produce of one record with a value of {@code payload} bytes: a 100-byte frame plus the payload. */
         void handleRequest(boolean idempotent, int payload) {
+            handleRequest(idempotent, payload, (short) -1);
+        }
+
+        /** A Produce with the acknowledgment mode {@code acks}, which the client chose. */
+        void handleRequest(boolean idempotent, int payload, short acks) {
             long requestNumber;
             List<FaultRule> rules;
             ProducerIdentity identity;
@@ -2019,6 +2055,7 @@ public final class ObservingBackend implements ClusterBackend {
                                 : java.util.OptionalInt.empty(),
                         false,
                         named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        reportedAcks(acks),
                         Optional.empty())));
             }
             EventId last = observed;
