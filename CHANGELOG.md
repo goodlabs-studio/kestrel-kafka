@@ -22,6 +22,8 @@ Nothing has been released. The artifacts of ADR-0008 can be built and verified l
 
 ### Added
 
+- The acknowledgment mode of a Produce is observed as a typed field (#245, ADR-0006): `RequestObserved.produce_acks` (`optional int32 produce_acks = 13` in `kestrel.control.v1` and `kestrel.remote.v1`, additive; unset means not observed, never 0), the capability `observation.field.request-observed.produce-acks` (advertised by the kfake backend), the Java component `ScenarioEvent.RequestObserved.produceAcks()` (the previous constructors are kept), `ProduceAcksContract` and the shared catalogue row C138.
+
 - Milestone D, final reconciliation (documentation only): `docs/design/milestone-d-status.md` states what is Verified, Partial, Unsupported, Blocked (#26), Deferred (durable runs, Milestone E) and which decisions wait for the owner (run expiry D9-17, the connection-rule and security designs, acceptance of the Proposed remote surface); the traceability matrix and the reconciliation plan agree with it.
 
 - Milestone D, the cross-client run (#69; tests only): one shared remote scenario definition (`kestrel-tests/remote-go/contracts/cross-client.textproto`) run by franz-go (Go suite) and by an unmodified Apache Kafka producer (`CrossClientScenarioTest`, kfake-backend) against the host over the real sidecar, each required to get the same PASSED outcome from the same three assertions; both report the same definition digest. `kestrel-tests/kfake-backend` gains test dependencies on `kestrel-host` and the gRPC and protobuf runtimes.
