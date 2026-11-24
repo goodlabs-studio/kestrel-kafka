@@ -287,6 +287,8 @@ type ConnectionRule struct {
 	Broker *int32 // a broker-scoped rule needs fault.connection.match.broker, which is not advertised
 	// Stall, when set, makes the rule a stall instead of a refusal (D2-04, D2-06 to D2-08).
 	Stall *StallShape
+	// Pace, when set, makes the rule a shaping of the broker's output (fragments or a throttle) instead of a refusal.
+	Pace *PaceShape
 }
 
 // StallShape is where a stall stops bytes, and for how long. A nil boundary leaves that direction alone. The action
@@ -296,6 +298,32 @@ type StallShape struct {
 	InputAfter  *uint64
 	OutputAfter *uint64
 	BoundMillis uint32
+}
+
+// PaceShape shapes the broker's output: ChunkBytes with GapMillis between pieces, or BytesPerSecond; exactly one of the two.
+type PaceShape struct {
+	ChunkBytes     *uint32
+	GapMillis      *uint32
+	BytesPerSecond *uint64
+	BoundMillis    uint32
+}
+
+func (p *PaceShape) capabilityID() (string, error) {
+	switch {
+	case p.BytesPerSecond != nil && (p.ChunkBytes != nil || p.GapMillis != nil):
+		return "", fmt.Errorf("%w: a pace is fragments or a throttle, not both", requestmatch.ErrInvalidRule)
+	case p.BytesPerSecond != nil:
+		if *p.BytesPerSecond < 1 || *p.BytesPerSecond > 1_000_000_000 {
+			return "", fmt.Errorf("%w: a throttle is 1 to 1000000000 bytes per second: %d", requestmatch.ErrInvalidRule, *p.BytesPerSecond)
+		}
+		return capability.ThrottleOutputConnection, nil
+	case p.ChunkBytes != nil && p.GapMillis != nil:
+		if *p.ChunkBytes < 1 || *p.ChunkBytes > 1<<20 || *p.GapMillis < 1 || *p.GapMillis > 5000 {
+			return "", fmt.Errorf("%w: a fragment is 1 to 1048576 bytes and the gap 1 to 5000 ms", requestmatch.ErrInvalidRule)
+		}
+		return capability.FragmentOutputConnection, nil
+	}
+	return "", fmt.Errorf("%w: a pace states fragments (chunk and gap) or a throttle (bytes per second)", requestmatch.ErrInvalidRule)
 }
 
 // MaxStallBoundMillis is the longest release bound of a stall: a stall that is never released is a leak, so it is
@@ -321,7 +349,16 @@ func (sh *StallShape) capabilityID() (string, error) {
 // rules and connection rules.
 func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 	action := capability.RefuseConnection
-	if r.Stall != nil {
+	if r.Pace != nil {
+		id, err := r.Pace.capabilityID()
+		if err != nil {
+			return 0, err
+		}
+		if r.Pace.BoundMillis < 1 || r.Pace.BoundMillis > MaxStallBoundMillis {
+			return 0, fmt.Errorf("%w: a pace is released after 1 to %d ms: %d", requestmatch.ErrInvalidRule, MaxStallBoundMillis, r.Pace.BoundMillis)
+		}
+		action = id
+	} else if r.Stall != nil {
 		id, err := r.Stall.capabilityID()
 		if err != nil {
 			return 0, err
@@ -356,6 +393,17 @@ func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 	cursor, err := s.obs.RecordRuleArmed(r.ID, 0)
 	if err != nil {
 		return 0, err
+	}
+	if r.Pace != nil {
+		spec := cluster.StallSpec{InputAfter: -1, OutputAfter: -1, Bound: time.Duration(r.Pace.BoundMillis) * time.Millisecond}
+		if r.Pace.BytesPerSecond != nil {
+			spec.BytesPerSecond = int64(*r.Pace.BytesPerSecond)
+		} else {
+			spec.Chunk = int(*r.Pace.ChunkBytes)
+			spec.Gap = time.Duration(*r.Pace.GapMillis) * time.Millisecond
+		}
+		tr.ArmStall(r.ID, r.Count, cursor, spec)
+		return cursor, nil
 	}
 	if r.Stall != nil {
 		spec := cluster.StallSpec{InputAfter: -1, OutputAfter: -1, Bound: time.Duration(r.Stall.BoundMillis) * time.Millisecond}

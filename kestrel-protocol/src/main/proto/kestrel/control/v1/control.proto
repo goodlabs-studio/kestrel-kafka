@@ -626,10 +626,20 @@ message ConnectionRule {
     optional uint64 output_after_bytes = 2;
     uint32 release_after_millis = 3;
   }
+  // Writes the broker's responses whole and in order, but shaped: in pieces of chunk_bytes with gap_millis between them
+  // (capability fault.connection.fragment-output), or no faster than bytes_per_second (fault.connection.throttle-output); exactly
+  // one of the two shapes. Released after release_after_millis since the first shaped write, or by the close of the session.
+  message Pace {
+    optional uint32 chunk_bytes = 1;
+    optional uint32 gap_millis = 2;
+    optional uint64 bytes_per_second = 3;
+    uint32 release_after_millis = 4;
+  }
   oneof action {
     // Close at accept with a reset, before any byte is read. Capability fault.connection.refuse.
     Refuse refuse = 4;
     Stall stall = 5;
+    Pace pace = 6;
   }
 }
 

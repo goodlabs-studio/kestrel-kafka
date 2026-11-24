@@ -5828,6 +5828,76 @@ class HostContractTest {
         assertNoRecord(none, "a1");
     }
 
+    private static RemoteProto.ConnectionActionSpec fragmentOutput(Integer chunk, Integer gap, Integer millis) {
+        RemoteProto.FragmentOutputAction.Builder b = RemoteProto.FragmentOutputAction.newBuilder();
+        if (chunk != null) {
+            b.setChunkBytes(chunk);
+        }
+        if (gap != null) {
+            b.setGapMillis(gap);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setFragmentOutput(b).build();
+    }
+
+    private static RemoteProto.ConnectionActionSpec throttleOutput(Long rate, Integer millis) {
+        RemoteProto.ThrottleOutputAction.Builder b = RemoteProto.ThrottleOutputAction.newBuilder();
+        if (rate != null) {
+            b.setBytesPerSecond(rate);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setThrottleOutput(b).build();
+    }
+
+    @Test
+    void c157_aPacingRuleIsArmedWithEveryFieldStatedReachesTheBackendAsStatedAndAnythingIncompleteIsRefusedBeforeARecord() {
+        String id = openWithConnectionFaults("k1");
+
+        assertThat(stateOf(armConnection(id, "a1", connection("f1", 2, fragmentOutput(8, 120, 5000))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("f1").action()).isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.FragmentOutput(
+                        8, java.time.Duration.ofMillis(120), java.time.Duration.ofSeconds(5)));
+        assertThat(stateOf(armConnection(id, "a2", connection("t1", 1, throttleOutput(1000L, 800))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("t1").action()).isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.ThrottleOutput(1000, java.time.Duration.ofMillis(800)));
+        assertThat(armConnection(id, "a1", connection("f1", 2, fragmentOutput(8, 120, 5000)))).as("a retry returns the record").isNotNull();
+        assertThat(backend.arms.get()).as("and never executes twice").isEqualTo(2);
+        assertThat(refusedWith(() -> armConnection(id, "a1", connection("f1", 2, fragmentOutput(9, 120, 5000)))))
+                .as("the chunk is part of the request").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        int armsBefore = backend.arms.get();
+        java.util.Map<String, RemoteProto.ConnectionRuleSpec> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("no chunk", connection("x1", 1, fragmentOutput(null, 10, 1000)));
+        invalid.put("no gap", connection("x2", 1, fragmentOutput(8, null, 1000)));
+        invalid.put("no bound", connection("x3", 1, fragmentOutput(8, 10, null)));
+        invalid.put("zero chunk", connection("x4", 1, fragmentOutput(0, 10, 1000)));
+        invalid.put("long gap", connection("x5", 1, fragmentOutput(8, 5001, 1000)));
+        invalid.put("no rate", connection("x6", 1, throttleOutput(null, 1000)));
+        invalid.put("zero rate", connection("x7", 1, throttleOutput(0L, 1000)));
+        invalid.put("throttle no bound", connection("x8", 1, throttleOutput(10L, null)));
+        invalid.put("throttle long bound", connection("x9", 1, throttleOutput(10L, 60001)));
+        int n = 0;
+        for (var entry : invalid.entrySet()) {
+            String key = "bad" + (n++);
+            assertThat(refusedWith(() -> armConnection(id, key, entry.getValue()))).as(entry.getKey())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, key);
+        }
+        assertThat(backend.arms.get()).as("nothing incomplete reached the backend").isEqualTo(armsBefore);
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.connection.fragment-output.v1", "fault.connection.throttle-output.v1");
+
+        backend.notAdvertised = Set.of("fault.connection.fragment-output");
+        String lacking = open("k2").getSessionId();
+        assertThat(refusedWith(() -> armConnection(lacking, "l1", connection("l1", 1, fragmentOutput(8, 10, 1000)))))
+                .as("a pacing the session does not advertise is refused, naming the capability")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
     @Test
     void c116_aConnectionRuleSharesTheRuleIdNamespaceAndBoundaryWithRequestRulesHasALedgerOfItsOwnAndIsNeverActedOnThroughTheRequestRuleCalls() {
         String id = openWithConnectionFaults("k1");

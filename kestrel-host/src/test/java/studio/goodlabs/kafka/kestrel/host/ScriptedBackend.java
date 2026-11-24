@@ -90,6 +90,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.connection.stall-input"),
             new CapabilityId("fault.connection.stall-output"),
             new CapabilityId("fault.connection.blackhole"),
+            new CapabilityId("fault.connection.fragment-output"),
+            new CapabilityId("fault.connection.throttle-output"),
             new CapabilityId("fault.connection.match.broker"));
 
     /** What a backend that protects the data plane advertises (S7): TLS, the three SASL mechanisms and authorisation. */

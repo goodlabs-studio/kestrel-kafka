@@ -414,6 +414,8 @@ func Advertised() []string {
 		RefuseConnection,
 		// Stalls: bytes stop at a declared boundary, released by a bound or the close (D2-04, D2-06 to D2-08).
 		StopReadingConnection, StallInputConnection, StallOutputConnection, BlackholeConnection,
+		// Pacing: the broker's own bytes, whole and in order, written in pieces or no faster than a rate.
+		FragmentOutputConnection, ThrottleOutputConnection,
 	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
@@ -512,6 +514,11 @@ const (
 	StallInputConnection  = "fault.connection.stall-input"
 	StallOutputConnection = "fault.connection.stall-output"
 	BlackholeConnection   = "fault.connection.blackhole"
+
+	// FragmentOutputConnection writes each response in pieces with a pause between them, ThrottleOutputConnection no faster than a rate;
+	// both are released by a bound. They shape the broker's own bytes and never change them.
+	FragmentOutputConnection = "fault.connection.fragment-output"
+	ThrottleOutputConnection = "fault.connection.throttle-output"
 )
 
 // ResetID is the capability to reset (abort with RST) the connection at phase on api (D2-03).

@@ -303,7 +303,7 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 		return nil, err
 	}
 	r := req.GetRule()
-	if r.GetRefuse() == nil && r.GetStall() == nil {
+	if r.GetRefuse() == nil && r.GetStall() == nil && r.GetPace() == nil {
 		return nil, invalid(ctx, "the connection rule names no action")
 	}
 	rule := session.ConnectionRule{ID: r.GetRuleId(), Count: int(r.GetCount())}
@@ -318,6 +318,22 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 			shape.OutputAfter = &v
 		}
 		rule.Stall = shape
+	}
+	if p := r.GetPace(); p != nil {
+		shape := &session.PaceShape{BoundMillis: p.GetReleaseAfterMillis()}
+		if p.ChunkBytes != nil {
+			v := p.GetChunkBytes()
+			shape.ChunkBytes = &v
+		}
+		if p.GapMillis != nil {
+			v := p.GetGapMillis()
+			shape.GapMillis = &v
+		}
+		if p.BytesPerSecond != nil {
+			v := p.GetBytesPerSecond()
+			shape.BytesPerSecond = &v
+		}
+		rule.Pace = shape
 	}
 	if r.BrokerId != nil {
 		b := r.GetBrokerId()

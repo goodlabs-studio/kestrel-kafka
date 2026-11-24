@@ -218,6 +218,12 @@ public interface ConnectionFaultContract extends ObservationFixture {
     CapabilityId STALL_OUTPUT = new CapabilityId("fault.connection.stall-output");
     CapabilityId BLACKHOLE = new CapabilityId("fault.connection.blackhole");
 
+    CapabilityId FRAGMENT_OUTPUT = new CapabilityId("fault.connection.fragment-output");
+    CapabilityId THROTTLE_OUTPUT = new CapabilityId("fault.connection.throttle-output");
+
+    /** The release bound of the pacing tests that must see the whole shaped answer: longer than any of them takes. */
+    Duration PACE_BOUND = Duration.ofSeconds(10);
+
     /** The release bound the stall tests use: long enough to see the stall, short enough to see its release. */
     Duration STALL_BOUND = Duration.ofMillis(800);
 
@@ -362,6 +368,86 @@ public interface ConnectionFaultContract extends ObservationFixture {
                         .as("the response is recorded once it is written").isTrue();
             }
             ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void fragmentedOutputDeliversTheWholeAnswerInPiecesAndRecordsItOnceItsLastByteIsWritten() {
+        assumeStall(FRAGMENT_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        int chunk = Math.max(1, whole / 5);
+        Duration gap = Duration.ofMillis(120);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(stall("fragment-output", new ConnectionAction.FragmentOutput(chunk, gap, PACE_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                ConnectionTraffic.Reply first = connection.awaitReply(gap.dividedBy(2));
+                assertThat(first.complete()).as("the answer is not in at once: it comes in pieces").isFalse();
+                assertThat(first.bytes()).as("the first piece is at most one fragment").isLessThanOrEqualTo(chunk);
+                assertThat(responsesOf(probe)).as("a response not yet fully written is not recorded as written").isEmpty();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).as("every byte arrives").isTrue();
+                assertThat(reply.bytes()).as("the broker's own frame, whole").isEqualTo(whole);
+                assertThat(Duration.ofNanos(System.nanoTime() - sent))
+                        .as("five pieces with a gap between them take at least four gaps").isGreaterThanOrEqualTo(gap.multipliedBy(4).minusMillis(60));
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
+                        .as("the response is recorded once its last byte is written").isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void throttledOutputPacesTheAnswerWithoutChangingIt() {
+        assumeStall(THROTTLE_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(stall("throttle-output", new ConnectionAction.ThrottleOutput(whole, PACE_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                assertThat(connection.awaitReply(Duration.ofMillis(100)).complete()).as("a throttled answer takes about a second").isFalse();
+                assertThat(responsesOf(probe)).as("a response not yet fully written is not recorded as written").isEmpty();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).isTrue();
+                assertThat(reply.bytes()).as("the broker's own frame, whole").isEqualTo(whole);
+                assertThat(Duration.ofNanos(System.nanoTime() - sent))
+                        .as("a rate of one frame a second is not a frame at once").isGreaterThanOrEqualTo(Duration.ofMillis(600));
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout())).isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void pacingIsReleasedByItsBoundAndTheRestIsWrittenAtOnce() {
+        assumeStall(THROTTLE_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            watch(session);
+            // At this rate the whole answer takes four seconds; the bound is under one.
+            session.faults().armConnection(stall("throttle-released", new ConnectionAction.ThrottleOutput(Math.max(1, whole / 4), STALL_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                long elapsed = Duration.ofNanos(System.nanoTime() - sent).toMillis();
+                assertThat(reply.complete()).isTrue();
+                assertThat(reply.bytes()).isEqualTo(whole);
+                assertThat(elapsed).as("not before the bound, which is when the pacing ends").isGreaterThan(500);
+                assertThat(elapsed).as("and long before an unreleased throttle would have finished").isLessThan(3000);
+            }
         }
     }
 

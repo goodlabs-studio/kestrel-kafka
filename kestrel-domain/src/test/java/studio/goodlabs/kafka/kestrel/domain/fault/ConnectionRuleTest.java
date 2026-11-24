@@ -62,6 +62,22 @@ class ConnectionRuleTest {
         assertThat(new ConnectionAction.StopReading(java.time.Duration.ofSeconds(60))).isNotNull();
     }
 
+    @Test
+    void pacingNeedsItsOwnCellAndIsBoundedOnEveryAxis() {
+        java.time.Duration bound = java.time.Duration.ofMillis(500);
+        java.time.Duration gap = java.time.Duration.ofMillis(10);
+        assertThat(stall(new ConnectionAction.FragmentOutput(8, gap, bound)).required()).extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder("fault.arming", "fault.connection.fragment-output");
+        assertThat(stall(new ConnectionAction.ThrottleOutput(100, bound)).required()).extracting(CapabilityId::value)
+                .containsExactlyInAnyOrder("fault.arming", "fault.connection.throttle-output");
+        assertThatThrownBy(() -> new ConnectionAction.FragmentOutput(0, gap, bound)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ConnectionAction.FragmentOutput(8, java.time.Duration.ZERO, bound)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ConnectionAction.FragmentOutput(8, java.time.Duration.ofSeconds(6), bound)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ConnectionAction.FragmentOutput(8, gap, java.time.Duration.ZERO)).as("never unbounded").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ConnectionAction.ThrottleOutput(0, bound)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ConnectionAction.ThrottleOutput(100, java.time.Duration.ofSeconds(61))).isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static ConnectionRule stall(ConnectionAction action) {
         return new ConnectionRule(new RuleId("r"), ConnectionSelector.next(1), action);
     }

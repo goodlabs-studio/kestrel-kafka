@@ -312,7 +312,11 @@ public final class ObservingBackend implements ClusterBackend {
         /** A blackhole holds input only. */
         BLACKHOLE_DELIVERS_OUTPUT,
         /** The close of the session leaves no record of a stalled connection. */
-        CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION
+        CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION,
+        /** Pacing is ignored: the whole answer arrives at once. */
+        PACE_IGNORED,
+        /** A paced answer arrives one byte short. */
+        PACE_LOSES_A_BYTE
     }
 
     /** One deliberate departure from the broker availability contract: each must be caught by {@link BrokerAvailabilityContract}. */
@@ -688,7 +692,9 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.connection.stop-reading"),
             new CapabilityId("fault.connection.stall-input"),
             new CapabilityId("fault.connection.stall-output"),
-            new CapabilityId("fault.connection.blackhole"));
+            new CapabilityId("fault.connection.blackhole"),
+            new CapabilityId("fault.connection.fragment-output"),
+            new CapabilityId("fault.connection.throttle-output"));
 
     private volatile ConnectionFlaw connectionFlaw = ConnectionFlaw.NONE;
 
@@ -2139,6 +2145,9 @@ public final class ObservingBackend implements ClusterBackend {
             final long outputAfter;
             final long boundNanos;
             final boolean blackhole;
+            final int chunk;
+            final long gapNanos;
+            final long bytesPerSecond;
             long engagedAt;
             int sent;
             int processed;
@@ -2154,7 +2163,17 @@ public final class ObservingBackend implements ClusterBackend {
                 long out = -1;
                 long bound = 0;
                 boolean hole = false;
-                if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StopReading a) {
+                int fragment = 0;
+                long gap = 0;
+                long rate = 0;
+                if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.FragmentOutput a) {
+                    fragment = a.chunkBytes();
+                    gap = a.gap().toNanos();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.ThrottleOutput a) {
+                    rate = a.bytesPerSecond();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StopReading a) {
                     in = 0;
                     bound = a.releaseAfter().toNanos();
                 } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallInput a) {
@@ -2173,6 +2192,24 @@ public final class ObservingBackend implements ClusterBackend {
                 this.outputAfter = out;
                 this.boundNanos = bound;
                 this.blackhole = hole;
+                this.chunk = fragment;
+                this.gapNanos = gap;
+                this.bytesPerSecond = rate;
+            }
+
+            private boolean paced() {
+                return chunk > 0 || bytesPerSecond > 0;
+            }
+
+            /** How much of what is queued a paced connection has written by {@code now}. */
+            private long pacedLimit(long now) {
+                if (engagedAt == 0) {
+                    return chunk > 0 ? chunk : Math.max(1, bytesPerSecond / 20);
+                }
+                long elapsed = now - engagedAt;
+                return chunk > 0
+                        ? chunk * (1 + elapsed / gapNanos)
+                        : Math.max(1, bytesPerSecond / 20) + (long) (bytesPerSecond * (elapsed / 1_000_000_000.0));
             }
 
             private boolean released(long now) {
@@ -2206,6 +2243,12 @@ public final class ObservingBackend implements ClusterBackend {
                 long outLimit = released || outputAfter < 0 || (blackhole && connectionFlaw == ConnectionFlaw.BLACKHOLE_DELIVERS_OUTPUT)
                         ? Long.MAX_VALUE
                         : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED ? 0 : outputAfter);
+                if (paced() && !released && connectionFlaw != ConnectionFlaw.PACE_IGNORED) {
+                    if (queuedOut > 0 && engagedAt == 0) {
+                        engagedAt = now;
+                    }
+                    outLimit = pacedLimit(now);
+                }
                 if (queuedOut > outLimit && engagedAt == 0) {
                     engagedAt = now;
                 }
@@ -2249,7 +2292,11 @@ public final class ObservingBackend implements ClusterBackend {
                             if (complete) {
                                 completedOut += RESPONSE;
                             }
-                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete);
+                            int bytes = (int) Math.min(inReply, RESPONSE);
+                            if (complete && paced() && connectionFlaw == ConnectionFlaw.PACE_LOSES_A_BYTE) {
+                                bytes--;
+                            }
+                            return new ConnectionTraffic.Reply(bytes, complete, ended && !complete);
                         }
                     }
                     try {

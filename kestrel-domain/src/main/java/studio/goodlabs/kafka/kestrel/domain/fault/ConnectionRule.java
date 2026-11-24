@@ -94,6 +94,45 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         }
 
         /**
+         * The broker writes every response on the connection in pieces of at most {@code chunkBytes}, with {@code gap}
+         * between pieces, until {@code releaseAfter} has passed since the first piece was shaped, or the session closes;
+         * the bytes are the broker's own, in order and whole, so the answer is complete and late and arrives in
+         * fragments. The response is recorded when its last byte is written. Capability
+         * {@code fault.connection.fragment-output}.
+         */
+        record FragmentOutput(int chunkBytes, java.time.Duration gap, java.time.Duration releaseAfter) implements ConnectionAction {
+            public static final int MAX_CHUNK_BYTES = 1 << 20;
+            public static final java.time.Duration MAX_GAP = java.time.Duration.ofSeconds(5);
+
+            public FragmentOutput {
+                if (chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
+                    throw new IllegalArgumentException("a fragment is 1 to " + MAX_CHUNK_BYTES + " bytes: " + chunkBytes);
+                }
+                Objects.requireNonNull(gap, "gap");
+                if (gap.toMillis() < 1 || gap.compareTo(MAX_GAP) > 0) {
+                    throw new IllegalArgumentException("the gap between fragments is 1 ms to " + MAX_GAP + ": " + gap);
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
+         * The broker writes its responses on the connection no faster than {@code bytesPerSecond}, until
+         * {@code releaseAfter} has passed since the first write was shaped, or the session closes; the bytes are whole
+         * and in order. Capability {@code fault.connection.throttle-output}.
+         */
+        record ThrottleOutput(long bytesPerSecond, java.time.Duration releaseAfter) implements ConnectionAction {
+            public static final long MAX_BYTES_PER_SECOND = 1_000_000_000L;
+
+            public ThrottleOutput {
+                if (bytesPerSecond < 1 || bytesPerSecond > MAX_BYTES_PER_SECOND) {
+                    throw new IllegalArgumentException("a throttle is 1 to " + MAX_BYTES_PER_SECOND + " bytes per second: " + bytesPerSecond);
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
          * Both directions stop, each at its own boundary (D2-06): the broker reads {@code inputAfterBytes} and writes
          * {@code outputAfterBytes}, and neither moves again until the release. Capability
          * {@code fault.connection.blackhole}.
@@ -135,6 +174,10 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stall-input"));
         } else if (action instanceof ConnectionAction.StallOutput) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stall-output"));
+        } else if (action instanceof ConnectionAction.FragmentOutput) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.fragment-output"));
+        } else if (action instanceof ConnectionAction.ThrottleOutput) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.throttle-output"));
         } else if (action instanceof ConnectionAction.Blackhole) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.blackhole"));
         } else {

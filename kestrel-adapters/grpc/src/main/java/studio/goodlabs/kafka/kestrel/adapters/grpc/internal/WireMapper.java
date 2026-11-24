@@ -806,6 +806,15 @@ public final class WireMapper {
             builder.setStall(stall(a.afterBytes(), null, a.releaseAfter()));
         } else if (rule.action() instanceof ConnectionAction.StallOutput a) {
             builder.setStall(stall(null, a.afterBytes(), a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.FragmentOutput a) {
+            builder.setPace(ControlProto.ConnectionRule.Pace.newBuilder()
+                    .setChunkBytes(a.chunkBytes())
+                    .setGapMillis((int) a.gap().toMillis())
+                    .setReleaseAfterMillis((int) a.releaseAfter().toMillis()));
+        } else if (rule.action() instanceof ConnectionAction.ThrottleOutput a) {
+            builder.setPace(ControlProto.ConnectionRule.Pace.newBuilder()
+                    .setBytesPerSecond(a.bytesPerSecond())
+                    .setReleaseAfterMillis((int) a.releaseAfter().toMillis()));
         } else if (rule.action() instanceof ConnectionAction.Blackhole a) {
             builder.setStall(stall(a.inputAfterBytes(), a.outputAfterBytes(), a.releaseAfter()));
         } else {
@@ -852,6 +861,23 @@ public final class WireMapper {
                 case STALL:
                     action = stallFromWire(rule.getStall());
                     break;
+                case PACE: {
+                    ControlProto.ConnectionRule.Pace pace = rule.getPace();
+                    java.time.Duration bound = java.time.Duration.ofMillis(Integer.toUnsignedLong(pace.getReleaseAfterMillis()));
+                    if (pace.hasBytesPerSecond() == (pace.hasChunkBytes() || pace.hasGapMillis())) {
+                        throw new IllegalArgumentException("a pace is either fragments (chunk and gap) or a throttle (bytes per second)");
+                    }
+                    if (pace.hasBytesPerSecond()) {
+                        action = new ConnectionAction.ThrottleOutput(pace.getBytesPerSecond(), bound);
+                    } else {
+                        if (!pace.hasChunkBytes() || !pace.hasGapMillis()) {
+                            throw new IllegalArgumentException("fragments state both the chunk and the gap");
+                        }
+                        action = new ConnectionAction.FragmentOutput(pace.getChunkBytes(),
+                                java.time.Duration.ofMillis(Integer.toUnsignedLong(pace.getGapMillis())), bound);
+                    }
+                    break;
+                }
                 default:
                     throw new IllegalArgumentException("the connection rule names no action known to this version");
             }

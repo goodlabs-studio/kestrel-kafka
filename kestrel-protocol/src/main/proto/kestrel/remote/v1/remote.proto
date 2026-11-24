@@ -1447,7 +1447,26 @@ message ConnectionActionSpec {
     StallOutputAction stall_output = 4;
     // Feature fault.connection.blackhole.v1.
     BlackholeAction blackhole = 5;
+    // Proposed (feature fault.connection.fragment-output.v1).
+    FragmentOutputAction fragment_output = 6;
+    // Proposed (feature fault.connection.throttle-output.v1).
+    ThrottleOutputAction throttle_output = 7;
   }
+}
+
+// Writes every response in pieces of at most `chunk_bytes` with `gap_millis` between them (1 to 5000), until the bound passes since the
+// first shaped write or the session closes. The bytes are the broker's own, whole and in order; the response is recorded when its last
+// byte is written. All three fields are required (`optional` so that not set is refused, never a default).
+message FragmentOutputAction {
+  optional uint32 chunk_bytes = 1;
+  optional uint32 gap_millis = 2;
+  optional uint32 release_after_millis = 3;
+}
+
+// Writes responses no faster than `bytes_per_second` (1 to 1000000000), released like a fragment. Both fields are required.
+message ThrottleOutputAction {
+  optional uint64 bytes_per_second = 1;
+  optional uint32 release_after_millis = 2;
 }
 
 message RefuseConnectionAction {}

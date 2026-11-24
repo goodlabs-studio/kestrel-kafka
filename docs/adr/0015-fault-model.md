@@ -412,6 +412,15 @@ Choices made by the implementation that a reviewer may want to change; each is r
 3. Both are proven against the real sidecar with the answer read as a client reads it (`FollowerFetchContract`, a Fetch written by hand to each broker; `CompactionContract`, a consumer reading the log from its start) and are on the remote API as Proposed mutations (`SetFollowersMutation`, `CompactLogsMutation`, features `cluster.mutation.set-followers.v1` and `cluster.mutation.compact-logs.v1`, rows C153 and C154).
 4. Not built: electing or choosing a controller (kfake fixes it), preferred-read-replica hints in a Fetch answer, and followers reported in the replica and in-sync sets of Metadata.
 
+## Amendment: output pacing, fragments and a throttle (protocol-test capabilities, #56)
+
+**Status:** Accepted with this change (additive: two connection actions, `FragmentOutput` and `ThrottleOutput`, with the capabilities `fault.connection.fragment-output` and `fault.connection.throttle-output`).
+
+1. A connection rule may **shape** the broker's output without holding any of it back for ever: `FragmentOutput(chunkBytes, gap, releaseAfter)` writes every response on the connection in pieces of at most `chunkBytes` with `gap` between them, `ThrottleOutput(bytesPerSecond, releaseAfter)` no faster than a rate. The bytes are the broker's own, whole and in order (this is not a patch and not a corruption), so the answer is complete, late and in fragments.
+2. Like a stall, both are bounded on every axis and always released: by `releaseAfter` (1 ms to 60 s, counted from the first shaped write) or the close of the session; once released, the rest of the answer is written at once. A fragment is 1 byte to 1 MiB with a gap of 1 to 5000 ms, a rate 1 to 10^9 bytes per second.
+3. Evidence: a `ResponseWritten` is recorded when the last byte is written, never earlier (the trace of a paced answer shows the response after the pacing, not at the first piece). Proven with the client's own socket (the first piece at once and no longer than a fragment, the whole frame after the gaps, a throttle released by its bound well before it would have finished) by `ConnectionFaultContract` against the sidecar, by Go `adapter/control/pace_test.go` and by remote row C157 in both suites; the contract is shown to bite with the existing stall flaws (released early, never released, closes the connection, recorded while held) and two of its own (pacing ignored, a byte lost).
+4. Not built: pacing of input, a fragment boundary that depends on content, and pacing selected by broker (`fault.connection.match.broker` is still not advertised).
+
 ## Amendment: holds on read-only APIs (protocol-test capabilities, #58)
 
 **Status:** Accepted with this change (additive: three more APIs for two existing cells; no change to the resolution rules of section 3a).

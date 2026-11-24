@@ -148,6 +148,17 @@ final class Fingerprint {
                 field(canonical, "action", "stall-output:" + optionalLong(action.getStallOutput().hasAfterBytes(), action.getStallOutput().getAfterBytes())
                         + ":" + optionalUnsigned(action.getStallOutput().hasReleaseAfterMillis(), action.getStallOutput().getReleaseAfterMillis()));
                 break;
+            case FRAGMENT_OUTPUT:
+                RemoteProto.FragmentOutputAction fragment = action.getFragmentOutput();
+                field(canonical, "action", "fragment-output:" + optionalUnsigned(fragment.hasChunkBytes(), fragment.getChunkBytes())
+                        + ":" + optionalUnsigned(fragment.hasGapMillis(), fragment.getGapMillis())
+                        + ":" + optionalUnsigned(fragment.hasReleaseAfterMillis(), fragment.getReleaseAfterMillis()));
+                break;
+            case THROTTLE_OUTPUT:
+                RemoteProto.ThrottleOutputAction throttle = action.getThrottleOutput();
+                field(canonical, "action", "throttle-output:" + optionalLong(throttle.hasBytesPerSecond(), throttle.getBytesPerSecond())
+                        + ":" + optionalUnsigned(throttle.hasReleaseAfterMillis(), throttle.getReleaseAfterMillis()));
+                break;
             case BLACKHOLE:
                 RemoteProto.BlackholeAction hole = action.getBlackhole();
                 field(canonical, "action", "blackhole:" + optionalLong(hole.hasInputAfterBytes(), hole.getInputAfterBytes())
