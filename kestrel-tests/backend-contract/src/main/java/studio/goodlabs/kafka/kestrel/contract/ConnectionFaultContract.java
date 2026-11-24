@@ -271,6 +271,18 @@ public interface ConnectionFaultContract extends ObservationFixture {
     }
 
     /**
+     * The size of a request on the wire, learned on a session of its own. A connection opened on the session under test
+     * before the rule is armed can be accepted after it, and a rule for the next connection is then spent on that one
+     * and never reaches the connection under test (#257).
+     */
+    private long requestFrame(ConnectionTraffic traffic) {
+        try (ClusterSession session = createBackend().start(sampleSpec());
+                ConnectionTraffic.Connection sizing = traffic.connect(session)) {
+            return sizing.requestBytes();
+        }
+    }
+
+    /**
      * A stall held if no byte beyond the {@code allowed} ones reached the client before the release bound passed, judged on
      * when the bytes arrived (a reader that does not wait for the test thread stamps them), never on when the test thread
      * looked: a host that pauses it past the bound still sees the evidence of a hold, and a backend that released early
@@ -376,12 +388,9 @@ public interface ConnectionFaultContract extends ObservationFixture {
         requireStallEvidence();
         ConnectionTraffic traffic = requireConnectionTraffic();
         int whole = wholeReply(traffic);
+        long frame = requestFrame(traffic);
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
-            long frame;
-            try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
-                frame = sizing.requestBytes();
-            }
             session.faults().armConnection(stall("stall-input", new ConnectionAction.StallInput(frame, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 connection.send();
@@ -414,12 +423,9 @@ public interface ConnectionFaultContract extends ObservationFixture {
         requireStallEvidence();
         ConnectionTraffic traffic = requireConnectionTraffic();
         int whole = wholeReply(traffic);
+        long frame = requestFrame(traffic);
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
-            long frame;
-            try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
-                frame = sizing.requestBytes();
-            }
             session.faults().armConnection(stall("blackhole", new ConnectionAction.Blackhole(frame, 0, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
