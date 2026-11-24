@@ -601,6 +601,35 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-apply.error.api-20.code-41"),
             new CapabilityId("fault.before-apply.error.api-37.code-41"));
 
+    /** What the double answers on Fetch before it is applied: the errors a consumer retries and two it is told. */
+    public static final Set<CapabilityId> ALL_FETCH = Set.of(
+            new CapabilityId("fault.before-apply.error.api-1.code-6"),
+            new CapabilityId("fault.before-apply.error.api-1.code-1"),
+            new CapabilityId("fault.before-apply.error.api-1.code-29"));
+
+    /** What a backend's test class supplies so the double handles Fetch as a consumer that retries what it retries would. */
+    public FetchFaultContract.FetchTraffic fetchTraffic() {
+        return new FetchFaultContract.FetchTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public void seed(ClusterSession session, int records) {
+                // the records are not modelled: a read of them is the Fetch requests the consumer makes
+            }
+
+            @Override
+            public FetchFaultContract.Read readAll(ClusterSession session, int records) {
+                AdminFaultContract.Outcome outcome = ((Session) session).adminRun(1);
+                return outcome.errorCode().isPresent()
+                        ? FetchFaultContract.Read.error(0, outcome.errorCode().getAsInt())
+                        : FetchFaultContract.Read.complete(records);
+            }
+        };
+    }
+
     private volatile AdminFlaw adminFlaw = AdminFlaw.NONE;
 
     /** This double, with this deliberate departure from the administration fault contract. */
@@ -1132,7 +1161,7 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                     boolean hold = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
-                    boolean admin = Set.of(19, 20, 37).contains((int) rule.selector().api().value());
+                    boolean admin = Set.of(1, 19, 20, 37).contains((int) rule.selector().api().value());
                     if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold
                             || admin) {
                         // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
@@ -3035,11 +3064,11 @@ public final class ObservingBackend implements ClusterBackend {
                     return AdminFaultContract.Outcome.done();
                 }
                 int code = answered.get().value();
-                if (!AdminFaultContract.ADMIN_RETRIED.contains(code)) {
+                if (!(api == 1 ? FetchFaultContract.FETCH_RETRIED : AdminFaultContract.ADMIN_RETRIED).contains(code)) {
                     return AdminFaultContract.Outcome.error(code);
                 }
             }
-            return AdminFaultContract.Outcome.error(41);
+            return AdminFaultContract.Outcome.error(api == 1 ? 6 : 41);
         }
 
         /** The topic's {@code max.message.bytes}, 0 when it has none. */
