@@ -183,6 +183,11 @@ const (
 	// FetchAPI is the API a consumer reads records with (D5a-10).
 	FetchAPI     int16 = 1
 	SyncGroupAPI int16 = 14
+
+	// The topic administration APIs: a broker that is not the controller answers them with NOT_CONTROLLER (41).
+	CreateTopicsAPI     int16 = 19
+	DeleteTopicsAPI     int16 = 20
+	CreatePartitionsAPI int16 = 37
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -355,6 +360,16 @@ var (
 // as its own error code (version 7 and later) and not per partition: the client drops its session and fetches again.
 var FetchErrorCodes = []int16{1, 6, 29, 70, 71, 74, 100, 103}
 
+// AdminErrorCodes are, per topic administration API, the Kafka error codes a request can be answered with before it is
+// applied, each driven through an unmodified admin client by the admin contract: 41 (NOT_CONTROLLER) is retried by the
+// client after it asks for the controller again. A quota error (89) is not here: no contract proves what a client does
+// with it yet.
+var AdminErrorCodes = map[int16][]int16{
+	CreateTopicsAPI:     {41},
+	DeleteTopicsAPI:     {41},
+	CreatePartitionsAPI: {41},
+}
+
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
@@ -447,6 +462,11 @@ func Advertised() []string {
 	}
 	for _, code := range InitProducerIdErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, InitProducerIdAPI, code))
+	}
+	for api, codes := range AdminErrorCodes {
+		for _, code := range codes {
+			ids = append(ids, ErrorID(PhaseBeforeApply, api, code))
+		}
 	}
 	for _, code := range ListOffsetsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ListOffsetsAPI, code))

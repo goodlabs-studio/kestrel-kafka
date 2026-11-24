@@ -156,6 +156,24 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
 			}
 		}
+	case *kmsg.CreateTopicsResponse:
+		for _, t := range r.Topics {
+			topic, unresolved := topicOf(resolve, t.Topic, t.TopicID)
+			out.add(EntityError{Kind: EntityTopic, Topic: topic, UnresolvedTopicID: unresolved, Code: t.ErrorCode})
+		}
+	case *kmsg.DeleteTopicsResponse:
+		for _, t := range r.Topics {
+			name := ""
+			if t.Topic != nil {
+				name = *t.Topic
+			}
+			topic, unresolved := topicOf(resolve, name, t.TopicID)
+			out.add(EntityError{Kind: EntityTopic, Topic: topic, UnresolvedTopicID: unresolved, Code: t.ErrorCode})
+		}
+	case *kmsg.CreatePartitionsResponse:
+		for _, t := range r.Topics {
+			out.add(EntityError{Kind: EntityTopic, Topic: t.Topic, Code: t.ErrorCode})
+		}
 	case *kmsg.MetadataResponse:
 		for _, t := range r.Topics {
 			name := ""

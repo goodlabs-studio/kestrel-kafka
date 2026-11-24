@@ -747,6 +747,9 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if find, ok := r.(*kmsg.FindCoordinatorRequest); ok {
 		return answerFindCoordinator(find, code)
 	}
+	if resp := answerAdmin(r, code); resp != nil {
+		return resp
+	}
 	req, ok := r.(*kmsg.ProduceRequest)
 	if !ok {
 		return nil
@@ -767,6 +770,53 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 		resp.Topics = append(resp.Topics, rt)
 	}
 	return resp
+}
+
+// answerAdmin answers a topic administration request (CreateTopics, DeleteTopics, CreatePartitions) with code for every
+// topic it names, before anything is applied: a broker that is not the controller changes nothing. A DeleteTopics asked by
+// topic id is answered by id, and nil means r is not one of the three.
+func answerAdmin(r kmsg.Request, code int16) kmsg.Response {
+	switch req := r.(type) {
+	case *kmsg.CreateTopicsRequest:
+		resp := req.ResponseKind().(*kmsg.CreateTopicsResponse)
+		resp.SetVersion(req.GetVersion())
+		for _, t := range req.Topics {
+			rt := kmsg.NewCreateTopicsResponseTopic()
+			rt.Topic = t.Topic
+			rt.ErrorCode = code
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	case *kmsg.DeleteTopicsRequest:
+		resp := req.ResponseKind().(*kmsg.DeleteTopicsResponse)
+		resp.SetVersion(req.GetVersion())
+		add := func(name *string, id [16]byte) {
+			rt := kmsg.NewDeleteTopicsResponseTopic()
+			rt.Topic = name
+			rt.TopicID = id
+			rt.ErrorCode = code
+			resp.Topics = append(resp.Topics, rt)
+		}
+		for _, t := range req.Topics {
+			add(t.Topic, t.TopicID)
+		}
+		for _, name := range req.TopicNames {
+			name := name
+			add(&name, [16]byte{})
+		}
+		return resp
+	case *kmsg.CreatePartitionsRequest:
+		resp := req.ResponseKind().(*kmsg.CreatePartitionsResponse)
+		resp.SetVersion(req.GetVersion())
+		for _, t := range req.Topics {
+			rt := kmsg.NewCreatePartitionsResponseTopic()
+			rt.Topic = t.Topic
+			rt.ErrorCode = code
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	}
+	return nil
 }
 
 // answerListOffsets answers every partition of a ListOffsets with code and no offset (-1), as a broker that cannot

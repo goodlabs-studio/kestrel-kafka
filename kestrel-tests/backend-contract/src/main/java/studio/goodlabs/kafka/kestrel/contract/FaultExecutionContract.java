@@ -130,6 +130,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 // The loss of an EndTxn acknowledgment is proven by driving a transaction to its commit.
                 .filter(id -> !TransactionAmbiguityContract.isEndTxnAfterApplyId(id))
                 .filter(id -> !FetchFaultContract.isFetchId(id))
+                // The topic administration APIs name no partition: their own contract drives an admin client.
+                .filter(id -> !AdminFaultContract.isAdminId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
                 // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.

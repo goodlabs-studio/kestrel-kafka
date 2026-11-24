@@ -66,6 +66,7 @@ final class KafkaTraffic
                 TransactionFaultContract.TransactionTraffic,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic,
                 FetchFaultContract.FetchTraffic,
+                studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -566,6 +567,59 @@ final class KafkaTraffic
             keys.add("seed-" + i);
         }
         produceKeyed(session, keys);
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome run(ClusterSession session, int api) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(org.apache.kafka.clients.admin.AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, "30000");
+        config.put(org.apache.kafka.clients.admin.AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, "15000");
+        try (Admin admin = Admin.create(config)) {
+            switch (api) {
+                case 19:
+                    admin.createTopics(List.of(new org.apache.kafka.clients.admin.NewTopic("admin-contract-topic", 1, (short) 1)))
+                            .all().get(40, TimeUnit.SECONDS);
+                    break;
+                case 20:
+                    admin.deleteTopics(List.of("contract-topic")).all().get(40, TimeUnit.SECONDS);
+                    break;
+                case 37:
+                    admin.createPartitions(java.util.Map.of("contract-topic", org.apache.kafka.clients.admin.NewPartitions.increaseTo(2)))
+                            .all().get(40, TimeUnit.SECONDS);
+                    break;
+                default:
+                    throw new IllegalArgumentException("no administration operation for api " + api);
+            }
+            return studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.done();
+        } catch (java.util.concurrent.ExecutionException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                Errors errors = Errors.forException(cause);
+                if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                    return studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.error(errors.code());
+                }
+            }
+            if (api == 19 && e.getCause() instanceof NullPointerException && topicExists(config, "admin-contract-topic")) {
+                // kfake answers a genuine CreateTopics with a null configs array, which the Apache admin client dereferences
+                // after the topic was created: the client throws, the cluster did what was asked. It is the request that
+                // counts here, so a created topic is a completed operation.
+                return studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.done();
+            }
+            throw new IllegalStateException("the admin client failed in the client", e);
+        } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("the admin operation did not finish", e);
+        }
+    }
+
+    private static boolean topicExists(Properties config, String topic) {
+        try (Admin admin = Admin.create(config)) {
+            return admin.listTopics().names().get(20, TimeUnit.SECONDS).contains(topic);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("the topics could not be listed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted listing the topics", e);
+        }
     }
 
     @Override

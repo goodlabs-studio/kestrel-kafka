@@ -90,6 +90,7 @@ class KfakeBackendContractTest
                 InitProducerIdFaultContract,
                 TransactionFaultContract,
                 FetchFaultContract,
+                studio.goodlabs.kafka.kestrel.contract.AdminFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
                 EndpointsContract,
@@ -183,6 +184,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<FetchFaultContract.FetchTraffic> fetchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic> adminTraffic() {
         return Optional.of(traffic());
     }
 

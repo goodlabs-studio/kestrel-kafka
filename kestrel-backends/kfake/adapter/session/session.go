@@ -210,6 +210,9 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.SyncGroupAPI, s.decide)
 	cl.Execute(capability.ApiVersionsAPI, s.decide)
 	cl.Execute(capability.MetadataAPI, s.decide)
+	cl.Execute(capability.CreateTopicsAPI, s.decide)
+	cl.Execute(capability.DeleteTopicsAPI, s.decide)
+	cl.Execute(capability.CreatePartitionsAPI, s.decide)
 	return s, nil
 }
 
