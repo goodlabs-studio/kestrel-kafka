@@ -53,8 +53,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 public interface FetchFaultContract extends ObservationFixture {
 
     int FETCH_RECORDS = 3;
-    /** The errors a Kafka consumer retries by itself on a Fetch: it refreshes its metadata and asks again. */
-    Set<Integer> FETCH_RETRIED = Set.of(3, 5, 6, 74, 100, 103);
+    /**
+     * The errors a Kafka consumer retries by itself on a Fetch: it refreshes its metadata and asks again, or, for the session
+     * errors 70 and 71 that an answer carries as its own, drops its fetch session and fetches again.
+     */
+    Set<Integer> FETCH_RETRIED = Set.of(3, 5, 6, 70, 71, 74, 100, 103);
 
     Pattern FETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-1\\.code-(neg)?(\\d+)");
 

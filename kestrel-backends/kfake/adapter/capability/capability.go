@@ -350,7 +350,10 @@ var (
 // refresh, and so are 74 (FENCED_LEADER_EPOCH), 100 (UNKNOWN_TOPIC_ID) and 103 (INCONSISTENT_TOPIC_ID); 1 (OFFSET_OUT_OF_RANGE)
 // and 29 (TOPIC_AUTHORIZATION_FAILED) surface as what they are, so 1 is the supported
 // way to make a client see an out-of-range position without moving the log.
-var FetchErrorCodes = []int16{1, 6, 29, 74, 100, 103}
+//
+// 70 (FETCH_SESSION_ID_NOT_FOUND) and 71 (INVALID_FETCH_SESSION_EPOCH) are the session errors, which a Fetch answer carries
+// as its own error code (version 7 and later) and not per partition: the client drops its session and fetches again.
+var FetchErrorCodes = []int16{1, 6, 29, 70, 71, 74, 100, 103}
 
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {

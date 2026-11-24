@@ -681,6 +681,15 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 		resp := fetch.ResponseKind().(*kmsg.FetchResponse)
 		resp.SetVersion(fetch.GetVersion())
 		// No session is established by an answer that carries no data: the client starts a new one.
+		if code == 70 || code == 71 {
+			// FETCH_SESSION_ID_NOT_FOUND and INVALID_FETCH_SESSION_EPOCH are about the session, so they are the answer's own
+			// error and no partition carries one; before version 7 an answer has no such field and cannot say it.
+			if fetch.GetVersion() < 7 {
+				return nil
+			}
+			resp.ErrorCode = code
+			return resp
+		}
 		for _, t := range fetch.Topics {
 			rt := kmsg.NewFetchResponseTopic()
 			rt.Topic = t.Topic
