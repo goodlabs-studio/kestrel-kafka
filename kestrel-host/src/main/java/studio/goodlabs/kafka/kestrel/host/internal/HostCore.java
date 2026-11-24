@@ -72,7 +72,21 @@ public final class HostCore {
     /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
-            "witness.query.group-state.v1", "witness.query.topology.v1");
+            "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1");
+    /**
+     * What a host that serves cluster mutations adds (Proposed): the service and one feature per kind, so a consumer states
+     * the one it needs. Served with the fault API: a host started without faults is exactly the surface before it.
+     */
+    static final List<String> CLUSTER_FEATURES = List.of(
+            "cluster.mutation.v1", "cluster.mutation.create-topic.v1", "cluster.mutation.delete-topic.v1",
+            "cluster.mutation.expand-partitions.v1", "cluster.mutation.add-broker.v1", "cluster.mutation.remove-broker.v1",
+            "cluster.mutation.move-leader.v1", "cluster.mutation.advance-log-start.v1", "cluster.mutation.rehash-coordinators.v1",
+            "cluster.mutation.set-broker-availability.v1");
+    /**
+     * The one conflict boundary of every cluster mutation of a session. It starts with a control character, which no rule id a
+     * caller can name is made of, so it never collides with the boundary of a rule.
+     */
+    private static final String CLUSTER_BOUNDARY = "\u0000cluster-mutation";
     /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
@@ -163,6 +177,9 @@ public final class HostCore {
         }
         if (faults) {
             all.addAll(CONNECTION_FEATURES);
+        }
+        if (faults) {
+            all.addAll(CLUSTER_FEATURES);
         }
         if (holds) {
             all.addAll(HOLD_FEATURES);
@@ -1103,6 +1120,40 @@ public final class HostCore {
                     }
                     return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                             .setState(RemoteProto.OperationState.SUCCEEDED).setArmConnectionRule(result);
+                });
+    }
+
+    /**
+     * Executes one cluster mutation, once per key. A mutation the session cannot honour is refused UNSUPPORTED naming what it
+     * lacks, before any record and before the backend is called; every other outcome is the operation's.
+     */
+    public RemoteProto.Operation executeMutation(HostSession session, RemoteProto.ExecuteMutationRequest request) {
+        if (!faults) {
+            throw RemoteErrors.unsupportedFeatures(List.of("cluster.mutation.v1"));
+        }
+        studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation = RemoteScenarios.mutation("mutation", request.getMutation());
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofMutation(session.id(), mutation), CLUSTER_BOUNDARY, true,
+                () -> {
+                    java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+                    for (CapabilityId needed : mutation.requiredCapabilities()) {
+                        if (!session.handle().capabilities().supports(needed)) {
+                            missing.add(needed.value());
+                        }
+                    }
+                    if (!missing.isEmpty()) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                                .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                                .setHint("this session does not advertise what the mutation needs; nothing was changed")
+                                .addAllMissingCapabilityIds(missing)
+                                .build());
+                    }
+                },
+                () -> {
+                    session.handle().mutations().execute(mutation);
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED)
+                            .setExecuteMutation(RemoteProto.ExecuteMutationResult.newBuilder().setKind(mutation.kind()));
                 });
     }
 

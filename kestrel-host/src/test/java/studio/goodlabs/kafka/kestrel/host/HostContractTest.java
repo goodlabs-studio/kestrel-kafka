@@ -1474,6 +1474,150 @@ class HostContractTest {
                 });
     }
 
+    // ---- C139 .. C144: cluster mutations (Proposed) ------------------------------------------------------------------
+
+    private static RemoteProto.MutateStep availability(int broker, RemoteProto.BrokerAvailability availability) {
+        return RemoteProto.MutateStep.newBuilder().setSetBrokerAvailability(
+                RemoteProto.SetBrokerAvailabilityMutation.newBuilder().setBrokerId(broker).setAvailability(availability)).build();
+    }
+
+    private RemoteProto.Operation mutate(String sessionId, String key, RemoteProto.MutateStep mutation) {
+        return session.cluster.executeMutation(RemoteProto.ExecuteMutationRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
+    }
+
+    private String openWithMutations(String key) {
+        backend.faultsAdvertised = true;
+        backend.mutationsAdvertised = true;
+        return open(key).getSessionId();
+    }
+
+    @Test
+    void c139_aClusterMutationIsExecutedOncePerKeyTheBackendReceivesExactlyWhatWasSentAndADifferentRequestUnderTheKeyIsRefused() {
+        String id = openWithMutations("k1");
+        RemoteProto.MutateStep down = availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE);
+
+        RemoteProto.Operation first = mutate(id, "m1", down);
+        RemoteProto.Operation repeated = mutate(id, "m1", down);
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.EXECUTE_MUTATION);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-broker-availability");
+        assertThat(backend.mutationsApplied)
+                .as("the backend received exactly the mutation that was sent, and a repeat of the key never executes twice")
+                .containsExactly(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0),
+                        studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE));
+        assertThat(repeated).isEqualTo(first);
+        assertThat(refusedWith(() -> mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_AVAILABLE))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(backend.mutationsApplied).as("the refused request was not executed").hasSize(1);
+    }
+
+    @Test
+    void c140_aMutationTheSessionCannotHonourIsRefusedUnsupportedNamingTheMissingIdsBeforeAnyRecordAndNothingIsExecuted() {
+        String id = openWithMutations("k1");
+        // The scripted backend advertises availability but not the crash.
+        backend.notAdvertised = java.util.Set.of("cluster.mutation.set-broker-availability.crashed");
+
+        RemoteProto.ErrorKind kind = refusedWith(() -> mutate(id, "m1",
+                availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_CRASHED)));
+
+        assertThat(kind).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(backend.mutationsApplied).isEmpty();
+        assertNoRecord(id, "m1");
+    }
+
+    @Test
+    void c141_aMutationThatStatesNoKindNoBrokerOrNoAvailabilityIsRefusedInvalidBeforeAnyRecordAndTheBackendIsNotCalled() {
+        String id = openWithMutations("k1");
+
+        assertThat(refusedWith(() -> mutate(id, "m1", RemoteProto.MutateStep.getDefaultInstance())))
+                .as("no kind").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m2", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNSPECIFIED))))
+                .as("no availability (never read as available)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m3", RemoteProto.MutateStep.newBuilder().setSetBrokerAvailability(
+                        RemoteProto.SetBrokerAvailabilityMutation.newBuilder()
+                                .setAvailability(RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)).build())))
+                .as("no broker (0 is a real broker, so not set is not 0)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.mutationsApplied).isEmpty();
+        assertNoRecord(id, "m1");
+        assertNoRecord(id, "m2");
+        assertNoRecord(id, "m3");
+    }
+
+    @Test
+    void c142_anAvailabilityChangeIsWitnessedByTheConnectionStatsAndTheFinishedTraceShowsOneCloseWithTheReasonOfTheOutage() {
+        String id = openWithMutations("k1");
+        backend.statesAdvertised = true;
+        java.util.concurrent.atomic.AtomicReference<StateValue.ConnectionStatsValue> stats = new java.util.concurrent.atomic.AtomicReference<>(
+                new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 0, 2))));
+        backend.stateScript = request -> snapshot(request.query(), stats.get(), OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        RemoteProto.Operation down = mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE));
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.BROKER_UNAVAILABLE, "conn-1");
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.BROKER_UNAVAILABLE, "conn-2");
+        stats.set(new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 3, 0))));
+        RemoteProto.StateWitness witness = session.state.readState(RemoteProto.ReadStateRequest.newBuilder()
+                .setSessionId(id)
+                .setQuery(RemoteProto.StateQuery.newBuilder().setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder().addBrokers(0)))
+                .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)
+                .build());
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(stateOf(down)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.ConnectionStatsValue.Broker counts = witness.getPresent().getConnectionStats().getBrokers(0);
+        assertThat(counts.getBrokerId()).isZero();
+        assertThat(counts.getOpen()).as("every admitted connection was closed locally").isZero();
+        assertThat(counts.getAccepted()).as("a refused connection is Rejected and never Accepted").isEqualTo(2);
+        assertThat(counts.getRejected()).isEqualTo(3);
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getReason())
+                .containsOnly(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE)
+                .hasSize(2);
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getConnectionId()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void c143_anUnspecifiedOrUnknownCloseReasonIsNeverReadAsAPeerCloseAnOutageOrACrash() {
+        RemoteReader reader = new RemoteReader();
+
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE))
+                .isEqualTo(RemoteReader.CloseReading.BROKER_UNAVAILABLE);
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED))
+                .isEqualTo(RemoteReader.CloseReading.BROKER_CRASHED);
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_UNSPECIFIED))
+                .isEqualTo(RemoteReader.CloseReading.UNRECOGNISED);
+        // A value of a newer schema: protobuf keeps the number and reports it as UNRECOGNIZED, which is not any cause.
+        RemoteProto.ObservedEvent.ConnectionClosed newer = RemoteProto.ObservedEvent.ConnectionClosed.newBuilder()
+                .setReasonValue(99).build();
+        assertThat(newer.getReason()).isEqualTo(RemoteProto.ConnectionCloseReason.UNRECOGNIZED);
+        assertThat(reader.closeReading(newer.getReason())).isEqualTo(RemoteReader.CloseReading.UNRECOGNISED);
+    }
+
+    @Test
+    void c144_aMutationWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndHoldsTheMutationBoundaryUntilTheSessionEnds() {
+        String id = openWithMutations("k1");
+        backend.mutationFailure = () -> new BackendError.Unresolved(
+                "executing mutation set-broker-availability", BackendError.Unresolved.Cause.TRANSPORT, "the connection broke", null);
+
+        RemoteProto.Operation unknown = mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE));
+
+        assertThat(stateOf(unknown)).isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+        assertThat(unknown.getResultCase()).as("an unresolved mutation is never a success").isNotEqualTo(RemoteProto.Operation.ResultCase.EXECUTE_MUTATION);
+        assertThat(mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)))
+                .as("the same key returns the record and never executes twice").isEqualTo(unknown);
+        backend.mutationFailure = null;
+        assertThat(refusedWith(() -> mutate(id, "m2", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_AVAILABLE))))
+                .as("the boundary of cluster mutations is held until the session ends")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertNoRecord(id, "m2");
+        assertThat(backend.mutationsApplied).isEmpty();
+    }
+
     private void assertNothingArmed(String id) {
         assertThat(backend.last().armedRules()).as("nothing was armed in the backend").isEmpty();
         assertThat(armedIn(id)).as("nothing is in the ledger").isEmpty();

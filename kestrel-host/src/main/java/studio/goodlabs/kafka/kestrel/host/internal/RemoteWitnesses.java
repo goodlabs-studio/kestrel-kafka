@@ -84,6 +84,17 @@ final class RemoteWitnesses {
             case TOPOLOGY:
                 return new StateQuery.Topology(
                         new LinkedHashSet<>(wire.getTopology().getTopicsList()), new LinkedHashSet<>(wire.getTopology().getGroupsList()));
+            case CONNECTION_STATS: {
+                LinkedHashSet<Integer> brokers = new LinkedHashSet<>(wire.getConnectionStats().getBrokersList());
+                if (brokers.size() != wire.getConnectionStats().getBrokersCount()) {
+                    throw invalid("a connection stats query names a broker twice");
+                }
+                try {
+                    return new StateQuery.ConnectionStats(brokers);
+                } catch (IllegalArgumentException bad) {
+                    throw invalid(bad.getMessage());
+                }
+            }
             default:
                 throw invalid("a witness request states exactly one kind of query");
         }
@@ -174,6 +185,9 @@ final class RemoteWitnesses {
                             : RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED));
         } else if (query instanceof StateQuery.GroupState group) {
             wire.setGroupState(RemoteProto.GroupStateQuery.newBuilder().setGroup(group.group()));
+        } else if (query instanceof StateQuery.ConnectionStats stats) {
+            wire.setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder()
+                    .addAllBrokers(stats.brokers().stream().sorted().toList()));
         } else if (query instanceof StateQuery.Topology topology) {
             wire.setTopology(RemoteProto.TopologyQuery.newBuilder()
                     .addAllTopics(topology.topics().stream().sorted().toList())
@@ -251,6 +265,15 @@ final class RemoteWitnesses {
                 out.addMembers(m);
             }
             wire.setGroupState(out);
+        } else if (value instanceof StateValue.ConnectionStatsValue stats) {
+            RemoteProto.ConnectionStatsValue.Builder out = RemoteProto.ConnectionStatsValue.newBuilder();
+            new java.util.TreeMap<>(stats.brokers()).forEach((broker, counts) -> out.addBrokers(
+                    RemoteProto.ConnectionStatsValue.Broker.newBuilder()
+                            .setBrokerId(broker)
+                            .setAccepted(counts.accepted())
+                            .setRejected(counts.rejected())
+                            .setOpen(counts.open())));
+            wire.setConnectionStats(out);
         } else if (value instanceof StateValue.TopologyValue topology) {
             RemoteProto.TopologyValue.Builder out = RemoteProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
             topology.topics().stream().sorted(Comparator.comparing(StateValue.TopicTopology::topic)).forEach(t -> {

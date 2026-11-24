@@ -160,6 +160,39 @@ final class Fingerprint {
         return sha256(canonical.toString());
     }
 
+    /** The semantic identity of a cluster mutation: its kind and the values that decide what it does, never message bytes. */
+    static String ofMutation(String sessionId, studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation) {
+        StringBuilder canonical = new StringBuilder("execute-mutation/v1\n");
+        field(canonical, "session", sessionId);
+        field(canonical, "kind", mutation.kind());
+        if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CreateTopic create) {
+            field(canonical, "topic", create.topic().name());
+            field(canonical, "partitions", Integer.toString(create.topic().partitions()));
+            new java.util.TreeMap<>(create.topic().configs()).forEach((name, value) -> field(canonical, "config:" + name, value));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.DeleteTopic delete) {
+            field(canonical, "topic", delete.topic());
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ExpandPartitions expand) {
+            field(canonical, "topic", expand.topic());
+            field(canonical, "partitions", Integer.toString(expand.partitions()));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AddBroker add) {
+            field(canonical, "broker", add.brokerId().isPresent() ? Integer.toString(add.brokerId().getAsInt()) : "next");
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RemoveBroker remove) {
+            field(canonical, "broker", Integer.toString(remove.brokerId().value()));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move) {
+            field(canonical, "topic", move.partition().topic());
+            field(canonical, "partition", Integer.toString(move.partition().partition()));
+            field(canonical, "leader", Integer.toString(move.newLeader().value()));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AdvanceLogStart advance) {
+            field(canonical, "topic", advance.partition().topic());
+            field(canonical, "partition", Integer.toString(advance.partition().partition()));
+            field(canonical, "offset", Long.toString(advance.offset()));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set) {
+            field(canonical, "broker", Integer.toString(set.brokerId().value()));
+            field(canonical, "availability", set.availability().name());
+        }
+        return sha256(canonical.toString());
+    }
+
     static String ofDisarmConnection(String sessionId, String ruleId) {
         return sha256("disarm-connection/v1\n" + framed(sessionId) + framed(ruleId));
     }

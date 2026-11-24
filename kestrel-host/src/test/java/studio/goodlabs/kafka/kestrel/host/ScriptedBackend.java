@@ -151,6 +151,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile boolean failStart;
     /** Whether the backend advertises the mutation capability and creating a topic (the one kind this double applies). */
     volatile boolean mutationsAdvertised;
+    /** When set, a mutation throws this instead of being applied: a call that cannot say whether it took effect. */
+    volatile java.util.function.Supplier<RuntimeException> mutationFailure;
     /** The mutations a session applied, in order. */
     final java.util.List<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation> mutationsApplied =
             new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -215,6 +217,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (mutationsAdvertised) {
             all.add(CoreCapabilities.CLUSTER_MUTATION);
             all.add(new CapabilityId("cluster.mutation.create-topic"));
+            all.add(new CapabilityId("cluster.mutation.set-broker-availability"));
+            all.add(new CapabilityId("state.read.connection-stats"));
         }
         if (statesAdvertised) {
             all.add(CoreCapabilities.STATE_INSPECTION);
@@ -394,6 +398,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                         addAll(armed.keySet());
                     }
                 };
+            }
+        }
+
+        /** The backend closes one admitted connection because of an availability transition: one close with the reason of the outage. */
+        void outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason reason, String connection) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ConnectionClosed(
+                        new EventId("e" + seq), seq, Instant.now(), reason,
+                        Optional.empty(), Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId(connection)),
+                        Optional.empty()));
+                lock.notifyAll();
             }
         }
 
@@ -667,6 +683,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             return mutation -> {
                 if (!capabilities.supports(new CapabilityId("cluster.mutation." + mutation.kind()))) {
                     throw new BackendError.CapabilityMissing(mutation.requiredCapabilities(), "this double applies create-topic only");
+                }
+                java.util.function.Supplier<RuntimeException> failure = mutationFailure;
+                if (failure != null) {
+                    throw failure.get();
                 }
                 mutationsApplied.add(mutation);
             };

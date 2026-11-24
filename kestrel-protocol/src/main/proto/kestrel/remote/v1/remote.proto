@@ -119,6 +119,8 @@ message Operation {
     // Proposed (ADR-0017, connection rules): the results of the connection-rule commands (the Faults service).
     ArmConnectionRuleResult arm_connection_rule = 18;
     DisarmConnectionRuleResult disarm_connection_rule = 19;
+    // Proposed (the Cluster service): the result of a cluster mutation.
+    ExecuteMutationResult execute_mutation = 20;
   }
   // Set when state is FAILED, or UNRESOLVED (the cause).
   ErrorDetail error = 3;
@@ -802,7 +804,14 @@ message StateQuery {
     // Proposed (D4-02, D1-11; features `witness.query.group-state.v1` and `witness.query.topology.v1`).
     GroupStateQuery group_state = 4;
     TopologyQuery topology = 5;
+    // Proposed (feature `witness.query.connection-stats.v1`).
+    ConnectionStatsQuery connection_stats = 6;
   }
+}
+
+// The connection accounting of the named brokers; none named is every broker.
+message ConnectionStatsQuery {
+  repeated int32 brokers = 1;
 }
 
 // The state of one consumer group as the backend holds it. A group the backend has never heard of is a present witness whose
@@ -876,7 +885,21 @@ message StateValue {
     LogValue log = 3;
     GroupStateValue group_state = 4;
     TopologyValue topology = 5;
+    ConnectionStatsValue connection_stats = 6;
   }
+}
+
+// One entry per broker, in id order, cumulative over the session (restoring a broker never resets them). `accepted` counts
+// connections admitted into normal broker handling, `rejected` those the availability gate refused (never also counted as
+// accepted), `open` the admitted connections still live. Counters are never read as 0 when not set: an entry always states all.
+message ConnectionStatsValue {
+  message Broker {
+    int32 broker_id = 1;
+    optional int64 accepted = 2;
+    optional int64 rejected = 3;
+    optional int64 open = 4;
+  }
+  repeated Broker brokers = 1;
 }
 
 // A group as the backend holds it. `exists = false` has no state, epoch, protocol or member. For a group that exists `state` is
@@ -1028,6 +1051,30 @@ service Faults {
   // (ConnectionClosed(REFUSED) caused by the arming); a stall or a blackhole records nothing when it acts, so a wait on one is
   // refused INVALID_ARGUMENT rather than answered with silence that would read as absence.
   rpc WaitConnectionRule(WaitConnectionRuleRequest) returns (WaitConnectionRuleResponse);
+}
+
+// Proposed (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
+// of the Java ClusterMutationPort. A mutation takes effect on the cluster outside the request path of any rule, so it is never
+// observed or counted by one; what it did is read through a witness and the trace.
+service Cluster {
+  // Executes one mutation. A mutation of the session: key, retained result, and ONE conflict boundary shared by every
+  // cluster mutation of the session (they are serialised by the backend, in an order it does not promise). UNRESOLVED when the
+  // effect is unknown, and then the boundary is held until the session ends (as the Java handle refuses a conflicting
+  // mutation). A mutation the session cannot honour is refused UNSUPPORTED naming the missing capability ids, before any record.
+  rpc ExecuteMutation(ExecuteMutationRequest) returns (Operation);
+}
+
+message ExecuteMutationRequest {
+  string host_instance_id = 1;
+  repeated string required_features = 2;
+  string session_id = 3;
+  string idempotency_key = 4;
+  MutateStep mutation = 5;
+}
+
+message ExecuteMutationResult {
+  // The kind of mutation that took effect, as the Java side names it (for example `set-broker-availability`).
+  string kind = 1;
 }
 
 enum OccurrenceScope {
@@ -1788,6 +1835,8 @@ message MutateStep {
     MoveLeaderMutation move_leader = 6;
     AdvanceLogStartMutation advance_log_start = 7;
     RehashCoordinatorsMutation rehash_coordinators = 8;
+    // Proposed (feature `cluster.mutation.set-broker-availability.v1`).
+    SetBrokerAvailabilityMutation set_broker_availability = 9;
   }
 }
 
@@ -1825,6 +1874,23 @@ message AdvanceLogStartMutation {
 }
 
 message RehashCoordinatorsMutation {}
+
+// Whether a broker that is a member of the cluster admits connections. It is not membership: the broker keeps its endpoint,
+// its logs, its leadership and what the cluster advertises. The call completes once the connections the broker had admitted are
+// closed locally (closed in order for UNAVAILABLE, reset for CRASHED, each close recorded with its own reason); it says nothing
+// of whether a remote client noticed. CRASHED is advertised separately (`cluster.mutation.set-broker-availability.crashed`).
+message SetBrokerAvailabilityMutation {
+  optional int32 broker_id = 1;
+  BrokerAvailability availability = 2;
+}
+
+// TIER 2: an unspecified or unknown value is refused, never read as AVAILABLE.
+enum BrokerAvailability {
+  BROKER_AVAILABILITY_UNSPECIFIED = 0;
+  BROKER_AVAILABILITY_AVAILABLE = 1;
+  BROKER_AVAILABILITY_UNAVAILABLE = 2;
+  BROKER_AVAILABILITY_CRASHED = 3;
+}
 
 // A closed condition over the named result of an earlier witness step. An unset condition is refused.
 message ScenarioCondition {

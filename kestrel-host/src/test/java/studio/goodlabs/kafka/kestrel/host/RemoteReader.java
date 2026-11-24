@@ -235,6 +235,44 @@ final class RemoteReader {
         }
     }
 
+    /** What a consumer concludes from the reason of a connection close. */
+    enum CloseReading {
+        FAULT,
+        PEER,
+        SHUTDOWN,
+        BROKER_REMOVED,
+        REFUSED,
+        BROKER_UNAVAILABLE,
+        BROKER_CRASHED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a reason this reader knows is a reading. An unspecified one, and one of a newer schema (which protobuf
+     * delivers as UNRECOGNIZED), is unrecognised, never a peer close, an outage or a crash: a consumer must not take a
+     * cause it cannot name for one it can.
+     */
+    CloseReading closeReading(RemoteProto.ConnectionCloseReason reason) {
+        switch (reason) {
+            case CONNECTION_CLOSE_REASON_FAULT:
+                return CloseReading.FAULT;
+            case CONNECTION_CLOSE_REASON_PEER:
+                return CloseReading.PEER;
+            case CONNECTION_CLOSE_REASON_SHUTDOWN:
+                return CloseReading.SHUTDOWN;
+            case CONNECTION_CLOSE_REASON_BROKER_REMOVED:
+                return CloseReading.BROKER_REMOVED;
+            case CONNECTION_CLOSE_REASON_REFUSED:
+                return CloseReading.REFUSED;
+            case CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE:
+                return CloseReading.BROKER_UNAVAILABLE;
+            case CONNECTION_CLOSE_REASON_BROKER_CRASHED:
+                return CloseReading.BROKER_CRASHED;
+            default:
+                return CloseReading.UNRECOGNISED;
+        }
+    }
+
     enum ConnectionRuleReading {
         ARMED,
         DISARMED,

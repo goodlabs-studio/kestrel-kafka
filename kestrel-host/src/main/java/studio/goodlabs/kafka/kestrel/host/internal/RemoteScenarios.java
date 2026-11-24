@@ -766,7 +766,7 @@ final class RemoteScenarios {
 
     // ---- mutations ----------------------------------------------------------------------------------------------------
 
-    private static ClusterMutation mutation(String label, RemoteProto.MutateStep wire) {
+    static ClusterMutation mutation(String label, RemoteProto.MutateStep wire) {
         try {
             switch (wire.getMutationCase()) {
                 case CREATE_TOPIC: {
@@ -810,6 +810,28 @@ final class RemoteScenarios {
                 }
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_BROKER_AVAILABILITY: {
+                    RemoteProto.SetBrokerAvailabilityMutation set = wire.getSetBrokerAvailability();
+                    if (!set.hasBrokerId()) {
+                        throw new IllegalArgumentException("broker_id must be stated");
+                    }
+                    studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability availability;
+                    switch (set.getAvailability()) {
+                        case BROKER_AVAILABILITY_AVAILABLE:
+                            availability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
+                            break;
+                        case BROKER_AVAILABILITY_UNAVAILABLE:
+                            availability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+                            break;
+                        case BROKER_AVAILABILITY_CRASHED:
+                            availability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED;
+                            break;
+                        default:
+                            throw new IllegalArgumentException("availability must state AVAILABLE, UNAVAILABLE or CRASHED (got "
+                                    + set.getAvailability() + ")");
+                    }
+                    return new ClusterMutation.SetBrokerAvailability(new BrokerId(set.getBrokerId()), availability);
+                }
                 default:
                     throw new IllegalArgumentException("it states no mutation kind");
             }

@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import studio.goodlabs.kafka.kestrel.host.wire.ClusterGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.EventsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.FaultsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
@@ -36,6 +37,7 @@ final class RemoteClient {
     final EventsGrpc.EventsStub eventsAsync;
     final StateGrpc.StateBlockingStub state;
     final FaultsGrpc.FaultsBlockingStub faults;
+    final ClusterGrpc.ClusterBlockingStub cluster;
     final ScenariosGrpc.ScenariosBlockingStub scenarios;
 
     RemoteClient(ManagedChannel channel, String secret) {
@@ -51,6 +53,7 @@ final class RemoteClient {
         eventsAsync = EventsGrpc.newStub(channel).withInterceptors(attach);
         state = StateGrpc.newBlockingStub(channel).withInterceptors(attach);
         faults = FaultsGrpc.newBlockingStub(channel).withInterceptors(attach);
+        cluster = ClusterGrpc.newBlockingStub(channel).withInterceptors(attach);
         scenarios = ScenariosGrpc.newBlockingStub(channel).withInterceptors(attach);
     }
 
