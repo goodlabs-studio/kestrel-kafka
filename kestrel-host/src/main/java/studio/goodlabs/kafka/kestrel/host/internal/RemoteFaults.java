@@ -62,7 +62,19 @@ final class RemoteFaults {
         Optional<Integer> partition = wire.hasPartition() ? Optional.of(wire.getPartition()) : Optional.empty();
         return new RequestSelector(
                 KafkaApiKey.of(wire.getApiKey()), topic, partition,
-                new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue())));
+                new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue()), times(wire)));
+    }
+
+    /** Not set is once; 0 and anything below -1 are refused, never read as once. */
+    private static int times(RemoteProto.FaultSelector wire) {
+        if (!wire.hasOccurrenceTimes()) {
+            return 1;
+        }
+        int times = wire.getOccurrenceTimes();
+        if (times == 0 || times < Occurrence.PERSISTENT) {
+            throw new IllegalArgumentException("occurrence_times is 1 or more, or -1 for every request: " + times);
+        }
+        return times;
     }
 
     private static OccurrenceScope scope(RemoteProto.OccurrenceScope wire, int number) {

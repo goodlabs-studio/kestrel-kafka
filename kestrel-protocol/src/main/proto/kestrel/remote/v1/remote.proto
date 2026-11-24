@@ -1094,6 +1094,11 @@ message FaultSelector {
   // The nth (1-based) matching request within `scope`; 0 is refused.
   uint32 occurrence = 4;
   OccurrenceScope scope = 5;
+  // Proposed (features fault.lifetime.counted.v1 and fault.lifetime.persistent.v1): how long the rule goes on firing from the
+  // `occurrence`. Not set is once. N > 1 is the next N matching requests; -1 is every matching request until the rule is
+  // disarmed. 0 and anything below -1 are refused, never read as once. A hold or a mutation trigger fires once and is refused if it
+  // repeats. The counting unit is still the request.
+  optional int32 occurrence_times = 6;
 }
 
 // TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.

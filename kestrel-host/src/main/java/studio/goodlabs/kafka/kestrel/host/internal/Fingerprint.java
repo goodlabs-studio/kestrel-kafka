@@ -229,6 +229,7 @@ final class Fingerprint {
         field(canonical, "partition", selector.hasPartition() ? Integer.toString(selector.getPartition()) : "unset");
         field(canonical, "occurrence", Integer.toString(selector.getOccurrence()));
         field(canonical, "scope", Integer.toString(selector.getScopeValue()));
+        field(canonical, "times", selector.hasOccurrenceTimes() ? Integer.toString(selector.getOccurrenceTimes()) : "once");
     }
 
     private static String actionKind(RemoteProto.FaultAction action) {

@@ -357,3 +357,12 @@ Choices made by the implementation that a reviewer may want to change; each is r
 2. **Mechanism.** The transport rewrites the ApiVersions response frame when it is written (the same decode, edit and re-encode as the other response rewrites), lowering only. A ceiling that cannot be applied is a defect that fails the session; the genuine answer is written and no run reads an unclamped answer as the ceiling.
 3. **Precedence.** A handshake fault (`fault.before-apply.error.api-18.code-35`, an ApiVersions request answered with UNSUPPORTED_VERSION that lists ApiVersions itself so a client can retry) takes precedence over a ceiling for the request it matches and leaves the ceiling in place: an answer that carries an error is never clamped, and the next answer advertises the ceiling again. The two compose; neither disables the other.
 4. **Not built.** Handshake codes other than 35; the future-version ApiVersions stimulus as its own cell; enforcement of an advertised ceiling.
+
+## Amendment: rule lifetimes (protocol-test capabilities, #56)
+
+**Status:** Accepted with this change (additive: one field of the occurrence and two capability ids; a rule with no lifetime is unchanged).
+
+1. **Lifetime is not the counting unit.** `Occurrence(nth, scope, times)` keeps counting requests. `times` is how long the rule goes on firing from the `nth` matching request: 1 (the default) is once, N > 1 is the next N matching requests, and `Occurrence.PERSISTENT` (-1) is every matching request until the rule is disarmed. Each firing is its own `RuleMatched` and, when it acts, its own `FaultApplied`, on a request of its own; the scope key still counts independently (a topic-partition rule repeats per partition).
+2. **Capability.** A rule that repeats needs `fault.lifetime.counted` or `fault.lifetime.persistent`, derived by `FaultCapabilities.required`. A backend that cannot repeat a rule does not advertise them and is refused at arming naming the id, never left to fire the rule once.
+3. **One-shot by nature.** A hold resolves once per hold (section 3a) and a mutation trigger claims once, so a rule that holds or triggers and repeats is refused invalid before anything is armed. A count of 0 or below -1 is invalid, never read as once.
+4. **Not built.** A lifetime in time (a rule that expires after a duration) and a lifetime counted across scope keys.

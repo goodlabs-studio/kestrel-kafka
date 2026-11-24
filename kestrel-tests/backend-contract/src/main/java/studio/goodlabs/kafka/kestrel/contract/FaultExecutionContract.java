@@ -64,7 +64,9 @@ public interface FaultExecutionContract extends ObservationFixture {
     /** Whether {@code capability} is a member of the qualified fault family. */
     static boolean isFaultExecutionId(CapabilityId capability) {
         String id = capability.value();
-        return id.startsWith("fault.") && !id.equals(CoreCapabilities.FAULT_ARMING.value());
+        return id.startsWith("fault.") && !id.equals(CoreCapabilities.FAULT_ARMING.value())
+                // A lifetime is not a cell of one request: its own contract fires a rule for several.
+                && !RuleLifetimeContract.isLifetimeId(capability);
     }
 
     private static RequestPhase phase(String kebab) {

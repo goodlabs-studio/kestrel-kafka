@@ -74,6 +74,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.MutationTriggerContract,
                 studio.goodlabs.kafka.kestrel.contract.PartialErrorContract,
                 studio.goodlabs.kafka.kestrel.contract.ApiCeilingContract,
+                studio.goodlabs.kafka.kestrel.contract.RuleLifetimeContract,
                 ClusterMutationContract,
                 LogStartContract,
                 GroupStateContract,

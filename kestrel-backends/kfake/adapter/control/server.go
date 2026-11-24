@@ -994,6 +994,13 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		return session.Rule{}, errors.New("occurrence is 1-based")
 	}
 	rule := session.Rule{ID: r.GetRuleId(), API: int16(sel.GetApiKey()), Nth: int(sel.GetOccurrenceNth()), Topic: sel.GetTopic()}
+	if sel.OccurrenceTimes != nil {
+		times := sel.GetOccurrenceTimes()
+		if times == 0 || times < -1 {
+			return session.Rule{}, fmt.Errorf("occurrence_times is 1 or more, or -1 for every request: %d", times)
+		}
+		rule.Times = int(times)
+	}
 	if sel.Partition != nil {
 		p := int32(sel.GetPartition())
 		rule.Partition = &p

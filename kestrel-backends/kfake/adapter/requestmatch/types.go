@@ -117,7 +117,10 @@ type Rule struct {
 	ID       string
 	Selector Selector
 	Nth      int // 1-based
-	Scope    Scope
+	// Times is how many matching requests the rule fires for, from the Nth on: 0 and 1 are once, N > 1 the next N, and a negative
+	// value every matching request until the rule is disarmed.
+	Times int
+	Scope Scope
 	// OnMatch is called synchronously, in kfake's request loop, before the request is
 	// processed. That is what lets an action be atomic with the request. It must be quick
 	// and must not wait for another request.
@@ -138,6 +141,6 @@ type Match struct {
 	// ScopeKey names the counted population: "cluster", "broker-<node>", or
 	// "<topic>-<partition>". A rule fires once per key.
 	ScopeKey string
-	// Count is the count at the match, always the rule's Nth.
+	// Count is the count at the match: the rule's Nth for its first firing, and later ones for a rule that repeats.
 	Count int
 }

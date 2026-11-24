@@ -282,7 +282,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		}
 		for _, key := range a.keysFor(req) {
 			a.counts[key]++
-			if a.counts[key] == a.rule.Nth {
+			if a.firesAt(a.counts[key]) {
 				matches = append(matches, fire{a.rule.OnMatch, Match{
 					RuleID: a.rule.ID, Request: req, ScopeKey: key, Count: a.counts[key],
 				}})
@@ -303,6 +303,20 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		f.fn(f.m)
 	}
 	return nil, nil, false
+}
+
+// firesAt says whether the rule fires for the count-th matching request of one key.
+func (a *armed) firesAt(count int) bool {
+	if count < a.rule.Nth {
+		return false
+	}
+	switch {
+	case a.rule.Times < 0:
+		return true
+	case a.rule.Times <= 1:
+		return count == a.rule.Nth
+	}
+	return count < a.rule.Nth+a.rule.Times
 }
 
 type fire struct {

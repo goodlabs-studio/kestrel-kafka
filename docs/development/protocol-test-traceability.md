@@ -65,3 +65,9 @@ During the first full `./gradlew build` after the after-apply work, `KfakeBacken
 
 In the full-class run after the trigger work, `KfakeBackendContractTest.aBlackholeStopsBothDirectionsAtTheirBoundaries` failed once with `a blackhole: the reply is not complete`; it passed 15 of 15 in isolation. This is the failure #257 describes (the contract judges a stall by when the test thread looked, not by when bytes arrived). It is not caused by the changes of this branch as far as isolated repetition shows, and it is **not fixed**: it is the open issue, and no assertion was weakened or skipped here.
 
+## Cross-cutting capability: rule lifetimes
+
+| Capability | Implemented | Contract-verified | ORKA-verified | Notes |
+| --- | --- | --- | --- | --- |
+| Counted (`fault.lifetime.counted`, the next N matching requests) and persistent (`fault.lifetime.persistent`, every one until disarmed) rules, on every action that fires per request | yes (Java, control and remote protocol, sidecar) | Java: `RuleLifetimeContract` against the sidecar; Go: `adapter/control/rule_lifetime_test.go`; remote row C149 in both suites | not yet | Serves ORKA ask 1's "counted (N times) arming" and the "LEADER_NOT_AVAILABLE for N answers" Metadata stimulus once patching exists. A hold or a mutation trigger fires once and is refused if it repeats. **No bites test** for `RuleLifetimeContract` yet. |
+

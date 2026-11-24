@@ -1610,6 +1610,40 @@ class HostContractTest {
         assertNoRecord(id, "m4");
     }
 
+    private static RemoteProto.FaultRuleSpec withTimes(RemoteProto.FaultRuleSpec rule, Integer times) {
+        RemoteProto.FaultSelector.Builder selector = rule.getSelector().toBuilder();
+        if (times != null) {
+            selector.setOccurrenceTimes(times);
+        }
+        return rule.toBuilder().setSelector(selector).build();
+    }
+
+    @Test
+    void c149_aRuleLifetimeIsArmedAsStatedAnAbsentOneIsOnceAndAZeroOrNegativeCountIsRefusedBeforeAnyRecord() {
+        String id = openWithFaults("k1");
+
+        arm(id, "a1", withTimes(returnsError("once"), null));
+        arm(id, "a2", withTimes(returnsError("counted"), 3));
+        arm(id, "a3", withTimes(returnsError("forever"), -1));
+
+        assertThat(backend.last().ruleOf("once").selector().occurrence().times()).as("absent is once").isEqualTo(1);
+        assertThat(backend.last().ruleOf("counted").selector().occurrence().times()).isEqualTo(3);
+        assertThat(backend.last().ruleOf("forever").selector().occurrence().isPersistent()).isTrue();
+        assertThat(refusedWith(() -> arm(id, "a4", withTimes(returnsError("zero"), 0))))
+                .as("0 is never read as once").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a5", withTimes(returnsError("low"), -2))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a4");
+        assertNoRecord(id, "a5");
+
+        backend.notAdvertised = java.util.Set.of("fault.lifetime.counted");
+        String other = open("k2").getSessionId();
+        assertThat(refusedWith(() -> arm(other, "b1", withTimes(returnsError("counted"), 3))))
+                .as("a backend that cannot repeat a rule is refused, never left to fire it once")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(other, "b1");
+    }
+
     @Test
     void c148_aHandshakeFaultIsARuleOnApiVersionsWithNoTopicAndTheBackendHoldsExactlyTheRuleThatWasSent() {
         String id = openWithFaults("k1");

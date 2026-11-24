@@ -224,6 +224,14 @@ func PartialErrorID(phase string, api int16, code int16) string {
 // the handshake fault (the answer then lists ApiVersions itself so a client can retry, as a real broker's does).
 var ApiVersionsErrorCodes = []int16{35}
 
+// Rule lifetimes (ADR-0015 amendment, "rule lifetimes"): a rule fires once by default, for the next N matching requests
+// (counted) or for every matching request from the Nth on (persistent). A backend that cannot repeat a rule does not advertise
+// them and is refused at arming, never left to fire the rule once.
+const (
+	LifetimeCounted    = "fault.lifetime.counted"
+	LifetimePersistent = "fault.lifetime.persistent"
+)
+
 // MutationID is the capability of a rule that applies a mutation of kind at phase on api.
 func MutationID(phase string, api int16, kind string) string {
 	return fmt.Sprintf("fault.%s.mutation.api-%d.%s", phase, api, kind)
@@ -327,7 +335,7 @@ var FetchErrorCodes = []int16{1, 6, 29, 74, 100, 103}
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
 	ids := []string{
-		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
+		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling,

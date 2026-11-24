@@ -60,6 +60,13 @@ public final class FaultCapabilities {
         if (rule.selector().group().isPresent()) {
             required.add(id("fault.match." + api + ".group"));
         }
+        // A rule that fires more than once needs the lifetime it asks for: a backend that cannot repeat a rule is refused, never
+        // left to fire it once and call that the rule.
+        if (rule.selector().occurrence().isPersistent()) {
+            required.add(id("fault.lifetime.persistent"));
+        } else if (rule.selector().occurrence().repeats()) {
+            required.add(id("fault.lifetime.counted"));
+        }
         RuleAction action = rule.action();
         if (action instanceof RuleAction.ReturnError returnError) {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));

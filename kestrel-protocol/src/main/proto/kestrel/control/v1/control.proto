@@ -478,6 +478,10 @@ message RequestSelector {
   // fault.match.api-N.group, so a backend that predates the field is refused at preflight and can never
   // ignore it and match every group.
   optional string group = 6;
+  // How long the rule goes on firing from the nth matching request: not set is once; N > 1 is the next N matching requests (capability
+  // fault.lifetime.counted); -1 is every matching request until the rule is disarmed (fault.lifetime.persistent). Additive within
+  // version 2 (#56): a backend that does not advertise the capability is refused at arming and can never fire the rule once instead.
+  optional int32 occurrence_times = 7;
 }
 
 message RuleAction {

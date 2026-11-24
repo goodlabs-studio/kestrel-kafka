@@ -837,6 +837,9 @@ public final class WireMapper {
         selector.topic().ifPresent(wireSelector::setTopic);
         selector.partition().ifPresent(wireSelector::setPartition);
         selector.group().ifPresent(wireSelector::setGroup);
+        if (selector.occurrence().times() != 1) {
+            wireSelector.setOccurrenceTimes(selector.occurrence().times());
+        }
         return ControlProto.FaultRule.newBuilder()
                 .setRuleId(rule.id().value())
                 .setSelector(wireSelector)
@@ -886,7 +889,8 @@ public final class WireMapper {
                     selector.hasTopic() ? Optional.of(selector.getTopic()) : Optional.empty(),
                     selector.hasPartition() ? Optional.of(selector.getPartition()) : Optional.empty(),
                     selector.hasGroup() ? Optional.of(selector.getGroup()) : Optional.empty(),
-                    new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope())));
+                    new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope()),
+                            selector.hasOccurrenceTimes() ? selector.getOccurrenceTimes() : 1));
             return new FaultRule(
                     new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
         });

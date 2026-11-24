@@ -66,7 +66,9 @@ type Rule struct {
 	Partition *int32 // nil for any
 	Group     string // "" for any; only requests that carry a consumer group id
 	Nth       int
-	Scope     requestmatch.Scope
+	// Times is how many matching requests the rule fires for from the Nth on: 0 and 1 once, N > 1 the next N, negative every one.
+	Times int
+	Scope requestmatch.Scope
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
 	Action    ActionKind
 	ErrorCode int16 // ActionReturnError
@@ -82,6 +84,11 @@ type Rule struct {
 // Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
 func (r Rule) Required() ([]string, error) {
 	ids := []string{capability.FaultArming}
+	if r.Times < 0 {
+		ids = append(ids, capability.LifetimePersistent)
+	} else if r.Times > 1 {
+		ids = append(ids, capability.LifetimeCounted)
+	}
 	if r.Group != "" {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchGroup))
 	}
@@ -221,6 +228,14 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
 		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
 	}
+	if r.Times != 0 && r.Times != 1 {
+		switch r.Action {
+		case ActionHoldRequest, ActionWithholdResponse, ActionApplyMutation:
+			// A hold resolves once per hold and a trigger claims once: their contracts assume one firing, so a rule that
+			// holds or triggers is never repeated.
+			return 0, fmt.Errorf("%w: a hold or a mutation trigger fires once, not %d times", requestmatch.ErrInvalidRule, r.Times)
+		}
+	}
 	required, err := r.Required()
 	if err != nil {
 		return 0, err
@@ -232,6 +247,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		ID:       r.ID,
 		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group},
 		Nth:      r.Nth,
+		Times:    r.Times,
 		Scope:    r.Scope,
 	}
 	// Each arming is a distinct generation: the holds it makes are released only through it (ADR-0015 3a).
