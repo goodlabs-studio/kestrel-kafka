@@ -130,6 +130,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !FetchFaultContract.isFetchId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
+                // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.
+                .filter(id -> !MutationTriggerContract.isMutationTriggerId(id))
                 // A connection rule acts on a connection, not a request: its own contract drives it.
                 .filter(id -> !ConnectionFaultContract.isConnectionFaultId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))

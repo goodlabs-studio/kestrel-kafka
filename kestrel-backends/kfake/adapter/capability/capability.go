@@ -194,6 +194,16 @@ var ErrorCodes = []int16{
 	120, // TRANSACTION_ABORTABLE
 }
 
+// MutationTriggerAPIs are the APIs whose Nth matching request can trigger a cluster mutation (ADR-0015 amendment, "counted
+// triggers with a completion barrier"): the request is handled natively and the mutation runs after its response was written,
+// on a goroutine of the backend, never inside kfake's request loop. Extend it together with its contract.
+var MutationTriggerAPIs = []int16{ProduceAPI}
+
+// MutationID is the capability of a rule that applies a mutation of kind at phase on api.
+func MutationID(phase string, api int16, kind string) string {
+	return fmt.Sprintf("fault.%s.mutation.api-%d.%s", phase, api, kind)
+}
+
 // AfterApplyErrorCodes are, per API, the Kafka error codes whose genuine response is replaced after the request was
 // applied (ADR-0015 amendment, "typed outcomes after apply"): the request is processed natively, so its effect
 // stands, and only the answer the client sees carries the code. They are the ambiguous outcomes of a write:
@@ -324,6 +334,9 @@ func Advertised() []string {
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	for _, api := range MutationTriggerAPIs {
+		ids = append(ids, MutationID(PhaseBeforeApply, api, "move-leader"))
 	}
 	for api, codes := range AfterApplyErrorCodes {
 		for _, code := range codes {

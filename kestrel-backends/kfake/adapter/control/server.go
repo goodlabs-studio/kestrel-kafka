@@ -1014,6 +1014,11 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		rule.Action = session.ActionObserve
 	case *wire.RuleAction_ApplyMutation_:
 		rule.Action = session.ActionApplyMutation
+		kind, move, err := mutationOfRule(a.ApplyMutation.GetMutation())
+		if err != nil {
+			return session.Rule{}, err
+		}
+		rule.MutationKind, rule.Move = kind, move
 	case *wire.RuleAction_HoldRequest_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY {
 			return session.Rule{}, errors.New("a request is held before it is applied: HoldRequest is valid only at the before-apply phase")
@@ -1078,6 +1083,40 @@ func compatibilityOf(spec cluster.Spec, brokers map[int32][]cluster.APIRange) *w
 		out.Brokers = append(out.Brokers, &wire.ClusterCompatibility_Broker{BrokerId: id, Profile: profile})
 	}
 	return out
+}
+
+// mutationOfRule names the kind of the mutation a rule applies (as the Java side's ClusterMutation.kind() does) and, for a
+// leader move, its parameters. A kind the backend cannot trigger is still named, so arming refuses it with the exact
+// capability id it lacks, never an invented one.
+func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, error) {
+	switch {
+	case m.GetMoveLeader() != nil:
+		p := m.GetMoveLeader().GetPartition()
+		if p == nil || p.GetTopic() == "" {
+			return "", nil, errors.New("a leader move names its partition")
+		}
+		if m.GetMoveLeader().GetNewLeader() > math.MaxInt32 {
+			return "", nil, errors.New("the broker id of a leader move is not a valid broker id")
+		}
+		return "move-leader", &session.MoveSpec{Topic: p.GetTopic(), Partition: int32(p.GetPartition()), Node: int32(m.GetMoveLeader().GetNewLeader())}, nil
+	case m.GetCreateTopic() != nil:
+		return "create-topic", nil, nil
+	case m.GetDeleteTopic() != nil:
+		return "delete-topic", nil, nil
+	case m.GetExpandPartitions() != nil:
+		return "expand-partitions", nil, nil
+	case m.GetAddBroker() != nil:
+		return "add-broker", nil, nil
+	case m.GetRemoveBroker() != nil:
+		return "remove-broker", nil, nil
+	case m.GetAdvanceLogStart() != nil:
+		return "advance-log-start", nil, nil
+	case m.GetRehashCoordinators() != nil:
+		return "rehash-coordinators", nil, nil
+	case m.GetSetBrokerAvailability() != nil:
+		return "set-broker-availability", nil, nil
+	}
+	return "", nil, errors.New("a mutation rule names no mutation, or one this version does not know")
 }
 
 func closeReasonEnum(token string) wire.ConnectionCloseReason {

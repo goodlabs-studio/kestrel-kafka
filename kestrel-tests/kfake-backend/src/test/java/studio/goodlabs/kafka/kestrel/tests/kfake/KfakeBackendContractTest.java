@@ -71,6 +71,7 @@ class KfakeBackendContractTest
                 MutationCapabilityContract,
                 BrokerLifecycleContract,
                 studio.goodlabs.kafka.kestrel.contract.BrokerAvailabilityContract,
+                studio.goodlabs.kafka.kestrel.contract.MutationTriggerContract,
                 ClusterMutationContract,
                 LogStartContract,
                 GroupStateContract,

@@ -48,6 +48,13 @@ const (
 	ActionWithholdResponse
 )
 
+// MoveSpec is a leader move: where partition of topic is led afterwards.
+type MoveSpec struct {
+	Topic     string
+	Partition int32
+	Node      int32
+}
+
 // Rule is a fault rule in backend vocabulary.
 type Rule struct {
 	ID        string
@@ -60,6 +67,10 @@ type Rule struct {
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
 	Action    ActionKind
 	ErrorCode int16 // ActionReturnError
+	// MutationKind is the kind of the mutation an ActionApplyMutation applies (the Java side's ClusterMutation.kind()), and
+	// Move its parameters when it is a leader move, the one kind the backend can trigger.
+	MutationKind string
+	Move         *MoveSpec
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
 	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
 	ReleaseAfter time.Duration
@@ -81,7 +92,7 @@ func (r Rule) Required() ([]string, error) {
 	case ActionReset:
 		ids = append(ids, capability.ResetID(r.Phase, r.API))
 	case ActionApplyMutation:
-		ids = append(ids, fmt.Sprintf("fault.%s.mutation.api-%d.move-leader", r.Phase, r.API))
+		ids = append(ids, capability.MutationID(r.Phase, r.API, r.MutationKind))
 	case ActionHoldRequest:
 		// A hold exists only at before-apply and a withheld response only at before-send: another phase is not
 		// moved to the neighbour, it is not a rule (Arm refuses it).
@@ -127,6 +138,7 @@ type pendingFault struct {
 	action  ActionKind
 	code    int16
 	after   time.Duration // the release bound of a timed hold, 0 for none
+	move    *MoveSpec     // the leader move an ActionApplyMutation applies
 	matched uint64 // sequence of the RuleMatched event
 	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
 }
@@ -344,7 +356,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -380,6 +392,16 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+	case ActionApplyMutation:
+		// Triggered execution with a completion barrier: the request is handled natively, and the mutation runs in the
+		// connection's writer just before its response is written (kfake's request loop is serialised, so a mutation run
+		// inside it would deadlock). FaultApplied is recorded when the mutation has completed, so it precedes the response
+		// that concludes the request and a wait for the rule's fire is the barrier; a mutation that fails fails the session's
+		// observation, never a silent success. Other requests may be handled before it completes: this is not an
+		// atomic-at-frontier guarantee and is never advertised as one.
+		move := p.move
+		tr.BeforeResponse(p.request, func() { s.runTrigger(p, move) })
+		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionHoldRequest:
 		return s.holdRequest(tr, p)
 	case ActionWithholdResponse:
@@ -410,6 +432,25 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}
+}
+
+// runTrigger applies the mutation of a claimed trigger and records its completion.
+func (s *Session) runTrigger(p *pendingFault, move *MoveSpec) {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return
+	}
+	if move == nil {
+		s.obs.Fail(fmt.Errorf("rule %s: a mutation trigger carries no mutation the backend can run", p.rule))
+		return
+	}
+	if err := s.cl.MoveLeader(move.Topic, move.Partition, move.Node); err != nil {
+		s.obs.Fail(fmt.Errorf("rule %s: the triggered leader move of %s-%d to %d failed: %w", p.rule, move.Topic, move.Partition, move.Node, err))
+		return
+	}
+	s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", p.matched, p.gen)
 }
 
 // transportObserver records what the transport reports.

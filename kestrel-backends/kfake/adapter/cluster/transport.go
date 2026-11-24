@@ -290,6 +290,11 @@ type frame struct {
 	responseError *int16
 	withhold      func() uint64 // after-apply: runs instead of writing the response
 	withholdReset bool          // the connection is then reset instead of closed in order (D2-03)
+	// beforeResponse runs, once, in the connection's writer just before the response to the request is written (or at once, on
+	// a goroutine of its own, for a request that has none): the trigger of a counted mutation. The request was handled
+	// natively before this runs, so the mutation never affects the request that claimed it; its response is written only after
+	// the mutation completed, which is what lets its FaultApplied precede the response that concludes the request.
+	beforeResponse func()
 	// substitute replaces the error codes of the genuine response after the request was applied (typed outcomes
 	// after apply); the response is then written, so it is an answer, never a lost acknowledgment.
 	substitute *substitution
@@ -661,6 +666,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
+	c.t.runBeforeResponse(f)
 	if f.substitute != nil {
 		replaced, serr := substituteResponse(f.api, f.version, p, f.substitute.code)
 		if serr != nil {
@@ -1133,6 +1139,39 @@ func (t *Transport) HoldResponse(requestID string, hold func(lost <-chan struct{
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse && f.conn.observed {
 		f.holdResponse = hold
+	}
+}
+
+// BeforeResponse runs fn in the connection's writer, once, just before the response to requestID is written: after the
+// request was handled natively, so the mutation a trigger applies never affects the request that claimed it, and before its
+// response, so the response a client reads already reflects it. It is never inside kfake's request loop (the writer is a
+// goroutine of the connection), where a mutation would deadlock the serialised loop. A request that has no response (an
+// acks=0 Produce) runs it at once on a goroutine of its own. A response that is never written (the connection was lost
+// first, or the response was withheld and discarded) leaves it unrun: the trigger stays unfired, which a wait for it reports as
+// a timeout and never as a fire.
+func (t *Transport) BeforeResponse(requestID string, fn func()) {
+	if t.refuseAmbiguous(requestID, "run an action before its response") {
+		return
+	}
+	t.mu.Lock()
+	f := t.byRequest[requestID]
+	if f != nil && !f.noResponse {
+		f.beforeResponse = fn
+		t.mu.Unlock()
+		return
+	}
+	t.mu.Unlock()
+	go fn()
+}
+
+// runBeforeResponse runs the action armed for the response of f, once, in the calling writer.
+func (t *Transport) runBeforeResponse(f *frame) {
+	t.mu.Lock()
+	fn := f.beforeResponse
+	f.beforeResponse = nil
+	t.mu.Unlock()
+	if fn != nil {
+		fn()
 	}
 }
 
