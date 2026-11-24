@@ -63,6 +63,8 @@ public final class FaultCapabilities {
         RuleAction action = rule.action();
         if (action instanceof RuleAction.ReturnError returnError) {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));
+        } else if (action instanceof RuleAction.ReturnPartitionError partial) {
+            required.add(id(prefix + "partial-error." + api + "." + code(partial.error())));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             required.add(id(prefix + "disconnect." + api));
         } else if (action instanceof RuleAction.ResetConnection) {

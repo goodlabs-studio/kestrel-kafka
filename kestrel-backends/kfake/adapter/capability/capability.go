@@ -199,6 +199,19 @@ var ErrorCodes = []int16{
 // on a goroutine of the backend, never inside kfake's request loop. Extend it together with its contract.
 var MutationTriggerAPIs = []int16{ProduceAPI}
 
+// PartialErrorCodes are, per API, the error codes a rule can report for only the selected partitions of a request, before it
+// is applied (ADR-0015 amendment, "scoped errors"): the selected partitions are not applied and the others execute normally.
+// Each is driven through the response read exactly as encoded and through a state witness by the partial-error contract.
+var PartialErrorCodes = map[int16][]int16{
+	ProduceAPI:      {10},
+	OffsetCommitAPI: {12},
+}
+
+// PartialErrorID is the capability of a rule that reports code for only the selected partitions of api at phase.
+func PartialErrorID(phase string, api int16, code int16) string {
+	return fmt.Sprintf("fault.%s.partial-error.api-%d.%s", phase, api, codeToken(code))
+}
+
 // MutationID is the capability of a rule that applies a mutation of kind at phase on api.
 func MutationID(phase string, api int16, kind string) string {
 	return fmt.Sprintf("fault.%s.mutation.api-%d.%s", phase, api, kind)
@@ -334,6 +347,11 @@ func Advertised() []string {
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	for api, codes := range PartialErrorCodes {
+		for _, code := range codes {
+			ids = append(ids, PartialErrorID(PhaseBeforeApply, api, code))
+		}
 	}
 	for _, api := range MutationTriggerAPIs {
 		ids = append(ids, MutationID(PhaseBeforeApply, api, "move-leader"))

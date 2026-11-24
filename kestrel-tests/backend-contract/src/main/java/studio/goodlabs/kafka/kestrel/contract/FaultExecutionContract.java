@@ -132,6 +132,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !HoldContract.isHoldId(id))
                 // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.
                 .filter(id -> !MutationTriggerContract.isMutationTriggerId(id))
+                // A rule that fails only the selected partitions is proven by the partial error contract.
+                .filter(id -> !PartialErrorContract.isPartialErrorId(id))
                 // A connection rule acts on a connection, not a request: its own contract drives it.
                 .filter(id -> !ConnectionFaultContract.isConnectionFaultId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))

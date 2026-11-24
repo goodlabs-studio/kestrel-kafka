@@ -72,6 +72,7 @@ class KfakeBackendContractTest
                 BrokerLifecycleContract,
                 studio.goodlabs.kafka.kestrel.contract.BrokerAvailabilityContract,
                 studio.goodlabs.kafka.kestrel.contract.MutationTriggerContract,
+                studio.goodlabs.kafka.kestrel.contract.PartialErrorContract,
                 ClusterMutationContract,
                 LogStartContract,
                 GroupStateContract,
@@ -286,6 +287,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<TopicView> topicView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<PartialErrorTraffic> partialErrorTraffic() {
         return Optional.of(traffic());
     }
 

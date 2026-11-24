@@ -83,6 +83,9 @@ public final class ContractRegistry {
      * rule from or cannot drive.
      */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (PartialErrorContract.isPartialErrorId(capability)) {
+            return Optional.of(PartialErrorContract.class);
+        }
         if (MutationTriggerContract.isMutationTriggerId(capability)) {
             return Optional.of(MutationTriggerContract.class);
         }

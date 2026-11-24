@@ -1,10 +1,8 @@
 package cluster
 
 import (
-	"encoding/binary"
 	"fmt"
 
-	"github.com/twmb/franz-go/pkg/kbin"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -37,42 +35,26 @@ func SubstitutableAPI(api int16) bool {
 	return api == int16(kmsg.Produce) || api == int16(kmsg.OffsetCommit)
 }
 
-// substituteResponse decodes the response frame p (size, correlation id, body), sets every error code the API reports to
-// code, and encodes it again with the original header. An error means the response cannot be substituted: the
-// caller then writes the genuine response and reports a defect, never a response that pretends the fault happened.
-func substituteResponse(api, version int16, p []byte, code int16) (out []byte, err error) {
-	resp := kmsg.ResponseForKey(api)
-	if resp == nil {
-		return nil, fmt.Errorf("transport: api %d has no response to substitute", api)
-	}
-	resp.SetVersion(version)
-	r := kbin.Reader{Src: p[4:]}
-	_ = r.Int32() // correlation id
-	if resp.IsFlexible() && api != int16(kmsg.ApiVersions) {
-		kmsg.SkipTags(&r)
-	}
-	headerLen := len(p) - 4 - len(r.Src)
-	if err := safeReadFrom(resp, r.Src); err != nil {
-		return nil, fmt.Errorf("transport: the response to api %d version %d did not decode: %w", api, version, err)
-	}
-	switch rr := resp.(type) {
-	case *kmsg.ProduceResponse:
-		for i := range rr.Topics {
-			for j := range rr.Topics[i].Partitions {
-				rr.Topics[i].Partitions[j].ErrorCode = code
+// substituteResponse sets every error code the response frame p reports to code, keeping every other field: the request was
+// applied, and only the answer differs. An error means the response cannot be substituted (see rewriteResponse).
+func substituteResponse(api, version int16, p []byte, code int16) ([]byte, error) {
+	return rewriteResponse(api, version, p, func(resp kmsg.Response) error {
+		switch rr := resp.(type) {
+		case *kmsg.ProduceResponse:
+			for i := range rr.Topics {
+				for j := range rr.Topics[i].Partitions {
+					rr.Topics[i].Partitions[j].ErrorCode = code
+				}
 			}
-		}
-	case *kmsg.OffsetCommitResponse:
-		for i := range rr.Topics {
-			for j := range rr.Topics[i].Partitions {
-				rr.Topics[i].Partitions[j].ErrorCode = code
+		case *kmsg.OffsetCommitResponse:
+			for i := range rr.Topics {
+				for j := range rr.Topics[i].Partitions {
+					rr.Topics[i].Partitions[j].ErrorCode = code
+				}
 			}
+		default:
+			return fmt.Errorf("transport: no error codes of api %d can be substituted", api)
 		}
-	default:
-		return nil, fmt.Errorf("transport: no error codes of api %d can be substituted", api)
-	}
-	out = append(out, p[:4+headerLen]...)
-	out = resp.AppendTo(out)
-	binary.BigEndian.PutUint32(out[:4], uint32(len(out)-4))
-	return out, nil
+		return nil
+	})
 }

@@ -16,6 +16,19 @@ public sealed interface RuleAction {
         }
     }
 
+    /**
+     * Respond with a Kafka error code for the <em>selected</em> partitions of the request only (ADR-0015 amendment, "scoped
+     * errors"). The request is still one request for counting; what changes is the scope of the effect. Before apply, the
+     * selected partitions are not applied while the others execute normally, so the answer reports the error for the selected
+     * ones and the genuine outcome for the rest. A selector that names no partition selects every partition of the request, and
+     * the rule is then the same as {@link ReturnError}.
+     */
+    record ReturnPartitionError(KafkaErrorCode error) implements RuleAction {
+        public ReturnPartitionError {
+            Objects.requireNonNull(error, "error");
+        }
+    }
+
     /** Close the connection the request arrived on. */
     record DisconnectConnection() implements RuleAction {}
 

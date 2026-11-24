@@ -1112,7 +1112,17 @@ message FaultAction {
     // Proposed (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
     // at the phase the rule states (as disconnect_connection).
     ResetConnectionAction reset_connection = 6;
+    // Proposed (feature fault.action.return-partition-error.v1): answer with the error for only the partitions the selector
+    // names, before the request is applied; the others execute normally and the answer reports the genuine outcome for them. The
+    // selected partitions are not applied. A selector that names no partition selects every partition (the full error).
+    // Its phase is BEFORE_APPLY, and only the cells the session advertises are armed.
+    ReturnPartitionErrorAction return_partition_error = 7;
   }
+}
+
+message ReturnPartitionErrorAction {
+  // The numeric Kafka error code; `optional` because 0 is a real code and not set is refused.
+  optional int32 error_code = 1;
 }
 
 message ReturnErrorAction {

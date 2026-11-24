@@ -835,6 +835,9 @@ public final class WireMapper {
         ControlProto.RuleAction.Builder builder = ControlProto.RuleAction.newBuilder();
         if (action instanceof RuleAction.ReturnError e) {
             builder.setReturnError(ControlProto.RuleAction.ReturnError.newBuilder().setErrorCode(e.error().value()));
+        } else if (action instanceof RuleAction.ReturnPartitionError e) {
+            builder.setReturnPartitionError(
+                    ControlProto.RuleAction.ReturnPartitionError.newBuilder().setErrorCode(e.error().value()));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             builder.setDisconnect(ControlProto.RuleAction.Disconnect.getDefaultInstance());
         } else if (action instanceof RuleAction.ResetConnection) {
@@ -883,6 +886,8 @@ public final class WireMapper {
         switch (action.getActionCase()) {
             case RETURN_ERROR:
                 return new RuleAction.ReturnError(KafkaErrorCode.of(action.getReturnError().getErrorCode()));
+            case RETURN_PARTITION_ERROR:
+                return new RuleAction.ReturnPartitionError(KafkaErrorCode.of(action.getReturnPartitionError().getErrorCode()));
             case DISCONNECT:
                 return new RuleAction.DisconnectConnection();
             case RESET:

@@ -51,6 +51,7 @@ final class KafkaTraffic
         implements ObservationTraffic,
                 StateTraffic,
                 OffsetCommitTraffic,
+                studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic,
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
                 CoordinatorRehashContract.CoordinatorView,
@@ -202,6 +203,16 @@ final class KafkaTraffic
     @Override
     public java.util.OptionalInt nativeProduceErrorCode(ClusterSession session) {
         return NativeProduceProbe.errorCode(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+    }
+
+    @Override
+    public java.util.Map<Integer, Integer> produceBoth(ClusterSession session) {
+        return NativeProduceProbe.produceCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0, 1);
+    }
+
+    @Override
+    public java.util.Map<Integer, Integer> commitBoth(ClusterSession session, String group, long offset0, long offset1) {
+        return NativeProduceProbe.commitCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", group, offset0, offset1);
     }
 
     /** An idempotent producer of its own: one producer id and epoch, and sequences that advance from 0. */

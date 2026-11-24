@@ -90,7 +90,7 @@ public final class HostCore {
     /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
-            "fault.action.reset-connection.v1");
+            "fault.action.reset-connection.v1", "fault.action.return-partition-error.v1");
     /** What a host that serves the fault API adds for connection rules (ADR-0017, Proposed): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
             java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();

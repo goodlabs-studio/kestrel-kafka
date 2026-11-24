@@ -231,6 +231,9 @@ final class Fingerprint {
         switch (action.getKindCase()) {
             case RETURN_ERROR:
                 return "return-error:" + (action.getReturnError().hasErrorCode() ? Integer.toString(action.getReturnError().getErrorCode()) : "unset");
+            case RETURN_PARTITION_ERROR:
+                return "return-partition-error:" + (action.getReturnPartitionError().hasErrorCode()
+                        ? Integer.toString(action.getReturnPartitionError().getErrorCode()) : "unset");
             case DISCONNECT_CONNECTION:
                 return "disconnect-connection";
             case OBSERVE:

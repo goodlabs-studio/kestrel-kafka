@@ -1006,6 +1006,12 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
 		}
 		rule.Action, rule.ErrorCode = session.ActionReturnError, int16(code)
+	case *wire.RuleAction_ReturnPartitionError_:
+		code := a.ReturnPartitionError.GetErrorCode()
+		if code < -32768 || code > 32767 {
+			return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
+		}
+		rule.Action, rule.ErrorCode = session.ActionReturnPartitionError, int16(code)
 	case *wire.RuleAction_Disconnect_:
 		rule.Action = session.ActionDisconnect
 	case *wire.RuleAction_Reset_:

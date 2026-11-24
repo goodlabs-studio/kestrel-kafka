@@ -295,6 +295,8 @@ type frame struct {
 	// natively before this runs, so the mutation never affects the request that claimed it; its response is written only after
 	// the mutation completed, which is what lets its FaultApplied precede the response that concludes the request.
 	beforeResponse func()
+	// partial reports an error for the partitions that were removed from the request, merged into the genuine response.
+	partial *partialAnswer
 	// substitute replaces the error codes of the genuine response after the request was applied (typed outcomes
 	// after apply); the response is then written, so it is an answer, never a lost acknowledgment.
 	substitute *substitution
@@ -667,8 +669,14 @@ func (c *tconn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 	c.t.runBeforeResponse(f)
-	if f.substitute != nil {
-		replaced, serr := substituteResponse(f.api, f.version, p, f.substitute.code)
+	if f.substitute != nil || f.partial != nil {
+		var replaced []byte
+		var serr error
+		if f.substitute != nil {
+			replaced, serr = substituteResponse(f.api, f.version, p, f.substitute.code)
+		} else {
+			replaced, serr = mergePartial(f.api, f.version, p, f.partial.removed, f.partial.code)
+		}
 		if serr != nil {
 			// The fault cannot be executed on this response. The genuine one is written, and the session fails: a
 			// run must never read an unsubstituted response as the answer the rule asked for.
@@ -676,9 +684,14 @@ func (c *tconn) Write(p []byte) (int, error) {
 				obs.Defect(serr)
 			}
 		} else {
-			f.responseCause = f.substitute.applied()
-			code := f.substitute.code
-			f.responseError = &code
+			if f.substitute != nil {
+				f.responseCause = f.substitute.applied()
+				code := f.substitute.code
+				f.responseError = &code
+			} else {
+				// Only some partitions fail: the response has no top-level error, and its entities say which.
+				f.responseCause = f.partial.applied()
+			}
 			n, werr := c.writeThrough(replaced)
 			if werr == nil && n == len(replaced) {
 				n = len(p) // the caller wrote what kfake gave it, whole

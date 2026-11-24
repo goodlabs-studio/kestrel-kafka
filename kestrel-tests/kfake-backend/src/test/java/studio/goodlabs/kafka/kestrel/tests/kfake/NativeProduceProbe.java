@@ -6,83 +6,122 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.OptionalInt;
+import org.apache.kafka.common.compress.Compression;
+import org.apache.kafka.common.message.OffsetCommitRequestData;
+import org.apache.kafka.common.message.OffsetCommitResponseData;
 import org.apache.kafka.common.message.ProduceRequestData;
+import org.apache.kafka.common.message.ProduceResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
-import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.record.MemoryRecords;
 import org.apache.kafka.common.record.RecordBatch;
 import org.apache.kafka.common.record.SimpleRecord;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.OffsetCommitRequest;
 import org.apache.kafka.common.requests.ProduceRequest;
-import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.requests.ResponseHeader;
 
 /**
- * One Produce request written by hand on a raw connection, and its response read exactly as encoded. Nothing here is a
- * Kafka client: no retry, no interpretation of an error code, so what the backend answered is what is returned. It exists
- * because a Kafka client absorbs some codes (a duplicate sequence number is an acknowledged duplicate to it), and the
- * injection of such a code can be proven only by reading the response itself.
+ * Requests written by hand on a raw connection, and their responses read exactly as encoded. Nothing here is a Kafka client: no
+ * retry, no interpretation of an error code, so what the backend answered is what is returned. It exists because a Kafka client
+ * absorbs some codes (a duplicate sequence number is an acknowledged duplicate to it) and reports one error for a request whose
+ * partitions fared differently, and the injection of such a code can be proven only by reading the response itself.
  */
 final class NativeProduceProbe {
 
-    /** Version 7: not flexible, names its topics, and carries the error code of each partition. */
+    /** Produce version 7 and OffsetCommit version 7: not flexible, they name their topics and carry an error code per partition. */
     private static final short VERSION = 7;
 
     private NativeProduceProbe() {}
 
     /** The error code of {@code topic}-{@code partition} in the answer to one Produce of one record, sent to {@code address}. */
     static OptionalInt errorCode(String address, String topic, int partition) {
-        int colon = address.lastIndexOf(':');
-        ProduceRequestData data = new ProduceRequestData()
-                .setAcks((short) 1)
-                .setTimeoutMs(10_000)
-                .setTransactionalId(null);
-        MemoryRecords records = MemoryRecords.withRecords(
-                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
+        Integer code = produceCodes(address, topic, partition).get(partition);
+        return code == null ? OptionalInt.empty() : OptionalInt.of(code);
+    }
+
+    /** The error code of each partition in the answer to ONE Produce of one record to each of {@code partitions}. */
+    static Map<Integer, Integer> produceCodes(String address, String topic, int... partitions) {
+        ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
         ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
-        topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+        for (int partition : partitions) {
+            MemoryRecords records = MemoryRecords.withRecords(
+                    RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
+            topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+        }
         data.topicData().add(topicData);
         ProduceRequest request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
-        RequestHeader header = new RequestHeader(ApiKeys.PRODUCE, VERSION, "kestrel-native-probe", 1);
-        ByteBuffer frame = request.serializeWithHeader(header);
+        ByteBuffer answer = exchange(address, ApiKeys.PRODUCE, request);
+        Map<Integer, Integer> codes = new LinkedHashMap<>();
+        for (var topicResponse : new ProduceResponseData(new ByteBufferAccessor(answer), VERSION).responses()) {
+            if (topicResponse.name().equals(topic)) {
+                for (var partitionResponse : topicResponse.partitionResponses()) {
+                    codes.put(partitionResponse.index(), (int) partitionResponse.errorCode());
+                }
+            }
+        }
+        return codes;
+    }
 
+    /** The error code of each partition in the answer to ONE OffsetCommit of {@code group} for partitions 0..n of {@code topic}. */
+    static Map<Integer, Integer> commitCodes(String address, String topic, String group, long... offsets) {
+        OffsetCommitRequestData data = new OffsetCommitRequestData()
+                .setGroupId(group)
+                .setGenerationIdOrMemberEpoch(-1)
+                .setMemberId("")
+                .setGroupInstanceId(null);
+        OffsetCommitRequestData.OffsetCommitRequestTopic topicData = new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(topic);
+        for (int partition = 0; partition < offsets.length; partition++) {
+            topicData.partitions().add(new OffsetCommitRequestData.OffsetCommitRequestPartition()
+                    .setPartitionIndex(partition)
+                    .setCommittedOffset(offsets[partition])
+                    .setCommittedLeaderEpoch(-1)
+                    .setCommittedMetadata(null));
+        }
+        data.topics().add(topicData);
+        OffsetCommitRequest request = new OffsetCommitRequest.Builder(data).build(VERSION);
+        ByteBuffer answer = exchange(address, ApiKeys.OFFSET_COMMIT, request);
+        Map<Integer, Integer> codes = new LinkedHashMap<>();
+        for (var topicResponse : new OffsetCommitResponseData(new ByteBufferAccessor(answer), VERSION).topics()) {
+            if (topicResponse.name().equals(topic)) {
+                for (var partitionResponse : topicResponse.partitions()) {
+                    codes.put(partitionResponse.partitionIndex(), (int) partitionResponse.errorCode());
+                }
+            }
+        }
+        return codes;
+    }
+
+    /** Sends one request on a connection of its own and returns the body of the answer, past its header. */
+    private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request) {
+        int colon = address.lastIndexOf(':');
+        RequestHeader header = new RequestHeader(api, VERSION, "kestrel-native-probe", 1);
+        ByteBuffer frame = request.serializeWithHeader(header);
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))), 10_000);
             socket.setSoTimeout(10_000);
             OutputStream out = socket.getOutputStream();
-            byte[] size = ByteBuffer.allocate(4).putInt(frame.remaining()).array();
-            out.write(size);
+            out.write(ByteBuffer.allocate(4).putInt(frame.remaining()).array());
             byte[] body = new byte[frame.remaining()];
             frame.get(body);
             out.write(body);
             out.flush();
 
             DataInputStream in = new DataInputStream(socket.getInputStream());
-            int length = in.readInt();
-            byte[] answer = new byte[length];
+            byte[] answer = new byte[in.readInt()];
             in.readFully(answer);
             ByteBuffer buffer = ByteBuffer.wrap(answer);
-            ResponseHeader responseHeader = ResponseHeader.parse(buffer, ApiKeys.PRODUCE.responseHeaderVersion(VERSION));
+            ResponseHeader responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(VERSION));
             if (responseHeader.correlationId() != 1) {
                 throw new AssertionError("the response answers another request: correlation id " + responseHeader.correlationId());
             }
-            ProduceResponse response = new ProduceResponse(
-                    new org.apache.kafka.common.message.ProduceResponseData(new ByteBufferAccessor(buffer), VERSION));
-            for (var topicResponse : response.data().responses()) {
-                if (!topicResponse.name().equals(topic)) {
-                    continue;
-                }
-                for (var partitionResponse : topicResponse.partitionResponses()) {
-                    if (partitionResponse.index() == partition) {
-                        return OptionalInt.of(partitionResponse.errorCode());
-                    }
-                }
-            }
-            return OptionalInt.empty();
+            return buffer;
         } catch (IOException e) {
-            throw new AssertionError("the native Produce got no answer: " + e, e);
+            throw new AssertionError("the native request got no answer: " + e, e);
         }
     }
 }

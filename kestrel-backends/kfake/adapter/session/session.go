@@ -40,6 +40,9 @@ const (
 	// ActionReset closes the connection with a TCP reset instead of an orderly close (D2-03).
 	ActionReset
 	ActionApplyMutation
+	// ActionReturnPartitionError fails the selected partitions of the request with ErrorCode and lets the others execute
+	// normally (before apply only; ADR-0015 amendment, scoped errors).
+	ActionReturnPartitionError
 	// ActionHoldRequest delays the request before it is applied until it is released or its connection is lost
 	// (ADR-0015 section 3a). Only at before-apply.
 	ActionHoldRequest
@@ -87,6 +90,8 @@ func (r Rule) Required() ([]string, error) {
 		ids = append(ids, capability.ObserveID(r.API))
 	case ActionReturnError:
 		ids = append(ids, capability.ErrorID(r.Phase, r.API, r.ErrorCode))
+	case ActionReturnPartitionError:
+		ids = append(ids, capability.PartialErrorID(r.Phase, r.API, r.ErrorCode))
 	case ActionDisconnect:
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
 	case ActionReset:
@@ -139,6 +144,8 @@ type pendingFault struct {
 	code    int16
 	after   time.Duration // the release bound of a timed hold, 0 for none
 	move    *MoveSpec     // the leader move an ActionApplyMutation applies
+	topic   string        // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
+	part    int32
 	matched uint64 // sequence of the RuleMatched event
 	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
 }
@@ -356,7 +363,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, topic: r.Topic, part: partitionOrAny(r.Partition)}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -392,6 +399,31 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+	case ActionReturnPartitionError:
+		if req.NoResponse {
+			s.obs.Fail(fmt.Errorf("rule %s: a ReturnPartitionError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
+			return cluster.Decision{Kind: cluster.Disconnect}
+		}
+		res := req.Rewrite(cluster.PartialSpec{Topic: p.topic, Partition: p.part, Code: p.code})
+		switch {
+		case !res.OK:
+			// Nothing in the request is selected, or the API cannot be rewritten: the requested fault cannot be executed. It is
+			// never recorded as applied and nothing else is substituted for it.
+			s.obs.Fail(fmt.Errorf("rule %s: no partition of the request is selected, or its API cannot be partially answered: the fault was not applied", p.rule))
+			return cluster.Decision{Kind: cluster.Disconnect}
+		case res.Whole:
+			// Every partition is selected: the whole request is answered, which is the full error.
+			seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
+			tr.AnsweredBy(p.request, seq, p.code)
+			return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+		}
+		// The selected partitions were removed from the request, so they are never applied; the others proceed natively, and
+		// the answer for the removed ones is merged into the genuine response when it is written, where FaultApplied is
+		// recorded, after the rest took effect and only if there is a response.
+		tr.PartialAnswer(p.request, res.Removed, p.code, func() uint64 {
+			return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-partition-error", p.matched, p.gen)
+		})
+		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionApplyMutation:
 		// Triggered execution with a completion barrier: the request is handled natively, and the mutation runs in the
 		// connection's writer just before its response is written (kfake's request loop is serialised, so a mutation run
@@ -432,6 +464,13 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}
+}
+
+func partitionOrAny(p *int32) int32 {
+	if p == nil {
+		return -1
+	}
+	return *p
 }
 
 // runTrigger applies the mutation of a claimed trigger and records its completion.

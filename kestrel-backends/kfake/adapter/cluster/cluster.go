@@ -506,6 +506,10 @@ const (
 
 // Request is what the executor knows about the request it is deciding for.
 type Request struct {
+	// Rewrite removes the partitions a partial error selects from the request, in place, before kfake handles it (see
+	// PartialSpec). It is valid only inside the executor call that received this Request.
+	Rewrite func(PartialSpec) PartialResult
+
 	// NoResponse is true for a request the broker never answers (a Produce with acks=0), so an
 	// error cannot be delivered for it.
 	NoResponse bool
@@ -518,7 +522,7 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 	c.c.ControlKey(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 		c.c.KeepControl()
 		p, isProduce := r.(*kmsg.ProduceRequest)
-		d := decide(Request{NoResponse: isProduce && p.Acks == 0})
+		d := decide(Request{NoResponse: isProduce && p.Acks == 0, Rewrite: func(spec PartialSpec) PartialResult { return c.rewritePartial(r, spec) }})
 		switch d.Kind {
 		case Answer:
 			if p, ok := r.(*kmsg.ProduceRequest); ok && p.Acks == 0 {

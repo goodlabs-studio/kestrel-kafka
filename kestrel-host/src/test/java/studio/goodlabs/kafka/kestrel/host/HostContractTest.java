@@ -1474,6 +1474,80 @@ class HostContractTest {
                 });
     }
 
+    // ---- C145, C146: partial errors (Proposed) ------------------------------------------------------------------------
+
+    private static RemoteProto.FaultRuleSpec partialError(String ruleId, RemoteProto.RequestPhase phase, Integer code) {
+        RemoteProto.ReturnPartitionErrorAction.Builder action = RemoteProto.ReturnPartitionErrorAction.newBuilder();
+        if (code != null) {
+            action.setErrorCode(code);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(phase)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnPartitionError(action))
+                .build();
+    }
+
+    @Test
+    void c145_aPartialErrorIsArmedOnlyBeforeApplyWithAStatedCodeAndTheBackendHoldsExactlyTheRuleThatWasSent() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", partialError("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, null))))
+                .as("an unstated code (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2",
+                        partialError("p2", RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, 10))))
+                .as("a phase after the request took effect").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertNoRecord(id, "a2");
+
+        RemoteProto.Operation armed = arm(id, "a3", partialError("p3", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, 10));
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("p3");
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnPartitionError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(10)));
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+
+        assertThat(refusedWith(() -> arm(id, "a4", partialError("p4", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, 4242))))
+                .as("a code the session does not advertise").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "a4");
+    }
+
+    @Test
+    void c146_aPartialErrorFailsOnlyTheSelectedPartitionOfOneRequestAWitnessShowsOnlyTheOtherWasAppliedAndTheTraceShowsTheFault() {
+        String id = openWithFaults("k1");
+        // Partition 0 was not applied and partition 1 was: the high watermark of the first is 0, of the second 1.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(
+                        T0, new StateValue.PartitionOffset(0, 0, OptionalLong.empty()),
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 1),
+                        new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        arm(id, "a1", partialError("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, 10));
+        backend.last().matchedAndApplied(
+                "p1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-partition-error");
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "p1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, offsets(ref("t", 0), ref("t", 1)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(fired.getFired().getFaultApplied().getPhase()).isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY);
+        var entries = witness.getPresent().getPartitionOffsets().getOffsetsList();
+        assertThat(entries).hasSize(2);
+        assertThat(entries).filteredOn(e -> e.getPartition().getPartition() == 0)
+                .singleElement().satisfies(e -> assertThat(e.getHighWatermark()).as("the failed partition was not applied").isZero());
+        assertThat(entries).filteredOn(e -> e.getPartition().getPartition() == 1)
+                .singleElement().satisfies(e -> assertThat(e.getHighWatermark()).as("the other partition was applied").isEqualTo(1));
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("p1"))
+                .singleElement().satisfies(e -> assertThat(e.getFaultApplied().getPhase())
+                        .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY));
+    }
+
     // ---- C139 .. C144: cluster mutations (Proposed) ------------------------------------------------------------------
 
     private static RemoteProto.MutateStep availability(int broker, RemoteProto.BrokerAvailability availability) {

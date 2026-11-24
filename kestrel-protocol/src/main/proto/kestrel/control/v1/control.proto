@@ -476,6 +476,11 @@ message RuleAction {
   message ReturnError {
     int32 error_code = 1;
   }
+  // Respond with error_code for the selected partitions only; the others execute normally (ADR-0015 amendment, scoped
+  // errors). Its capability is fault.<phase>.partial-error.api-N.code-M.
+  message ReturnPartitionError {
+    int32 error_code = 1;
+  }
   message Disconnect {}
   message Observe {}
   message ApplyMutation {
@@ -511,6 +516,7 @@ message RuleAction {
     ApplyMutation apply_mutation = 4;
     HoldRequest hold_request = 5;
     WithholdResponse withhold_response = 6;
+    ReturnPartitionError return_partition_error = 8;
   }
 }
 

@@ -102,6 +102,14 @@ final class RemoteFaults {
                     throw new IllegalArgumentException("an error action must state its error code (0 is a real code, so not set is not 0)");
                 }
                 return new RuleAction.ReturnError(KafkaErrorCode.of(wire.getReturnError().getErrorCode()));
+            case RETURN_PARTITION_ERROR:
+                if (!wire.getReturnPartitionError().hasErrorCode()) {
+                    throw new IllegalArgumentException("a partition error action must state its error code (0 is a real code, so not set is not 0)");
+                }
+                if (phase != RequestPhase.BEFORE_APPLY) {
+                    throw new IllegalArgumentException("a partial error keeps the other partitions' effect: its phase is before apply");
+                }
+                return new RuleAction.ReturnPartitionError(KafkaErrorCode.of(wire.getReturnPartitionError().getErrorCode()));
             case DISCONNECT_CONNECTION:
                 return new RuleAction.DisconnectConnection();
             case OBSERVE:
