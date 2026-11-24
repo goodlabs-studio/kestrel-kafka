@@ -61,7 +61,42 @@ const (
 	CloseBrokerRemoved
 	// CloseRefused is a close at accept by a connection rule, before any byte was read (D2-01).
 	CloseRefused
+	// CloseBrokerUnavailable is a close, in order, because an explicit availability transition made the broker
+	// unavailable while it stayed a member of the cluster.
+	CloseBrokerUnavailable
+	// CloseBrokerCrashed is a reset because of an explicit simulated crash of the broker.
+	CloseBrokerCrashed
 )
+
+// Availability is whether a broker admits connections. It is independent of the broker's membership: an unavailable
+// broker keeps its listener bound, its endpoint, its logs and what the cluster advertises.
+type Availability int
+
+const (
+	// Available admits connections.
+	Available Availability = iota
+	// Unavailable refuses new connections and has closed, in order, those it had admitted.
+	Unavailable
+	// Crashed refuses new connections and has reset those it had admitted.
+	Crashed
+)
+
+// ConnStats is the connection accounting of one broker, cumulative over the life of the session: restoring
+// availability never resets it. Accepted counts the connections admitted into normal broker handling (so a connection
+// the availability gate refused is never counted in it), Rejected those the availability gate refused, and Open the
+// admitted connections still live. Only connections of the system under test count: the backend's own probes, made
+// before the observer is attached, do not, and a connection a connection rule refused at accept is that rule's event.
+type ConnStats struct {
+	Accepted int64
+	Rejected int64
+	Open     int
+}
+
+// portState is the availability and the accounting of the broker listening on one port.
+type portState struct {
+	availability Availability
+	stats        ConnStats
+}
 
 // TransportObserver is told what the transport sees, from the goroutines that write and close
 // connections. It must be quick and must not call back into the transport.
@@ -117,6 +152,11 @@ type Transport struct {
 	lostBound      map[string]*frame
 	lostBoundOrder []string
 
+	// ports is the availability gate and the connection accounting, by the port of the broker's listener. A missing
+	// entry is an available broker with nothing counted. It is guarded by mu, like the set of live connections, so that
+	// admitting a connection and collecting the ones an outage must close are ordered against each other.
+	ports map[string]*portState
+
 	// refuse_ are the connection rules that close the next accepted connections at accept (D2-01), in arming order.
 	refuse_ []*refuseRule
 
@@ -152,6 +192,7 @@ func newTransport() *Transport {
 		byRequest: make(map[string]*frame),
 		ambiguous: make(map[string][]*frame),
 		lostBound: make(map[string]*frame),
+		ports:     make(map[string]*portState),
 
 		orphanLimit: defaultOrphanLimit,
 	}
@@ -311,6 +352,21 @@ func (l *listener) Accept() (net.Conn, error) {
 		_, port, _ := net.SplitHostPort(c.LocalAddr().String())
 		// The id is minted here, before a frame is read, and never handed out again in this session (#120).
 		id := l.t.mintConnectionIDLocked()
+		// The availability gate is checked in the same critical section that registers an admitted connection, so a
+		// connection is either refused here or is in the live set when an outage collects it: none escapes.
+		if ps := l.t.ports[port]; ps != nil && ps.availability != Available && l.t.obs != nil {
+			ps.stats.Rejected++
+			crashed := ps.availability == Crashed
+			l.t.mu.Unlock()
+			if crashed {
+				if lg, ok := c.(interface{ SetLinger(int) error }); ok {
+					_ = lg.SetLinger(0)
+				}
+			}
+			// A rejected connection has no admitted lifecycle: no id is minted for the trace and no request exists.
+			_ = c.Close()
+			continue
+		}
 		armed, spec, ok := l.t.takeRefuseLocked()
 		if ok && spec == nil {
 			obs := l.t.obs
@@ -331,6 +387,11 @@ func (l *listener) Accept() (net.Conn, error) {
 			tc.stall = newConnStall(*spec)
 		}
 		l.t.conns[tc] = struct{}{}
+		if tc.observed {
+			ps := l.t.portLocked(port)
+			ps.stats.Accepted++
+			ps.stats.Open++
+		}
 		l.t.mu.Unlock()
 		return tc, nil
 	}
@@ -731,6 +792,11 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	// Leaving the live connections and entering the orphans is one step: a request kfake starts handling
 	// at any moment finds its frame in one or the other.
 	delete(c.t.conns, c)
+	if c.observed {
+		if ps := c.t.ports[c.port]; ps != nil {
+			ps.stats.Open--
+		}
+	}
 	overflow := c.t.addOrphansLocked(inFlight)
 	shutdown := c.t.shutdown
 	obs := c.t.obs
@@ -1215,6 +1281,82 @@ func (t *Transport) CloseConnectionsOn(port string) {
 	t.mu.Unlock()
 	for _, c := range conns {
 		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
+}
+
+func (t *Transport) portLocked(port string) *portState {
+	ps := t.ports[port]
+	if ps == nil {
+		ps = &portState{}
+		t.ports[port] = ps
+	}
+	return ps
+}
+
+// ConnectionStats is the accounting of the broker listening on port.
+func (t *Transport) ConnectionStats(port string) ConnStats {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ps := t.ports[port]; ps != nil {
+		return ps.stats
+	}
+	return ConnStats{}
+}
+
+// availabilityBarrier bounds how long a transition waits for a connection that something else was already closing.
+const availabilityBarrier = 5 * time.Second
+
+// SetAvailability makes the broker listening on port available, unavailable or crashed. The gate is closed first, under
+// the lock that admission takes, so no connection is admitted after it and none that was admitted escapes the cleanup:
+// every admitted connection is then closed in order (Unavailable) or reset (Crashed), each reporting one close with the
+// reason of the transition. A connection already being closed by something else keeps that cause: it is not
+// retroactively attributed to the outage. It returns once every previously admitted connection is closed locally, which
+// says nothing of whether remote clients noticed. Restoring availability admits new connections at the same endpoint and
+// leaves the accounting as it is.
+func (t *Transport) SetAvailability(port string, a Availability) error {
+	t.mu.Lock()
+	if t.shutdown {
+		t.mu.Unlock()
+		return errors.New("transport: the cluster is being released")
+	}
+	t.portLocked(port).availability = a
+	var conns []*tconn
+	if a != Available {
+		for c := range t.conns {
+			if c.port == port {
+				conns = append(conns, c)
+			}
+		}
+	}
+	t.mu.Unlock()
+	reason := CloseBrokerUnavailable
+	if a == Crashed {
+		reason = CloseBrokerCrashed
+	}
+	for _, c := range conns {
+		_ = c.closeBecause(&closeCause{reason: reason, reset: a == Crashed})
+	}
+	if a == Available {
+		return nil
+	}
+	deadline := time.Now().Add(availabilityBarrier)
+	for {
+		t.mu.Lock()
+		left := false
+		for c := range t.conns {
+			if c.port == port {
+				left = true
+				break
+			}
+		}
+		t.mu.Unlock()
+		if !left {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("transport: connections of the broker on port %s were still closing after %s", port, availabilityBarrier)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

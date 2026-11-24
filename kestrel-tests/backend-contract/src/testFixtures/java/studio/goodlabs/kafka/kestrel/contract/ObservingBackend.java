@@ -315,6 +315,50 @@ public final class ObservingBackend implements ClusterBackend {
         CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION
     }
 
+    /** One deliberate departure from the broker availability contract: each must be caught by {@link BrokerAvailabilityContract}. */
+    public enum AvailabilityFlaw {
+        NONE,
+        /** An unavailable broker still serves new connections. */
+        SERVES_WHILE_UNAVAILABLE,
+        /** The connections the broker had admitted survive the transition. */
+        OPEN_CONNECTIONS_SURVIVE,
+        /** The close an outage caused is recorded as a close by the peer. */
+        CLOSE_RECORDED_AS_PEER,
+        /** The close an outage caused is recorded as a removal of the broker. */
+        CLOSE_RECORDED_AS_REMOVED,
+        /** A crash is recorded as an orderly unavailability. */
+        CRASH_RECORDED_AS_UNAVAILABLE,
+        /** A connection the outage closed reports two closes. */
+        CLOSE_RECORDED_TWICE,
+        /** A connection the gate refused is counted as accepted too. */
+        REJECTED_COUNTED_AS_ACCEPTED,
+        /** Restoring the broker resets the cumulative counters. */
+        RESTORE_RESETS_COUNTERS,
+        /** The closed connections stay counted as open. */
+        OPEN_NOT_DECREMENTED,
+        /** A broker the cluster does not have is accepted as if it were there. */
+        UNKNOWN_BROKER_ACCEPTED,
+        /** A restored broker stays unavailable. */
+        RESTORE_DOES_NOT_ADMIT,
+        /** A crash is executed although the double does not advertise it. */
+        UNADVERTISED_CRASH_EXECUTED
+    }
+
+    /** What the double can do to the availability of its one broker, and the accounting it keeps. */
+    public static final Set<CapabilityId> ALL_AVAILABILITY = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION,
+            BrokerAvailabilityContract.SET_AVAILABILITY,
+            BrokerAvailabilityContract.CRASHED,
+            BrokerAvailabilityContract.CONNECTION_STATS);
+
+    private volatile AvailabilityFlaw availabilityFlaw = AvailabilityFlaw.NONE;
+
+    /** This double, with this deliberate departure from the broker availability contract. */
+    public ObservingBackend withAvailabilityFlaw(AvailabilityFlaw availabilityFlaw) {
+        this.availabilityFlaw = availabilityFlaw;
+        return this;
+    }
+
     /** What the double can do to a connection. */
     public static final Set<CapabilityId> ALL_CONNECTION_FAULTS = Set.of(
             new CapabilityId("fault.connection.refuse"),
@@ -756,8 +800,80 @@ public final class ObservingBackend implements ClusterBackend {
         @Override
         public ClusterMutationPort mutations() {
             return mutation -> {
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
+                        && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
+                    setAvailability(set);
+                    return;
+                }
                 throw missing(CoreCapabilities.CLUSTER_MUTATION);
             };
+        }
+
+        private void setAvailability(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set) {
+            var to = set.availability();
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                if (set.brokerId().value() != 0 && availabilityFlaw != AvailabilityFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + set.brokerId().value());
+                }
+                if (to == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED
+                        && !advertised.contains(BrokerAvailabilityContract.CRASHED)
+                        && availabilityFlaw != AvailabilityFlaw.UNADVERTISED_CRASH_EXECUTED) {
+                    throw missing(BrokerAvailabilityContract.CRASHED);
+                }
+                brokerAvailability = to;
+                if (to == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE) {
+                    if (availabilityFlaw == AvailabilityFlaw.RESTORE_RESETS_COUNTERS) {
+                        acceptedConnections = 0;
+                        rejectedConnections = 0;
+                    }
+                    if (availabilityFlaw == AvailabilityFlaw.RESTORE_DOES_NOT_ADMIT) {
+                        brokerAvailability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+                    }
+                    return;
+                }
+                if (availabilityFlaw == AvailabilityFlaw.OPEN_CONNECTIONS_SURVIVE) {
+                    return;
+                }
+                ConnectionCloseReason reason = availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_AS_PEER
+                        ? ConnectionCloseReason.PEER
+                        : availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_AS_REMOVED
+                                ? ConnectionCloseReason.BROKER_REMOVED
+                                : to == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED
+                                                && availabilityFlaw != AvailabilityFlaw.CRASH_RECORDED_AS_UNAVAILABLE
+                                        ? ConnectionCloseReason.BROKER_CRASHED
+                                        : ConnectionCloseReason.BROKER_UNAVAILABLE;
+                for (Client client : List.copyOf(openClients)) {
+                    if (client.id == null || client.broken) {
+                        continue;
+                    }
+                    client.broken = true;
+                    if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
+                        String id = client.id;
+                        int times = availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_TWICE ? 2 : 1;
+                        for (int i = 0; i < times; i++) {
+                            record(seq -> new ScenarioEvent.ConnectionClosed(
+                                    eventId(seq), seq, Instant.now(), reason,
+                                    Optional.empty(), Optional.of(new ConnectionId(id)), Optional.empty()));
+                        }
+                    }
+                }
+            }
+        }
+
+        private StateValue connectionStats(StateQuery.ConnectionStats asked) {
+            synchronized (lock) {
+                if (!asked.brokers().isEmpty() && !asked.brokers().equals(Set.of(0))) {
+                    throw new BackendError.NotFound("no broker in " + asked.brokers());
+                }
+                long open = openClients.stream()
+                        .filter(c -> c.id != null && (!c.broken || availabilityFlaw == AvailabilityFlaw.OPEN_NOT_DECREMENTED))
+                        .count();
+                return new StateValue.ConnectionStatsValue(Map.of(
+                        0, new StateValue.ConnectionCounts(acceptedConnections, rejectedConnections, open)));
+            }
         }
 
         @Override
@@ -1020,6 +1136,9 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private StateValue valueFor(StateQuery query) {
+            if (query instanceof StateQuery.ConnectionStats stats) {
+                return connectionStats(stats);
+            }
             StateModel model = stateModel();
             synchronized (model) {
                 if (query instanceof StateQuery.CommittedOffsets committed) {
@@ -1310,6 +1429,11 @@ public final class ObservingBackend implements ClusterBackend {
 
         private final Map<RuleId, Refusal> connectionRules = new java.util.LinkedHashMap<>();
         private int connectionNumber;
+        private studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability brokerAvailability =
+                studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
+        private long acceptedConnections;
+        private long rejectedConnections;
+        private int availabilityConnectionNumber;
         private String lastRefusedConnection;
 
         ArmedRule armConnectionRule(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
@@ -1350,6 +1474,8 @@ public final class ObservingBackend implements ClusterBackend {
         private final class Client implements ConnectionTraffic.Connection {
             final boolean refused;
             volatile boolean broken;
+            /** The connection id of a connection the broker admitted, for the close an outage records. */
+            volatile String id;
 
             Client(boolean refused) {
                 this.refused = refused;
@@ -1565,6 +1691,16 @@ public final class ObservingBackend implements ClusterBackend {
         ConnectionTraffic.Connection connectClient() {
             synchronized (lock) {
                 connectionNumber++;
+                if (advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)
+                        && brokerAvailability != studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE
+                        && availabilityFlaw != AvailabilityFlaw.SERVES_WHILE_UNAVAILABLE) {
+                    // Refused by the availability gate: counted as Rejected, with no connection id and no request.
+                    rejectedConnections++;
+                    if (availabilityFlaw == AvailabilityFlaw.REJECTED_COUNTED_AS_ACCEPTED) {
+                        acceptedConnections++;
+                    }
+                    return new Client(true);
+                }
                 Refusal acting = null;
                 for (Refusal refusal : connectionRules.values()) {
                     if (refusal.remaining > 0 || connectionFlaw == ConnectionFlaw.NEVER_SPENT) {
@@ -1574,6 +1710,8 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 if (acting == null) {
                     Client served = new Client(false);
+                    served.id = "conn-a" + (++availabilityConnectionNumber);
+                    acceptedConnections++;
                     openClients.add(served);
                     return served;
                 }

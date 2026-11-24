@@ -373,6 +373,60 @@ func (c *Cluster) RemoveBroker(id int32) error {
 	return nil
 }
 
+// portOf is the port the listener of broker id is bound to.
+func (c *Cluster) portOf(id int32) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return "", ErrClosed
+	}
+	n, ok := c.nodes[id]
+	if !ok {
+		return "", fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+	}
+	_, port, _ := net.SplitHostPort(n.local)
+	return port, nil
+}
+
+// SetBrokerAvailability makes a broker that is a member of the cluster available, unavailable or crashed. Membership,
+// endpoint, logs, leadership and what Metadata advertises are untouched, which is what distinguishes it from removing the
+// broker. It returns once the connections the broker had admitted are closed locally (see Transport.SetAvailability).
+func (c *Cluster) SetBrokerAvailability(id int32, a Availability) error {
+	port, err := c.portOf(id)
+	if err != nil {
+		return err
+	}
+	return c.tr.SetAvailability(port, a)
+}
+
+// BrokerConnectionStats is the connection accounting of a broker (see ConnStats).
+func (c *Cluster) BrokerConnectionStats(id int32) (ConnStats, error) {
+	port, err := c.portOf(id)
+	if err != nil {
+		return ConnStats{}, err
+	}
+	return c.tr.ConnectionStats(port), nil
+}
+
+// ConnectionStats is the accounting of each broker named, or of every broker of the cluster when none is named. A broker
+// that is not in the cluster is an error, never an absent entry.
+func (c *Cluster) ConnectionStats(brokers []int32) (map[int32]ConnStats, error) {
+	if len(brokers) == 0 {
+		c.mu.Lock()
+		brokers = c.sortedIDs()
+		c.mu.Unlock()
+	}
+	out := make(map[int32]ConnStats, len(brokers))
+	for _, id := range brokers {
+		stats, err := c.BrokerConnectionStats(id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = stats
+	}
+	return out, nil
+}
+
 // Close releases the cluster. It is idempotent.
 func (c *Cluster) Close() {
 	c.mu.Lock()

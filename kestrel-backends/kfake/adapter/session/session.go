@@ -456,6 +456,10 @@ func (t transportObserver) ConnectionClosed(requestID, connection string, reason
 		name = "broker-removed"
 	case cluster.CloseRefused:
 		name = "refused"
+	case cluster.CloseBrokerUnavailable:
+		name = "broker-unavailable"
+	case cluster.CloseBrokerCrashed:
+		name = "broker-crashed"
 	}
 	t.obs.RecordConnectionClosed(requestID, connection, name, cause)
 }
@@ -476,6 +480,18 @@ func (s *Session) AdvanceLogStart(topic string, partition int32, offset int64) e
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.AdvanceLogStart(topic, partition, offset)
+}
+
+// SetBrokerAvailability makes a member broker available, unavailable or crashed (see cluster.SetBrokerAvailability).
+func (s *Session) SetBrokerAvailability(broker int32, a cluster.Availability) error {
+	required := []string{capability.ClusterMutation, capability.SetBrokerAvailability}
+	if a == cluster.Crashed {
+		required = append(required, capability.SetBrokerAvailabilityCrashed)
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.SetBrokerAvailability(broker, a)
 }
 
 // RehashCoordinators executes the global coordinator redistribution.

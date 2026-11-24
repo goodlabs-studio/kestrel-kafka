@@ -168,6 +168,29 @@ public sealed interface StateValue {
         }
     }
 
+    /** The accounting of one broker's connections (see {@link StateQuery.ConnectionStats}). */
+    record ConnectionCounts(long accepted, long rejected, long open) {
+        public ConnectionCounts {
+            if (accepted < 0 || rejected < 0 || open < 0 || open > accepted) {
+                throw new IllegalArgumentException("connection counts are not an accounting: accepted " + accepted
+                        + ", rejected " + rejected + ", open " + open);
+            }
+        }
+    }
+
+    /** The accounting of each broker asked for, by broker id. */
+    record ConnectionStatsValue(Map<Integer, ConnectionCounts> brokers) implements StateValue {
+        public ConnectionStatsValue {
+            brokers = Map.copyOf(brokers);
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.ConnectionStats asked
+                    && (asked.brokers().isEmpty() || asked.brokers().equals(brokers.keySet()));
+        }
+    }
+
     /**
      * One member of a group: the id the broker gave it, its static instance id if it has one, and the partitions
      * it is assigned, by topic. The assignment is what the broker holds, which is not necessarily what the member

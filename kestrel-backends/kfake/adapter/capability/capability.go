@@ -28,6 +28,12 @@ const (
 	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
 	AddBroker = "cluster.mutation.add-broker"
 
+	// SetBrokerAvailability makes a member broker unavailable (its admitted connections are closed in order, new ones
+	// are refused) or restores it; SetBrokerAvailabilityCrashed is the abrupt form that resets them. The wrapper over the
+	// listener does it, so membership, endpoint, logs and Metadata are untouched; a restart that keeps state is not this.
+	SetBrokerAvailability        = "cluster.mutation.set-broker-availability"
+	SetBrokerAvailabilityCrashed = "cluster.mutation.set-broker-availability.crashed"
+
 	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
 	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
 	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
@@ -66,6 +72,9 @@ const (
 	StateGroupProtocol    = "state.field.group-state.protocol"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"
+
+	// StateConnectionStats is the connection accounting of a broker (accepted, rejected, open), read from the transport.
+	StateConnectionStats = "state.read.connection-stats"
 
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
@@ -284,9 +293,9 @@ var FetchErrorCodes = []int16{1, 6, 29, 74, 100, 103}
 func Advertised() []string {
 	ids := []string{
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators,
+		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

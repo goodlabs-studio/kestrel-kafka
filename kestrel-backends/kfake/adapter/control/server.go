@@ -424,6 +424,23 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
 	case mut.GetRehashCoordinators() != nil:
 		err2 = sess.RehashCoordinators()
+	case mut.GetSetBrokerAvailability() != nil:
+		set := mut.GetSetBrokerAvailability()
+		if set.GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", set.GetBrokerId())
+		}
+		var a cluster.Availability
+		switch set.GetAvailability() {
+		case wire.BrokerAvailability_BROKER_AVAILABILITY_AVAILABLE:
+			a = cluster.Available
+		case wire.BrokerAvailability_BROKER_AVAILABILITY_UNAVAILABLE:
+			a = cluster.Unavailable
+		case wire.BrokerAvailability_BROKER_AVAILABILITY_CRASHED:
+			a = cluster.Crashed
+		default:
+			return nil, invalid(ctx, "the broker availability is unspecified or not known to this version")
+		}
+		err2 = sess.SetBrokerAvailability(int32(set.GetBrokerId()), a)
 	case mut.GetCreateTopic() != nil:
 		t := mut.GetCreateTopic()
 		if t.GetName() == "" || t.GetPartitions() < 1 {
@@ -1075,6 +1092,10 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
 	case "refused":
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED
+	case "broker-unavailable":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE
+	case "broker-crashed":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_CRASHED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

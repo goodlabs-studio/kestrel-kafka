@@ -685,6 +685,10 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
   // A connection rule closed it at accept, before any byte was read (armed through ArmConnectionRule; Proposed).
   CONNECTION_CLOSE_REASON_REFUSED = 5;
+  // The broker stayed a member of the cluster but an explicit availability transition closed the connection in order.
+  CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE = 6;
+  // An explicit simulated crash reset the connection (RST). A reset the backend did not cause is never this.
+  CONNECTION_CLOSE_REASON_BROKER_CRASHED = 7;
 }
 
 message PartitionReference {

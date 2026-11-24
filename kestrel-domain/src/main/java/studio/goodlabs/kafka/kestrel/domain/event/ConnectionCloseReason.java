@@ -11,5 +11,15 @@ public enum ConnectionCloseReason {
     /** The broker the connection was to was removed from the cluster. */
     BROKER_REMOVED,
     /** A connection rule closed it at accept, before any byte was read (ADR-0015 amendment, D2-01). It names no request. */
-    REFUSED
+    REFUSED,
+    /**
+     * The broker is still a member of the cluster, but an explicit availability transition closed the connection in
+     * order. Its cause is the transition, not the socket: a close that merely looks the same is {@link #PEER}.
+     */
+    BROKER_UNAVAILABLE,
+    /**
+     * An explicit simulated crash reset the connection. An unexpected reset the backend did not cause does not
+     * establish that a broker crashed and is never recorded as this.
+     */
+    BROKER_CRASHED
 }

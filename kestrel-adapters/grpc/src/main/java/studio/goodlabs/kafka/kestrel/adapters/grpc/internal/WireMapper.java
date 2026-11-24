@@ -610,6 +610,32 @@ public final class WireMapper {
         }
     }
 
+    private static ControlProto.BrokerAvailability toWire(studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability a) {
+        switch (a) {
+            case AVAILABLE:
+                return ControlProto.BrokerAvailability.BROKER_AVAILABILITY_AVAILABLE;
+            case UNAVAILABLE:
+                return ControlProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE;
+            case CRASHED:
+                return ControlProto.BrokerAvailability.BROKER_AVAILABILITY_CRASHED;
+            default:
+                throw new IllegalStateException("unmapped broker availability " + a);
+        }
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability fromWire(ControlProto.BrokerAvailability a) {
+        switch (a) {
+            case BROKER_AVAILABILITY_AVAILABLE:
+                return studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
+            case BROKER_AVAILABILITY_UNAVAILABLE:
+                return studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+            case BROKER_AVAILABILITY_CRASHED:
+                return studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED;
+            default:
+                throw new IllegalArgumentException("broker availability is not a known value: " + a);
+        }
+    }
+
     public static ControlProto.ClusterMutation toWire(ClusterMutation mutation) {
         if (mutation instanceof ClusterMutation.MoveLeader move) {
             return ControlProto.ClusterMutation.newBuilder()
@@ -655,6 +681,13 @@ public final class WireMapper {
                             .setOffset(advance.offset()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.SetBrokerAvailability set) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setSetBrokerAvailability(ControlProto.ClusterMutation.SetBrokerAvailability.newBuilder()
+                            .setBrokerId(set.brokerId().value())
+                            .setAvailability(toWire(set.availability())))
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.RehashCoordinators) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setRehashCoordinators(ControlProto.ClusterMutation.RehashCoordinators.getDefaultInstance())
@@ -695,6 +728,10 @@ public final class WireMapper {
                             mutation.getAdvanceLogStart().getOffset());
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_BROKER_AVAILABILITY:
+                    return new ClusterMutation.SetBrokerAvailability(
+                            new BrokerId(mutation.getSetBrokerAvailability().getBrokerId()),
+                            fromWire(mutation.getSetBrokerAvailability().getAvailability()));
                 case DELETE_TOPIC:
                     return new ClusterMutation.DeleteTopic(mutation.getDeleteTopic().getTopic());
                 case EXPAND_PARTITIONS:
@@ -885,6 +922,10 @@ public final class WireMapper {
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_REMOVED;
             case REFUSED:
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED;
+            case BROKER_UNAVAILABLE:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE;
+            case BROKER_CRASHED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -902,6 +943,10 @@ public final class WireMapper {
                 return ConnectionCloseReason.BROKER_REMOVED;
             case CONNECTION_CLOSE_REASON_REFUSED:
                 return ConnectionCloseReason.REFUSED;
+            case CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE:
+                return ConnectionCloseReason.BROKER_UNAVAILABLE;
+            case CONNECTION_CLOSE_REASON_BROKER_CRASHED:
+                return ConnectionCloseReason.BROKER_CRASHED;
             default:
                 throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
         }
@@ -1452,6 +1497,11 @@ public final class WireMapper {
                             .addAllGroups(new java.util.TreeSet<>(topology.groups())))
                     .build();
         }
+        if (query instanceof StateQuery.ConnectionStats stats) {
+            return wire.setConnectionStats(ControlProto.ConnectionStatsQuery.newBuilder()
+                            .addAllBrokers(new java.util.TreeSet<>(stats.brokers())))
+                    .build();
+        }
         throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
                 + ": add it to the control protocol and to WireMapper");
     }
@@ -1468,6 +1518,13 @@ public final class WireMapper {
                         throw new IllegalArgumentException("a topology query names a topic or group twice");
                     }
                     return new StateQuery.Topology(topics, groups);
+                }
+                case CONNECTION_STATS: {
+                    java.util.Set<Integer> brokers = new java.util.HashSet<>(query.getConnectionStats().getBrokersList());
+                    if (brokers.size() != query.getConnectionStats().getBrokersCount()) {
+                        throw new IllegalArgumentException("a connection stats query names a broker twice");
+                    }
+                    return new StateQuery.ConnectionStats(brokers);
                 }
                 case COMMITTED_OFFSETS:
                     return new StateQuery.CommittedOffsets(
@@ -1549,6 +1606,16 @@ public final class WireMapper {
                 body.addOffsets(entry);
             });
             return wire.setPartitionOffsets(body).build();
+        }
+        if (value instanceof StateValue.ConnectionStatsValue stats) {
+            ControlProto.ConnectionStatsValue.Builder body = ControlProto.ConnectionStatsValue.newBuilder();
+            new java.util.TreeMap<>(stats.brokers()).forEach((broker, counts) -> body.addBrokers(
+                    ControlProto.ConnectionStatsValue.Broker.newBuilder()
+                            .setBrokerId(broker)
+                            .setAccepted(counts.accepted())
+                            .setRejected(counts.rejected())
+                            .setOpen(counts.open())));
+            return wire.setConnectionStats(body).build();
         }
         if (value instanceof StateValue.TopologyValue topology) {
             ControlProto.TopologyValue.Builder body = ControlProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
@@ -1670,6 +1737,16 @@ public final class WireMapper {
                     }
                 }
                 return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case CONNECTION_STATS: {
+                Map<Integer, StateValue.ConnectionCounts> brokers = new java.util.LinkedHashMap<>();
+                for (ControlProto.ConnectionStatsValue.Broker entry : value.getConnectionStats().getBrokersList()) {
+                    if (brokers.put(entry.getBrokerId(),
+                            new StateValue.ConnectionCounts(entry.getAccepted(), entry.getRejected(), entry.getOpen())) != null) {
+                        throw new IllegalArgumentException("a broker is reported twice in one answer");
+                    }
+                }
+                return new StateValue.ConnectionStatsValue(brokers);
             }
             case TOPOLOGY: {
                 ControlProto.TopologyValue topology = value.getTopology();

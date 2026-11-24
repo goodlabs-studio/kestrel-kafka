@@ -70,6 +70,7 @@ class KfakeBackendContractTest
                 FaultExecutionContract,
                 MutationCapabilityContract,
                 BrokerLifecycleContract,
+                studio.goodlabs.kafka.kestrel.contract.BrokerAvailabilityContract,
                 ClusterMutationContract,
                 LogStartContract,
                 GroupStateContract,
@@ -292,9 +293,14 @@ class KfakeBackendContractTest
         return Optional.of(traffic());
     }
 
+    @Override
+    public Optional<MembershipView> availabilityMembershipView() {
+        return Optional.of(traffic());
+    }
+
     /**
-     * kfake cannot grow a topic, elect another controller or make a broker unavailable or restart it with its
-     * state (#90, #91, #121): the sidecar says so and a scenario that needs one is refused, never simulated.
+     * kfake cannot grow a topic, elect another controller or restart a broker with its state (#90, #91, #121); the
+     * sidecar makes a member broker unavailable or crashes it through its listener wrapper, and says so and a scenario that needs one is refused, never simulated.
      * {@code TopicsContract} and {@code BrokerLifecycleContract} prove the refusal; this keeps the
      * advertisement honest from the other side.
      */

@@ -430,7 +430,14 @@ message ClusterMutation {
   }
   // Global: every group and transactional id (D1-07). Not a targeted move.
   message RehashCoordinators {}
+  // A member broker admits connections or not; membership, endpoint, logs and metadata are untouched. The call returns
+  // once the connections the broker had admitted are closed locally.
+  message SetBrokerAvailability {
+    uint32 broker_id = 1;
+    BrokerAvailability availability = 2;
+  }
   oneof mutation {
+    SetBrokerAvailability set_broker_availability = 9;
     AdvanceLogStart advance_log_start = 7;
     RehashCoordinators rehash_coordinators = 8;
     AddBroker add_broker = 5;
@@ -440,6 +447,13 @@ message ClusterMutation {
     DeleteTopic delete_topic = 3;
     ExpandPartitions expand_partitions = 4;
   }
+}
+
+enum BrokerAvailability {
+  BROKER_AVAILABILITY_UNSPECIFIED = 0;
+  BROKER_AVAILABILITY_AVAILABLE = 1;
+  BROKER_AVAILABILITY_UNAVAILABLE = 2;
+  BROKER_AVAILABILITY_CRASHED = 3;
 }
 
 message RequestSelector {
@@ -642,6 +656,10 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
   // A connection rule closed it at accept, before any byte was read (ADR-0015 amendment, D2-01). Names no request.
   CONNECTION_CLOSE_REASON_REFUSED = 5;
+  // The broker stayed a member of the cluster but an explicit availability transition closed the connection in order.
+  CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE = 6;
+  // An explicit simulated crash reset the connection (RST). A reset the backend did not cause is never this.
+  CONNECTION_CLOSE_REASON_BROKER_CRASHED = 7;
 }
 
 message PartitionReference {
@@ -904,7 +922,13 @@ message StateQuery {
     LogReadQuery log_read = 3;
     GroupStateQuery group_state = 4;
     TopologyQuery topology = 5;
+    ConnectionStatsQuery connection_stats = 6;
   }
+}
+
+// The connection accounting of the named brokers; none named is every broker (capability state.read.connection-stats).
+message ConnectionStatsQuery {
+  repeated int32 brokers = 1;
 }
 
 // No partitions: every partition the group has a commit for.
@@ -976,7 +1000,20 @@ message StateValue {
     LogValue log = 3;
     GroupStateValue group_state = 4;
     TopologyValue topology = 5;
+    ConnectionStatsValue connection_stats = 6;
   }
+}
+
+// One entry per broker, in id order. accepted counts connections admitted into normal handling, rejected those the
+// availability gate refused (never also counted as accepted), open the admitted ones still live; cumulative over the session.
+message ConnectionStatsValue {
+  message Broker {
+    int32 broker_id = 1;
+    int64 accepted = 2;
+    int64 rejected = 3;
+    int64 open = 4;
+  }
+  repeated Broker brokers = 1;
 }
 
 message TopologyValue {

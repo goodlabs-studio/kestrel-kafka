@@ -69,6 +69,12 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		if err == nil {
 			value = topologyValue(topology)
 		}
+	case capability.StateConnectionStats:
+		var stats map[int32]cluster.ConnStats
+		stats, at, err = sess.ConnectionStats(query.GetConnectionStats().GetBrokers())
+		if err == nil {
+			value = connectionStatsValue(stats)
+		}
 	case capability.StatePartitionOffsets:
 		var offsets map[cluster.Partition]cluster.PartitionOffsets
 		offsets, at, err = sess.PartitionOffsets(partitions)
@@ -127,6 +133,13 @@ func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition
 			}
 		}
 		return capability.StateTopology, nil, "", nil
+	case q.GetConnectionStats() != nil:
+		for _, b := range q.GetConnectionStats().GetBrokers() {
+			if b < 0 {
+				return "", nil, "", errors.New("a connection stats query names no negative broker id")
+			}
+		}
+		return capability.StateConnectionStats, nil, "", nil
 	case q.GetPartitionOffsets() != nil:
 		p := q.GetPartitionOffsets()
 		if len(p.GetPartitions()) == 0 {
@@ -168,6 +181,20 @@ func committedValue(offsets map[cluster.Partition]int64) *wire.StateValue {
 		body.Offsets = append(body.Offsets, &wire.CommittedOffset{Partition: partitionRef(p), Offset: offsets[p]})
 	}
 	return &wire.StateValue{Value: &wire.StateValue_CommittedOffsets{CommittedOffsets: body}}
+}
+
+func connectionStatsValue(stats map[int32]cluster.ConnStats) *wire.StateValue {
+	ids := make([]int32, 0, len(stats))
+	for id := range stats {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	body := &wire.ConnectionStatsValue{}
+	for _, id := range ids {
+		st := stats[id]
+		body.Brokers = append(body.Brokers, &wire.ConnectionStatsValue_Broker{BrokerId: id, Accepted: st.Accepted, Rejected: st.Rejected, Open: int64(st.Open)})
+	}
+	return &wire.StateValue{Value: &wire.StateValue_ConnectionStats{ConnectionStats: body}}
 }
 
 func topologyValue(t cluster.Topology) *wire.StateValue {

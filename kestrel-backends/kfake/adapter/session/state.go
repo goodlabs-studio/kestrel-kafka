@@ -63,6 +63,16 @@ func (s *Session) Topology(topics, groups []string) (cluster.Topology, StateRead
 	return t, at, err
 }
 
+// ConnectionStats reads the connection accounting of the named brokers, every broker when none is named.
+func (s *Session) ConnectionStats(brokers []int32) (map[int32]cluster.ConnStats, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return nil, at, err
+	}
+	stats, err := s.cl.ConnectionStats(brokers)
+	return stats, at, err
+}
+
 // PartitionOffsets reads the log start, high watermark and last stable offset of partitions.
 func (s *Session) PartitionOffsets(partitions []cluster.Partition) (map[cluster.Partition]cluster.PartitionOffsets, StateRead, error) {
 	at, err := s.begin()

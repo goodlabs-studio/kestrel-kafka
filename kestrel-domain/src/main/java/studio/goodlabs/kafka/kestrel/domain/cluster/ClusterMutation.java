@@ -123,6 +123,34 @@ public sealed interface ClusterMutation {
         }
     }
 
+    /**
+     * Makes a broker that stays a member of the cluster available, unavailable or crashed. Completion means the
+     * connections the broker had admitted are closed locally (closed in order for {@code UNAVAILABLE}, reset for
+     * {@code CRASHED}) and no further connection is admitted until the broker is made available again; it does not
+     * mean a remote client has noticed. Membership, endpoint, logs, leadership and the advertised metadata are not
+     * touched. An unknown broker is an error, never a no-op.
+     */
+    record SetBrokerAvailability(BrokerId brokerId, BrokerAvailability availability) implements ClusterMutation {
+        public SetBrokerAvailability {
+            Objects.requireNonNull(brokerId, "brokerId");
+            Objects.requireNonNull(availability, "availability");
+        }
+
+        @Override
+        public String kind() {
+            return "set-broker-availability";
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            Set<CapabilityId> required = new java.util.LinkedHashSet<>(ClusterMutation.super.requiredCapabilities());
+            if (availability == BrokerAvailability.CRASHED) {
+                required.add(new CapabilityId("cluster.mutation.set-broker-availability.crashed"));
+            }
+            return Set.copyOf(required);
+        }
+    }
+
     record MoveLeader(TopicPartition partition, BrokerId newLeader) implements ClusterMutation {
         public MoveLeader {
             Objects.requireNonNull(partition, "partition");
