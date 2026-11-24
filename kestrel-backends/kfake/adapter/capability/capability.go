@@ -158,11 +158,18 @@ const (
 // without a binding is never held (ADR-0015 section 3a).
 var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
-// ReadHoldAPIs are the read-only APIs whose requests can be held before apply and whose responses can be withheld
-// (ListOffsets, OffsetFetch, FindCoordinator), released on signal only. A read has no effect to witness: its hold is
-// proven by the client that waits for the answer and is answered, once, after the release, with the genuine answer, by the
-// read hold contract. Their connection is attributable like any other request's, which Metadata's and ApiVersions' is not.
-var ReadHoldAPIs = []int16{ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI}
+// SignalHoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld, released on
+// signal only, and proven by the client alone: the read-only ListOffsets, OffsetFetch and FindCoordinator, and Fetch, JoinGroup,
+// Heartbeat, CreateTopics, DeleteTopics, InitProducerId, AddPartitionsToTxn and TxnOffsetCommit. The hold contract proves
+// that the client that waits for the answer is not answered while the hold is in force and is answered, once, after the
+// release, with the genuine answer, and that the trace shows the hold and its resolution. The mechanism that sleeps a request
+// before kfake handles it is the same for every API (the effect of holding is witnessed on Produce, OffsetCommit and EndTxn,
+// HoldAPIs); these cells claim the hold and its release, and no bound. Their connection is attributable like any other
+// request's, which Metadata's and ApiVersions' is not.
+var SignalHoldAPIs = []int16{
+	ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI,
+	FetchAPI, JoinGroupAPI, HeartbeatAPI, CreateTopicsAPI, DeleteTopicsAPI, InitProducerIdAPI, AddPartitionsToTxnAPI, TxnOffsetCommitAPI,
+}
 
 // ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
 const (
@@ -430,7 +437,7 @@ func Advertised() []string {
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
-	for _, api := range ReadHoldAPIs {
+	for _, api := range SignalHoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api))
 	}
 	for _, code := range ErrorCodes {

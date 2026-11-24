@@ -12,7 +12,15 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.common.message.AddPartitionsToTxnRequestData;
+import org.apache.kafka.common.message.CreateTopicsRequestData;
+import org.apache.kafka.common.message.DeleteTopicsRequestData;
+import org.apache.kafka.common.message.FetchRequestData;
 import org.apache.kafka.common.message.FindCoordinatorRequestData;
+import org.apache.kafka.common.message.HeartbeatRequestData;
+import org.apache.kafka.common.message.InitProducerIdRequestData;
+import org.apache.kafka.common.message.JoinGroupRequestData;
+import org.apache.kafka.common.message.TxnOffsetCommitRequestData;
 import org.apache.kafka.common.message.ListOffsetsRequestData;
 import org.apache.kafka.common.message.OffsetFetchRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -68,8 +76,93 @@ final class NativeReadProbe implements ReadHoldContract.PendingRead {
                 version = 3;
                 data = new FindCoordinatorRequestData().setKey(GROUP).setKeyType((byte) 0);
                 break;
+            case 1:
+                key = ApiKeys.FETCH;
+                version = 11;
+                data = new FetchRequestData()
+                        .setReplicaId(-1)
+                        .setMaxWaitMs(100)
+                        .setMinBytes(1)
+                        .setMaxBytes(1 << 20)
+                        .setIsolationLevel((byte) 0)
+                        .setTopics(List.of(new FetchRequestData.FetchTopic()
+                                .setTopic("contract-topic")
+                                .setPartitions(List.of(new FetchRequestData.FetchPartition()
+                                        .setPartition(0)
+                                        .setCurrentLeaderEpoch(-1)
+                                        .setFetchOffset(0)
+                                        .setLastFetchedEpoch(-1)
+                                        .setLogStartOffset(-1)
+                                        .setPartitionMaxBytes(1 << 20)))));
+                break;
+            case 11:
+                key = ApiKeys.JOIN_GROUP;
+                version = 5;
+                data = new JoinGroupRequestData()
+                        .setGroupId("signal-hold-join-group")
+                        .setSessionTimeoutMs(10_000)
+                        .setRebalanceTimeoutMs(10_000)
+                        .setMemberId("")
+                        .setProtocolType("consumer")
+                        .setProtocols(new JoinGroupRequestData.JoinGroupRequestProtocolCollection(List.of(
+                                new JoinGroupRequestData.JoinGroupRequestProtocol().setName("range").setMetadata(new byte[0])).iterator()));
+                break;
+            case 12:
+                key = ApiKeys.HEARTBEAT;
+                version = 4;
+                data = new HeartbeatRequestData().setGroupId("signal-hold-heartbeat").setGenerationId(1).setMemberId("unknown-member");
+                break;
+            case 19:
+                key = ApiKeys.CREATE_TOPICS;
+                version = 5;
+                data = new CreateTopicsRequestData()
+                        .setTimeoutMs(5_000)
+                        .setTopics(new CreateTopicsRequestData.CreatableTopicCollection(List.of(
+                                new CreateTopicsRequestData.CreatableTopic()
+                                        .setName("signal-hold-created")
+                                        .setNumPartitions(1)
+                                        .setReplicationFactor((short) 1)).iterator()));
+                break;
+            case 20:
+                key = ApiKeys.DELETE_TOPICS;
+                version = 4;
+                data = new DeleteTopicsRequestData().setTopicNames(List.of("signal-hold-never-created")).setTimeoutMs(5_000);
+                break;
+            case 22:
+                key = ApiKeys.INIT_PRODUCER_ID;
+                version = 2;
+                data = new InitProducerIdRequestData().setTransactionalId(null).setTransactionTimeoutMs(60_000);
+                break;
+            case 24:
+                key = ApiKeys.ADD_PARTITIONS_TO_TXN;
+                version = 3;
+                data = new AddPartitionsToTxnRequestData()
+                        .setV3AndBelowTransactionalId("signal-hold-txn")
+                        .setV3AndBelowProducerId(1)
+                        .setV3AndBelowProducerEpoch((short) 0)
+                        .setV3AndBelowTopics(new AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection(List.of(
+                                new AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic()
+                                        .setName("contract-topic")
+                                        .setPartitions(List.of(0))).iterator()));
+                break;
+            case 28:
+                key = ApiKeys.TXN_OFFSET_COMMIT;
+                version = 3;
+                data = new TxnOffsetCommitRequestData()
+                        .setTransactionalId("signal-hold-txn")
+                        .setGroupId("signal-hold-group")
+                        .setProducerId(1)
+                        .setProducerEpoch((short) 0)
+                        .setGenerationId(-1)
+                        .setMemberId("")
+                        .setTopics(List.of(new TxnOffsetCommitRequestData.TxnOffsetCommitRequestTopic()
+                                .setName("contract-topic")
+                                .setPartitions(List.of(new TxnOffsetCommitRequestData.TxnOffsetCommitRequestPartition()
+                                        .setPartitionIndex(0)
+                                        .setCommittedOffset(0)))));
+                break;
             default:
-                throw new IllegalArgumentException("no read request for api " + api);
+                throw new IllegalArgumentException("no signal-held request for api " + api);
         }
         RequestHeader header = new RequestHeader(key, version, "kestrel-read-hold", CORRELATION);
         ObjectSerializationCache cache = new ObjectSerializationCache();

@@ -835,7 +835,7 @@ public interface HoldContract extends ObservationFixture {
         requireArming();
         Set<CapabilityId> have = createBackend().capabilities().supported();
         List<FaultRule> cells = new ArrayList<>();
-        for (int api : new int[] {18, 3, 1}) { // ApiVersions, Metadata, Fetch
+        for (int api : new int[] {18, 3, 37}) { // ApiVersions, Metadata, CreatePartitions
             RequestSelector any = new RequestSelector(
                     new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
             cells.add(new FaultRule(new RuleId("hold-api-" + api), any, RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest()));

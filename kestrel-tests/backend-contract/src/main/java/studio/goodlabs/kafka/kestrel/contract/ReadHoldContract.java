@@ -51,11 +51,15 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
  */
 public interface ReadHoldContract extends ObservationFixture {
 
-    /** The read-only APIs this contract drives. */
-    Set<Integer> READ_APIS = Set.of(2, 9, 10);
+    /**
+     * The APIs this contract drives, whose hold is released on signal only and proven by the client that waits: the read-only
+     * ListOffsets (2), OffsetFetch (9) and FindCoordinator (10), and Fetch (1), JoinGroup (11), Heartbeat (12), CreateTopics (19),
+     * DeleteTopics (20), InitProducerId (22), AddPartitionsToTxn (24) and TxnOffsetCommit (28).
+     */
+    Set<Integer> READ_APIS = Set.of(1, 2, 9, 10, 11, 12, 19, 20, 22, 24, 28);
 
-    Pattern READ_REQUEST_HOLD = Pattern.compile("fault\\.before-apply\\.hold\\.api-(2|9|10)\\.signal");
-    Pattern READ_RESPONSE_HOLD = Pattern.compile("fault\\.before-send\\.withhold\\.api-(2|9|10)\\.signal");
+    Pattern READ_REQUEST_HOLD = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\.signal");
+    Pattern READ_RESPONSE_HOLD = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\.signal");
 
     /** Long enough that a client that was going to be answered would have been, short enough to be cheap. */
     Duration QUIET = Duration.ofMillis(700);
@@ -83,7 +87,8 @@ public interface ReadHoldContract extends ObservationFixture {
 
         /**
          * Sends one request of {@code api} (2: ListOffsets of {@code contract-topic}-0, 9: OffsetFetch of a group, 10:
-         * FindCoordinator of a group) on a connection no other request uses, and returns once it was sent.
+         * FindCoordinator of a group, and the requests of the other APIs of {@link #READ_APIS}, each of a resource of its own)
+         * on a connection no other request uses, and returns once it was sent.
          */
         PendingRead start(ClusterSession session, int api);
     }
@@ -258,7 +263,7 @@ public interface ReadHoldContract extends ObservationFixture {
     default void theReadHoldCellsAreEverySignalReleasedCellOfTheReadOnlyApis() {
         List<String> ids = createBackend().capabilities().supported().stream()
                 .map(CapabilityId::value)
-                .filter(v -> v.matches("fault\\.(before-apply\\.hold|before-send\\.withhold)\\.api-(2|9|10)\\..*"))
+                .filter(v -> v.matches("fault\\.(before-apply\\.hold|before-send\\.withhold)\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\..*"))
                 .sorted(Comparator.naturalOrder())
                 .toList();
         Assumptions.assumeFalse(ids.isEmpty(), "no hold on a read is advertised");

@@ -991,10 +991,11 @@ public final class ObservingBackend implements ClusterBackend {
     }
 
     /** The holds on the read-only APIs, released on signal only: what the double advertises to be held to {@link ReadHoldContract}. */
-    public static final Set<CapabilityId> ALL_READ_HOLDS = Set.of(
-            new CapabilityId("fault.before-apply.hold.api-2.signal"), new CapabilityId("fault.before-apply.hold.api-9.signal"),
-            new CapabilityId("fault.before-apply.hold.api-10.signal"), new CapabilityId("fault.before-send.withhold.api-2.signal"),
-            new CapabilityId("fault.before-send.withhold.api-9.signal"), new CapabilityId("fault.before-send.withhold.api-10.signal"));
+    public static final Set<CapabilityId> ALL_READ_HOLDS = ReadHoldContract.READ_APIS.stream()
+            .flatMap(api -> java.util.stream.Stream.of(
+                    new CapabilityId("fault.before-apply.hold.api-" + api + ".signal"),
+                    new CapabilityId("fault.before-send.withhold.api-" + api + ".signal")))
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     /** What a backend's test class supplies so the double holds reads. */
     public ReadHoldContract.ReadHoldTraffic readHoldTraffic() {

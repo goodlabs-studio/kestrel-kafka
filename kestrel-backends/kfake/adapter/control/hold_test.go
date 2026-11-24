@@ -630,8 +630,8 @@ func TestHoldsOnWhatIsNotProvenAreRefusedWithTheExactMissingIds(t *testing.T) {
 	}{
 		{"hold on ApiVersions", int32(kmsg.ApiVersions), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-18.signal"},
 		{"hold on Metadata", int32(kmsg.Metadata), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-3.signal"},
-		{"hold on Fetch", int32(kmsg.Fetch), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-1.signal"},
-		{"withhold on Fetch", int32(kmsg.Fetch), withholdResponseAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, "fault.before-send.withhold.api-1.signal"},
+		{"hold on CreatePartitions", int32(kmsg.CreatePartitions), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-37.signal"},
+		{"withhold on CreatePartitions", int32(kmsg.CreatePartitions), withholdResponseAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, "fault.before-send.withhold.api-37.signal"},
 	} {
 		rule := produceRule("r-"+strings.ReplaceAll(tc.name, " ", "-"), tc.phase, tc.action)
 		rule.Selector.ApiKey, rule.Selector.Topic, rule.Selector.Partition = tc.api, nil, nil
