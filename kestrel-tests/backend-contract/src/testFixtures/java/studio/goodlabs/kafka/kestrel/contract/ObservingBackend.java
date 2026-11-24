@@ -400,6 +400,57 @@ public final class ObservingBackend implements ClusterBackend {
         };
     }
 
+    /** One deliberate departure from the response patch contract: each must be caught by {@link ResponsePatchContract}. */
+    public enum PatchFlaw {
+        NONE,
+        /** The answer is not patched. */
+        IGNORES_THE_PATCH,
+        /** The patch stays in force: the next answer is patched too, as if the cluster had changed. */
+        PATCH_PERSISTS,
+        /** The fault is applied but never recorded. */
+        NO_FAULT_APPLIED,
+        /** The fault is recorded at the phase before the request is applied. */
+        WRONG_PHASE,
+        /** The response is recorded without the fault as its cause. */
+        RESPONSE_NOT_ATTRIBUTED
+    }
+
+    /** What the double can patch in a response: its two brokers' metadata and the throttle of a produce. */
+    public static final Set<CapabilityId> ALL_PATCHES = Set.of(
+            new CapabilityId("fault.before-send.patch.api-3.drop-broker"),
+            new CapabilityId("fault.before-send.patch.api-3.rewrite-broker"),
+            new CapabilityId("fault.before-send.patch.api-3.set-leader"),
+            new CapabilityId("fault.before-send.patch.api-3.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-0.set-throttle"));
+
+    private volatile PatchFlaw patchFlaw = PatchFlaw.NONE;
+
+    /** This double, with this deliberate departure from the response patch contract. */
+    public ObservingBackend withPatchFlaw(PatchFlaw patchFlaw) {
+        this.patchFlaw = patchFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can read a patched answer. */
+    public ResponsePatchContract.PatchTraffic patchTraffic() {
+        return new ResponsePatchContract.PatchTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public ResponsePatchContract.MetadataAnswer metadata(ClusterSession session, int broker) {
+                return ((Session) session).metadata();
+            }
+
+            @Override
+            public int produceThrottleMillis(ClusterSession session) {
+                return ((Session) session).produceThrottle();
+            }
+        };
+    }
+
     /** What the double can do to the availability of its one broker, and the accounting it keeps. */
     public static final Set<CapabilityId> ALL_AVAILABILITY = Set.of(
             CoreCapabilities.CLUSTER_MUTATION,
@@ -2216,6 +2267,99 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 return outcomes;
             }
+        }
+
+        // --- response patches ---
+
+        private final java.util.Set<RuleId> spentPatches = new java.util.HashSet<>();
+
+        /** What the genuine Metadata answer reports: two brokers, partition 0 led by broker 0 with no error. */
+        ResponsePatchContract.MetadataAnswer metadata() {
+            Map<Integer, String> brokers = new java.util.TreeMap<>(Map.of(0, "localhost:9092", 1, "localhost:9093"));
+            int leader = 0;
+            int error = 0;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.METADATA)) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker drop) {
+                    brokers.remove(drop.broker());
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker rewrite) {
+                    brokers.put(rewrite.broker(), rewrite.host() + ":" + rewrite.port());
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionLeader set) {
+                    leader = set.leader();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError set) {
+                    error = set.error().value();
+                }
+            }
+            return new ResponsePatchContract.MetadataAnswer(brokers, leader, error);
+        }
+
+        /** The throttle time of the answer to one Produce. */
+        int produceThrottle() {
+            int throttle = 0;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.PRODUCE)) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle set) {
+                    throttle = set.millis();
+                }
+            }
+            return throttle;
+        }
+
+        /**
+         * One request of {@code api}, with the armed rule that patches its answer: the events a backend records and the patches
+         * that apply to this one answer. A rule patches one answer and is then spent.
+         */
+        private List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> handlePatchable(KafkaApiKey api) {
+            long requestNumber;
+            long connection;
+            FaultRule rule = null;
+            synchronized (lock) {
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule candidate : armedRules) {
+                    if (candidate.action() instanceof RuleAction.PatchResponse && candidate.selector().api().equals(api)
+                            && (patchFlaw == PatchFlaw.PATCH_PERSISTS || !spentPatches.contains(candidate.id()))) {
+                        rule = candidate;
+                        break;
+                    }
+                }
+                if (rule != null) {
+                    spentPatches.add(rule.id());
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, api, (short) 9, 0, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            EventId cause = observed;
+            FaultRule patched = patchFlaw == PatchFlaw.IGNORES_THE_PATCH ? null : rule;
+            if (rule != null) {
+                FaultRule matchedRule = rule;
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        stamp(matchedRule.id()))));
+                cause = matched;
+                if (patched != null && patchFlaw != PatchFlaw.NO_FAULT_APPLIED) {
+                    RequestPhase phase = patchFlaw == PatchFlaw.WRONG_PHASE ? RequestPhase.BEFORE_APPLY : RequestPhase.BEFORE_SEND;
+                    EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                            matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                    if (patchFlaw != PatchFlaw.RESPONSE_NOT_ATTRIBUTED) {
+                        cause = applied;
+                    }
+                }
+            }
+            EventId responseCause = cause;
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(produceErrors(Optional.empty())) : Optional.empty(),
+                    java.util.OptionalInt.of(60),
+                    named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(responseCause)));
+            return patched == null ? List.of() : ((RuleAction.PatchResponse) patched.action()).patches();
         }
 
         // --- traffic ---
