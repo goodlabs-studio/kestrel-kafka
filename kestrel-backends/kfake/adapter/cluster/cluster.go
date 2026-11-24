@@ -842,6 +842,11 @@ func answerAdmin(r kmsg.Request, code int16) kmsg.Response {
 			add(&name, [16]byte{})
 		}
 		return resp
+	case *kmsg.PushTelemetryRequest:
+		resp := req.ResponseKind().(*kmsg.PushTelemetryResponse)
+		resp.SetVersion(req.GetVersion())
+		resp.ErrorCode = code
+		return resp
 	case *kmsg.CreatePartitionsRequest:
 		resp := req.ResponseKind().(*kmsg.CreatePartitionsResponse)
 		resp.SetVersion(req.GetVersion())
@@ -965,6 +970,17 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 
 // Release is the Kafka release this cluster was asked to present.
 func (c *Cluster) Release() (major, minor int) { return c.major, c.minor }
+
+// Serves reports whether the Kafka release this cluster presents has the API at all. A rule on an API the release does not have
+// could never match, and an armed rule that cannot fire must not look armed.
+func (c *Cluster) Serves(api int16) bool {
+	v, err := versions(c.major, c.minor)
+	if err != nil {
+		return false
+	}
+	_, ok := v.LookupMaxKeyVersion(api)
+	return ok
+}
 
 func apiVersions(ctx context.Context, addr string, probeTLS *tls.Config) ([]APIRange, error) {
 	opts := []kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat")}

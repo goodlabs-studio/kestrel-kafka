@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -213,6 +214,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.CreateTopicsAPI, s.decide)
 	cl.Execute(capability.DeleteTopicsAPI, s.decide)
 	cl.Execute(capability.CreatePartitionsAPI, s.decide)
+	cl.Execute(capability.PushTelemetryAPI, s.decide)
 	return s, nil
 }
 
@@ -262,6 +264,15 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	if missing := capability.Missing(required); len(missing) > 0 {
 		return 0, &MissingError{IDs: missing, Reason: "rule " + r.ID + " cannot be honored by this backend"}
+	}
+	if !s.cl.Serves(r.API) {
+		var cells []string
+		for _, id := range required {
+			if strings.Contains(id, fmt.Sprintf(".api-%d", r.API)) {
+				cells = append(cells, id)
+			}
+		}
+		return 0, &MissingError{IDs: cells, Reason: fmt.Sprintf("rule %s is on API %d, which the Kafka release of this cluster does not serve, so it could never match", r.ID, r.API)}
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,

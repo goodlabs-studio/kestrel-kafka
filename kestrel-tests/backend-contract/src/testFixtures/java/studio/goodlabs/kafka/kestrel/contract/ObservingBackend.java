@@ -599,7 +599,9 @@ public final class ObservingBackend implements ClusterBackend {
     public static final Set<CapabilityId> ALL_ADMIN = Set.of(
             new CapabilityId("fault.before-apply.error.api-19.code-41"),
             new CapabilityId("fault.before-apply.error.api-20.code-41"),
-            new CapabilityId("fault.before-apply.error.api-37.code-41"));
+            new CapabilityId("fault.before-apply.error.api-37.code-41"),
+            new CapabilityId("fault.before-apply.error.api-19.code-89"),
+            new CapabilityId("fault.before-apply.error.api-72.code-89"));
 
     /** What the double answers on Fetch before it is applied: the errors a consumer retries and two it is told. */
     public static final Set<CapabilityId> ALL_FETCH = Set.of(
@@ -1213,7 +1215,7 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                     boolean hold = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
-                    boolean admin = Set.of(1, 19, 20, 37).contains((int) rule.selector().api().value())
+                    boolean admin = Set.of(1, 19, 20, 37, 72).contains((int) rule.selector().api().value())
                             || rule.action() instanceof RuleAction.ReturnPartitionError;
                     if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold
                             || admin) {
@@ -3127,7 +3129,7 @@ public final class ObservingBackend implements ClusterBackend {
                     return AdminFaultContract.Outcome.done();
                 }
                 int code = answered.get().value();
-                if (!(api == 1 ? FetchFaultContract.FETCH_RETRIED : AdminFaultContract.ADMIN_RETRIED).contains(code)) {
+                if (!(api == 1 ? FetchFaultContract.FETCH_RETRIED : api == AdminFaultContract.PUSH_TELEMETRY ? Set.<Integer>of() : AdminFaultContract.ADMIN_RETRIED).contains(code)) {
                     return AdminFaultContract.Outcome.error(code);
                 }
             }

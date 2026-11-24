@@ -203,6 +203,9 @@ const (
 	CreateTopicsAPI     int16 = 19
 	DeleteTopicsAPI     int16 = 20
 	CreatePartitionsAPI int16 = 37
+
+	// PushTelemetryAPI is how a client reports its metrics (KIP-714); a broker over its quota answers it with 89.
+	PushTelemetryAPI int16 = 72
 )
 
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
@@ -377,12 +380,14 @@ var FetchErrorCodes = []int16{1, 6, 29, 70, 71, 74, 100, 103}
 
 // AdminErrorCodes are, per topic administration API, the Kafka error codes a request can be answered with before it is
 // applied, each driven through an unmodified admin client by the admin contract: 41 (NOT_CONTROLLER) is retried by the
-// client after it asks for the controller again. A quota error (89) is not here: no contract proves what a client does
-// with it yet.
+// client after it asks for the controller again, and 89 (THROTTLING_QUOTA_EXCEEDED, a quota the cluster would enforce) is retried
+// by it too. PushTelemetry is not an administration API but is answered the same way: a client that reports its metrics is told
+// it is over its quota, which only a request written by hand shows (no client library retries or interprets it).
 var AdminErrorCodes = map[int16][]int16{
-	CreateTopicsAPI:     {41},
-	DeleteTopicsAPI:     {41},
-	CreatePartitionsAPI: {41},
+	CreateTopicsAPI:     {41, 89},
+	DeleteTopicsAPI:     {41, 89},
+	CreatePartitionsAPI: {41, 89},
+	PushTelemetryAPI:    {89},
 }
 
 // Advertised returns every capability the backend honors, sorted.

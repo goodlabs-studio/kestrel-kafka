@@ -575,6 +575,13 @@ final class KafkaTraffic
 
     @Override
     public studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome run(ClusterSession session, int api) {
+        if (api == 72) {
+            // Client telemetry is pushed by the client itself and never by a library a test can drive: written by hand.
+            int code = NativeAdminProbe.answer(session.bootstrapEndpoints().addresses().get(0), 72, "unused").getAsInt();
+            return code == 0
+                    ? studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.done()
+                    : studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.error(code);
+        }
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
         config.put(org.apache.kafka.clients.admin.AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, "30000");

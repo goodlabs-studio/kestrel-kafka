@@ -11,6 +11,9 @@ import java.util.OptionalInt;
 import org.apache.kafka.common.message.CreatePartitionsRequestData;
 import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.DeleteTopicsRequestData;
+import org.apache.kafka.common.message.PushTelemetryRequestData;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.requests.PushTelemetryResponse;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
@@ -55,6 +58,12 @@ final class NativeAdminProbe {
                 grow.topics().add(new CreatePartitionsRequestData.CreatePartitionsTopic().setName(topic).setCount(2));
                 data = grow;
                 break;
+            case 72:
+                key = ApiKeys.PUSH_TELEMETRY;
+                version = 0;
+                data = new PushTelemetryRequestData().setClientInstanceId(Uuid.randomUuid()).setSubscriptionId(0)
+                        .setTerminating(false).setCompressionType((byte) 0).setMetrics(new byte[0]);
+                break;
             default:
                 throw new IllegalArgumentException("no administration request for api " + api);
         }
@@ -78,6 +87,9 @@ final class NativeAdminProbe {
             byte[] answer = new byte[in.readInt()];
             in.readFully(answer);
             AbstractResponse response = AbstractResponse.parseResponse(ByteBuffer.wrap(answer), header);
+            if (response instanceof PushTelemetryResponse pushed) {
+                return OptionalInt.of(pushed.data().errorCode());
+            }
             if (response instanceof CreateTopicsResponse created) {
                 return OptionalInt.of(created.data().topics().iterator().next().errorCode());
             }

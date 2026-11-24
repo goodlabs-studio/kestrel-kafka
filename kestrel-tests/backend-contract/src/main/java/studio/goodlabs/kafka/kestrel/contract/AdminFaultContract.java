@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -52,9 +53,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 public interface AdminFaultContract extends ObservationFixture {
 
     String TOPIC = "contract-topic";
-    Pattern ADMIN_ERROR = Pattern.compile("fault\\.before-apply\\.error\\.api-(19|20|37)\\.code-(\\d+)");
+    Pattern ADMIN_ERROR = Pattern.compile("fault\\.before-apply\\.error\\.api-(19|20|37|72)\\.code-(\\d+)");
     /** The errors an admin client retries by itself: it asks for the controller again and repeats the request. */
-    Set<Integer> ADMIN_RETRIED = Set.of(41);
+    Set<Integer> ADMIN_RETRIED = Set.of(41, 89);
+    /** PushTelemetry (KIP-714) is answered like an administration request but no client library is in the way: it is written by hand. */
+    int PUSH_TELEMETRY = 72;
 
     /** What an admin client came to know of one operation: whether it completed, and the Kafka error it was told, if any. */
     record Outcome(boolean completed, OptionalInt errorCode) {
@@ -75,7 +78,7 @@ public interface AdminFaultContract extends ObservationFixture {
         /**
          * One operation through an admin client: {@code 19} creates a topic that does not exist yet, {@code 20} deletes
          * {@code contract-topic}, {@code 37} grows {@code contract-topic} by one partition. It reports what the client was
-         * told once the operation finished or the client gave up.
+         * told once the operation finished or the client gave up. {@code 72} pushes client telemetry, written by hand.
          */
         Outcome run(ClusterSession session, int api);
 
@@ -107,6 +110,14 @@ public interface AdminFaultContract extends ObservationFixture {
                 .filter(AdminFaultContract::isAdminId)
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
+    }
+
+    /** PushTelemetry exists from Kafka 4.0 on (kfake's 3.7 brokers do not serve it), so a cluster for it presents that release. */
+    private ClusterSpecification specFor(int api) {
+        ClusterSpecification sample = sampleSpec();
+        return api == PUSH_TELEMETRY
+                ? new ClusterSpecification(sample.brokers(), sample.topics(), studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget.of(4, 0))
+                : sample;
     }
 
     private static FaultRule failing(String id, int api, int nth, int code, RequestPhase phase) {
@@ -148,11 +159,11 @@ public interface AdminFaultContract extends ObservationFixture {
             String id = capability.value();
             FaultRule rule = failing("admin-" + api + "-" + code, api, 1, code, RequestPhase.BEFORE_APPLY);
             assertThat(FaultCapabilities.required(rule)).as("the rule built for %s must need that capability", id).contains(capability);
-            try (ClusterSession session = createBackend().start(sampleSpec())) {
+            try (ClusterSession session = createBackend().start(specFor(api))) {
                 ObservationProbe probe = armAndWatch(session, rule);
 
                 Outcome outcome = traffic.run(session, api);
-                if (ADMIN_RETRIED.contains(code)) {
+                if (ADMIN_RETRIED.contains(code) && api != PUSH_TELEMETRY) {
                     assertThat(outcome.errorCode()).as("%s: the client retried and was not told", id).isEmpty();
                     assertThat(outcome.completed()).as("%s: and the operation completed", id).isTrue();
                 } else {
@@ -191,9 +202,11 @@ public interface AdminFaultContract extends ObservationFixture {
                         .map(e -> (ScenarioEvent.ResponseWritten) e)
                         .findFirst()
                         .orElseThrow(() -> new AssertionError(id + ": the answer to the faulted request was not recorded"));
-                assertThat(written.errors().flatMap(e -> e.completeEntities()).orElse(List.of()))
-                        .as("%s: the answer reports the error for the topics the request named", id)
-                        .anyMatch(e -> e.error().equals(KafkaErrorCode.of(code)));
+                if (api != PUSH_TELEMETRY) {
+                    assertThat(written.errors().flatMap(e -> e.completeEntities()).orElse(List.of()))
+                            .as("%s: the answer reports the error for the topics the request named", id)
+                            .anyMatch(e -> e.error().equals(KafkaErrorCode.of(code)));
+                }
             }
         }
     }
@@ -209,7 +222,7 @@ public interface AdminFaultContract extends ObservationFixture {
             assertThat(cell.matches()).isTrue();
             int api = Integer.parseInt(cell.group(1));
             int code = Integer.parseInt(cell.group(2));
-            try (ClusterSession session = createBackend().start(sampleSpec())) {
+            try (ClusterSession session = createBackend().start(specFor(api))) {
                 session.faults().arm(failing("wire-" + api + "-" + code, api, 1, code, RequestPhase.BEFORE_APPLY));
 
                 OptionalInt first = traffic.wireAnswer(session, api);
