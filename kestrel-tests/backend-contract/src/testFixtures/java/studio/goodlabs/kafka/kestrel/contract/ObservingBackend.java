@@ -630,6 +630,58 @@ public final class ObservingBackend implements ClusterBackend {
         };
     }
 
+    /** One deliberate departure from the partial error contract: each must be caught by {@link PartialErrorContract}. */
+    public enum PartialFlaw {
+        NONE,
+        /** The error is given to both partitions of the request, not only the selected one. */
+        FAILS_BOTH_PARTITIONS,
+        /** The partition that was answered with the error is applied all the same. */
+        APPLIES_THE_FAILED_PARTITION,
+        /** The partition that was not selected is not applied: the whole request is lost. */
+        DROPS_THE_OTHER_PARTITION,
+        /** The rule answers every request from its occurrence on, not only that one. */
+        FIRES_EVERY_TIME,
+        /** The recorded answer reports one partition only. */
+        RESPONSE_REPORTS_ONE_ENTITY,
+        /** The recorded answer is attributed to the request, not to the fault. */
+        RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT,
+        /** The fault is recorded at the phase after the request was applied. */
+        WRONG_PHASE
+    }
+
+    /** What the double answers with an error for one partition of a Produce and of an OffsetCommit. */
+    public static final Set<CapabilityId> ALL_PARTIAL = Set.of(
+            new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
+            new CapabilityId("fault.before-apply.partial-error.api-8.code-12"));
+
+    private volatile PartialFlaw partialFlaw = PartialFlaw.NONE;
+
+    /** This double, with this deliberate departure from the partial error contract. */
+    public ObservingBackend withPartialFlaw(PartialFlaw partialFlaw) {
+        this.partialFlaw = partialFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double handles one request that addresses two partitions. */
+    public PartialErrorContract.PartialErrorTraffic partialErrorTraffic() {
+        return new PartialErrorContract.PartialErrorTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public Map<Integer, Integer> produceBoth(ClusterSession session) {
+                return ((Session) session).partialRun(0, null, 0, 0);
+            }
+
+            @Override
+            public Map<Integer, Integer> commitBoth(ClusterSession session, String group, long offset0, long offset1) {
+                return ((Session) session).partialRun(8, group, offset0, offset1);
+            }
+        };
+    }
+
     private volatile AdminFlaw adminFlaw = AdminFlaw.NONE;
 
     /** This double, with this deliberate departure from the administration fault contract. */
@@ -1161,7 +1213,8 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                     boolean hold = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
-                    boolean admin = Set.of(1, 19, 20, 37).contains((int) rule.selector().api().value());
+                    boolean admin = Set.of(1, 19, 20, 37).contains((int) rule.selector().api().value())
+                            || rule.action() instanceof RuleAction.ReturnPartitionError;
                     if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold
                             || admin) {
                         // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
@@ -1775,6 +1828,16 @@ public final class ObservingBackend implements ClusterBackend {
             }
             if (query instanceof StateQuery.TransactionState transaction) {
                 return transactionState(transaction);
+            }
+            if (partialUsed && query instanceof StateQuery.PartitionOffsets partitions) {
+                synchronized (lock) {
+                    return partialOffsets(partitions);
+                }
+            }
+            if (partialUsed && query instanceof StateQuery.CommittedOffsets committed) {
+                synchronized (lock) {
+                    return partialCommitted(committed);
+                }
             }
             StateModel model = stateModel();
             synchronized (model) {
@@ -3069,6 +3132,116 @@ public final class ObservingBackend implements ClusterBackend {
                 }
             }
             return AdminFaultContract.Outcome.error(api == 1 ? 6 : 41);
+        }
+
+        private final Map<RuleId, Integer> partialMatches = new java.util.HashMap<>();
+        private final long[] partialHighWatermark = new long[2];
+        private final Map<String, Map<Integer, Long>> partialCommits = new java.util.HashMap<>();
+        private boolean partialUsed;
+
+        /**
+         * One request that addresses partitions 0 and 1 of {@code contract-topic}: a rule that fails partition 0 before the
+         * request is applied lets partition 1 through, and what the client is told for each partition is returned.
+         */
+        Map<Integer, Integer> partialRun(int api, String group, long offset0, long offset1) {
+            KafkaApiKey key = new KafkaApiKey((short) api);
+            long requestNumber;
+            long connection;
+            FaultRule rule = null;
+            synchronized (lock) {
+                partialUsed = true;
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule candidate : armedRules) {
+                    if (!(candidate.action() instanceof RuleAction.ReturnPartitionError) || !candidate.selector().api().equals(key)) {
+                        continue;
+                    }
+                    int n = partialMatches.merge(candidate.id(), 1, Integer::sum);
+                    int nth = candidate.selector().occurrence().nth();
+                    if (n == nth || (partialFlaw == PartialFlaw.FIRES_EVERY_TIME && n >= nth)) {
+                        rule = candidate;
+                        break;
+                    }
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, key, (short) 5, 0, List.of(CONTRACT_PARTITION), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            EventId cause = observed;
+            int code = 0;
+            if (rule != null) {
+                FaultRule matchedRule = rule;
+                code = ((RuleAction.ReturnPartitionError) rule.action()).error().value();
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        stamp(matchedRule.id()))));
+                RequestPhase phase = partialFlaw == PartialFlaw.WRONG_PHASE
+                        ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
+                EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                        matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                cause = partialFlaw == PartialFlaw.RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT ? observed : applied;
+            }
+            int failed = rule == null ? 0 : code;
+            int told0 = failed;
+            int told1 = partialFlaw == PartialFlaw.FAILS_BOTH_PARTITIONS ? failed : 0;
+            synchronized (lock) {
+                boolean apply0 = told0 == 0 || partialFlaw == PartialFlaw.APPLIES_THE_FAILED_PARTITION;
+                boolean apply1 = told1 == 0 && partialFlaw != PartialFlaw.DROPS_THE_OTHER_PARTITION;
+                if (api == 0) {
+                    partialHighWatermark[0] += apply0 ? 1 : 0;
+                    partialHighWatermark[1] += apply1 ? 1 : 0;
+                } else {
+                    Map<Integer, Long> commits = partialCommits.computeIfAbsent(group, g -> new java.util.TreeMap<>());
+                    if (apply0) {
+                        commits.put(0, offset0);
+                    }
+                    if (apply1) {
+                        commits.put(1, offset1);
+                    }
+                }
+            }
+            List<ResponseErrors.EntityError> entities = new ArrayList<>();
+            entities.add(new ResponseErrors.EntityError(
+                    new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(told0)));
+            if (partialFlaw != PartialFlaw.RESPONSE_REPORTS_ONE_ENTITY) {
+                entities.add(new ResponseErrors.EntityError(
+                        new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("contract-topic"), 1)), KafkaErrorCode.of(told1)));
+            }
+            EventId responseCause = cause;
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    has(ObservationCapabilities.RESPONSE_ERRORS)
+                            ? Optional.of(new ResponseErrors(Optional.empty(), entities, false)) : Optional.empty(),
+                    java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(responseCause)));
+            return Map.of(0, told0, 1, told1);
+        }
+
+        /** The partition offsets of the two partitions the partial error traffic writes, as the double holds them. */
+        private StateValue partialOffsets(StateQuery.PartitionOffsets asked) {
+            Map<TopicPartition, StateValue.PartitionOffset> offsets = new HashMap<>();
+            for (TopicPartition partition : asked.partitions()) {
+                if (!partition.topic().equals("contract-topic") || partition.partition() > 1) {
+                    throw new BackendError.NotFound("no partition " + partition);
+                }
+                long end = partialHighWatermark[partition.partition()];
+                offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(end)));
+            }
+            return new StateValue.PartitionOffsetsValue(offsets);
+        }
+
+        private StateValue partialCommitted(StateQuery.CommittedOffsets asked) {
+            Map<TopicPartition, Long> offsets = new HashMap<>();
+            partialCommits.getOrDefault(asked.group(), Map.of()).forEach(
+                    (partition, offset) -> offsets.put(new TopicPartition("contract-topic", partition), offset));
+            return new StateValue.CommittedOffsetsValue(offsets);
         }
 
         /** The topic's {@code max.message.bytes}, 0 when it has none. */
