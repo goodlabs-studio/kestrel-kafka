@@ -42,6 +42,11 @@ const (
 	SetApiVersionCeiling = "cluster.mutation.set-api-version-ceiling"
 	SetAdvertisedHost    = "cluster.mutation.set-advertised-host"
 
+	// ChangeScramCredential replaces the password of a principal the cluster already has, for new authentications only. It is
+	// done with a request of the backend's own on a connection that needs no credentials (ADR-0018 amendment, patch 1 of
+	// third_party/kfake/PATCHES.md), so the cluster's principals are not changed and nothing a client could use is added.
+	ChangeScramCredential = "cluster.mutation.change-scram-credential"
+
 	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
 	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
 	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
@@ -396,7 +401,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

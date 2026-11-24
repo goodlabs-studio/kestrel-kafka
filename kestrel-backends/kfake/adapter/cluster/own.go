@@ -127,6 +127,12 @@ func tagOwn(req kmsg.Request, nonce []byte) bool {
 	case *kmsg.DescribeTransactionsRequest:
 		r.UnknownTags.Set(ownTagKey, nonce)
 		return true
+	case *kmsg.DescribeUserSCRAMCredentialsRequest:
+		r.UnknownTags.Set(ownTagKey, nonce)
+		return true
+	case *kmsg.AlterUserSCRAMCredentialsRequest:
+		r.UnknownTags.Set(ownTagKey, nonce)
+		return true
 	}
 	return false
 }

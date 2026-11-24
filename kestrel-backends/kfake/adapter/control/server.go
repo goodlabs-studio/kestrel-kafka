@@ -467,6 +467,21 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			host = &h
 		}
 		err2 = sess.SetAdvertisedHost(int32(set.GetBrokerId()), host)
+	case mut.GetChangeScramCredential() != nil:
+		change := mut.GetChangeScramCredential()
+		var mechanism cluster.ScramMechanism
+		switch change.GetMechanism() {
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_256:
+			mechanism = cluster.ScramSHA256
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_512:
+			mechanism = cluster.ScramSHA512
+		default:
+			return nil, invalid(ctx, "a credential is changed for SCRAM-SHA-256 or SCRAM-SHA-512")
+		}
+		if change.GetUser() == "" || change.GetPassword() == "" {
+			return nil, invalid(ctx, "a credential change names a user and a password")
+		}
+		err2 = sess.ChangeScramCredential(ctx, mechanism, change.GetUser(), change.GetPassword())
 	case mut.GetSetApiVersionCeiling() != nil:
 		set := mut.GetSetApiVersionCeiling()
 		if set.GetApiKey() < 0 || set.GetApiKey() > math.MaxInt16 {

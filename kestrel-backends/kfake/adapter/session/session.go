@@ -690,6 +690,22 @@ func (s *Session) SetApiVersionCeiling(broker *int32, api int16, max *int16) err
 	return s.cl.SetApiVersionCeiling(broker, api, max)
 }
 
+// ChangeScramCredential replaces the password of a SCRAM principal the cluster already has. The password is never kept: it
+// is salted and hashed on its way to the cluster's own credential store.
+func (s *Session) ChangeScramCredential(ctx context.Context, mechanism cluster.ScramMechanism, user, password string) error {
+	required := []string{capability.ClusterMutation, capability.ChangeScramCredential}
+	switch mechanism {
+	case cluster.ScramSHA256:
+		required = append(required, capability.SASLScram256)
+	case cluster.ScramSHA512:
+		required = append(required, capability.SASLScram512)
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.ChangeScramCredential(ctx, mechanism, user, password)
+}
+
 // SetAdvertisedHost changes (or, with a nil host, restores) the host the cluster advertises for broker id.
 func (s *Session) SetAdvertisedHost(id int32, host *string) error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.SetAdvertisedHost}); len(missing) > 0 {

@@ -701,6 +701,14 @@ public final class WireMapper {
             set.host().ifPresent(builder::setHost);
             return ControlProto.ClusterMutation.newBuilder().setSetAdvertisedHost(builder).build();
         }
+        if (mutation instanceof ClusterMutation.ChangeScramCredential change) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setChangeScramCredential(ControlProto.ClusterMutation.ChangeScramCredential.newBuilder()
+                            .setMechanism(toWire(change.mechanism()))
+                            .setUser(change.user())
+                            .setPassword(change.password()))
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.SetApiVersionCeiling set) {
             ControlProto.ClusterMutation.SetApiVersionCeiling.Builder builder =
                     ControlProto.ClusterMutation.SetApiVersionCeiling.newBuilder().setApiKey(set.api().value());
@@ -770,6 +778,10 @@ public final class WireMapper {
                     ControlProto.ClusterMutation.SetAdvertisedHost set = mutation.getSetAdvertisedHost();
                     return new ClusterMutation.SetAdvertisedHost(
                             new BrokerId(set.getBrokerId()), set.hasHost() ? Optional.of(set.getHost()) : Optional.empty());
+                }
+                case CHANGE_SCRAM_CREDENTIAL: {
+                    ControlProto.ClusterMutation.ChangeScramCredential change = mutation.getChangeScramCredential();
+                    return new ClusterMutation.ChangeScramCredential(fromWire(change.getMechanism()), change.getUser(), change.getPassword());
                 }
                 case SET_API_VERSION_CEILING: {
                     ControlProto.ClusterMutation.SetApiVersionCeiling set = mutation.getSetApiVersionCeiling();

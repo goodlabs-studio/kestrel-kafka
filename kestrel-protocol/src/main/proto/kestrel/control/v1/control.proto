@@ -456,7 +456,16 @@ message ClusterMutation {
   }
   // Global: compacts every compact topic once and applies retention to every topic, now.
   message CompactLogs {}
+  // Replaces the password of a principal the cluster already authenticates with a SCRAM mechanism, in the cluster's own
+  // credential store, for new authentications only (a connection already authenticated stays so). It never creates a
+  // principal and adds no credential a client could use. The password is write-only: it is in no event, error or capability.
+  message ChangeScramCredential {
+    SaslMechanism mechanism = 1;
+    string user = 2;
+    string password = 3;
+  }
   oneof mutation {
+    ChangeScramCredential change_scram_credential = 14;
     SetFollowers set_followers = 12;
     CompactLogs compact_logs = 13;
     SetAdvertisedHost set_advertised_host = 11;

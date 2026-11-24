@@ -174,8 +174,8 @@ type Transaction struct {
 
 // TransactionState reads the state of a transactional id by asking the cluster itself, with the request DescribeTransactions,
 // on a connection of the backend's own (see own.go): kfake exports no transaction state, and the answer is what it holds.
-// The request goes to each broker in turn until one is the id's coordinator. A cluster that authenticates its clients has
-// no principal for the backend's own connection, and the read is then unavailable, never an empty answer.
+// The request goes to each broker in turn until one is the id's coordinator. The backend's own connection is trusted by
+// the patched kfake without being a principal, so the read works on a cluster that authenticates its clients too.
 func (c *Cluster) TransactionState(ctx context.Context, id string) (Transaction, error) {
 	n := c.tr.ownListeners()
 	if n == 0 {

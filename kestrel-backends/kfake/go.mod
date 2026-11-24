@@ -20,6 +20,9 @@ require (
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.5.1 // indirect
 )
 
+// A patched copy of kfake (third_party/kfake/PATCHES.md, ADR-0018 amendment of 2026-11-24).
+replace github.com/twmb/franz-go/pkg/kfake => ./third_party/kfake
+
 tool (
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc
 	google.golang.org/protobuf/cmd/protoc-gen-go

@@ -625,6 +625,11 @@ type tconn struct {
 	cause    *closeCause
 }
 
+// KestrelTrusted tells the patched kfake (third_party/kfake/PATCHES.md, patch 1) that the connection is the backend's own and
+// needs no SASL and no ACL. It is true only for a connection the transport made in process: a connection a client opens is
+// never internal, so no request of a client is trusted.
+func (c *tconn) KestrelTrusted() bool { return c.internal }
+
 func (c *tconn) Read(p []byte) (int, error) {
 	if c.stall != nil {
 		limit, atBoundary := c.stall.readLimit(len(p))

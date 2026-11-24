@@ -271,6 +271,45 @@ public sealed interface ClusterMutation {
     }
 
     /**
+     * Replaces the password of a SCRAM principal the cluster already authenticates, in the cluster's own credential store.
+     * It is a rotation: a connection that is already authenticated stays so, the next authentication of the user needs the
+     * new password, and the principals the cluster has are the same afterwards. A user the cluster does not have for the
+     * mechanism is an error, never a created principal. The password is write-only: it is never part of {@link #toString()},
+     * an event, an error or a capability id. PLAIN has no runtime change and is refused.
+     */
+    record ChangeScramCredential(SaslMechanism mechanism, String user, String password) implements ClusterMutation {
+        public ChangeScramCredential {
+            Objects.requireNonNull(mechanism, "mechanism");
+            Objects.requireNonNull(user, "user");
+            Objects.requireNonNull(password, "password");
+            if (mechanism == SaslMechanism.PLAIN) {
+                throw new IllegalArgumentException("a credential is changed at runtime for SCRAM-SHA-256 or SCRAM-SHA-512, not PLAIN");
+            }
+            if (user.isBlank() || password.isEmpty()) {
+                throw new IllegalArgumentException("a credential change names a user and a password");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "change-scram-credential";
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            Set<CapabilityId> required = new java.util.LinkedHashSet<>(ClusterMutation.super.requiredCapabilities());
+            required.add(mechanism.capability());
+            return Set.copyOf(required);
+        }
+
+        /** Names the user and the mechanism, never the password. */
+        @Override
+        public String toString() {
+            return "ChangeScramCredential[" + mechanism + ", user=" + user + ", password=redacted]";
+        }
+    }
+
+    /**
      * Compacts every topic whose {@code cleanup.policy} is {@code compact}, once, and applies retention (retention.ms and
      * retention.bytes) to every topic, now. Compaction keeps the latest record of each key and the last batch of a
      * partition (the active segment), so a partition of one batch is left as it is; offsets of the records that remain do not
