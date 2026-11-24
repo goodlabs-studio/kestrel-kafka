@@ -74,7 +74,7 @@ In the full-class run after the trigger work, `KfakeBackendContractTest.aBlackho
 
 ## Bites tests (a contract shown to catch a deliberate flaw)
 
-Contracts proven against the in-memory double with deliberate flaws: response patches, rule lifetimes, frame corruption, advertised host, the topic limit (`TopicLimitContractBitesTest`: the limit ignored, a refused batch applied, a batch within the limit refused, the wrong error), and administration faults. **Still without a bites test**: `PartialErrorContract` (the double has no per-partition state to witness), `MutationTriggerContract` (it extends `ClusterMutationContract`, and the double has no leader model), `ReadHoldContract`, `FetchFaultContract`.
+Contracts proven against the in-memory double with deliberate flaws: response patches, rule lifetimes, frame corruption, advertised host, the topic limit (`TopicLimitContractBitesTest`: the limit ignored, a refused batch applied, a batch within the limit refused, the wrong error), administration faults, the transaction state witness (`TransactionStateContractBitesTest`), follower fetch and compaction (`FollowerAndCompactionContractBitesTest`, a small simulation per contract) and holds on reads (`ReadHoldContractBitesTest`, over the hold machinery of the double; only the departures a read can show are tried). **Still without a bites test**: `PartialErrorContract` (the double has no per-partition state to witness), `MutationTriggerContract` (it extends `ClusterMutationContract`, and the double has no leader model), `FetchFaultContract`.
 
 ## Intermittent failures (investigated, not papered over)
 

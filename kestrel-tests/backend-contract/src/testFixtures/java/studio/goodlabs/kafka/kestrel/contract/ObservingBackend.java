@@ -907,6 +907,27 @@ public final class ObservingBackend implements ClusterBackend {
                 ((Session) session).beginNamedTransaction(transactionalId, timeout, records);
     }
 
+    /** The holds on the read-only APIs, released on signal only: what the double advertises to be held to {@link ReadHoldContract}. */
+    public static final Set<CapabilityId> ALL_READ_HOLDS = Set.of(
+            new CapabilityId("fault.before-apply.hold.api-2.signal"), new CapabilityId("fault.before-apply.hold.api-9.signal"),
+            new CapabilityId("fault.before-apply.hold.api-10.signal"), new CapabilityId("fault.before-send.withhold.api-2.signal"),
+            new CapabilityId("fault.before-send.withhold.api-9.signal"), new CapabilityId("fault.before-send.withhold.api-10.signal"));
+
+    /** What a backend's test class supplies so the double holds reads. */
+    public ReadHoldContract.ReadHoldTraffic readHoldTraffic() {
+        return new ReadHoldContract.ReadHoldTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public ReadHoldContract.PendingRead start(ClusterSession session, int api) {
+                return ((Session) session).startRead(api);
+            }
+        };
+    }
+
     /** What a backend's test class supplies so the double has transactions and readers of both isolation levels. */
     public TransactionVisibilityContract.TransactionVisibilityTraffic transactionVisibilityTraffic() {
         return new TransactionVisibilityContract.TransactionVisibilityTraffic() {
@@ -2520,15 +2541,18 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
-        private boolean selectsHoldable(FaultRule rule, HoldTraffic.Api api) {
+        private boolean selectsHoldable(FaultRule rule, int key) {
             var selector = rule.selector();
-            return selector.api().value() == api.key()
+            return selector.api().value() == key
                     && selector.topic().map("contract-topic"::equals).orElse(true)
                     && selector.partition().map(partition -> partition == 0).orElse(true)
                     && selector.group().map(OffsetCommitFaultContract.GROUP::equals).orElse(true);
         }
 
         private void applyEffect(HoldTraffic.Api api) {
+            if (api == null) {
+                return; // a read has no effect
+            }
             StateModel model = stateModel();
             synchronized (model) {
                 if (api == HoldTraffic.Api.PRODUCE) {
@@ -2546,6 +2570,9 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private void undoEffect(HoldTraffic.Api api) {
+            if (api == null) {
+                return;
+            }
             StateModel model = stateModel();
             synchronized (model) {
                 if (api == HoldTraffic.Api.PRODUCE) {
@@ -2575,6 +2602,45 @@ public final class ObservingBackend implements ClusterBackend {
 
         /** One request that a hold may hold: observed, matched, and held, or applied and answered. */
         HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
+            return startHoldable(api, api.key());
+        }
+
+        /** One read request of {@code key} (ListOffsets, OffsetFetch or FindCoordinator): it can be held, and applying it changes nothing. */
+        ReadHoldContract.PendingRead startRead(int key) {
+            Pending pending = (Pending) startHoldable(null, key);
+            return new ReadHoldContract.PendingRead() {
+                @Override
+                public boolean finished() {
+                    return pending.client != null;
+                }
+
+                @Override
+                public boolean awaitAnswered(java.time.Duration timeout) {
+                    long deadline = System.nanoTime() + timeout.toNanos();
+                    while (pending.client == null && System.nanoTime() < deadline) {
+                        try {
+                            Thread.sleep(2);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
+                }
+
+                @Override
+                public int correlation() {
+                    return 7;
+                }
+
+                @Override
+                public Optional<Integer> answeredCorrelation() {
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED ? Optional.of(7) : Optional.empty();
+                }
+            };
+        }
+
+        private HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api, int key) {
             Pending pending = new Pending();
             synchronized (lock) {
                 if (api == HoldTraffic.Api.END_TXN) {
@@ -2588,14 +2654,14 @@ public final class ObservingBackend implements ClusterBackend {
                 long connection = ++connections;
                 RequestId request = new RequestId("req-" + (++requests));
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) api.key()), (short) 9, 0,
+                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) key), (short) 9, 0,
                         List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
                         Optional.empty())));
                 FaultRule acting = null;
                 EventId actingMatch = null;
                 for (FaultRule rule : List.copyOf(armedRules)) {
-                    if (!selectsHoldable(rule, api)
+                    if (!selectsHoldable(rule, key)
                             || holdCounts.merge(rule.id(), 1, Integer::sum) != rule.selector().occurrence().nth()) {
                         continue;
                     }
@@ -2646,6 +2712,9 @@ public final class ObservingBackend implements ClusterBackend {
                             "withhold-response", Optional.of(matched), stamp(rule.id()))));
                     held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
                             eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
+                    if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
+                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    }
                 }
                 holds.add(held);
                 pending.held = held;
@@ -2657,6 +2726,11 @@ public final class ObservingBackend implements ClusterBackend {
         /** Resolves a hold once: the first resolution decides, a later one returns it. Call with the lock held. */
         private HoldOutcome resolve(Held held, HoldState state, HoldCause why) {
             if (held.outcome != null) {
+                if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && held.response) {
+                    record(seq -> new ScenarioEvent.ResponseReleased(
+                            eventId(seq), seq, Instant.now(), held.id, held.request, held.outcome.state(), held.outcome.cause(),
+                            Optional.of(held.cause)));
+                }
                 if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && !held.response) {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
                             eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
