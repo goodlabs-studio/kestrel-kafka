@@ -1708,6 +1708,39 @@ class HostContractTest {
         assertNoRecord(id, "a5");
     }
 
+    private static RemoteProto.ResponsePatchSpec corruption(RemoteProto.FrameCorruption mode) {
+        RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder();
+        if (mode != null) {
+            patch.setMode(mode);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setCorruptFrame(patch).build();
+    }
+
+    @Test
+    void c152_aFrameCorruptionIsArmedOnlyAtBeforeSendAsTheOnlyPatchWithItsModeStatedAndTheBackendHoldsExactlyTheRule() {
+        String id = openWithFaults("k1");
+        var before = RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND;
+        var truncate = RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE;
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRule("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, corruption(truncate)))))
+                .as("a corruption before apply").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRule("p2", before, corruption(null)))))
+                .as("no mode").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRule("p3", before, corruption(RemoteProto.FrameCorruption.FRAME_CORRUPTION_UNSPECIFIED)))))
+                .as("an unspecified mode").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRule("p4", before, corruption(truncate), dropBroker(1)))))
+                .as("a corruption spoils the encoded frame, so it is the only patch").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        RemoteProto.Operation armed = arm(id, "a5", patchRule("p5", before, corruption(truncate)));
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                        studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE))));
+    }
+
     @Test
     void c149_aRuleLifetimeIsArmedAsStatedAnAbsentOneIsOnceAndAZeroOrNegativeCountIsRefusedBeforeAnyRecord() {
         String id = openWithFaults("k1");

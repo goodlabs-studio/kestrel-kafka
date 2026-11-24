@@ -911,11 +911,39 @@ public final class WireMapper {
                     .setTopic(p.topic()).setPartition(p.partition()).setErrorCode(p.error().value()));
         } else if (patch instanceof ResponsePatch.SetThrottle p) {
             out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
+        } else if (patch instanceof ResponsePatch.CorruptFrame p) {
+            out.setCorruptFrame(ControlProto.RuleAction.PatchResponse.CorruptFrame.newBuilder().setMode(toWire(p.mode())));
         } else {
             throw new IllegalStateException("no wire mapping for response patch " + patch.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
         }
         return out.build();
+    }
+
+    private static ControlProto.RuleAction.PatchResponse.FrameCorruption toWire(ResponsePatch.CorruptFrame.Mode mode) {
+        switch (mode) {
+            case WRONG_CORRELATION_ID:
+                return ControlProto.RuleAction.PatchResponse.FrameCorruption.FRAME_CORRUPTION_WRONG_CORRELATION_ID;
+            case GARBAGE_BODY:
+                return ControlProto.RuleAction.PatchResponse.FrameCorruption.FRAME_CORRUPTION_GARBAGE_BODY;
+            case TRUNCATE:
+                return ControlProto.RuleAction.PatchResponse.FrameCorruption.FRAME_CORRUPTION_TRUNCATE;
+            default:
+                throw new IllegalStateException("no wire mapping for frame corruption " + mode);
+        }
+    }
+
+    private static ResponsePatch.CorruptFrame.Mode fromWire(ControlProto.RuleAction.PatchResponse.FrameCorruption mode) {
+        switch (mode) {
+            case FRAME_CORRUPTION_WRONG_CORRELATION_ID:
+                return ResponsePatch.CorruptFrame.Mode.WRONG_CORRELATION_ID;
+            case FRAME_CORRUPTION_GARBAGE_BODY:
+                return ResponsePatch.CorruptFrame.Mode.GARBAGE_BODY;
+            case FRAME_CORRUPTION_TRUNCATE:
+                return ResponsePatch.CorruptFrame.Mode.TRUNCATE;
+            default:
+                throw new IllegalArgumentException("a frame corruption names no mode, or one not known to this version");
+        }
     }
 
     private static ResponsePatch fromWire(ControlProto.RuleAction.PatchResponse.Patch patch) {
@@ -933,6 +961,8 @@ public final class WireMapper {
                         patch.getSetPartitionError().getPartition(), KafkaErrorCode.of(patch.getSetPartitionError().getErrorCode()));
             case SET_THROTTLE:
                 return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
+            case CORRUPT_FRAME:
+                return new ResponsePatch.CorruptFrame(fromWire(patch.getCorruptFrame().getMode()));
             default:
                 throw new IllegalArgumentException("a patch names no operation, or one not known to this version");
         }

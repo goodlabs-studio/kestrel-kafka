@@ -677,6 +677,9 @@ func (c *tconn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 	c.t.runBeforeResponse(f)
+	if f.patch != nil && HasCorruption(f.patch.ops) {
+		return c.writeCorrupted(f, p)
+	}
 	wire := p // what kfake wrote, whole: the length the caller is told was written
 	if moved, changed, aerr := c.t.advertise(f.api, f.version, p); aerr != nil {
 		// An advertised host that cannot be applied is a defect: the genuine answer is written, and the session fails.

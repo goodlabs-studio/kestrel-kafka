@@ -69,7 +69,7 @@ public interface ResponsePatchContract extends ObservationFixture {
 
     /** Whether {@code capability} is a response patch cell. */
     static boolean isPatchId(CapabilityId capability) {
-        return PATCH.matcher(capability.value()).matches();
+        return PATCH.matcher(capability.value()).matches() && !FrameCorruptionContract.isCorruptionId(capability);
     }
 
     private PatchTraffic requirePatchTraffic() {

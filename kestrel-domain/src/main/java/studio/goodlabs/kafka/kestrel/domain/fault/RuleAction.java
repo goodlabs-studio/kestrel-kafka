@@ -40,6 +40,9 @@ public sealed interface RuleAction {
             if (patches.isEmpty()) {
                 throw new IllegalArgumentException("a patch names at least one operation");
             }
+            if (patches.size() > 1 && patches.stream().anyMatch(p -> p instanceof ResponsePatch.CorruptFrame)) {
+                throw new IllegalArgumentException("a frame corruption spoils the encoded frame, so it is the only patch of its rule");
+            }
         }
     }
 

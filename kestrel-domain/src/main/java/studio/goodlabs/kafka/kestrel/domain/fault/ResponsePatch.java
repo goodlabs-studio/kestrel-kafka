@@ -73,6 +73,43 @@ public sealed interface ResponsePatch {
         }
     }
 
+    /**
+     * A frame-level fault: the answer is written, but not as the broker meant it. Unlike the other operations it does not edit the
+     * decoded response; it spoils the encoded frame, so it is the only patch of its rule. A frame with a wrong correlation id or a
+     * garbage body is a complete frame and is recorded as the response of its request; a truncated frame is never recorded as a
+     * response, and the connection it was cut on is lost with the fault as its cause.
+     */
+    record CorruptFrame(Mode mode) implements ResponsePatch {
+        /** How the frame is spoiled. */
+        public enum Mode {
+            /** The correlation id is not the request's: the client cannot match the answer to anything. */
+            WRONG_CORRELATION_ID("wrong-correlation-id"),
+            /** The frame has the length and correlation id it should, and a body that is not a response. */
+            GARBAGE_BODY("garbage-body"),
+            /** Only the first half of the frame is written, and the connection is lost. */
+            TRUNCATE("truncate");
+
+            private final String kind;
+
+            Mode(String kind) {
+                this.kind = kind;
+            }
+
+            public String kind() {
+                return kind;
+            }
+        }
+
+        public CorruptFrame {
+            Objects.requireNonNull(mode, "mode");
+        }
+
+        @Override
+        public String kind() {
+            return mode.kind();
+        }
+    }
+
     /** An answer that reports another throttle time. */
     record SetThrottle(int millis) implements ResponsePatch {
         public SetThrottle {

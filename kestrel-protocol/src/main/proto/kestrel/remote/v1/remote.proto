@@ -1142,7 +1142,23 @@ message ResponsePatchSpec {
     SetPartitionLeaderPatch set_partition_leader = 3;
     SetPartitionErrorPatch set_partition_error = 4;
     SetThrottlePatch set_throttle = 5;
+    // Proposed (feature `fault.action.patch-response.v1`, per cell `fault.before-send.patch.api-N.<mode>`).
+    FrameCorruptionPatch corrupt_frame = 6;
   }
+}
+
+enum FrameCorruption {
+  FRAME_CORRUPTION_UNSPECIFIED = 0;
+  FRAME_CORRUPTION_WRONG_CORRELATION_ID = 1;
+  FRAME_CORRUPTION_GARBAGE_BODY = 2;
+  FRAME_CORRUPTION_TRUNCATE = 3;
+}
+
+// Spoils the encoded frame instead of editing the decoded response; the only patch of its rule. A frame with a wrong correlation id
+// or a garbage body is a complete frame and is the recorded response of its request; a truncated frame is never recorded as a
+// response and the connection it was cut on is lost with the fault as its cause. `mode` is `optional`: not set is refused.
+message FrameCorruptionPatch {
+  optional FrameCorruption mode = 1;
 }
 
 // A Metadata answer that omits the broker; the partitions that name it as leader are left as they are.

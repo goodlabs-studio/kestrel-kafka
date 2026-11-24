@@ -53,6 +53,7 @@ final class KafkaTraffic
                 OffsetCommitTraffic,
                 studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic,
                 studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.PatchTraffic,
+                studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.CorruptionTraffic,
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
                 CoordinatorRehashContract.CoordinatorView,
@@ -209,6 +210,11 @@ final class KafkaTraffic
     @Override
     public studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnswer metadata(ClusterSession session, int broker) {
         return NativeProduceProbe.metadata(session.bootstrapEndpoints().addresses().get(broker), "contract-topic");
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer request(ClusterSession session, int api) {
+        return NativeProduceProbe.rawAnswer(session.bootstrapEndpoints().addresses().get(0), api, "contract-topic");
     }
 
     @Override

@@ -265,6 +265,9 @@ final class Fingerprint {
                         case SET_THROTTLE:
                             patches.append(':').append(p.getSetThrottle().hasMillis() ? p.getSetThrottle().getMillis() : "unset");
                             break;
+                        case CORRUPT_FRAME:
+                            patches.append(':').append(p.getCorruptFrame().hasMode() ? p.getCorruptFrame().getMode().name() : "unset");
+                            break;
                         default:
                             patches.append(":unset");
                     }

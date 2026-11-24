@@ -120,6 +120,24 @@ class WireMapperTest {
     }
 
     @Test
+    void everyFrameCorruptionSurvivesTheTripAndIsTheOnlyPatchOfItsRule() {
+        for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode mode
+                : studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.values()) {
+            FaultRule rule = new FaultRule(
+                    new RuleId("corrupt-" + mode.kind()),
+                    new RequestSelector(KafkaApiKey.of(3), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
+                    RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(mode))));
+            assertThat(WireMapper.fromWire(WireMapper.toWire(rule))).isEqualTo(rule);
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new RuleAction.PatchResponse(java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void everyRuleActionAndSelectorShapeSurvivesTheTrip() {
         List<RuleAction> actions = List.of(
                 new RuleAction.ReturnError(KafkaErrorCode.of(7)),

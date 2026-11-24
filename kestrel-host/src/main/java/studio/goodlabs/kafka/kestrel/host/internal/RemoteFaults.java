@@ -99,6 +99,24 @@ final class RemoteFaults {
                     throw new IllegalArgumentException("a set-throttle patch states its time (0 is real)");
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(wire.getSetThrottle().getMillis());
+            case CORRUPT_FRAME: {
+                if (!wire.getCorruptFrame().hasMode()) {
+                    throw new IllegalArgumentException("a frame corruption states its mode");
+                }
+                switch (wire.getCorruptFrame().getMode()) {
+                    case FRAME_CORRUPTION_WRONG_CORRELATION_ID:
+                        return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.WRONG_CORRELATION_ID);
+                    case FRAME_CORRUPTION_GARBAGE_BODY:
+                        return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.GARBAGE_BODY);
+                    case FRAME_CORRUPTION_TRUNCATE:
+                        return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE);
+                    default:
+                        throw new IllegalArgumentException("a frame corruption names no mode, or one this host does not know");
+                }
+            }
             default:
                 throw new IllegalArgumentException("a patch names no operation");
         }

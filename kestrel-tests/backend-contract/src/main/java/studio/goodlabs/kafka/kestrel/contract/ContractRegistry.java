@@ -91,6 +91,9 @@ public final class ContractRegistry {
         if (ApiCeilingContract.HANDSHAKE_FAULT.matcher(capability.value()).matches()) {
             return Optional.of(ApiCeilingContract.class);
         }
+        if (FrameCorruptionContract.isCorruptionId(capability)) {
+            return Optional.of(FrameCorruptionContract.class);
+        }
         if (ResponsePatchContract.isPatchId(capability)) {
             return Optional.of(ResponsePatchContract.class);
         }

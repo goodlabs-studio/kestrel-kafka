@@ -25,6 +25,55 @@ func dropBrokerPatch(broker *int32) *remotev1.ResponsePatchSpec {
 	return &remotev1.ResponsePatchSpec{Patch: &remotev1.ResponsePatchSpec_DropBroker{DropBroker: &remotev1.DropBrokerPatch{BrokerId: broker}}}
 }
 
+func corruptionPatch(mode *remotev1.FrameCorruption) *remotev1.ResponsePatchSpec {
+	return &remotev1.ResponsePatchSpec{Patch: &remotev1.ResponsePatchSpec_CorruptFrame{
+		CorruptFrame: &remotev1.FrameCorruptionPatch{Mode: mode}}}
+}
+
+func TestC152_aFrameCorruptionIsArmedOnlyAtBeforeSendAsTheOnlyPatchAndSpoilsOneAnswer(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	addr := opened.GetBootstrapServers()[0]
+	garbage := remotev1.FrameCorruption_FRAME_CORRUPTION_GARBAGE_BODY
+	unspecified := remotev1.FrameCorruption_FRAME_CORRUPTION_UNSPECIFIED
+	one := int32(1)
+
+	_, err := f.armRaw(id, "a1", metadataPatchRule("p1", phaseBeforeApply, corruptionPatch(&garbage)))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	_, err = f.armRaw(id, "a2", metadataPatchRule("p2", remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND, corruptionPatch(nil)))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	_, err = f.armRaw(id, "a3", metadataPatchRule("p3", remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND, corruptionPatch(&unspecified)))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	_, err = f.armRaw(id, "a4", metadataPatchRule("p4", remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND, corruptionPatch(&garbage), dropBrokerPatch(&one)))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	for _, key := range []string{"a1", "a2", "a3", "a4"} {
+		f.assertNoRecord(t, id, key)
+	}
+
+	f.arm(t, id, "a5", metadataPatchRule("p5", remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND, corruptionPatch(&garbage)))
+	req := kmsg.NewPtrMetadataRequest()
+	req.SetVersion(5)
+	spoiled := kmsg.NewPtrMetadataResponse()
+	spoiled.SetVersion(5)
+	if err := spoiled.ReadFrom(rawAnswer(t, addr, req, 5)); err == nil && len(spoiled.Brokers) > 0 {
+		t.Fatalf("the spoiled answer is a body that is not a response: %+v", spoiled.Brokers)
+	}
+	if again := metadataAt(t, addr); len(again.Brokers) == 0 {
+		t.Fatalf("the rule fired once and the next answer is the genuine one")
+	}
+	fired := f.waitFault(t, id, "p5", waitFired, 20000)
+	cleaned := f.disarmAll(t, id, "x1")
+	finished := f.finish(t, id, "f")
+	if fired.GetFired().GetFaultApplied().GetPhase() != remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
+		t.Fatalf("the wait returns the corruption at the before-send phase: %v", fired)
+	}
+	life := lifeOf(eventsOf(finished), "p5")
+	if len(cleaned.GetDisarmAllFaults().GetResidual()) != 0 || len(life.armed) != 1 || len(life.applied) != 1 {
+		t.Fatalf("the trace shows the rule armed and applied once and nothing stays armed: %+v", life)
+	}
+}
+
 func metadataAt(t *testing.T, addr string) *kmsg.MetadataResponse {
 	t.Helper()
 	req := kmsg.NewPtrMetadataRequest()

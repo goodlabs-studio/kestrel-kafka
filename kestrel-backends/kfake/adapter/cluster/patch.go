@@ -21,6 +21,11 @@ const (
 	PatchSetPartitionLeader PatchKind = "set-leader"
 	PatchSetPartitionError  PatchKind = "set-partition-error"
 	PatchSetThrottle        PatchKind = "set-throttle"
+
+	// The frame corruptions spoil the encoded frame and are the only operation of their rule (see corrupt.go).
+	PatchWrongCorrelationID PatchKind = "wrong-correlation-id"
+	PatchGarbageBody        PatchKind = "garbage-body"
+	PatchTruncate           PatchKind = "truncate"
 )
 
 // PatchOp is one operation of a patch.

@@ -78,6 +78,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.RuleLifetimeContract,
                 studio.goodlabs.kafka.kestrel.contract.TopicLimitContract,
                 studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract,
+                studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract,
                 ClusterMutationContract,
                 LogStartContract,
                 GroupStateContract,
@@ -292,6 +293,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<TopicView> topicView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.CorruptionTraffic> corruptionTraffic() {
         return Optional.of(traffic());
     }
 

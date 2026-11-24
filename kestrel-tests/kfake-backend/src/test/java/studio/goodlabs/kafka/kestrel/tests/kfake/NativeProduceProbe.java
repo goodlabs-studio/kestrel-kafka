@@ -131,6 +131,75 @@ final class NativeProduceProbe {
         return codes;
     }
 
+    /**
+     * One request of {@code api} (0: a Produce of one record to {@code topic}-0, 3: a Metadata of {@code topic}) sent with
+     * correlation id 1 on a connection of its own, and the answer read as bytes: whether the whole frame arrived, the correlation
+     * id it carries, and whether its body decodes as that API's response.
+     */
+    static studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer rawAnswer(String address, int api, String topic) {
+        ApiKeys key = api == 0 ? ApiKeys.PRODUCE : ApiKeys.METADATA;
+        AbstractRequest request;
+        if (api == 0) {
+            ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
+            ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
+            MemoryRecords records = MemoryRecords.withRecords(
+                    RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
+            topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records));
+            data.topicData().add(topicData);
+            request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
+        } else {
+            request = new MetadataRequest.Builder(java.util.List.of(topic), false).build(VERSION);
+        }
+        int colon = address.lastIndexOf(':');
+        ByteBuffer frame = request.serializeWithHeader(new RequestHeader(key, VERSION, "kestrel-native-probe", 1));
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))), 10_000);
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(ByteBuffer.allocate(4).putInt(frame.remaining()).array());
+            byte[] body = new byte[frame.remaining()];
+            frame.get(body);
+            out.write(body);
+            out.flush();
+
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            int declared = in.readInt();
+            byte[] answer = new byte[declared];
+            int read = 0;
+            try {
+                while (read < declared) {
+                    int n = in.read(answer, read, declared - read);
+                    if (n < 0) {
+                        break;
+                    }
+                    read += n;
+                }
+            } catch (java.net.SocketException e) {
+                // a reset ends the frame short, which is what a lost connection is
+            }
+            if (read < declared) {
+                return new studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer(false, 0, false);
+            }
+            ByteBuffer buffer = ByteBuffer.wrap(answer);
+            int correlation = buffer.getInt(0);
+            boolean decodes;
+            try {
+                ResponseHeader.parse(buffer, key.responseHeaderVersion(VERSION));
+                if (api == 0) {
+                    new ProduceResponseData(new ByteBufferAccessor(buffer), VERSION);
+                } else {
+                    new MetadataResponseData(new ByteBufferAccessor(buffer), VERSION);
+                }
+                decodes = !buffer.hasRemaining();
+            } catch (RuntimeException e) {
+                decodes = false;
+            }
+            return new studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer(true, correlation, decodes);
+        } catch (IOException e) {
+            throw new AssertionError("the native request failed before an answer began: " + e, e);
+        }
+    }
+
     /** Sends one request on a connection of its own and returns the body of the answer, past its header. */
     private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request) {
         int colon = address.lastIndexOf(':');

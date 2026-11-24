@@ -1172,6 +1172,17 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetThrottle, Millis: p.GetSetThrottle().GetMillis()}, nil
 	}
+	if c := p.GetCorruptFrame(); c != nil {
+		switch c.GetMode() {
+		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_WRONG_CORRELATION_ID:
+			return cluster.PatchOp{Kind: cluster.PatchWrongCorrelationID}, nil
+		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_GARBAGE_BODY:
+			return cluster.PatchOp{Kind: cluster.PatchGarbageBody}, nil
+		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE:
+			return cluster.PatchOp{Kind: cluster.PatchTruncate}, nil
+		}
+		return cluster.PatchOp{}, errors.New("a frame corruption names no mode, or one this version does not know")
+	}
 	return cluster.PatchOp{}, errors.New("a patch names no operation, or one this version does not know")
 }
 

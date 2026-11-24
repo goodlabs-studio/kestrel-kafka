@@ -525,6 +525,16 @@ message RuleAction {
     message SetThrottle {
       int32 millis = 1;
     }
+    enum FrameCorruption {
+      FRAME_CORRUPTION_UNSPECIFIED = 0;
+      FRAME_CORRUPTION_WRONG_CORRELATION_ID = 1;
+      FRAME_CORRUPTION_GARBAGE_BODY = 2;
+      FRAME_CORRUPTION_TRUNCATE = 3;
+    }
+    // Spoils the encoded frame instead of editing the decoded response; the only patch of its rule.
+    message CorruptFrame {
+      FrameCorruption mode = 1;
+    }
     message Patch {
       oneof patch {
         DropBroker drop_broker = 1;
@@ -532,6 +542,7 @@ message RuleAction {
         SetPartitionLeader set_partition_leader = 3;
         SetPartitionError set_partition_error = 4;
         SetThrottle set_throttle = 5;
+        CorruptFrame corrupt_frame = 6;
       }
     }
     repeated Patch patches = 1;
