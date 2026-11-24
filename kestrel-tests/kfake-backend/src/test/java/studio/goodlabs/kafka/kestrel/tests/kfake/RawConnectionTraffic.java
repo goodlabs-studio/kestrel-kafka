@@ -3,6 +3,7 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -45,10 +46,90 @@ final class RawConnectionTraffic implements ConnectionTraffic {
         }
         return new Connection() {
             private int correlation;
-            private final byte[] head = new byte[4];
-            private int received;      // bytes of the reply in progress (size prefix included)
-            private int expected = -1; // the whole frame, once its size prefix is in
+
+            /**
+             * What the reader thread has taken off the socket, reply by reply, with the time each reply's latest byte
+             * arrived. The test thread only asks for it: when the host schedules the test thread is not evidence of when
+             * the broker sent (#257).
+             */
+            private final Object lock = new Object();
+            private final java.util.ArrayDeque<ReplyState> replies = new java.util.ArrayDeque<>();
+            private Thread reader;
             private boolean ended;
+
+            private final class ReplyState {
+                final byte[] head = new byte[4];
+                int received;      // bytes of the reply (size prefix included)
+                int expected = -1; // the whole frame, once its size prefix is in
+                final java.util.List<Reply.Arrival> arrivals = new java.util.ArrayList<>();
+
+                boolean complete() {
+                    return expected >= 0 && received >= expected;
+                }
+            }
+
+            private void startReader() {
+                synchronized (lock) {
+                    if (reader != null) {
+                        return;
+                    }
+                    reader = new Thread(this::read, "raw-connection-reader");
+                    reader.setDaemon(true);
+                    reader.start();
+                }
+            }
+
+            private void read() {
+                byte[] buffer = new byte[256];
+                try {
+                    InputStream in = socket.getInputStream();
+                    while (true) {
+                        int n;
+                        try {
+                            n = in.read(buffer);
+                        } catch (java.net.SocketTimeoutException quiet) {
+                            continue; // a stall is silence; the read timeout of the connect is for answered()
+                        }
+                        long at = System.nanoTime();
+                        if (n < 0) {
+                            break;
+                        }
+                        synchronized (lock) {
+                            feed(buffer, n, at);
+                            lock.notifyAll();
+                        }
+                    }
+                } catch (IOException e) {
+                    // a reset, or the socket closed under the reader: the connection ended
+                }
+                synchronized (lock) {
+                    ended = true;
+                    lock.notifyAll();
+                }
+            }
+
+            /** Splits what arrived into replies. Call with the lock held. */
+            private void feed(byte[] bytes, int count, long at) {
+                int i = 0;
+                while (i < count) {
+                    ReplyState current = replies.peekLast();
+                    if (current == null || current.complete()) {
+                        current = new ReplyState();
+                        replies.addLast(current);
+                    }
+                    int want = current.expected < 0 ? 4 - current.received : current.expected - current.received;
+                    int take = Math.min(want, count - i);
+                    if (current.expected < 0) {
+                        System.arraycopy(bytes, i, current.head, current.received, take);
+                    }
+                    current.received += take;
+                    current.arrivals.add(new Reply.Arrival(current.received, at));
+                    i += take;
+                    if (current.expected < 0 && current.received == 4) {
+                        current.expected = 4 + ByteBuffer.wrap(current.head).getInt();
+                    }
+                }
+            }
 
             private byte[] frame() {
                 ByteBuffer frame = ByteBuffer.allocate(4 + 10);
@@ -63,51 +144,42 @@ final class RawConnectionTraffic implements ConnectionTraffic {
 
             @Override
             public void send() {
+                startReader();
                 try {
                     OutputStream out = socket.getOutputStream();
                     out.write(frame());
                     out.flush();
                 } catch (IOException e) {
-                    ended = true;
+                    synchronized (lock) {
+                        ended = true;
+                    }
                 }
             }
 
             @Override
             public Reply awaitReply(java.time.Duration wait) {
                 long deadline = System.nanoTime() + wait.toNanos();
-                byte[] buffer = new byte[256];
-                while (!ended && (expected < 0 || received < expected)) {
-                    long left = deadline - System.nanoTime();
-                    if (left <= 0) {
-                        break;
-                    }
-                    try {
-                        socket.setSoTimeout((int) Math.max(1, Math.min(left / 1_000_000, Integer.MAX_VALUE)));
-                        int want = expected < 0 ? 4 - received : Math.min(buffer.length, expected - received);
-                        int n = expected < 0
-                                ? socket.getInputStream().read(head, received, want)
-                                : socket.getInputStream().read(buffer, 0, want);
-                        if (n < 0) {
-                            ended = true;
-                            break;
+                synchronized (lock) {
+                    while (true) {
+                        ReplyState head = replies.peekFirst();
+                        boolean complete = head != null && head.complete();
+                        long left = deadline - System.nanoTime();
+                        if (complete || ended || left <= 0) {
+                            if (complete) {
+                                replies.pollFirst();
+                            }
+                            int bytes = head == null ? 0 : head.received;
+                            return new Reply(bytes, complete, ended && !complete,
+                                    head == null ? java.util.List.of() : java.util.List.copyOf(head.arrivals));
                         }
-                        received += n;
-                        if (expected < 0 && received == 4) {
-                            expected = 4 + ByteBuffer.wrap(head).getInt();
+                        try {
+                            lock.wait(Math.max(1, left / 1_000_000));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
                         }
-                    } catch (java.net.SocketTimeoutException e) {
-                        break;
-                    } catch (IOException e) {
-                        ended = true; // a reset, or a close under the reader
                     }
                 }
-                boolean complete = expected >= 0 && received >= expected;
-                Reply reply = new Reply(received, complete, ended && !complete);
-                if (complete) {
-                    received = 0;
-                    expected = -1;
-                }
-                return reply;
             }
 
             @Override

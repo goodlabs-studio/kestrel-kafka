@@ -311,6 +311,8 @@ public final class ObservingBackend implements ClusterBackend {
         STALL_CLOSES_THE_CONNECTION,
         /** A broker told to stop reading goes on processing. */
         STOP_READING_STILL_PROCESSES,
+        /** A few bytes past the output boundary leak out long before the release bound; the rest is released on time. */
+        STALL_OUTPUT_LEAKS_EARLY,
         /** The output boundary is ignored: nothing is written before it. */
         OUTPUT_BOUNDARY_IGNORED,
         /** A response held back is recorded as written while it is held. */
@@ -1434,6 +1436,8 @@ public final class ObservingBackend implements ClusterBackend {
             long deliveredOut;
             long completedOut;
             int recorded;
+            /** (total bytes delivered, when), in order; a reply reads its own slice by the bytes completed before it. */
+            final List<long[]> arrivals = new ArrayList<>();
             boolean ended;
 
             StallClient(long number, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction action) {
@@ -1463,12 +1467,15 @@ public final class ObservingBackend implements ClusterBackend {
                 this.blackhole = hole;
             }
 
+            private long effectiveBound() {
+                return connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
+            }
+
             private boolean released(long now) {
                 if (engagedAt == 0 || connectionFlaw == ConnectionFlaw.STALL_NEVER_RELEASED) {
                     return false;
                 }
-                long bound = connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
-                return now - engagedAt >= bound;
+                return now - engagedAt >= effectiveBound();
             }
 
             /** Moves what can move. Call with the session lock held. */
@@ -1493,11 +1500,19 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 long outLimit = released || outputAfter < 0 || (blackhole && connectionFlaw == ConnectionFlaw.BLACKHOLE_DELIVERS_OUTPUT)
                         ? Long.MAX_VALUE
-                        : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED ? 0 : outputAfter);
+                        : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED
+                                ? 0
+                                : outputAfter + (connectionFlaw == ConnectionFlaw.STALL_OUTPUT_LEAKS_EARLY ? 2 : 0));
                 if (queuedOut > outLimit && engagedAt == 0) {
                     engagedAt = now;
                 }
-                deliveredOut = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                long delivering = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                if (delivering > deliveredOut) {
+                    // Time is simulated lazily, when the test thread asks. Bytes that a release let through arrived when the
+                    // bound passed, not when the test thread looked: that is what a real reader would have stamped (#257).
+                    arrivals.add(new long[] {delivering, released && engagedAt != 0 ? Math.min(now, engagedAt + effectiveBound()) : now});
+                }
+                deliveredOut = delivering;
                 while (connectionFlaw != ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD && recorded < deliveredOut / RESPONSE) {
                     recordOne();
                 }
@@ -1534,10 +1549,19 @@ public final class ObservingBackend implements ClusterBackend {
                         long inReply = deliveredOut - completedOut;
                         boolean complete = inReply >= RESPONSE;
                         if (complete || ended || System.nanoTime() >= deadline) {
+                            long completedOutBefore = completedOut;
                             if (complete) {
                                 completedOut += RESPONSE;
                             }
-                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete);
+                            long from = completedOutBefore;
+                            List<ConnectionTraffic.Reply.Arrival> seen = new ArrayList<>();
+                            for (long[] arrival : arrivals) {
+                                long inThisReply = Math.min(arrival[0] - from, RESPONSE);
+                                if (inThisReply > 0) {
+                                    seen.add(new ConnectionTraffic.Reply.Arrival((int) inThisReply, arrival[1]));
+                                }
+                            }
+                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete, seen);
                         }
                     }
                     try {
