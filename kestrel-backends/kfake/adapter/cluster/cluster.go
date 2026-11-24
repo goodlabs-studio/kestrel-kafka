@@ -579,6 +579,39 @@ func (c *Cluster) RehashCoordinators() {
 	c.c.RehashCoordinators()
 }
 
+// SetFollowers names the brokers, besides its leader, that serve Fetch for the partition; none restores the leader alone.
+// A partition or a broker the cluster does not have is not found, and nothing changes: kfake would ignore a partition it
+// does not know, which here is an error and never a no-op.
+func (c *Cluster) SetFollowers(topic string, partition int32, followers []int32) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrClosed
+	}
+	for _, id := range followers {
+		if _, ok := c.nodes[id]; !ok {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+		}
+	}
+	c.mu.Unlock()
+	var missing bool
+	if err := c.read(func() { missing = c.c.PartitionInfo(topic, partition) == nil }); err != nil {
+		return err
+	}
+	if missing {
+		return fmt.Errorf("%w: partition %s-%d does not exist", ErrNotFound, topic, partition)
+	}
+	c.c.SetFollowers(topic, partition, followers)
+	return nil
+}
+
+// CompactLogs compacts every compact topic once and applies retention to every topic, now, outside the request path (so it
+// is neither observed nor counted by a rule). It is global: kfake has no narrower operation to substitute it for.
+func (c *Cluster) CompactLogs() {
+	c.c.Compact()
+}
+
 // Decision is what a rule decided to do with the request being handled.
 type Decision struct {
 	Kind      DecisionKind

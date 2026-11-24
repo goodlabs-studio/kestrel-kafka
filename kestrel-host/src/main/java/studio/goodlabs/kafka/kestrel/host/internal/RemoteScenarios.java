@@ -810,6 +810,14 @@ final class RemoteScenarios {
                 }
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_FOLLOWERS: {
+                    RemoteProto.SetFollowersMutation set = wire.getSetFollowers();
+                    return new ClusterMutation.SetFollowers(
+                            partitionOf(set.hasPartition(), set.getPartition(), text -> text),
+                            set.getFollowerIdsList().stream().map(BrokerId::new).toList());
+                }
+                case COMPACT_LOGS:
+                    return new ClusterMutation.CompactLogs();
                 case SET_ADVERTISED_HOST: {
                     RemoteProto.SetAdvertisedHostMutation set = wire.getSetAdvertisedHost();
                     if (!set.hasBrokerId()) {

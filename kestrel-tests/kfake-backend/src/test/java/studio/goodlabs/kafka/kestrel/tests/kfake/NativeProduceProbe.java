@@ -200,6 +200,33 @@ final class NativeProduceProbe {
         }
     }
 
+    /**
+     * The error code of {@code topic}-{@code partition} in the answer of the broker at {@code address} to one Fetch of the
+     * partition from offset 0 (version 7: not flexible, it names its topics), 0 for none.
+     */
+    static int fetchError(String address, String topic, int partition) {
+        org.apache.kafka.common.message.FetchRequestData data = new org.apache.kafka.common.message.FetchRequestData()
+                .setReplicaId(-1)
+                .setMaxWaitMs(0)
+                .setMinBytes(0)
+                .setMaxBytes(1 << 20)
+                .setIsolationLevel((byte) 0)
+                .setSessionId(0)
+                .setSessionEpoch(-1)
+                .setTopics(java.util.List.of(new org.apache.kafka.common.message.FetchRequestData.FetchTopic()
+                        .setTopic(topic)
+                        .setPartitions(java.util.List.of(new org.apache.kafka.common.message.FetchRequestData.FetchPartition()
+                                .setPartition(partition)
+                                .setFetchOffset(0)
+                                .setPartitionMaxBytes(1 << 20)
+                                .setLogStartOffset(-1)
+                                .setCurrentLeaderEpoch(-1)))));
+        ByteBuffer answer = exchange(address, ApiKeys.FETCH, new org.apache.kafka.common.requests.FetchRequest(data, VERSION));
+        org.apache.kafka.common.message.FetchResponseData response =
+                new org.apache.kafka.common.message.FetchResponseData(new ByteBufferAccessor(answer), VERSION);
+        return response.responses().get(0).partitions().get(0).errorCode();
+    }
+
     /** Sends one request on a connection of its own and returns the body of the answer, past its header. */
     private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request) {
         int colon = address.lastIndexOf(':');

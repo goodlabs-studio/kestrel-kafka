@@ -1591,6 +1591,59 @@ class HostContractTest {
         return RemoteProto.MutateStep.newBuilder().setSetAdvertisedHost(set).build();
     }
 
+    private static RemoteProto.MutateStep followersStep(String topic, Integer partition, int... followers) {
+        RemoteProto.SetFollowersMutation.Builder set = RemoteProto.SetFollowersMutation.newBuilder();
+        if (topic != null) {
+            set.setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic(topic).setPartition(partition));
+        }
+        for (int follower : followers) {
+            set.addFollowerIds(follower);
+        }
+        return RemoteProto.MutateStep.newBuilder().setSetFollowers(set).build();
+    }
+
+    @Test
+    void c153_followersAreExecutedOncePerKeyReachTheBackendExactlyAsSentAndAPartitionIsRequired() {
+        String id = openWithMutations("k1");
+        var type = studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetFollowers.class;
+
+        RemoteProto.Operation first = mutate(id, "m1", followersStep("t", 0, 2, 1));
+        RemoteProto.Operation restore = mutate(id, "m2", followersStep("t", 0));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-followers");
+        assertThat(backend.mutationsApplied).hasSize(2).allSatisfy(m -> assertThat(m).isInstanceOf(type));
+        var one = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetFollowers) backend.mutationsApplied.get(0);
+        assertThat(one.partition().topic()).isEqualTo("t");
+        assertThat(one.followers().stream().map(b -> b.value())).as("in the order sent").containsExactly(2, 1);
+        var two = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetFollowers) backend.mutationsApplied.get(1);
+        assertThat(two.followers()).as("none restores the leader alone").isEmpty();
+        assertThat(stateOf(restore)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(mutate(id, "m1", followersStep("t", 0, 2, 1))).as("the same key returns the record").isEqualTo(first);
+        assertThat(mutate(id, "m3", followersStep("t", 0, 1, 2)).getState())
+                .as("the same set named in another order is a new request under a new key").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.mutationsApplied).as("and the repeat never executed twice").hasSize(3);
+
+        assertThat(refusedWith(() -> mutate(id, "m4", followersStep(null, null, 1))))
+                .as("no partition").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m4");
+    }
+
+    @Test
+    void c154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend() {
+        String id = openWithMutations("k1");
+        RemoteProto.MutateStep step = RemoteProto.MutateStep.newBuilder()
+                .setCompactLogs(RemoteProto.CompactLogsMutation.getDefaultInstance()).build();
+
+        RemoteProto.Operation first = mutate(id, "m1", step);
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("compact-logs");
+        assertThat(mutate(id, "m1", step)).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(1)
+                .allSatisfy(m -> assertThat(m).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CompactLogs.class));
+    }
+
     @Test
     void c151_anAdvertisedHostIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedBrokerOrAnEmptyHostIsRefused() {
         String id = openWithMutations("k1");

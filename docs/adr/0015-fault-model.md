@@ -403,6 +403,15 @@ Choices made by the implementation that a reviewer may want to change; each is r
 3. Evidence: `FaultApplied` is recorded when the frame is written, naming the phase. A whole spoiled frame is a complete frame and is the recorded `ResponseWritten` of its request, attributed to the fault, reporting no errors because nothing decodes. A truncated frame is never recorded as a response; the loss of its connection is recorded as a `ConnectionClosed` with reason `FAULT` caused by the fault.
 4. Not built here: accept-then-silence on a listener, fragmentation and throttling of writes, TLS handshake counters, a runtime certificate swap and a runtime SCRAM password change.
 
+## Amendment: follower fetch and log compaction (protocol-test capabilities, #56)
+
+**Status:** Accepted with this change (additive: two `ClusterMutation` kinds, `set-followers` and `compact-logs`, each with the capability `cluster.mutation.<kind>`).
+
+1. `SetFollowers(partition, followers)` names the brokers, besides its leader, that serve Fetch for a partition; an empty list restores the leader alone. It is the permission to be fetched from, not a change of who leads: leadership, replication and the metadata a client reads do not change, so a client is still told who the leader is and a Fetch to a named follower is served, while one to a broker that was not named answers `NOT_LEADER_OR_FOLLOWER`. A broker or a partition the cluster does not have is an error and changes nothing (kfake itself would ignore a partition it does not know, which this refuses).
+2. `CompactLogs()` compacts every topic whose `cleanup.policy` is `compact` once, and applies retention (`retention.ms`, `retention.bytes`) to every topic, now, outside the request path, so it is neither observed nor counted by a rule. It is global: a backend that can compact one named topic offers that as a different capability. kfake keeps the last batch of a partition as the active segment, so a partition of one batch is left alone, and the offsets of the records that remain never change.
+3. Both are proven against the real sidecar with the answer read as a client reads it (`FollowerFetchContract`, a Fetch written by hand to each broker; `CompactionContract`, a consumer reading the log from its start) and are on the remote API as Proposed mutations (`SetFollowersMutation`, `CompactLogsMutation`, features `cluster.mutation.set-followers.v1` and `cluster.mutation.compact-logs.v1`, rows C153 and C154).
+4. Not built: electing or choosing a controller (kfake fixes it), preferred-read-replica hints in a Fetch answer, and followers reported in the replica and in-sync sets of Metadata.
+
 ## Amendment: holds on read-only APIs (protocol-test capabilities, #58)
 
 **Status:** Accepted with this change (additive: three more APIs for two existing cells; no change to the resolution rules of section 3a).

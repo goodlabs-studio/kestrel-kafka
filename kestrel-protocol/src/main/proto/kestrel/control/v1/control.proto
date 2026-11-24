@@ -449,7 +449,16 @@ message ClusterMutation {
     uint32 broker_id = 1;
     optional string host = 2;
   }
+  // Names the brokers, besides the leader, that can serve Fetch for a partition; empty restores the leader alone.
+  message SetFollowers {
+    TopicPartition partition = 1;
+    repeated uint32 follower_ids = 2;
+  }
+  // Global: compacts every compact topic once and applies retention to every topic, now.
+  message CompactLogs {}
   oneof mutation {
+    SetFollowers set_followers = 12;
+    CompactLogs compact_logs = 13;
     SetAdvertisedHost set_advertised_host = 11;
     SetApiVersionCeiling set_api_version_ceiling = 10;
     SetBrokerAvailability set_broker_availability = 9;

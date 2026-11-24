@@ -47,6 +47,11 @@ const (
 	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
 	AdvanceLogStart    = "cluster.mutation.advance-log-start"
 	RehashCoordinators = "cluster.mutation.rehash-coordinators"
+
+	// SetFollowers names the brokers that can serve Fetch for a partition besides its leader; CompactLogs compacts every
+	// compact topic once and applies retention, now.
+	SetFollowers = "cluster.mutation.set-followers"
+	CompactLogs  = "cluster.mutation.compact-logs"
 	RemoveBroker       = "cluster.mutation.remove-broker"
 	TopicAutoCreate    = "cluster.topic.auto-create"
 
@@ -382,7 +387,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

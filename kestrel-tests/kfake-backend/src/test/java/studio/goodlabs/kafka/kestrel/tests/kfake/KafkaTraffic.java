@@ -68,6 +68,8 @@ final class KafkaTraffic
                 FetchFaultContract.FetchTraffic,
                 studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic,
                 studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic,
+                studio.goodlabs.kafka.kestrel.contract.FollowerFetchContract.FollowerView,
+                studio.goodlabs.kafka.kestrel.contract.CompactionContract.CompactionTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -610,6 +612,59 @@ final class KafkaTraffic
         } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
             throw new IllegalStateException("the admin operation did not finish", e);
         }
+    }
+
+    @Override
+    public int fetchErrorFrom(ClusterSession session, int broker, TopicPartition partition) {
+        return NativeProduceProbe.fetchError(
+                session.bootstrapEndpoints().addresses().get(broker), partition.topic(), partition.partition());
+    }
+
+    @Override
+    public void produce(ClusterSession session, String topic, String key, String value) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value() + "/keyed", id -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            return new KafkaProducer<>(config);
+        });
+        try {
+            // One send, acknowledged before the next: each record is a batch of its own.
+            producer.send(new ProducerRecord<>(topic, 0, key.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    value.getBytes(java.nio.charset.StandardCharsets.UTF_8))).get(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException("could not produce a keyed record", e);
+        }
+    }
+
+    @Override
+    public List<Long> offsetsOnDisk(ClusterSession session, String topic) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition(topic, 0);
+        List<Long> offsets = new java.util.ArrayList<>();
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seekToBeginning(List.of(partition));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            int quiet = 0;
+            while (System.nanoTime() < deadline && quiet < 3) {
+                var records = consumer.poll(java.time.Duration.ofMillis(300));
+                if (records.isEmpty()) {
+                    if (!offsets.isEmpty()) {
+                        quiet++;
+                    }
+                    continue;
+                }
+                quiet = 0;
+                records.forEach(r -> offsets.add(r.offset()));
+            }
+        }
+        return offsets;
     }
 
     @Override

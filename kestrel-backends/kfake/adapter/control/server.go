@@ -424,6 +424,22 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
 	case mut.GetRehashCoordinators() != nil:
 		err2 = sess.RehashCoordinators()
+	case mut.GetSetFollowers() != nil:
+		set := mut.GetSetFollowers()
+		p := set.GetPartition()
+		if p == nil || p.GetTopic() == "" {
+			return nil, invalid(ctx, "a follower change names no partition")
+		}
+		followers := make([]int32, 0, len(set.GetFollowerIds()))
+		for _, id := range set.GetFollowerIds() {
+			if id > math.MaxInt32 {
+				return nil, invalid(ctx, "broker id %d is not a valid broker id", id)
+			}
+			followers = append(followers, int32(id))
+		}
+		err2 = sess.SetFollowers(p.GetTopic(), int32(p.GetPartition()), followers)
+	case mut.GetCompactLogs() != nil:
+		err2 = sess.CompactLogs()
 	case mut.GetSetAdvertisedHost() != nil:
 		set := mut.GetSetAdvertisedHost()
 		if set.GetBrokerId() > math.MaxInt32 {
@@ -1214,6 +1230,10 @@ func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, error) 
 		return "advance-log-start", nil, nil
 	case m.GetRehashCoordinators() != nil:
 		return "rehash-coordinators", nil, nil
+	case m.GetSetFollowers() != nil:
+		return "set-followers", nil, nil
+	case m.GetCompactLogs() != nil:
+		return "compact-logs", nil, nil
 	case m.GetSetBrokerAvailability() != nil:
 		return "set-broker-availability", nil, nil
 	}

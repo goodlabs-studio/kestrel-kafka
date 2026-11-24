@@ -1923,8 +1923,23 @@ message MutateStep {
     SetApiVersionCeilingMutation set_api_version_ceiling = 10;
     // Proposed (feature `cluster.mutation.set-advertised-host.v1`).
     SetAdvertisedHostMutation set_advertised_host = 11;
+    // Proposed (feature `cluster.mutation.set-followers.v1`).
+    SetFollowersMutation set_followers = 12;
+    // Proposed (feature `cluster.mutation.compact-logs.v1`).
+    CompactLogsMutation compact_logs = 13;
   }
 }
+
+// Names the brokers, besides its leader, that can serve Fetch for a partition (follower fetch); no id restores the leader alone.
+// Who leads, replication and the metadata a client reads are untouched. A partition or a broker the cluster does not have is
+// refused by the backend, never a no-op. `partition` must be stated.
+message SetFollowersMutation {
+  TopicPartitionRef partition = 1;
+  repeated int32 follower_ids = 2;
+}
+
+// Compacts every compact topic once and applies retention to every topic, now. Global: nothing narrower is offered.
+message CompactLogsMutation {}
 
 // Changes the host the cluster ADVERTISES for a live broker (Metadata, FindCoordinator, DescribeCluster), or restores the host it
 // advertised when `host` is not set. The listener, the open connections and the advertised port are untouched. 0 is a real broker

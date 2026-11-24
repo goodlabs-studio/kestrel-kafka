@@ -682,6 +682,19 @@ public final class WireMapper {
                             .setOffset(advance.offset()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.SetFollowers set) {
+            ControlProto.ClusterMutation.SetFollowers.Builder builder = ControlProto.ClusterMutation.SetFollowers.newBuilder()
+                    .setPartition(ControlProto.TopicPartition.newBuilder()
+                            .setTopic(set.partition().topic())
+                            .setPartition(set.partition().partition()));
+            set.followers().forEach(follower -> builder.addFollowerIds(follower.value()));
+            return ControlProto.ClusterMutation.newBuilder().setSetFollowers(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.CompactLogs) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setCompactLogs(ControlProto.ClusterMutation.CompactLogs.getDefaultInstance())
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.SetAdvertisedHost set) {
             ControlProto.ClusterMutation.SetAdvertisedHost.Builder builder =
                     ControlProto.ClusterMutation.SetAdvertisedHost.newBuilder().setBrokerId(set.broker().value());
@@ -742,6 +755,17 @@ public final class WireMapper {
                             mutation.getAdvanceLogStart().getOffset());
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_FOLLOWERS: {
+                    ControlProto.ClusterMutation.SetFollowers set = mutation.getSetFollowers();
+                    if (!set.hasPartition()) {
+                        throw new IllegalArgumentException("a follower change names no partition");
+                    }
+                    return new ClusterMutation.SetFollowers(
+                            new TopicPartition(set.getPartition().getTopic(), set.getPartition().getPartition()),
+                            set.getFollowerIdsList().stream().map(BrokerId::new).toList());
+                }
+                case COMPACT_LOGS:
+                    return new ClusterMutation.CompactLogs();
                 case SET_ADVERTISED_HOST: {
                     ControlProto.ClusterMutation.SetAdvertisedHost set = mutation.getSetAdvertisedHost();
                     return new ClusterMutation.SetAdvertisedHost(

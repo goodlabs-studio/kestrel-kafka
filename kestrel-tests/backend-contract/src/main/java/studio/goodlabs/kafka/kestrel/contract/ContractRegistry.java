@@ -24,6 +24,8 @@ public final class ContractRegistry {
         contracts.put(GroupStateContract.GROUP_STATE, GroupStateContract.class);
         contracts.put(LogStartContract.ADVANCE_LOG_START, LogStartContract.class);
         contracts.put(CoordinatorRehashContract.REHASH_COORDINATORS, CoordinatorRehashContract.class);
+        contracts.put(FollowerFetchContract.SET_FOLLOWERS, FollowerFetchContract.class);
+        contracts.put(CompactionContract.COMPACT_LOGS, CompactionContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(CoreCapabilities.CLUSTER_TLS, TlsContract.class);
         contracts.put(GroupLifecycleContract.PROTOCOL, GroupLifecycleContract.class);

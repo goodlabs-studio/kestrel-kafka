@@ -193,6 +193,56 @@ func TestC151_anAdvertisedHostChangesOnlyWhatOneLiveBrokerIsReportedAsIsExecuted
 	}
 }
 
+func followersStep(partition *remotev1.TopicPartitionRef, followers ...int32) *remotev1.MutateStep {
+	return &remotev1.MutateStep{Mutation: &remotev1.MutateStep_SetFollowers{
+		SetFollowers: &remotev1.SetFollowersMutation{Partition: partition, FollowerIds: followers}}}
+}
+
+func TestC153_followersAreNamedForOnePartitionExecutedOncePerKeyAndRefusedWithoutAPartitionOrForAnUnknownBroker(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	partition := &remotev1.TopicPartitionRef{Topic: "t", Partition: 0}
+
+	first := f.mutate(t, id, "m1", followersStep(partition, 0))
+	if first.GetExecuteMutation().GetKind() != "set-followers" {
+		t.Fatalf("the mutation is the follower change: %v", first)
+	}
+	f.mutate(t, id, "m2", followersStep(partition))
+	repeat, err := f.mutateRaw(id, "m1", followersStep(partition, 0))
+	if err != nil || !proto.Equal(repeat, first) {
+		t.Fatalf("a repeat of the key returns the record: %v %v", repeat, err)
+	}
+
+	_, err = f.mutateRaw(id, "m3", followersStep(nil, 0))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "m3")
+	op, err := f.mutateRaw(id, "m4", followersStep(partition, 9))
+	if err == nil && op.GetState() == remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("a broker the cluster does not have is an error, never a no-op: %v", op)
+	}
+	op, err = f.mutateRaw(id, "m5", followersStep(&remotev1.TopicPartitionRef{Topic: "absent", Partition: 0}, 0))
+	if err == nil && op.GetState() == remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("a partition the cluster does not have is an error, never a no-op: %v", op)
+	}
+}
+
+func TestC154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	step := &remotev1.MutateStep{Mutation: &remotev1.MutateStep_CompactLogs{CompactLogs: &remotev1.CompactLogsMutation{}}}
+
+	first := f.mutate(t, id, "m1", step)
+	if first.GetExecuteMutation().GetKind() != "compact-logs" {
+		t.Fatalf("the mutation is the compaction: %v", first)
+	}
+	repeat, err := f.mutateRaw(id, "m1", step)
+	if err != nil || !proto.Equal(repeat, first) {
+		t.Fatalf("a repeat of the key returns the record and executes once: %v %v", repeat, err)
+	}
+}
+
 func TestC148_aHandshakeFaultIsARuleOnApiVersionsWithNoTopicItTakesPrecedenceOverACeilingAndLeavesItInPlace(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")

@@ -82,7 +82,7 @@ public final class HostCore {
             "cluster.mutation.expand-partitions.v1", "cluster.mutation.add-broker.v1", "cluster.mutation.remove-broker.v1",
             "cluster.mutation.move-leader.v1", "cluster.mutation.advance-log-start.v1", "cluster.mutation.rehash-coordinators.v1",
             "cluster.mutation.set-broker-availability.v1", "cluster.mutation.set-api-version-ceiling.v1",
-            "cluster.mutation.set-advertised-host.v1");
+            "cluster.mutation.set-advertised-host.v1", "cluster.mutation.set-followers.v1", "cluster.mutation.compact-logs.v1");
     /**
      * The one conflict boundary of every cluster mutation of a session. It starts with a control character, which no rule id a
      * caller can name is made of, so it never collides with the boundary of a rule.

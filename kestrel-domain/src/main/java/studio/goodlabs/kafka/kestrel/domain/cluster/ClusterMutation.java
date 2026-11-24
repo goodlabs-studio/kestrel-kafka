@@ -247,4 +247,39 @@ public sealed interface ClusterMutation {
             return "rehash-coordinators";
         }
     }
+
+    /**
+     * Names the brokers, besides its leader, that can serve Fetch requests for a partition (follower fetch). A broker that
+     * is neither the leader nor named answers a Fetch for the partition with {@code NOT_LEADER_OR_FOLLOWER}. An empty list
+     * restores the default, the leader alone. Leadership, replication, the metadata a client reads and every other request
+     * are untouched: this is the permission to be fetched from, not a change of who leads. A partition the cluster does not
+     * have, or a broker it does not have, is an error, never a no-op.
+     */
+    record SetFollowers(TopicPartition partition, java.util.List<BrokerId> followers) implements ClusterMutation {
+        public SetFollowers {
+            Objects.requireNonNull(partition, "partition");
+            followers = java.util.List.copyOf(followers);
+            if (followers.stream().distinct().count() != followers.size()) {
+                throw new IllegalArgumentException("a follower is named once: " + followers);
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-followers";
+        }
+    }
+
+    /**
+     * Compacts every topic whose {@code cleanup.policy} is {@code compact}, once, and applies retention (retention.ms and
+     * retention.bytes) to every topic, now. Compaction keeps the latest record of each key and the last batch of a
+     * partition (the active segment), so a partition of one batch is left as it is; offsets of the records that remain do not
+     * change. It is global and nothing narrower: a backend that can compact one named topic offers that as another capability.
+     */
+    record CompactLogs() implements ClusterMutation {
+        @Override
+        public String kind() {
+            return "compact-logs";
+        }
+    }
 }
