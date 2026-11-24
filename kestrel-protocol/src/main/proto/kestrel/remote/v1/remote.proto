@@ -1169,7 +1169,35 @@ message ResponsePatchSpec {
     SetThrottlePatch set_throttle = 5;
     // Proposed (feature `fault.action.patch-response.v1`, per cell `fault.before-send.patch.api-N.<mode>`).
     FrameCorruptionPatch corrupt_frame = 6;
+    // Proposed (per cell `fault.before-send.patch.api-10.set-coordinator-error`).
+    SetCoordinatorErrorPatch set_coordinator_error = 7;
+    // Proposed (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
+    SetHighWatermarkPatch set_high_watermark = 8;
+    SetLastStableOffsetPatch set_last_stable_offset = 9;
   }
+}
+
+// A FindCoordinator answer that reports an error for one coordinator key. From version 4 an answer has one entry per key and only
+// the entry of `key` changes; before it the one answer carries the error. The group and where its coordinator is are the cluster's
+// own, untouched. Both fields are `optional`: 0 is a real error code, and not set is refused.
+message SetCoordinatorErrorPatch {
+  optional string key = 1;
+  optional int32 error_code = 2;
+}
+
+// A Fetch answer that reports another high watermark for a partition (what a truncating election makes a consumer see). The records
+// and the cluster are untouched. `offset` is `optional`: 0 is a real offset.
+message SetHighWatermarkPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int64 offset = 3;
+}
+
+// A Fetch answer that reports another last stable offset for a partition; the records and the cluster are untouched.
+message SetLastStableOffsetPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int64 offset = 3;
 }
 
 enum FrameCorruption {

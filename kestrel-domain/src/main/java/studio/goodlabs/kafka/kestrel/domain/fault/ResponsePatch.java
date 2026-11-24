@@ -111,6 +111,59 @@ public sealed interface ResponsePatch {
     }
 
     /** An answer that reports another throttle time. */
+    /**
+     * FindCoordinator: the error reported for one coordinator key. From version 4 an answer has one entry per key, so only the
+     * entry of {@code key} changes and the others are as the cluster answered; before it the one answer carries the error.
+     * Where the coordinator really is, and the group, are the cluster's own and untouched.
+     */
+    record SetCoordinatorError(String key, KafkaErrorCode error) implements ResponsePatch {
+        public SetCoordinatorError {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(error, "error");
+            if (key.isBlank()) {
+                throw new IllegalArgumentException("a patch names a coordinator key");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-coordinator-error";
+        }
+    }
+
+    /**
+     * Fetch: the high watermark reported for one partition (a truncating election makes a consumer see a watermark below
+     * its position). The records, the log and the cluster are untouched.
+     */
+    record SetHighWatermark(String topic, int partition, long offset) implements ResponsePatch {
+        public SetHighWatermark {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0) {
+                throw new IllegalArgumentException("a patch names a topic and a non-negative partition");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-high-watermark";
+        }
+    }
+
+    /** Fetch: the last stable offset reported for one partition; the records, the log and the cluster are untouched. */
+    record SetLastStableOffset(String topic, int partition, long offset) implements ResponsePatch {
+        public SetLastStableOffset {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0) {
+                throw new IllegalArgumentException("a patch names a topic and a non-negative partition");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-last-stable-offset";
+        }
+    }
+
     record SetThrottle(int millis) implements ResponsePatch {
         public SetThrottle {
             if (millis < 0) {

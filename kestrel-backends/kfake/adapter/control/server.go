@@ -1213,6 +1213,24 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a partition error patch names a topic, a non-negative partition and a Kafka error code")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetPartitionError, Topic: e.GetTopic(), Partition: e.GetPartition(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetCoordinatorError() != nil:
+		e := p.GetSetCoordinatorError()
+		if e.GetKey() == "" || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {
+			return cluster.PatchOp{}, errors.New("a coordinator error patch names a key and a Kafka error code")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetCoordinatorError, Key: e.GetKey(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetHighWatermark() != nil:
+		w := p.GetSetHighWatermark()
+		if w.GetTopic() == "" || w.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a watermark patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetHighWatermark, Topic: w.GetTopic(), Partition: w.GetPartition(), Offset: w.GetOffset()}, nil
+	case p.GetSetLastStableOffset() != nil:
+		w := p.GetSetLastStableOffset()
+		if w.GetTopic() == "" || w.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a last stable offset patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetLastStableOffset, Topic: w.GetTopic(), Partition: w.GetPartition(), Offset: w.GetOffset()}, nil
 	case p.GetSetThrottle() != nil:
 		if p.GetSetThrottle().GetMillis() < 0 {
 			return cluster.PatchOp{}, errors.New("a throttle time is not negative")

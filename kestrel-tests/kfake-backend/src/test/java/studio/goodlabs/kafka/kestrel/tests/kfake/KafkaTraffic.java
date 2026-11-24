@@ -223,6 +223,17 @@ final class KafkaTraffic
     }
 
     @Override
+    public int findCoordinatorError(ClusterSession session) {
+        return NativePatchProbe.findCoordinatorError(session.bootstrapEndpoints().addresses().get(0),
+                studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.GROUP);
+    }
+
+    @Override
+    public long[] fetchOffsets(ClusterSession session) {
+        return NativePatchProbe.fetchOffsets(session.bootstrapEndpoints().addresses().get(0), "contract-topic");
+    }
+
+    @Override
     public int produceThrottleMillis(ClusterSession session) {
         return NativeProduceProbe.produceThrottle(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
     }

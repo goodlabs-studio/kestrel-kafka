@@ -55,10 +55,10 @@ const (
 
 	// SetFollowers names the brokers that can serve Fetch for a partition besides its leader; CompactLogs compacts every
 	// compact topic once and applies retention, now.
-	SetFollowers = "cluster.mutation.set-followers"
-	CompactLogs  = "cluster.mutation.compact-logs"
-	RemoveBroker       = "cluster.mutation.remove-broker"
-	TopicAutoCreate    = "cluster.topic.auto-create"
+	SetFollowers    = "cluster.mutation.set-followers"
+	CompactLogs     = "cluster.mutation.compact-logs"
+	RemoveBroker    = "cluster.mutation.remove-broker"
+	TopicAutoCreate = "cluster.topic.auto-create"
 
 	Observation = "observation.events"
 
@@ -278,8 +278,10 @@ const (
 // each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
-	3: {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "wrong-correlation-id", "garbage-body", "truncate"}, // Metadata
-	0: {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                      // Produce
+	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "wrong-correlation-id", "garbage-body", "truncate"}, // Metadata
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                       // Produce
+	10: {"set-coordinator-error"},                                                                                                  // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset"},                                                                           // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.

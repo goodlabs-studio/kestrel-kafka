@@ -1761,6 +1761,87 @@ class HostContractTest {
         assertNoRecord(id, "a5");
     }
 
+    private static RemoteProto.FaultRuleSpec patchRuleOn(int api, String ruleId, RemoteProto.ResponsePatchSpec... patches) {
+        RemoteProto.PatchResponseAction.Builder action = RemoteProto.PatchResponseAction.newBuilder();
+        for (RemoteProto.ResponsePatchSpec patch : patches) {
+            action.addPatches(patch);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND)
+                .setAction(RemoteProto.FaultAction.newBuilder().setPatchResponse(action))
+                .build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec coordinatorError(String key, Integer code) {
+        RemoteProto.SetCoordinatorErrorPatch.Builder p = RemoteProto.SetCoordinatorErrorPatch.newBuilder();
+        if (key != null) {
+            p.setKey(key);
+        }
+        if (code != null) {
+            p.setErrorCode(code);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetCoordinatorError(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec highWatermark(String topic, Integer partition, Long offset) {
+        RemoteProto.SetHighWatermarkPatch.Builder p = RemoteProto.SetHighWatermarkPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (offset != null) {
+            p.setOffset(offset);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetHighWatermark(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec lastStableOffset(String topic, Integer partition, Long offset) {
+        RemoteProto.SetLastStableOffsetPatch.Builder p = RemoteProto.SetLastStableOffsetPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (offset != null) {
+            p.setOffset(offset);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetLastStableOffset(p).build();
+    }
+
+    @Test
+    void c158_aCoordinatorErrorAndAFetchWatermarkAreArmedWithEveryFieldStatedAndTheBackendHoldsExactlyTheRule() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(10, "p1", coordinatorError(null, 15)))))
+                .as("a key not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(10, "p2", coordinatorError("g", null)))))
+                .as("an error code not stated (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(1, "p3", highWatermark("t", 0, null)))))
+                .as("an offset not stated (0 is a real offset)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(1, "p4", lastStableOffset(null, 0, 7L)))))
+                .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "a5", patchRuleOn(10, "p5", coordinatorError("g", 15))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetCoordinatorError(
+                        "g", studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(15)))));
+        assertThat(stateOf(arm(id, "a6", patchRuleOn(1, "p6", highWatermark("t", 0, 0L), lastStableOffset("t", 0, 9L)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p6").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark("t", 0, 0L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset("t", 0, 9L))));
+    }
+
     private static RemoteProto.ResponsePatchSpec corruption(RemoteProto.FrameCorruption mode) {
         RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder();
         if (mode != null) {

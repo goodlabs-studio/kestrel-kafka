@@ -1,0 +1,99 @@
+package studio.goodlabs.kafka.kestrel.tests.kfake;
+
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.List;
+import org.apache.kafka.common.message.FetchRequestData;
+import org.apache.kafka.common.message.FetchResponseData;
+import org.apache.kafka.common.message.FindCoordinatorRequestData;
+import org.apache.kafka.common.message.FindCoordinatorResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.requests.ResponseHeader;
+
+/**
+ * FindCoordinator and Fetch written by hand on a connection of their own, and their answers read as they were encoded: what a
+ * response patch changes is what the answer reports, so no client library may interpret, retry or correct it.
+ */
+final class NativePatchProbe {
+
+    private static final short FIND_COORDINATOR = 4;
+    private static final short FETCH = 11;
+
+    private NativePatchProbe() { }
+
+    /** The error code the answer reports for {@code group}, and nothing else of it. */
+    static int findCoordinatorError(String address, String group) {
+        FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 0).setCoordinatorKeys(List.of(group));
+        ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, FIND_COORDINATOR, data);
+        FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), FIND_COORDINATOR);
+        return response.coordinators().stream().filter(c -> c.key().equals(group)).findFirst()
+                .orElseThrow(() -> new AssertionError("the answer has no entry for " + group)).errorCode();
+    }
+
+    /** The high watermark and the last stable offset the answer reports for {@code topic}-0, fetched from offset 0. */
+    static long[] fetchOffsets(String address, String topic) {
+        FetchRequestData data = new FetchRequestData()
+                .setReplicaId(-1)
+                .setMaxWaitMs(100)
+                .setMinBytes(1)
+                .setMaxBytes(1 << 20)
+                .setIsolationLevel((byte) 0)
+                .setTopics(List.of(new FetchRequestData.FetchTopic()
+                        .setTopic(topic)
+                        .setPartitions(List.of(new FetchRequestData.FetchPartition()
+                                .setPartition(0)
+                                .setCurrentLeaderEpoch(-1)
+                                .setFetchOffset(0)
+                                .setLastFetchedEpoch(-1)
+                                .setLogStartOffset(-1)
+                                .setPartitionMaxBytes(1 << 20)))));
+        ByteBuffer body = exchange(address, ApiKeys.FETCH, FETCH, data);
+        FetchResponseData response = new FetchResponseData(new ByteBufferAccessor(body), FETCH);
+        for (FetchResponseData.FetchableTopicResponse t : response.responses()) {
+            if (t.topic().equals(topic)) {
+                for (FetchResponseData.PartitionData p : t.partitions()) {
+                    if (p.partitionIndex() == 0) {
+                        return new long[] {p.highWatermark(), p.lastStableOffset()};
+                    }
+                }
+            }
+        }
+        throw new AssertionError("the answer has no partition " + topic + "-0");
+    }
+
+    private static ByteBuffer exchange(String address, ApiKeys key, short version, ApiMessage data) {
+        RequestHeader header = new RequestHeader(key, version, "kestrel-patch-probe", 11);
+        ObjectSerializationCache cache = new ObjectSerializationCache();
+        short headerVersion = header.headerVersion();
+        int size = header.data().size(cache, headerVersion) + data.size(cache, version);
+        ByteBuffer frame = ByteBuffer.allocate(size);
+        ByteBufferAccessor accessor = new ByteBufferAccessor(frame);
+        header.data().write(accessor, cache, headerVersion);
+        data.write(accessor, cache, version);
+        int colon = address.lastIndexOf(':');
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))), 10_000);
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(ByteBuffer.allocate(4).putInt(frame.array().length).array());
+            out.write(frame.array());
+            out.flush();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            byte[] answer = new byte[in.readInt()];
+            in.readFully(answer);
+            ByteBuffer buffer = ByteBuffer.wrap(answer);
+            ResponseHeader.parse(buffer, key.responseHeaderVersion(version));
+            return buffer;
+        } catch (IOException e) {
+            throw new AssertionError("the request could not be answered: " + e, e);
+        }
+    }
+}

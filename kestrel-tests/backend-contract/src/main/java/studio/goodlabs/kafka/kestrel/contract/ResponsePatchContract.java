@@ -61,7 +61,19 @@ public interface ResponsePatchContract extends ObservationFixture {
 
         /** The throttle time of the answer to one Produce of one record to {@code contract-topic}-0, written by hand. */
         int produceThrottleMillis(ClusterSession session);
+
+        /** The error code a FindCoordinator written by hand for {@link #GROUP} is answered with (from version 4, its own entry). */
+        default int findCoordinatorError(ClusterSession session) {
+            throw new AssertionError("the test class supplies no FindCoordinator traffic to prove a coordinator patch");
+        }
+
+        /** The high watermark and the last stable offset a Fetch of {@code contract-topic}-0 from offset 0, written by hand, reports. */
+        default long[] fetchOffsets(ClusterSession session) {
+            throw new AssertionError("the test class supplies no Fetch traffic to prove a watermark patch");
+        }
     }
+
+    String GROUP = "patch-group";
 
     default Optional<PatchTraffic> patchTraffic() {
         return Optional.empty();
@@ -89,6 +101,12 @@ public interface ResponsePatchContract extends ObservationFixture {
                 return new ResponsePatch.SetPartitionError(TOPIC, 0, KafkaErrorCode.of(5));
             case "set-throttle":
                 return new ResponsePatch.SetThrottle(250);
+            case "set-coordinator-error":
+                return new ResponsePatch.SetCoordinatorError(GROUP, KafkaErrorCode.of(15));
+            case "set-high-watermark":
+                return new ResponsePatch.SetHighWatermark(TOPIC, 0, 4242);
+            case "set-last-stable-offset":
+                return new ResponsePatch.SetLastStableOffset(TOPIC, 0, 4141);
             default:
                 throw new AssertionError("the patch operation " + op + " has no case in this contract, so it cannot be proven");
         }
@@ -115,10 +133,12 @@ public interface ResponsePatchContract extends ObservationFixture {
                     2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
             try (ClusterSession session = createBackend().start(two)) {
                 MetadataAnswer genuine = api == 3 ? traffic.metadata(session, 0) : null;
+                int genuineCoordinator = api == 10 ? traffic.findCoordinatorError(session) : -1;
+                long[] genuineOffsets = api == 1 ? traffic.fetchOffsets(session) : null;
                 int dropped = genuine == null ? -1 : genuine.brokers().keySet().stream().filter(b -> b != 0).findFirst().orElse(-1);
                 ResponsePatch patch = patchFor(op, dropped);
-                RequestSelector selector = api == 3
-                        ? new RequestSelector(new KafkaApiKey((short) 3), Optional.empty(), Optional.empty(), Optional.empty(),
+                RequestSelector selector = api == 3 || api == 10
+                        ? new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
                                 new Occurrence(1, OccurrenceScope.CLUSTER))
                         : RequestSelector.of(new KafkaApiKey((short) api), TOPIC, 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION));
                 FaultRule rule = new FaultRule(new RuleId("patch-" + op), selector, RequestPhase.BEFORE_SEND,
@@ -147,6 +167,23 @@ public interface ResponsePatchContract extends ObservationFixture {
                     assertThat(traffic.metadata(session, 0))
                             .as("%s: the rule fired once and the cluster was never changed: the next answer is the genuine one", id)
                             .isEqualTo(genuine);
+                } else if (api == 10) {
+                    assertThat(traffic.findCoordinatorError(session)).as("%s: the error the patch states for the key", id).isEqualTo(15);
+                    assertThat(traffic.findCoordinatorError(session))
+                            .as("%s: the rule fired once and the cluster was never changed: the next answer is the genuine one", id)
+                            .isEqualTo(genuineCoordinator);
+                } else if (api == 1) {
+                    long[] patched = traffic.fetchOffsets(session);
+                    if (op.equals("set-high-watermark")) {
+                        assertThat(patched[0]).as("%s: the high watermark the patch states", id).isEqualTo(4242);
+                        assertThat(patched[1]).as("%s: the last stable offset is the cluster's own", id).isEqualTo(genuineOffsets[1]);
+                    } else {
+                        assertThat(patched[1]).as("%s: the last stable offset the patch states", id).isEqualTo(4141);
+                        assertThat(patched[0]).as("%s: the high watermark is the cluster's own", id).isEqualTo(genuineOffsets[0]);
+                    }
+                    assertThat(traffic.fetchOffsets(session))
+                            .as("%s: the rule fired once and the log was never changed: the next answer is the genuine one", id)
+                            .isEqualTo(genuineOffsets);
                 } else {
                     assertThat(traffic.produceThrottleMillis(session)).as("%s: the throttle time the patch states", id).isEqualTo(250);
                     assertThat(traffic.produceThrottleMillis(session))

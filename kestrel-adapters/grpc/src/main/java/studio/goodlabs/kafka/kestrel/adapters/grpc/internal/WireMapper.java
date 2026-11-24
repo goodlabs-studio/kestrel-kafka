@@ -971,6 +971,15 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.SetPartitionError p) {
             out.setSetPartitionError(ControlProto.RuleAction.PatchResponse.SetPartitionError.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetCoordinatorError p) {
+            out.setSetCoordinatorError(ControlProto.RuleAction.PatchResponse.SetCoordinatorError.newBuilder()
+                    .setKey(p.key()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetHighWatermark p) {
+            out.setSetHighWatermark(ControlProto.RuleAction.PatchResponse.SetHighWatermark.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.SetLastStableOffset p) {
+            out.setSetLastStableOffset(ControlProto.RuleAction.PatchResponse.SetLastStableOffset.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
         } else if (patch instanceof ResponsePatch.SetThrottle p) {
             out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
         } else if (patch instanceof ResponsePatch.CorruptFrame p) {
@@ -1021,6 +1030,15 @@ public final class WireMapper {
             case SET_PARTITION_ERROR:
                 return new ResponsePatch.SetPartitionError(patch.getSetPartitionError().getTopic(),
                         patch.getSetPartitionError().getPartition(), KafkaErrorCode.of(patch.getSetPartitionError().getErrorCode()));
+            case SET_COORDINATOR_ERROR:
+                return new ResponsePatch.SetCoordinatorError(patch.getSetCoordinatorError().getKey(),
+                        KafkaErrorCode.of(patch.getSetCoordinatorError().getErrorCode()));
+            case SET_HIGH_WATERMARK:
+                return new ResponsePatch.SetHighWatermark(patch.getSetHighWatermark().getTopic(),
+                        patch.getSetHighWatermark().getPartition(), patch.getSetHighWatermark().getOffset());
+            case SET_LAST_STABLE_OFFSET:
+                return new ResponsePatch.SetLastStableOffset(patch.getSetLastStableOffset().getTopic(),
+                        patch.getSetLastStableOffset().getPartition(), patch.getSetLastStableOffset().getOffset());
             case SET_THROTTLE:
                 return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
             case CORRUPT_FRAME:

@@ -94,6 +94,28 @@ final class RemoteFaults {
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError(
                         p.getTopic(), p.getPartition(), KafkaErrorCode.of(p.getErrorCode()));
             }
+            case SET_COORDINATOR_ERROR: {
+                RemoteProto.SetCoordinatorErrorPatch p = wire.getSetCoordinatorError();
+                if (!p.hasKey() || !p.hasErrorCode()) {
+                    throw new IllegalArgumentException("a set-coordinator-error patch states its key and error code");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetCoordinatorError(
+                        p.getKey(), KafkaErrorCode.of(p.getErrorCode()));
+            }
+            case SET_HIGH_WATERMARK: {
+                RemoteProto.SetHighWatermarkPatch p = wire.getSetHighWatermark();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasOffset()) {
+                    throw new IllegalArgumentException("a set-high-watermark patch states its topic, partition and offset (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark(p.getTopic(), p.getPartition(), p.getOffset());
+            }
+            case SET_LAST_STABLE_OFFSET: {
+                RemoteProto.SetLastStableOffsetPatch p = wire.getSetLastStableOffset();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasOffset()) {
+                    throw new IllegalArgumentException("a set-last-stable-offset patch states its topic, partition and offset (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset(p.getTopic(), p.getPartition(), p.getOffset());
+            }
             case SET_THROTTLE:
                 if (!wire.getSetThrottle().hasMillis()) {
                     throw new IllegalArgumentException("a set-throttle patch states its time (0 is real)");

@@ -543,6 +543,23 @@ message RuleAction {
     message SetThrottle {
       int32 millis = 1;
     }
+    // FindCoordinator: the error reported for one coordinator key (from version 4 an answer has one entry per key and only that
+    // entry changes; before it the one answer carries the error).
+    message SetCoordinatorError {
+      string key = 1;
+      int32 error_code = 2;
+    }
+    // Fetch: the high watermark, or the last stable offset, reported for one partition. The records and the cluster are untouched.
+    message SetHighWatermark {
+      string topic = 1;
+      int32 partition = 2;
+      int64 offset = 3;
+    }
+    message SetLastStableOffset {
+      string topic = 1;
+      int32 partition = 2;
+      int64 offset = 3;
+    }
     enum FrameCorruption {
       FRAME_CORRUPTION_UNSPECIFIED = 0;
       FRAME_CORRUPTION_WRONG_CORRELATION_ID = 1;
@@ -561,6 +578,9 @@ message RuleAction {
         SetPartitionError set_partition_error = 4;
         SetThrottle set_throttle = 5;
         CorruptFrame corrupt_frame = 6;
+        SetCoordinatorError set_coordinator_error = 7;
+        SetHighWatermark set_high_watermark = 8;
+        SetLastStableOffset set_last_stable_offset = 9;
       }
     }
     repeated Patch patches = 1;

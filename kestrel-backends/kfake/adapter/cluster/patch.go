@@ -22,6 +22,12 @@ const (
 	PatchSetPartitionError  PatchKind = "set-partition-error"
 	PatchSetThrottle        PatchKind = "set-throttle"
 
+	// FindCoordinator: the error reported for one key. Fetch: the high watermark and the last stable offset reported for one
+	// partition (what a truncating election makes a consumer see).
+	PatchSetCoordinatorError PatchKind = "set-coordinator-error"
+	PatchSetHighWatermark    PatchKind = "set-high-watermark"
+	PatchSetLastStableOffset PatchKind = "set-last-stable-offset"
+
 	// The frame corruptions spoil the encoded frame and are the only operation of their rule (see corrupt.go).
 	PatchWrongCorrelationID PatchKind = "wrong-correlation-id"
 	PatchGarbageBody        PatchKind = "garbage-body"
@@ -39,6 +45,8 @@ type PatchOp struct {
 	Leader    int32
 	Code      int16
 	Millis    int32
+	Key       string // the coordinator key of a FindCoordinator patch
+	Offset    int64  // the offset of a Fetch watermark patch
 }
 
 // patchResponse applies ops to the response frame p of api at version and encodes it again under the original header. An
@@ -65,12 +73,64 @@ func applyPatch(resp kmsg.Response, op PatchOp, resolve TopicResolver) error {
 			return nil
 		}
 	case *kmsg.FetchResponse:
-		if op.Kind == PatchSetThrottle {
+		switch op.Kind {
+		case PatchSetThrottle:
 			r.ThrottleMillis = op.Millis
 			return nil
+		case PatchSetHighWatermark, PatchSetLastStableOffset:
+			return patchFetchOffsets(r, op, resolve)
+		}
+	case *kmsg.FindCoordinatorResponse:
+		if op.Kind == PatchSetCoordinatorError {
+			return patchCoordinatorError(r, op)
 		}
 	}
 	return fmt.Errorf("transport: the patch %q does not apply to this response", op.Kind)
+}
+
+// patchCoordinatorError sets the error reported for op.Key. From version 4 an answer carries one entry per key, so the entry of
+// the key is the one that changes and the others are untouched; before it an answer is for one key and has no key to compare, so
+// the whole answer carries the error.
+func patchCoordinatorError(r *kmsg.FindCoordinatorResponse, op PatchOp) error {
+	if len(r.Coordinators) == 0 {
+		r.ErrorCode = op.Code
+		return nil
+	}
+	for i := range r.Coordinators {
+		if r.Coordinators[i].Key == op.Key {
+			r.Coordinators[i].ErrorCode = op.Code
+			return nil
+		}
+	}
+	return fmt.Errorf("transport: the response answers no coordinator key %q", op.Key)
+}
+
+// patchFetchOffsets sets the high watermark or the last stable offset reported for one partition; the records and the cluster
+// are untouched, so a consumer sees a watermark the log does not have (a truncating election).
+func patchFetchOffsets(r *kmsg.FetchResponse, op PatchOp, resolve TopicResolver) error {
+	for i := range r.Topics {
+		name := r.Topics[i].Topic
+		if name == "" && resolve != nil {
+			if n, ok := resolve(r.Topics[i].TopicID); ok {
+				name = n
+			}
+		}
+		if name != op.Topic {
+			continue
+		}
+		for j := range r.Topics[i].Partitions {
+			if r.Topics[i].Partitions[j].Partition != op.Partition {
+				continue
+			}
+			if op.Kind == PatchSetHighWatermark {
+				r.Topics[i].Partitions[j].HighWatermark = op.Offset
+			} else {
+				r.Topics[i].Partitions[j].LastStableOffset = op.Offset
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("transport: the response has no partition %s-%d to patch", op.Topic, op.Partition)
 }
 
 func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) error {

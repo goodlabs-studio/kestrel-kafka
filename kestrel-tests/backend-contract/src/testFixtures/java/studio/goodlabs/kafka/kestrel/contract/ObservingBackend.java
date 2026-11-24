@@ -425,7 +425,10 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-3.rewrite-broker"),
             new CapabilityId("fault.before-send.patch.api-3.set-leader"),
             new CapabilityId("fault.before-send.patch.api-3.set-partition-error"),
-            new CapabilityId("fault.before-send.patch.api-0.set-throttle"));
+            new CapabilityId("fault.before-send.patch.api-0.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
+            new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
+            new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"));
 
     private volatile PatchFlaw patchFlaw = PatchFlaw.NONE;
 
@@ -451,6 +454,16 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public int produceThrottleMillis(ClusterSession session) {
                 return ((Session) session).produceThrottle();
+            }
+
+            @Override
+            public int findCoordinatorError(ClusterSession session) {
+                return ((Session) session).findCoordinatorError();
+            }
+
+            @Override
+            public long[] fetchOffsets(ClusterSession session) {
+                return ((Session) session).fetchOffsets();
             }
         };
     }
@@ -2949,6 +2962,31 @@ public final class ObservingBackend implements ClusterBackend {
                 }
             }
             return new FrameCorruptionContract.Answer(true, 1, true);
+        }
+
+        /** The error the answer to one FindCoordinator for the contract's group reports; the cluster itself never errs. */
+        int findCoordinatorError() {
+            int error = 0;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 10))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetCoordinatorError set
+                        && set.key().equals(ResponsePatchContract.GROUP)) {
+                    error = set.error().value();
+                }
+            }
+            return error;
+        }
+
+        /** The high watermark and the last stable offset the answer to one Fetch reports; the log is empty. */
+        long[] fetchOffsets() {
+            long[] offsets = {0, 0};
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 1))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark set) {
+                    offsets[0] = set.offset();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset set) {
+                    offsets[1] = set.offset();
+                }
+            }
+            return offsets;
         }
 
         /** The throttle time of the answer to one Produce. */

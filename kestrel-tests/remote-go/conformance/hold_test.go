@@ -291,18 +291,18 @@ func TestC59_theFinishedTraceCarriesTheThreeHoldEventsWithTheirTypedFieldsAndCau
 func TestC60_aHoldTheSessionCannotHonourIsRefusedUnsupportedNamingTheCellsItLacksAndNothingIsArmed(t *testing.T) {
 	f := newFixture(t)
 	id := f.create(t, "k1").GetSessionId()
-	fetch := int32(1) // the sidecar holds Produce and OffsetCommit only
+	fetch := int32(37) // CreatePartitions: the sidecar holds no such request
 	request, response := holdsRequest("h1"), withholdsResponse("w1")
 	request.Selector.ApiKey, response.Selector.ApiKey = &fetch, &fetch
 
 	_, err := f.armRaw(id, "a1", request)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
-	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-apply.hold.api-1.signal") {
+	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-apply.hold.api-37.signal") {
 		t.Fatalf("the refusal names the cell the session lacks: %v", got)
 	}
 	_, err = f.armRaw(id, "a2", response)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
-	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-send.withhold.api-1.signal") {
+	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-send.withhold.api-37.signal") {
 		t.Fatalf("the refusal names the cell the session lacks: %v", got)
 	}
 	if got := f.armed(t, id); len(got) != 0 {

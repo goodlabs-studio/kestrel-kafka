@@ -279,6 +279,20 @@ final class Fingerprint {
                                     .append(':').append(p.getSetPartitionError().hasPartition() ? p.getSetPartitionError().getPartition() : "unset")
                                     .append(':').append(p.getSetPartitionError().hasErrorCode() ? p.getSetPartitionError().getErrorCode() : "unset");
                             break;
+                        case SET_COORDINATOR_ERROR:
+                            patches.append(':').append(p.getSetCoordinatorError().hasKey() ? framed(p.getSetCoordinatorError().getKey()) : "unset")
+                                    .append(':').append(p.getSetCoordinatorError().hasErrorCode() ? p.getSetCoordinatorError().getErrorCode() : "unset");
+                            break;
+                        case SET_HIGH_WATERMARK:
+                            patches.append(':').append(p.getSetHighWatermark().hasTopic() ? framed(p.getSetHighWatermark().getTopic()) : "unset")
+                                    .append(':').append(p.getSetHighWatermark().hasPartition() ? p.getSetHighWatermark().getPartition() : "unset")
+                                    .append(':').append(p.getSetHighWatermark().hasOffset() ? p.getSetHighWatermark().getOffset() : "unset");
+                            break;
+                        case SET_LAST_STABLE_OFFSET:
+                            patches.append(':').append(p.getSetLastStableOffset().hasTopic() ? framed(p.getSetLastStableOffset().getTopic()) : "unset")
+                                    .append(':').append(p.getSetLastStableOffset().hasPartition() ? p.getSetLastStableOffset().getPartition() : "unset")
+                                    .append(':').append(p.getSetLastStableOffset().hasOffset() ? p.getSetLastStableOffset().getOffset() : "unset");
+                            break;
                         case SET_THROTTLE:
                             patches.append(':').append(p.getSetThrottle().hasMillis() ? p.getSetThrottle().getMillis() : "unset");
                             break;

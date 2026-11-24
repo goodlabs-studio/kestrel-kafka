@@ -71,8 +71,8 @@ type Rule struct {
 	Group     string // "" for any; only requests that carry a consumer group id
 	Nth       int
 	// Times is how many matching requests the rule fires for from the Nth on: 0 and 1 once, N > 1 the next N, negative every one.
-	Times int
-	Scope requestmatch.Scope
+	Times     int
+	Scope     requestmatch.Scope
 	Phase     string // "before-apply", "after-apply-before-response", "before-send"
 	Action    ActionKind
 	ErrorCode int16 // ActionReturnError
@@ -162,7 +162,7 @@ type pendingFault struct {
 	after   time.Duration // the release bound of a timed hold, 0 for none
 	move    *MoveSpec     // the leader move an ActionApplyMutation applies
 	patches []cluster.PatchOp
-	topic   string        // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
+	topic   string // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
 	part    int32
 	matched uint64 // sequence of the RuleMatched event
 	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
