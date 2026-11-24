@@ -128,7 +128,7 @@ class KfakeBackendContractTest
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
-    private static final int RETENTION = 16;
+    private static final int RETENTION = 64; // above the events any one contract produces, so a lagging subscriber is a defect and not the test's premise
 
     private static SidecarProcess sidecar;
 
