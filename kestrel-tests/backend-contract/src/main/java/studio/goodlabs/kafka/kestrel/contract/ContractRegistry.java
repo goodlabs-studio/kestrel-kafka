@@ -27,6 +27,7 @@ public final class ContractRegistry {
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(CoreCapabilities.CLUSTER_TLS, TlsContract.class);
         contracts.put(GroupLifecycleContract.PROTOCOL, GroupLifecycleContract.class);
+        contracts.put(ApiCeilingContract.SET_CEILING, ApiCeilingContract.class);
         contracts.put(BrokerAvailabilityContract.SET_AVAILABILITY, BrokerAvailabilityContract.class);
         contracts.put(BrokerAvailabilityContract.CRASHED, BrokerAvailabilityContract.class);
         contracts.put(BrokerAvailabilityContract.CONNECTION_STATS, BrokerAvailabilityContract.class);
@@ -83,6 +84,9 @@ public final class ContractRegistry {
      * rule from or cannot drive.
      */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (ApiCeilingContract.HANDSHAKE_FAULT.matcher(capability.value()).matches()) {
+            return Optional.of(ApiCeilingContract.class);
+        }
         if (PartialErrorContract.isPartialErrorId(capability)) {
             return Optional.of(PartialErrorContract.class);
         }

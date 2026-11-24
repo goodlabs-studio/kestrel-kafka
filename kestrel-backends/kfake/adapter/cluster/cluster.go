@@ -399,6 +399,35 @@ func (c *Cluster) SetBrokerAvailability(id int32, a Availability) error {
 	return c.tr.SetAvailability(port, a)
 }
 
+// SetApiVersionCeiling lowers the maximum version of api that broker (every broker when nil) advertises to max, or restores the
+// native maximum when max is nil. See ceiling.go.
+func (c *Cluster) SetApiVersionCeiling(broker *int32, api int16, max *int16) error {
+	port := ""
+	if broker != nil {
+		p, err := c.portOf(*broker)
+		if err != nil {
+			return err
+		}
+		port = p
+	} else {
+		c.mu.Lock()
+		closed := c.closed
+		c.mu.Unlock()
+		if closed {
+			return ErrClosed
+		}
+	}
+	if max != nil && *max < 0 {
+		return fmt.Errorf("%w: a version ceiling is not negative: %d", ErrInvalid, *max)
+	}
+	limit := int16(-1)
+	if max != nil {
+		limit = *max
+	}
+	c.tr.SetCeiling(port, api, limit)
+	return nil
+}
+
 // BrokerConnectionStats is the connection accounting of a broker (see ConnStats).
 func (c *Cluster) BrokerConnectionStats(id int32) (ConnStats, error) {
 	port, err := c.portOf(id)
@@ -556,6 +585,17 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 // OffsetCommit are supported; nil means r cannot be answered. An OffsetCommit answered this way is not
 // applied: kfake never sees it, so no committed offset moves.
 func answerWithError(r kmsg.Request, code int16) kmsg.Response {
+	if versions, ok := r.(*kmsg.ApiVersionsRequest); ok {
+		resp := versions.ResponseKind().(*kmsg.ApiVersionsResponse)
+		resp.SetVersion(versions.GetVersion())
+		resp.ErrorCode = code
+		if code == 35 { // UNSUPPORTED_VERSION: a real broker lists ApiVersions so the client can retry at a version it knows
+			key := kmsg.NewApiVersionsResponseApiKey()
+			key.ApiKey, key.MinVersion, key.MaxVersion = int16(kmsg.ApiVersions), 0, 3
+			resp.ApiKeys = append(resp.ApiKeys, key)
+		}
+		return resp
+	}
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}

@@ -424,6 +424,28 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
 	case mut.GetRehashCoordinators() != nil:
 		err2 = sess.RehashCoordinators()
+	case mut.GetSetApiVersionCeiling() != nil:
+		set := mut.GetSetApiVersionCeiling()
+		if set.GetApiKey() < 0 || set.GetApiKey() > math.MaxInt16 {
+			return nil, invalid(ctx, "api key %d is not a Kafka API key", set.GetApiKey())
+		}
+		var broker *int32
+		if set.BrokerId != nil {
+			if set.GetBrokerId() > math.MaxInt32 {
+				return nil, invalid(ctx, "broker id %d is not a valid broker id", set.GetBrokerId())
+			}
+			b := int32(set.GetBrokerId())
+			broker = &b
+		}
+		var max *int16
+		if set.MaxVersion != nil {
+			if set.GetMaxVersion() < 0 || set.GetMaxVersion() > math.MaxInt16 {
+				return nil, invalid(ctx, "max version %d is not a Kafka API version", set.GetMaxVersion())
+			}
+			m := int16(set.GetMaxVersion())
+			max = &m
+		}
+		err2 = sess.SetApiVersionCeiling(broker, int16(set.GetApiKey()), max)
 	case mut.GetSetBrokerAvailability() != nil:
 		set := mut.GetSetBrokerAvailability()
 		if set.GetBrokerId() > math.MaxInt32 {

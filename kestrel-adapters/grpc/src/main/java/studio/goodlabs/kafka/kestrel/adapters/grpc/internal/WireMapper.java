@@ -681,6 +681,13 @@ public final class WireMapper {
                             .setOffset(advance.offset()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.SetApiVersionCeiling set) {
+            ControlProto.ClusterMutation.SetApiVersionCeiling.Builder builder =
+                    ControlProto.ClusterMutation.SetApiVersionCeiling.newBuilder().setApiKey(set.api().value());
+            set.broker().ifPresent(b -> builder.setBrokerId(b.value()));
+            set.maxVersion().ifPresent(builder::setMaxVersion);
+            return ControlProto.ClusterMutation.newBuilder().setSetApiVersionCeiling(builder).build();
+        }
         if (mutation instanceof ClusterMutation.SetBrokerAvailability set) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setSetBrokerAvailability(ControlProto.ClusterMutation.SetBrokerAvailability.newBuilder()
@@ -728,6 +735,13 @@ public final class WireMapper {
                             mutation.getAdvanceLogStart().getOffset());
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_API_VERSION_CEILING: {
+                    ControlProto.ClusterMutation.SetApiVersionCeiling set = mutation.getSetApiVersionCeiling();
+                    return new ClusterMutation.SetApiVersionCeiling(
+                            set.hasBrokerId() ? Optional.of(new BrokerId(set.getBrokerId())) : Optional.empty(),
+                            KafkaApiKey.of(set.getApiKey()),
+                            set.hasMaxVersion() ? java.util.OptionalInt.of(set.getMaxVersion()) : java.util.OptionalInt.empty());
+                }
                 case SET_BROKER_AVAILABILITY:
                     return new ClusterMutation.SetBrokerAvailability(
                             new BrokerId(mutation.getSetBrokerAvailability().getBrokerId()),

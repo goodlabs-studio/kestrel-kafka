@@ -191,6 +191,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.TxnOffsetCommitAPI, s.decide)
 	cl.Execute(capability.FetchAPI, s.decide)
 	cl.Execute(capability.SyncGroupAPI, s.decide)
+	cl.Execute(capability.ApiVersionsAPI, s.decide)
 	return s, nil
 }
 
@@ -572,6 +573,14 @@ func (s *Session) SetBrokerAvailability(broker int32, a cluster.Availability) er
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.SetBrokerAvailability(broker, a)
+}
+
+// SetApiVersionCeiling lowers (or, with a nil max, restores) the advertised maximum of api on broker (every broker when nil).
+func (s *Session) SetApiVersionCeiling(broker *int32, api int16, max *int16) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.SetApiVersionCeiling}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.SetApiVersionCeiling(broker, api, max)
 }
 
 // RehashCoordinators executes the global coordinator redistribution.

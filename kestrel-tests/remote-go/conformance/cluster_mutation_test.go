@@ -281,3 +281,10 @@ func TestC144_aMutationWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndHoldsTheM
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNRESOLVED_CONFLICT)
 	f.assertNoRecord(t, id, "m2")
 }
+
+// produceViaLive produces one more record through a client that has been connected since before the ceiling.
+func produceViaLive(cl *kgo.Client) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return cl.ProduceSync(ctx, &kgo.Record{Value: []byte("again")}).FirstErr()
+}

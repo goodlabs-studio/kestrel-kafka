@@ -34,6 +34,10 @@ const (
 	SetBrokerAvailability        = "cluster.mutation.set-broker-availability"
 	SetBrokerAvailabilityCrashed = "cluster.mutation.set-broker-availability.crashed"
 
+	// SetApiVersionCeiling lowers the maximum version of an API that a broker (or every broker) advertises, and restores it.
+	// It lowers only, closes nothing and enforces nothing (ADR-0015 amendment, "advertised ceilings").
+	SetApiVersionCeiling = "cluster.mutation.set-api-version-ceiling"
+
 	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
 	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
 	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
@@ -156,6 +160,10 @@ const (
 	// JoinGroupAPI and SyncGroupAPI are the two requests a classic member makes to enter a group (D4-07).
 	JoinGroupAPI int16 = 11
 
+	// ApiVersionsAPI is the API a client opens every connection with. A handshake fault answers it with an error
+	// (ADR-0015 amendment, "advertised ceilings"); it takes precedence over a version ceiling.
+	ApiVersionsAPI int16 = 18
+
 	// InitProducerIdAPI is the API a producer asks for its id and epoch with (D3-08).
 	InitProducerIdAPI int16 = 22
 
@@ -211,6 +219,10 @@ var PartialErrorCodes = map[int16][]int16{
 func PartialErrorID(phase string, api int16, code int16) string {
 	return fmt.Sprintf("fault.%s.partial-error.api-%d.%s", phase, api, codeToken(code))
 }
+
+// ApiVersionsErrorCodes are the codes an ApiVersions request can be answered with before it is applied: 35 UNSUPPORTED_VERSION,
+// the handshake fault (the answer then lists ApiVersions itself so a client can retry, as a real broker's does).
+var ApiVersionsErrorCodes = []int16{35}
 
 // MutationID is the capability of a rule that applies a mutation of kind at phase on api.
 func MutationID(phase string, api int16, kind string) string {
@@ -318,7 +330,7 @@ func Advertised() []string {
 		FaultArming, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed,
+		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
@@ -347,6 +359,9 @@ func Advertised() []string {
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	for _, code := range ApiVersionsErrorCodes {
+		ids = append(ids, ErrorID(PhaseBeforeApply, ApiVersionsAPI, code))
 	}
 	for api, codes := range PartialErrorCodes {
 		for _, code := range codes {

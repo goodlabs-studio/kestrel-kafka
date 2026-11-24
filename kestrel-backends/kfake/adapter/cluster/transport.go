@@ -152,6 +152,9 @@ type Transport struct {
 	lostBound      map[string]*frame
 	lostBoundOrder []string
 
+	// ceilings are the advertised API version ceilings (see ceiling.go). Guarded by mu.
+	ceilings map[ceilingKey]int16
+
 	// ports is the availability gate and the connection accounting, by the port of the broker's listener. A missing
 	// entry is an available broker with nothing counted. It is guarded by mu, like the set of live connections, so that
 	// admitting a connection and collecting the ones an outage must close are ordered against each other.
@@ -709,6 +712,18 @@ func (c *tconn) Write(p []byte) (int, error) {
 		}
 	}
 	orig := p
+	if f.api == int16(kmsg.ApiVersions) {
+		clamped, changed, cerr := c.t.clampApiVersions(c.port, f.version, p)
+		if cerr != nil {
+			// A ceiling that cannot be applied is a defect: the genuine answer is written, and the session fails, so no run
+			// reads an unclamped answer as the one the ceiling asked for.
+			if obs := c.t.observer(); obs != nil {
+				obs.Defect(cerr)
+			}
+		} else if changed {
+			p = clamped
+		}
+	}
 	if answer, ok := c.t.unsupportedMechanismAnswer(f, p); ok {
 		// kfake accepts any of the three mechanisms at the handshake whatever users it has; a broker that does not
 		// offer one answers UNSUPPORTED_SASL_MECHANISM, and so does this one (D6-10).

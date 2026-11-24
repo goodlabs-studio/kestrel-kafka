@@ -1566,6 +1566,77 @@ class HostContractTest {
         return open(key).getSessionId();
     }
 
+    private static RemoteProto.MutateStep ceilingStep(Integer broker, Integer api, Integer max) {
+        RemoteProto.SetApiVersionCeilingMutation.Builder set = RemoteProto.SetApiVersionCeilingMutation.newBuilder();
+        if (broker != null) {
+            set.setBrokerId(broker);
+        }
+        if (api != null) {
+            set.setApiKey(api);
+        }
+        if (max != null) {
+            set.setMaxVersion(max);
+        }
+        return RemoteProto.MutateStep.newBuilder().setSetApiVersionCeiling(set).build();
+    }
+
+    @Test
+    void c147_aVersionCeilingIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedApiOrACeilingBelowZeroIsRefused() {
+        String id = openWithMutations("k1");
+        var ceiling = studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling.class;
+
+        RemoteProto.Operation first = mutate(id, "m1", ceilingStep(0, 0, 5));
+        RemoteProto.Operation restore = mutate(id, "m2", ceilingStep(null, 0, null));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-api-version-ceiling");
+        assertThat(backend.mutationsApplied).hasSize(2).allSatisfy(m -> assertThat(m).isInstanceOf(ceiling));
+        var one = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling) backend.mutationsApplied.get(0);
+        assertThat(one.broker()).hasValueSatisfying(b -> assertThat(b.value()).isZero());
+        assertThat(one.api().value()).as("0 is a real API key").isZero();
+        assertThat(one.maxVersion()).hasValue(5);
+        var two = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling) backend.mutationsApplied.get(1);
+        assertThat(two.broker()).as("no broker is every broker").isEmpty();
+        assertThat(two.maxVersion()).as("no maximum restores the native one").isEmpty();
+        assertThat(stateOf(restore)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(mutate(id, "m1", ceilingStep(0, 0, 5))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(2);
+
+        assertThat(refusedWith(() -> mutate(id, "m3", ceilingStep(0, null, 5))))
+                .as("no API key (0 is a real key)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m4", ceilingStep(0, 0, -1))))
+                .as("a negative maximum").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m3");
+        assertNoRecord(id, "m4");
+    }
+
+    @Test
+    void c148_aHandshakeFaultIsARuleOnApiVersionsWithNoTopicAndTheBackendHoldsExactlyTheRuleThatWasSent() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultRuleSpec rule = RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId("hs")
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(18).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(35)))
+                .build();
+
+        RemoteProto.Operation armed = arm(id, "a1", rule);
+
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("hs");
+        assertThat((int) held.selector().api().value()).isEqualTo(18);
+        assertThat(held.selector().topic()).as("no topic: an ApiVersions request names none").isEmpty();
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(35)));
+        RemoteProto.FaultRuleSpec unproven = rule.toBuilder().setRuleId("hs2")
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(36)))
+                .build();
+        assertThat(refusedWith(() -> arm(id, "a2", unproven)))
+                .as("a handshake code the session does not advertise").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "a2");
+    }
+
     @Test
     void c139_aClusterMutationIsExecutedOncePerKeyTheBackendReceivesExactlyWhatWasSentAndADifferentRequestUnderTheKeyIsRefused() {
         String id = openWithMutations("k1");

@@ -436,7 +436,15 @@ message ClusterMutation {
     uint32 broker_id = 1;
     BrokerAvailability availability = 2;
   }
+  // Lowers the maximum version of an API that a broker (every broker when broker_id is not set) ADVERTISES in ApiVersions, or
+  // restores the native maximum when max_version is not set. It never raises, closes nothing and enforces nothing.
+  message SetApiVersionCeiling {
+    optional uint32 broker_id = 1;
+    int32 api_key = 2;
+    optional int32 max_version = 3;
+  }
   oneof mutation {
+    SetApiVersionCeiling set_api_version_ceiling = 10;
     SetBrokerAvailability set_broker_availability = 9;
     AdvanceLogStart advance_log_start = 7;
     RehashCoordinators rehash_coordinators = 8;

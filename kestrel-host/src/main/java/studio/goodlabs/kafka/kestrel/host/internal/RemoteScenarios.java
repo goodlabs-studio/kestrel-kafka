@@ -810,6 +810,16 @@ final class RemoteScenarios {
                 }
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_API_VERSION_CEILING: {
+                    RemoteProto.SetApiVersionCeilingMutation set = wire.getSetApiVersionCeiling();
+                    if (!set.hasApiKey()) {
+                        throw new IllegalArgumentException("api_key must be stated (0 is a real API key, so not set is not 0)");
+                    }
+                    return new ClusterMutation.SetApiVersionCeiling(
+                            set.hasBrokerId() ? java.util.Optional.of(new BrokerId(set.getBrokerId())) : java.util.Optional.empty(),
+                            studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(set.getApiKey()),
+                            set.hasMaxVersion() ? java.util.OptionalInt.of(set.getMaxVersion()) : java.util.OptionalInt.empty());
+                }
                 case SET_BROKER_AVAILABILITY: {
                     RemoteProto.SetBrokerAvailabilityMutation set = wire.getSetBrokerAvailability();
                     if (!set.hasBrokerId()) {

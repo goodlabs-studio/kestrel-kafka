@@ -65,6 +65,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
             new CapabilityId("fault.after-apply-before-response.error.api-0.code-20"),
             new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
+            new CapabilityId("fault.before-apply.error.api-18.code-35"),
             new CapabilityId("fault.before-apply.reset.api-0"),
             new CapabilityId("fault.observe.api-0"));
 
@@ -219,6 +220,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(CoreCapabilities.CLUSTER_MUTATION);
             all.add(new CapabilityId("cluster.mutation.create-topic"));
             all.add(new CapabilityId("cluster.mutation.set-broker-availability"));
+            all.add(new CapabilityId("cluster.mutation.set-api-version-ceiling"));
             all.add(new CapabilityId("state.read.connection-stats"));
         }
         if (statesAdvertised) {

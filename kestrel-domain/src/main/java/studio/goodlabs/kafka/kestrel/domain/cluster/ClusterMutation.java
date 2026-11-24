@@ -151,6 +151,30 @@ public sealed interface ClusterMutation {
         }
     }
 
+    /**
+     * Lowers the maximum version of {@code api} that a broker (every broker when none is named) <em>advertises</em> in its
+     * ApiVersions answer, or restores the native maximum when {@code maxVersion} is empty. It never raises a maximum, closes no
+     * connection and enforces nothing: a request above the advertised ceiling that the backend natively supports is still
+     * accepted, so a test can prove from the request itself that a client sent a version it should not have. A matching
+     * ApiVersions fault takes precedence over the ceiling and leaves it in place.
+     */
+    record SetApiVersionCeiling(java.util.Optional<BrokerId> broker, studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey api,
+            OptionalInt maxVersion) implements ClusterMutation {
+        public SetApiVersionCeiling {
+            Objects.requireNonNull(broker, "broker");
+            Objects.requireNonNull(api, "api");
+            Objects.requireNonNull(maxVersion, "maxVersion");
+            if (maxVersion.isPresent() && maxVersion.getAsInt() < 0) {
+                throw new IllegalArgumentException("a version ceiling is not negative: " + maxVersion.getAsInt());
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-api-version-ceiling";
+        }
+    }
+
     record MoveLeader(TopicPartition partition, BrokerId newLeader) implements ClusterMutation {
         public MoveLeader {
             Objects.requireNonNull(partition, "partition");

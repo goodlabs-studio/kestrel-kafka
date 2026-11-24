@@ -1847,7 +1847,20 @@ message MutateStep {
     RehashCoordinatorsMutation rehash_coordinators = 8;
     // Proposed (feature `cluster.mutation.set-broker-availability.v1`).
     SetBrokerAvailabilityMutation set_broker_availability = 9;
+    // Proposed (feature `cluster.mutation.set-api-version-ceiling.v1`).
+    SetApiVersionCeilingMutation set_api_version_ceiling = 10;
   }
+}
+
+// Lowers the maximum version of an API that a broker (every broker when broker_id is not set) ADVERTISES in ApiVersions, or restores
+// the native maximum when max_version is not set. It never raises a maximum, closes no connection and enforces nothing: a request
+// above the advertised maximum that the backend natively supports is still answered. The more specific ceiling (the broker's own)
+// decides, and a matching ApiVersions fault takes precedence and leaves the ceiling in place. 0 is a real API key and a real version,
+// so `api_key` is `optional` and not set is refused.
+message SetApiVersionCeilingMutation {
+  optional int32 broker_id = 1;
+  optional int32 api_key = 2;
+  optional int32 max_version = 3;
 }
 
 message CreateTopicMutation {
