@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
@@ -154,6 +156,73 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		return Group{}, err
 	}
 	return out, nil
+}
+
+// Transaction is the state of one transactional id as the cluster reports it to DescribeTransactions. Exists is false for
+// an id the cluster has no producer for; then nothing else is set.
+type Transaction struct {
+	Exists        bool
+	State         string // as kfake names it: Ongoing, or Empty when the producer has no transaction open
+	ProducerID    int64
+	ProducerEpoch int32
+	TimeoutMillis int32
+	// StartMillis is when the open transaction began, in epoch milliseconds, or -1 when none is open.
+	StartMillis int64
+	// Partitions are the partitions the open transaction has added, in topic and partition order.
+	Partitions []Partition
+}
+
+// TransactionState reads the state of a transactional id by asking the cluster itself, with the request DescribeTransactions,
+// on a connection of the backend's own (see own.go): kfake exports no transaction state, and the answer is what it holds.
+// The request goes to each broker in turn until one is the id's coordinator. A cluster that authenticates its clients has
+// no principal for the backend's own connection, and the read is then unavailable, never an empty answer.
+func (c *Cluster) TransactionState(ctx context.Context, id string) (Transaction, error) {
+	n := c.tr.ownListeners()
+	if n == 0 {
+		return Transaction{}, ErrClosed
+	}
+	var lastErr error
+	for i := 0; i < n; i++ {
+		req := kmsg.NewPtrDescribeTransactionsRequest()
+		req.TransactionalIDs = []string{id}
+		resp, err := c.ownRequest(ctx, i, req)
+		if err != nil {
+			if errors.Is(err, ErrClosed) || ctx.Err() != nil {
+				return Transaction{}, err
+			}
+			lastErr = err
+			continue
+		}
+		states := resp.(*kmsg.DescribeTransactionsResponse).TransactionStates
+		if len(states) != 1 || states[0].TransactionalID != id {
+			return Transaction{}, fmt.Errorf("%w: the cluster answered for %d transactional ids, not the one asked", ErrUnavailable, len(states))
+		}
+		st := states[0]
+		switch st.ErrorCode {
+		case 0:
+		case kerr.NotCoordinator.Code:
+			lastErr = fmt.Errorf("broker %d is not the coordinator of the transactional id", i)
+			continue
+		case kerr.TransactionalIDNotFound.Code:
+			return Transaction{}, nil
+		default:
+			return Transaction{}, fmt.Errorf("%w: the cluster answered %s", ErrUnavailable, kerr.ErrorForCode(st.ErrorCode))
+		}
+		out := Transaction{Exists: true, State: st.State, ProducerID: st.ProducerID, ProducerEpoch: int32(st.ProducerEpoch), TimeoutMillis: st.TimeoutMillis, StartMillis: st.StartTimestamp}
+		for _, t := range st.Topics {
+			for _, p := range t.Partitions {
+				out.Partitions = append(out.Partitions, Partition{Topic: t.Topic, Partition: p})
+			}
+		}
+		sort.Slice(out.Partitions, func(a, b int) bool {
+			if out.Partitions[a].Topic != out.Partitions[b].Topic {
+				return out.Partitions[a].Topic < out.Partitions[b].Topic
+			}
+			return out.Partitions[a].Partition < out.Partitions[b].Partition
+		})
+		return out, nil
+	}
+	return Transaction{}, fmt.Errorf("%w: no broker answered for the transactional id: %v", ErrUnavailable, lastErr)
 }
 
 // PartitionLeader is the leader of one partition. LeaderEpoch is how many times kfake moved the partition to another

@@ -1005,7 +1005,13 @@ message StateQuery {
     GroupStateQuery group_state = 4;
     TopologyQuery topology = 5;
     ConnectionStatsQuery connection_stats = 6;
+    TransactionStateQuery transaction_state = 7;
   }
+}
+
+// The state of one transactional id (capability state.read.transaction-state).
+message TransactionStateQuery {
+  string transactional_id = 1;
 }
 
 // The connection accounting of the named brokers; none named is every broker (capability state.read.connection-stats).
@@ -1083,7 +1089,25 @@ message StateValue {
     GroupStateValue group_state = 4;
     TopologyValue topology = 5;
     ConnectionStatsValue connection_stats = 6;
+    TransactionStateValue transaction_state = 7;
   }
+}
+
+// The state of a transactional id as the cluster reports it.
+message TransactionStateValue {
+  string transactional_id = 1;
+  // False: the cluster has no producer for the id. Then every other field is unset; this is not an empty transaction.
+  bool exists = 2;
+  // The cluster's own name of the state (for example Ongoing, or Empty when no transaction is open).
+  string state = 3;
+  int64 producer_id = 4;
+  int32 producer_epoch = 5;
+  // The timeout the producer asked for, in milliseconds.
+  int32 timeout_ms = 6;
+  // When the open transaction began, epoch milliseconds. Not set when none is open (never -1, never 0).
+  optional int64 start_ms = 7;
+  // The partitions the open transaction has added, in topic and partition order.
+  repeated PartitionRef partitions = 8;
 }
 
 // One entry per broker, in id order. accepted counts connections admitted into normal handling, rejected those the

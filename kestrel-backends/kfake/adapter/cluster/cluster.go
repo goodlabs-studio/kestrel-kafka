@@ -232,6 +232,7 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
+	eng.SetInternalProbe(tr.CurrentRequestInternal)
 	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	for _, t := range spec.Topics {
 		cl.noteTopicConfig(t.Name, t.Configs) // created on kfake directly above, so the wrapper learns the limit here
@@ -656,6 +657,9 @@ type Request struct {
 func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 	c.c.ControlKey(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 		c.c.KeepControl()
+		if c.tr.CurrentRequestInternal() {
+			return nil, nil, false // the backend's own request: no executor decides for it
+		}
 		p, isProduce := r.(*kmsg.ProduceRequest)
 		d := decide(Request{NoResponse: isProduce && p.Acks == 0, Rewrite: func(spec PartialSpec) PartialResult { return c.rewritePartial(r, spec) }})
 		switch d.Kind {

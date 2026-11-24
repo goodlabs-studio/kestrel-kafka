@@ -63,6 +63,13 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		if err == nil {
 			value = groupValue(group, g)
 		}
+	case capability.StateTransactionState:
+		var txn cluster.Transaction
+		id := query.GetTransactionState().GetTransactionalId()
+		txn, at, err = sess.TransactionState(ctx, id)
+		if err == nil {
+			value = transactionValue(id, txn)
+		}
 	case capability.StateTopology:
 		var topology cluster.Topology
 		topology, at, err = sess.Topology(query.GetTopology().GetTopics(), query.GetTopology().GetGroups())
@@ -122,6 +129,11 @@ func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition
 			return "", nil, "", errors.New("a group state query names its group")
 		}
 		return capability.StateGroupState, nil, q.GetGroupState().GetGroup(), nil
+	case q.GetTransactionState() != nil:
+		if q.GetTransactionState().GetTransactionalId() == "" {
+			return "", nil, "", errors.New("a transaction state query names its transactional id")
+		}
+		return capability.StateTransactionState, nil, "", nil
 	case q.GetTopology() != nil:
 		t := q.GetTopology()
 		if len(t.GetTopics())+len(t.GetGroups()) == 0 {
@@ -195,6 +207,24 @@ func connectionStatsValue(stats map[int32]cluster.ConnStats) *wire.StateValue {
 		body.Brokers = append(body.Brokers, &wire.ConnectionStatsValue_Broker{BrokerId: id, Accepted: st.Accepted, Rejected: st.Rejected, Open: int64(st.Open)})
 	}
 	return &wire.StateValue{Value: &wire.StateValue_ConnectionStats{ConnectionStats: body}}
+}
+
+func transactionValue(id string, t cluster.Transaction) *wire.StateValue {
+	body := &wire.TransactionStateValue{TransactionalId: id, Exists: t.Exists}
+	if t.Exists {
+		body.State = t.State
+		body.ProducerId = t.ProducerID
+		body.ProducerEpoch = t.ProducerEpoch
+		body.TimeoutMs = t.TimeoutMillis
+		if t.StartMillis >= 0 {
+			start := t.StartMillis
+			body.StartMs = &start
+		}
+		for _, p := range t.Partitions {
+			body.Partitions = append(body.Partitions, partitionRef(p))
+		}
+	}
+	return &wire.StateValue{Value: &wire.StateValue_TransactionState{TransactionState: body}}
 }
 
 func topologyValue(t cluster.Topology) *wire.StateValue {

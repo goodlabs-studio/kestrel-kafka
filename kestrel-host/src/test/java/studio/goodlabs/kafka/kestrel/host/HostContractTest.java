@@ -1936,6 +1936,73 @@ class HostContractTest {
                 .extracting(e -> e.getConnectionClosed().getConnectionId()).doesNotHaveDuplicates();
     }
 
+    private static RemoteProto.StateQuery transactionQuery(String transactionalId) {
+        return RemoteProto.StateQuery.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateQuery.newBuilder().setTransactionalId(transactionalId)).build();
+    }
+
+    @Test
+    void c155_aTransactionStateIsAWitnessOfTheIdAskedForAnAbsentIdDoesNotExistAndAnOpenTransactionStatesItsStartAndPartitions() {
+        backend.stateScript = request -> {
+            String asked = ((studio.goodlabs.kafka.kestrel.domain.state.StateQuery.TransactionState) request.query()).transactionalId();
+            StateValue value = asked.equals("open")
+                    ? new StateValue.TransactionStateValue("open", true, "Ongoing", 7, 2, 45_000, OptionalLong.of(1_700_000_000_000L),
+                            List.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 1),
+                                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0)))
+                    : asked.equals("idle")
+                            ? new StateValue.TransactionStateValue("idle", true, "Empty", 8, 0, 30_000, OptionalLong.empty(), List.of())
+                            : new StateValue.TransactionStateValue(asked, false, "", 0, 0, 0, OptionalLong.empty(), List.of());
+            return snapshot(request.query(), value, OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        };
+        String id = open("k1").getSessionId();
+        RemoteProto.StateGuarantee unordered = RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED;
+
+        RemoteProto.TransactionStateValue open = session.state.readState(read(id, transactionQuery("open"), unordered))
+                .getPresent().getTransactionState();
+        RemoteProto.TransactionStateValue idle = session.state.readState(read(id, transactionQuery("idle"), unordered))
+                .getPresent().getTransactionState();
+        RemoteProto.TransactionStateValue absent = session.state.readState(read(id, transactionQuery("never"), unordered))
+                .getPresent().getTransactionState();
+
+        assertThat(open.getTransactionalId()).isEqualTo("open");
+        assertThat(open.getExists()).isTrue();
+        assertThat(open.getState()).isEqualTo("Ongoing");
+        assertThat(open.getProducerId()).isEqualTo(7);
+        assertThat(open.getProducerEpoch()).isEqualTo(2);
+        assertThat(open.getTimeoutMs()).isEqualTo(45_000);
+        assertThat(open.getStartMs()).isEqualTo(1_700_000_000_000L);
+        assertThat(open.getPartitionsList()).as("in topic and partition order").extracting(p -> p.getTopic() + "-" + p.getPartition())
+                .containsExactly("t-0", "t-1");
+        assertThat(idle.getExists()).isTrue();
+        assertThat(idle.hasStartMs()).as("no transaction is open, so no start is stated: not set is not zero").isFalse();
+        assertThat(idle.getPartitionsCount()).isZero();
+        assertThat(absent.getExists()).as("an id the backend has no producer for does not exist").isFalse();
+        assertThat(absent.hasState() || absent.hasProducerId() || absent.hasProducerEpoch() || absent.hasTimeoutMs() || absent.hasStartMs())
+                .as("and states nothing else, which is not an empty transaction").isFalse();
+        assertThat(refusedWith(() -> session.state.readState(read(id, transactionQuery(""), unordered))))
+                .as("a query names its transactional id").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+    }
+
+    @Test
+    void c156_aTransactionStateThatContradictsItselfIsNeverReadAsAnEmptyTransaction() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.StateWitness well = RemoteProto.StateWitness.newBuilder()
+                .setPresent(RemoteProto.StateValue.newBuilder().setTransactionState(RemoteProto.TransactionStateValue.newBuilder()
+                        .setTransactionalId("t").setExists(false)))
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setProvenance("p").build();
+        RemoteProto.StateWitness absentWithAState = well.toBuilder().setPresent(RemoteProto.StateValue.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateValue.newBuilder().setTransactionalId("t").setExists(false).setState("Ongoing"))).build();
+        RemoteProto.StateWitness presentWithNoState = well.toBuilder().setPresent(RemoteProto.StateValue.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateValue.newBuilder().setTransactionalId("t").setExists(true))).build();
+        RemoteProto.StateWitness presentWithAState = well.toBuilder().setPresent(RemoteProto.StateValue.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateValue.newBuilder().setTransactionalId("t").setExists(true).setState("Empty"))).build();
+
+        assertThat(reader.witness(well)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(reader.witness(presentWithAState)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(reader.witness(absentWithAState)).as("an id that does not exist states nothing").isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+        assertThat(reader.witness(presentWithNoState)).as("an id that exists states its state").isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+    }
+
     @Test
     void c143_anUnspecifiedOrUnknownCloseReasonIsNeverReadAsAPeerCloseAnOutageOrACrash() {
         RemoteReader reader = new RemoteReader();

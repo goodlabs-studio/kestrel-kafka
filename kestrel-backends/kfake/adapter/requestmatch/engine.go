@@ -31,6 +31,8 @@ type Engine struct {
 	// connector says which connection the request being handled arrived on, when exactly one held it,
 	// set once before traffic.
 	connector func() (string, bool)
+	// internal says whether the request being handled is one of the backend's own, set once before traffic.
+	internal func() bool
 
 	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
 }
@@ -48,6 +50,14 @@ func (e *Engine) SetRequestSizer(f func() (int, bool)) {
 func (e *Engine) SetAttributionProbe(f func() bool) {
 	e.mu.Lock()
 	e.attribution = f
+	e.mu.Unlock()
+}
+
+// SetInternalProbe sets how the engine learns that the request being handled is one of the backend's own, which only
+// the transport can know. Such a request is neither counted nor matched nor reported. Call it before traffic.
+func (e *Engine) SetInternalProbe(f func() bool) {
+	e.mu.Lock()
+	e.internal = f
 	e.mu.Unlock()
 }
 
@@ -230,6 +240,14 @@ func (e *Engine) Subscribe(fn func(Request)) {
 // observe is the control function. It never handles a request.
 func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 	e.c.KeepControl()
+
+	// A request of the backend's own is not the system under test's: it is not counted, matched or recorded.
+	e.mu.Lock()
+	internal := e.internal
+	e.mu.Unlock()
+	if internal != nil && internal() {
+		return nil, nil, false
+	}
 
 	// Resolving entities calls into the cluster, so it happens outside the engine's lock.
 	entities, _ := entitiesOf(e.c, r, func(id [16]byte, name string) { e.names.Store(id, name) })

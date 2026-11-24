@@ -37,6 +37,7 @@ public final class ContractRegistry {
         contracts.put(BrokerAvailabilityContract.SET_AVAILABILITY, BrokerAvailabilityContract.class);
         contracts.put(BrokerAvailabilityContract.CRASHED, BrokerAvailabilityContract.class);
         contracts.put(BrokerAvailabilityContract.CONNECTION_STATS, BrokerAvailabilityContract.class);
+        contracts.put(TransactionStateContract.TRANSACTION_STATE, TransactionStateContract.class);
         contracts.put(TopologyContract.TOPOLOGY, TopologyContract.class);
         contracts.put(TopologyContract.LEADER_EPOCH, TopologyContract.class);
         for (studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism mechanism : studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.values()) {

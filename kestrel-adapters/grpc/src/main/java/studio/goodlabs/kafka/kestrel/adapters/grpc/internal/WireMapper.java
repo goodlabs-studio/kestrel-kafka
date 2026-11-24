@@ -1635,6 +1635,11 @@ public final class WireMapper {
         if (query instanceof StateQuery.GroupState group) {
             return wire.setGroupState(ControlProto.GroupStateQuery.newBuilder().setGroup(group.group())).build();
         }
+        if (query instanceof StateQuery.TransactionState transaction) {
+            return wire.setTransactionState(ControlProto.TransactionStateQuery.newBuilder()
+                            .setTransactionalId(transaction.transactionalId()))
+                    .build();
+        }
         if (query instanceof StateQuery.Topology topology) {
             return wire.setTopology(ControlProto.TopologyQuery.newBuilder()
                             .addAllTopics(new java.util.TreeSet<>(topology.topics()))
@@ -1663,6 +1668,8 @@ public final class WireMapper {
                     }
                     return new StateQuery.Topology(topics, groups);
                 }
+                case TRANSACTION_STATE:
+                    return new StateQuery.TransactionState(query.getTransactionState().getTransactionalId());
                 case CONNECTION_STATS: {
                     java.util.Set<Integer> brokers = new java.util.HashSet<>(query.getConnectionStats().getBrokersList());
                     if (brokers.size() != query.getConnectionStats().getBrokersCount()) {
@@ -1760,6 +1767,18 @@ public final class WireMapper {
                             .setRejected(counts.rejected())
                             .setOpen(counts.open())));
             return wire.setConnectionStats(body).build();
+        }
+        if (value instanceof StateValue.TransactionStateValue transaction) {
+            ControlProto.TransactionStateValue.Builder body = ControlProto.TransactionStateValue.newBuilder()
+                    .setTransactionalId(transaction.transactionalId())
+                    .setExists(transaction.exists())
+                    .setState(transaction.state())
+                    .setProducerId(transaction.producerId())
+                    .setProducerEpoch(transaction.producerEpoch())
+                    .setTimeoutMs(transaction.timeoutMs());
+            transaction.startMs().ifPresent(body::setStartMs);
+            transaction.partitions().forEach(partition -> body.addPartitions(toWire(partition)));
+            return wire.setTransactionState(body).build();
         }
         if (value instanceof StateValue.TopologyValue topology) {
             ControlProto.TopologyValue.Builder body = ControlProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
@@ -1881,6 +1900,26 @@ public final class WireMapper {
                     }
                 }
                 return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case TRANSACTION_STATE: {
+                ControlProto.TransactionStateValue transaction = value.getTransactionState();
+                List<TopicPartition> partitions = new java.util.ArrayList<>();
+                for (ControlProto.PartitionRef partition : transaction.getPartitionsList()) {
+                    TopicPartition added = fromWire(partition);
+                    if (partitions.contains(added)) {
+                        throw new IllegalArgumentException("a partition is added twice in one answer");
+                    }
+                    partitions.add(added);
+                }
+                return new StateValue.TransactionStateValue(
+                        transaction.getTransactionalId(),
+                        transaction.getExists(),
+                        transaction.getState(),
+                        transaction.getProducerId(),
+                        transaction.getProducerEpoch(),
+                        transaction.getTimeoutMs(),
+                        transaction.hasStartMs() ? java.util.OptionalLong.of(transaction.getStartMs()) : java.util.OptionalLong.empty(),
+                        partitions);
             }
             case CONNECTION_STATS: {
                 Map<Integer, StateValue.ConnectionCounts> brokers = new java.util.LinkedHashMap<>();

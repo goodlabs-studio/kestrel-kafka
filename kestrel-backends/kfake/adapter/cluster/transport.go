@@ -132,6 +132,12 @@ type Transport struct {
 	resolve TopicResolver // names topic ids in responses; set once before traffic
 
 	current *frame // the frame claimed for the request the loop is handling, until it is bound
+	// currentInternal is set when that frame is on one of the backend's own connections (see own.go): the request is
+	// the backend's, never the system under test's, and no rule, counter, hold or observation may see it.
+	currentInternal bool
+
+	// listeners are the listeners kfake holds, one per broker still in the cluster. Guarded by mu.
+	listeners []*listener
 
 	// orphans are the unclaimed frames of connections that closed. kfake reads a request off a connection
 	// before the loop handles it, so a connection that closes between the two (a client that leaves, a broker
@@ -333,7 +339,11 @@ func (t *Transport) listenFn(bindHost, advertisedHost string) func(network, addr
 		if err != nil {
 			return nil, err
 		}
-		return &listener{Listener: l, t: t, advertised: advertisedHost}, nil
+		ln := &listener{Listener: l, t: t, advertised: advertisedHost, own: make(chan net.Conn), accepted: make(chan acceptResult), done: make(chan struct{})}
+		t.mu.Lock()
+		t.listeners = append(t.listeners, ln)
+		t.mu.Unlock()
+		return ln, nil
 	}
 }
 
@@ -341,6 +351,52 @@ type listener struct {
 	net.Listener
 	t          *Transport
 	advertised string
+
+	// own carries the backend's own connections (see own.go): they are handed to kfake through the same Accept as every
+	// other connection, so kfake serves them as it serves any client, but they never touch the socket.
+	own chan net.Conn
+	// accepted carries what the socket accepted, so that Accept can wait for it and for an own connection together.
+	accepted  chan acceptResult
+	pump      sync.Once
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+type acceptResult struct {
+	conn net.Conn
+	err  error
+}
+
+// Close ends the listener and, with it, the pump that feeds Accept and any own connection waiting to be handed over.
+func (l *listener) Close() error {
+	l.closeOnce.Do(func() { close(l.done) })
+	l.t.mu.Lock()
+	for i, other := range l.t.listeners {
+		if other == l {
+			l.t.listeners = append(l.t.listeners[:i], l.t.listeners[i+1:]...)
+			break
+		}
+	}
+	l.t.mu.Unlock()
+	return l.Listener.Close()
+}
+
+// acceptLoop is the one goroutine that accepts from the socket; its results are what Accept admits.
+func (l *listener) acceptLoop() {
+	for {
+		c, err := l.Listener.Accept()
+		select {
+		case l.accepted <- acceptResult{conn: c, err: err}:
+		case <-l.done:
+			if c != nil {
+				_ = c.Close()
+			}
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // Addr is the address clients are told to use: the advertised host on the port that is bound.
@@ -356,11 +412,44 @@ func (advertisedAddr) Network() string  { return "tcp" }
 func (a advertisedAddr) String() string { return string(a) }
 
 func (l *listener) Accept() (net.Conn, error) {
+	l.pump.Do(func() { go l.acceptLoop() })
 	for {
-		c, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
+		select {
+		case r := <-l.accepted:
+			if r.err != nil {
+				return nil, r.err
+			}
+			if conn, ok := l.admit(r.conn); ok {
+				return conn, nil
+			}
+		case c := <-l.own:
+			return l.admitOwn(c), nil
+		case <-l.done:
+			return nil, net.ErrClosed
 		}
+	}
+}
+
+// admitOwn makes a connection of the backend's own a tconn that is neither observed nor accounted for: it has no
+// connection id, counts in no broker's statistics, is not on a port (so no availability outage or removal reaches it),
+// and no connection rule is consulted for it. Its frames are still queued, so that the request loop can tell its
+// requests from every other one (see stage).
+func (l *listener) admitOwn(c net.Conn) net.Conn {
+	tc := &tconn{Conn: c, t: l.t, internal: true, lost: make(chan struct{})}
+	l.t.mu.Lock()
+	if l.t.shutdown {
+		l.t.mu.Unlock()
+		_ = c.Close()
+		return tc
+	}
+	l.t.conns[tc] = struct{}{}
+	l.t.mu.Unlock()
+	return tc
+}
+
+// admit applies the availability gate and the connection rules to a connection the socket accepted, and wraps it.
+func (l *listener) admit(c net.Conn) (net.Conn, bool) {
+	{
 		l.t.mu.Lock()
 		// A connection accepted before an observer was attached (the backend's own probes while the
 		// session starts) is never reported: the stream holds what the system under test did.
@@ -380,7 +469,7 @@ func (l *listener) Accept() (net.Conn, error) {
 			}
 			// A rejected connection has no admitted lifecycle: no id is minted for the trace and no request exists.
 			_ = c.Close()
-			continue
+			return nil, false
 		}
 		armed, spec, ok := l.t.takeRefuseLocked()
 		if ok && spec == nil {
@@ -389,7 +478,7 @@ func (l *listener) Accept() (net.Conn, error) {
 			// The refused connection never reaches kfake: it is closed here, before any byte is read, and the
 			// loop accepts the next one (D2-01).
 			l.t.refuse(c, id, armed, obs)
-			continue
+			return nil, false
 		}
 		var conn net.Conn = c
 		if l.t.tls != nil {
@@ -408,7 +497,7 @@ func (l *listener) Accept() (net.Conn, error) {
 			ps.stats.Open++
 		}
 		l.t.mu.Unlock()
-		return tc, nil
+		return tc, true
 	}
 }
 
@@ -523,6 +612,10 @@ type tconn struct {
 
 	// stall is set when a connection rule stalls this connection at accept (D2-04, D2-06 to D2-08).
 	stall *connStall
+
+	// internal marks a connection of the backend's own (see own.go). It is set at creation, by the transport, and never
+	// by anything a client sends, so the origin of a request is established by the backend and not claimed by a client.
+	internal bool
 
 	mu       sync.Mutex
 	buf      []byte
@@ -639,6 +732,12 @@ func (c *tconn) dropAnswered() {
 // Write is called by kfake once per response; the first 8 bytes are size and correlation id.
 func (c *tconn) Write(p []byte) (int, error) {
 	if len(p) < 8 {
+		return c.writeThrough(p)
+	}
+	if c.internal {
+		// The backend's own request: its response is the genuine answer of the cluster, unpatched, unsubstituted and
+		// unrecorded, and its frame leaves the queue like any other.
+		c.answered(int32(binary.BigEndian.Uint32(p[4:8])))
 		return c.writeThrough(p)
 	}
 	if c.observed {
@@ -993,6 +1092,7 @@ func (t *Transport) stage(r kmsg.Request) {
 		best.orphanTaken = true
 	}
 	t.current = best
+	t.currentInternal = best != nil && best.conn.internal
 	t.currentAmbiguous = tolerated
 	t.currentCandidates = nil
 	if tolerated {
@@ -1307,6 +1407,15 @@ func (t *Transport) refuseAmbiguous(requestID, action string) bool {
 		obs.Defect(fmt.Errorf("transport: asked to %s for request %s, whose connection could not be attributed", action, requestID))
 	}
 	return true
+}
+
+// CurrentRequestInternal reports whether the request the request loop is handling now is one of the backend's own
+// (see own.go), so that the engine and the executors let it through untouched. Valid in the same place as
+// CurrentRequestBytes.
+func (t *Transport) CurrentRequestInternal() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.currentInternal
 }
 
 // CurrentRequestAmbiguous reports whether the request the request loop is handling now was held by

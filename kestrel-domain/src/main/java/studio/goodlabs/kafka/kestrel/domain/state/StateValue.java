@@ -192,6 +192,45 @@ public sealed interface StateValue {
     }
 
     /**
+     * A transactional id as the backend holds it. {@code exists} is false for an id the cluster has no producer for, and
+     * then nothing else is set; it is not a producer with no transaction. {@code state} is the backend's own name for the
+     * state of the transaction (for example {@code Ongoing}, or {@code Empty} when none is open). {@code startMs} is when
+     * the open transaction began, in epoch milliseconds, and is absent when none is open: never zero, never negative.
+     * {@code partitions} are the partitions the open transaction has added, in topic and partition order.
+     */
+    record TransactionStateValue(
+            String transactionalId,
+            boolean exists,
+            String state,
+            long producerId,
+            int producerEpoch,
+            int timeoutMs,
+            OptionalLong startMs,
+            List<TopicPartition> partitions)
+            implements StateValue {
+        public TransactionStateValue {
+            Objects.requireNonNull(transactionalId, "transactionalId");
+            Objects.requireNonNull(state, "state");
+            Objects.requireNonNull(startMs, "startMs");
+            partitions = List.copyOf(partitions);
+            if (!exists && (!state.isEmpty() || producerId != 0 || producerEpoch != 0 || timeoutMs != 0 || startMs.isPresent() || !partitions.isEmpty())) {
+                throw new IllegalArgumentException("an id the cluster has no producer for has no state, producer, timeout or partitions");
+            }
+            if (exists && state.isEmpty()) {
+                throw new IllegalArgumentException("a transactional id that exists has a state");
+            }
+            if (startMs.isPresent() && startMs.getAsLong() <= 0) {
+                throw new IllegalArgumentException("a transaction start is a positive epoch time, or absent: " + startMs.getAsLong());
+            }
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.TransactionState asked && asked.transactionalId().equals(transactionalId);
+        }
+    }
+
+    /**
      * One member of a group: the id the broker gave it, its static instance id if it has one, and the partitions
      * it is assigned, by topic. The assignment is what the broker holds, which is not necessarily what the member
      * has yet acted on.

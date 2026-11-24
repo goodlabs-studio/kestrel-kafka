@@ -152,6 +152,13 @@ final class RemoteReader {
                     ? group.hasState()
                     : !group.hasState() && !group.hasEpoch() && !group.hasProtocol() && group.getMembersCount() == 0;
         }
+        if (value.getValueCase() == RemoteProto.StateValue.ValueCase.TRANSACTION_STATE) {
+            RemoteProto.TransactionStateValue transaction = value.getTransactionState();
+            return transaction.getExists()
+                    ? transaction.hasState()
+                    : !transaction.hasState() && !transaction.hasProducerId() && !transaction.hasProducerEpoch() && !transaction.hasTimeoutMs()
+                            && !transaction.hasStartMs() && transaction.getPartitionsCount() == 0;
+        }
         if (value.getValueCase() == RemoteProto.StateValue.ValueCase.TOPOLOGY) {
             for (RemoteProto.TopologyValue.Topic topic : value.getTopology().getTopicsList()) {
                 boolean ok = topic.getExists()

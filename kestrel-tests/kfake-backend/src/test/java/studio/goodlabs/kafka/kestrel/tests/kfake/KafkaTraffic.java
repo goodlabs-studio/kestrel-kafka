@@ -65,6 +65,7 @@ final class KafkaTraffic
                 InitProducerIdFaultContract.InitProducerIdTraffic,
                 TransactionFaultContract.TransactionTraffic,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic,
+                studio.goodlabs.kafka.kestrel.contract.TransactionStateContract.TransactionStateTraffic,
                 FetchFaultContract.FetchTraffic,
                 studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic,
                 studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic,
@@ -1174,9 +1175,16 @@ final class KafkaTraffic
 
     @Override
     public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction begin(ClusterSession session, int records) {
+        return begin(session, "kestrel-visibility-" + System.nanoTime(), java.time.Duration.ofSeconds(60), records);
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction begin(
+            ClusterSession session, String transactionalId, java.time.Duration timeout, int records) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
-        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "kestrel-visibility-" + System.nanoTime());
+        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, transactionalId);
+        config.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, (int) timeout.toMillis());
         config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 30_000);
         config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 60_000);
         config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 30_000);

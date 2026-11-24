@@ -1,6 +1,8 @@
 package session
 
 import (
+	"context"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
 )
 
@@ -51,6 +53,16 @@ func (s *Session) GroupState(group string) (cluster.Group, StateRead, error) {
 	}
 	g, err := s.cl.GroupState(group)
 	return g, at, err
+}
+
+// TransactionState reads the state of a transactional id, by asking the cluster (see cluster.TransactionState).
+func (s *Session) TransactionState(ctx context.Context, id string) (cluster.Transaction, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return cluster.Transaction{}, at, err
+	}
+	t, err := s.cl.TransactionState(ctx, id)
+	return t, at, err
 }
 
 // Topology reads the brokers there are and the named topics and group coordinators.

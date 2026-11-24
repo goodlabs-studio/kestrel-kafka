@@ -117,6 +117,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.CompactionContract,
                 ConnectionFaultContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
+                studio.goodlabs.kafka.kestrel.contract.TransactionStateContract,
                 studio.goodlabs.kafka.kestrel.contract.TlsContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionAmbiguityContract,
                 studio.goodlabs.kafka.kestrel.contract.GroupLifecycleContract,
@@ -227,6 +228,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic> transactionVisibilityTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.TransactionStateContract.TransactionStateTraffic> transactionStateTraffic() {
         return Optional.of(traffic());
     }
 

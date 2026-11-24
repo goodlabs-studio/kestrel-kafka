@@ -806,7 +806,15 @@ message StateQuery {
     TopologyQuery topology = 5;
     // Proposed (feature `witness.query.connection-stats.v1`).
     ConnectionStatsQuery connection_stats = 6;
+    // Proposed (feature `witness.query.transaction-state.v1`).
+    TransactionStateQuery transaction_state = 7;
   }
+}
+
+// The state of one transactional id as the backend holds it. An id the backend has no producer for is a present witness whose
+// value says `exists = false`, not a producer with no transaction. `transactional_id` must be stated.
+message TransactionStateQuery {
+  string transactional_id = 1;
 }
 
 // The connection accounting of the named brokers; none named is every broker.
@@ -886,7 +894,24 @@ message StateValue {
     GroupStateValue group_state = 4;
     TopologyValue topology = 5;
     ConnectionStatsValue connection_stats = 6;
+    TransactionStateValue transaction_state = 7;
   }
+}
+
+// A transactional id as the backend holds it. `exists = false` has no state, producer, timeout, start or partition; for an id that
+// exists `state` is set (an unset state of an existing id is an unrecognised witness on the reader, tier 2). `state` is the
+// backend's own name for the state of the transaction (for example Ongoing, or Empty when none is open). `start_ms`, epoch
+// milliseconds, is set only while a transaction is open: not set means none is open, never 0. `partitions` are the ones the open
+// transaction has added, in topic and partition order.
+message TransactionStateValue {
+  string transactional_id = 1;
+  bool exists = 2;
+  optional string state = 3;
+  optional int64 producer_id = 4;
+  optional int32 producer_epoch = 5;
+  optional int32 timeout_ms = 6;
+  optional int64 start_ms = 7;
+  repeated TopicPartitionRef partitions = 8;
 }
 
 // One entry per broker, in id order, cumulative over the session (restoring a broker never resets them). `accepted` counts

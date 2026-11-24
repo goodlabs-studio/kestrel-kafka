@@ -89,6 +89,10 @@ const (
 	// StateConnectionStats is the connection accounting of a broker (accepted, rejected, open), read from the transport.
 	StateConnectionStats = "state.read.connection-stats"
 
+	// StateTransactionState is the state of a transactional id (state, producer, timeout, open partitions), read by the backend
+	// putting DescribeTransactions to its own cluster on a connection of its own (own.go), because kfake exports no transaction state.
+	StateTransactionState = "state.read.transaction-state"
+
 	// Endpoints is the choice of bind host, advertised host and ports (#83).
 	Endpoints = "cluster.endpoints"
 
@@ -385,7 +389,7 @@ var AdminErrorCodes = map[int16][]int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,

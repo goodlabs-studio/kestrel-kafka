@@ -859,6 +859,48 @@ public final class ObservingBackend implements ClusterBackend {
         return this;
     }
 
+    /** One deliberate departure from the transaction state contract: each must be caught by {@link TransactionStateContract}. */
+    public enum TxnStateFlaw {
+        NONE,
+        /** An id the cluster never saw is reported as a producer with no transaction open. */
+        UNKNOWN_ID_EXISTS,
+        /** An open transaction is reported as one that is not open: no partition, no start, the idle state. */
+        OPEN_REPORTED_AS_IDLE,
+        /** A transaction that ended still reports the partitions it had added. */
+        PARTITIONS_KEPT_AFTER_END,
+        /** A transaction that ended still reports a start, an invented one. */
+        START_INVENTED_AFTER_END,
+        /** The timeout reported is a default, not the one the producer asked for. */
+        TIMEOUT_DEFAULTED,
+        /** Every transactional id is reported as the same producer. */
+        PRODUCER_SHARED_BETWEEN_IDS,
+        /** Reading the state ends the transaction it reads. */
+        READ_ENDS_THE_TRANSACTION,
+        /** The read is observed as a request of the system under test. */
+        READ_OBSERVED_AS_CLIENT_TRAFFIC
+    }
+
+    /** The capability the double advertises to be held to {@link TransactionStateContract}; apart from the rest, so a test class that does not implement it is not asked to. */
+    public static final Set<CapabilityId> ALL_TRANSACTION_STATE = Set.of(TransactionStateContract.TRANSACTION_STATE);
+
+    /** Every transaction state flaw, for the bites test. */
+    public static final List<TxnStateFlaw> ALL_TXN_STATE_FLAWS =java.util.Arrays.stream(TxnStateFlaw.values())
+            .filter(f -> f != TxnStateFlaw.NONE).toList();
+
+    private volatile TxnStateFlaw txnStateFlaw = TxnStateFlaw.NONE;
+
+    /** This double, with this deliberate departure from the transaction state contract. */
+    public ObservingBackend withTxnStateFlaw(TxnStateFlaw txnStateFlaw) {
+        this.txnStateFlaw = txnStateFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double has named transactions whose state a witness reads. */
+    public TransactionStateContract.TransactionStateTraffic transactionStateTraffic() {
+        return (session, transactionalId, timeout, records) ->
+                ((Session) session).beginNamedTransaction(transactionalId, timeout, records);
+    }
+
     /** What a backend's test class supplies so the double has transactions and readers of both isolation levels. */
     public TransactionVisibilityContract.TransactionVisibilityTraffic transactionVisibilityTraffic() {
         return new TransactionVisibilityContract.TransactionVisibilityTraffic() {
@@ -1343,6 +1385,101 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        /** What the double knows of one transactional id. */
+        private final class NamedTransaction {
+            final long producerId;
+            final int timeoutMs;
+            final long startMs;
+            boolean open = true;
+
+            NamedTransaction(long producerId, int timeoutMs, long startMs) {
+                this.producerId = producerId;
+                this.timeoutMs = timeoutMs;
+                this.startMs = startMs;
+            }
+        }
+
+        private final Map<String, NamedTransaction> namedTransactions = new java.util.LinkedHashMap<>();
+        private long nextProducerId = 4000;
+
+        /** One request of the system under test, observed as {@code api}. */
+        private void observeClientRequest(short api) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey(api), (short) 0, 0, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, 1), Optional.empty()));
+        }
+
+        /** A transactional producer with an id and a timeout begins a transaction and has records acknowledged. */
+        TransactionVisibilityContract.OpenTransaction beginNamedTransaction(
+                String transactionalId, java.time.Duration timeout, int records) {
+            TransactionVisibilityContract.OpenTransaction inner = beginTransaction(records);
+            synchronized (lock) {
+                namedTransactions.put(transactionalId, new NamedTransaction(
+                        nextProducerId++, (int) timeout.toMillis(), System.currentTimeMillis()));
+            }
+            return new TransactionVisibilityContract.OpenTransaction() {
+                @Override
+                public void commit() {
+                    observeClientRequest(TransactionStateContract.END_TXN);
+                    inner.commit();
+                    ended();
+                }
+
+                @Override
+                public void abort() {
+                    observeClientRequest(TransactionStateContract.END_TXN);
+                    inner.abort();
+                    ended();
+                }
+
+                private void ended() {
+                    synchronized (lock) {
+                        namedTransactions.get(transactionalId).open = false;
+                    }
+                }
+
+                @Override
+                public void close() {
+                    inner.close();
+                }
+            };
+        }
+
+        /** The state of one transactional id, as the double holds it. */
+        private StateValue transactionState(StateQuery.TransactionState asked) {
+            if (txnStateFlaw == TxnStateFlaw.READ_OBSERVED_AS_CLIENT_TRAFFIC) {
+                observeClientRequest(TransactionStateContract.DESCRIBE_TRANSACTIONS);
+            }
+            synchronized (lock) {
+                NamedTransaction txn = namedTransactions.get(asked.transactionalId());
+                if (txn == null) {
+                    return txnStateFlaw == TxnStateFlaw.UNKNOWN_ID_EXISTS
+                            ? new StateValue.TransactionStateValue(asked.transactionalId(), true, "Empty", 1, 0, 0, OptionalLong.empty(), List.of())
+                            : new StateValue.TransactionStateValue(asked.transactionalId(), false, "", 0, 0, 0, OptionalLong.empty(), List.of());
+                }
+                boolean open = txn.open && txnStateFlaw != TxnStateFlaw.OPEN_REPORTED_AS_IDLE;
+                boolean partitions = open || (!txn.open && txnStateFlaw == TxnStateFlaw.PARTITIONS_KEPT_AFTER_END);
+                boolean start = open || (!txn.open && txnStateFlaw == TxnStateFlaw.START_INVENTED_AFTER_END);
+                StateValue.TransactionStateValue value = new StateValue.TransactionStateValue(
+                        asked.transactionalId(), true, open ? "Ongoing" : "Empty",
+                        txnStateFlaw == TxnStateFlaw.PRODUCER_SHARED_BETWEEN_IDS ? 4000 : txn.producerId, 0,
+                        txnStateFlaw == TxnStateFlaw.TIMEOUT_DEFAULTED ? 60_000 : txn.timeoutMs,
+                        start ? OptionalLong.of(txn.startMs) : OptionalLong.empty(),
+                        partitions ? List.of(STATE_PARTITION) : List.of());
+                if (txnStateFlaw == TxnStateFlaw.READ_ENDS_THE_TRANSACTION) {
+                    txn.open = false;
+                }
+                return value;
+            }
+        }
+
         /** A transactional producer's transaction of {@code records} records, begun and not ended. */
         TransactionVisibilityContract.OpenTransaction beginTransaction(int records) {
             StateModel model = stateModel();
@@ -1579,6 +1716,9 @@ public final class ObservingBackend implements ClusterBackend {
         private StateValue valueFor(StateQuery query) {
             if (query instanceof StateQuery.ConnectionStats stats) {
                 return connectionStats(stats);
+            }
+            if (query instanceof StateQuery.TransactionState transaction) {
+                return transactionState(transaction);
             }
             StateModel model = stateModel();
             synchronized (model) {

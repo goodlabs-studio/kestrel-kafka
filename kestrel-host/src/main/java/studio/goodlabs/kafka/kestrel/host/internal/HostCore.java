@@ -72,7 +72,8 @@ public final class HostCore {
     /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
-            "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1");
+            "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1",
+            "witness.query.transaction-state.v1");
     /**
      * What a host that serves cluster mutations adds (Proposed): the service and one feature per kind, so a consumer states
      * the one it needs. Served with the fault API: a host started without faults is exactly the surface before it.
