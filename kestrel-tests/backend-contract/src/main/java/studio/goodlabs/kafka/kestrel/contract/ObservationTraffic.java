@@ -67,6 +67,17 @@ public interface ObservationTraffic {
     }
 
     /**
+     * The error code of {@code contract-topic}-0 in the response to <em>one Produce request written by hand on the wire</em>,
+     * by something that is not a Kafka client (a raw connection that encodes the request and decodes the response itself), so
+     * what the backend answered is read exactly as encoded. A Kafka client interprets some codes (a duplicate sequence number
+     * is an acknowledged duplicate to it, so it reports no error), which is why a code a client absorbs can be proven only
+     * this way. A backend that advertises such a code must supply it.
+     */
+    default java.util.OptionalInt nativeProduceErrorCode(ClusterSession session) {
+        throw new UnsupportedOperationException("this traffic driver cannot send a native Produce");
+    }
+
+    /**
      * How many records the log of {@code contract-topic}, partition 0, holds, read through a Kafka
      * client. This is the only way to show that a request was <em>applied</em>, which is what an
      * after-apply fault promises, so a backend that advertises one must supply it.

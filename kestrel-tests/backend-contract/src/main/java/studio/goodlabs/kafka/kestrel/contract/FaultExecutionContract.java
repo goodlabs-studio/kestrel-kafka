@@ -53,6 +53,14 @@ public interface FaultExecutionContract extends ObservationFixture {
     Pattern DISCONNECT = Pattern.compile("fault\\.([a-z-]+)\\.(disconnect|reset)\\.api-(\\d+)");
     Pattern OBSERVE = Pattern.compile("fault\\.observe\\.api-(\\d+)");
 
+    /**
+     * Produce error codes a Kafka client does not report as an error: it reads {@code DUPLICATE_SEQUENCE_NUMBER} (46) as the
+     * acknowledgment of a duplicate. Their injection is proven by what the backend wrote (the recorded response), by a native
+     * Produce read exactly as encoded, and by the log (nothing was applied), and the client's handling is asserted separately:
+     * it acknowledges. A code is never left unadvertised only because a client absorbs it.
+     */
+    java.util.Set<Integer> CLIENT_ABSORBED_PRODUCE_ERRORS = java.util.Set.of(46);
+
     /** Whether {@code capability} is a member of the qualified fault family. */
     static boolean isFaultExecutionId(CapabilityId capability) {
         String id = capability.value();
@@ -154,7 +162,41 @@ public interface FaultExecutionContract extends ObservationFixture {
                 ObservationTraffic.ProduceResult second = traffic.produce(session);
 
                 String id = capability.value();
-                if (rule.action() instanceof RuleAction.ReturnError error) {
+                if (rule.action() instanceof RuleAction.ReturnError error
+                        && rule.phase() == RequestPhase.BEFORE_APPLY
+                        && rule.selector().api().value() == 0
+                        && CLIENT_ABSORBED_PRODUCE_ERRORS.contains((int) error.error().value())) {
+                    // The client absorbs it: it is acknowledged (the duplicate it believes it sent), and nothing was applied.
+                    assertThat(first.acknowledged())
+                            .as("%s: a Kafka client reads this code as the acknowledgment of a duplicate", id).isTrue();
+                    assertFaultRecorded(probe, rule, id);
+                    if (createBackend().capabilities().supports(
+                            studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities.RESPONSE_WRITTEN)) {
+                        ScenarioEvent.FaultApplied applied = probe.events().stream()
+                                .filter(e -> e instanceof ScenarioEvent.FaultApplied)
+                                .map(e -> (ScenarioEvent.FaultApplied) e).findFirst().orElseThrow();
+                        assertThat(probe.awaitFirst(
+                                        ScenarioEvent.ResponseWritten.class,
+                                        w -> w.requestId().equals(applied.requestId()),
+                                        observationTimeout()))
+                                .as("%s: the response written for the faulted request is recorded, attributed to the fault", id)
+                                .hasValueSatisfying(w -> {
+                                    assertThat(w.error()).as("%s: and carries the injected code", id)
+                                            .hasValueSatisfying(e -> assertThat((int) e.value()).isEqualTo(error.error().value()));
+                                    assertThat(w.causedBy()).contains(applied.eventId());
+                                });
+                    }
+                    assertThat(traffic.recordsInLog(session))
+                            .as("%s: the faulted request was answered before it was applied, though the client believes it a "
+                                    + "duplicate; only the later request (the second Produce) is in the log", id)
+                            .isEqualTo(1);
+                    // The same code read exactly as encoded, by a native Produce a client does not interpret.
+                    session.faults().arm(new FaultRule(
+                            new RuleId(rule.id().value() + "-native"), rule.selector(), rule.phase(), rule.action()));
+                    assertThat(traffic.nativeProduceErrorCode(session))
+                            .as("%s: the native probe reads the injected code in the response", id)
+                            .hasValue((int) error.error().value());
+                } else if (rule.action() instanceof RuleAction.ReturnError error) {
                     assertThat(first.errorCode()).as("%s: what the client was told", id).hasValue(error.error().value());
                     assertFaultRecorded(probe, rule, id);
                 } else if (rule.action() instanceof RuleAction.DisconnectConnection

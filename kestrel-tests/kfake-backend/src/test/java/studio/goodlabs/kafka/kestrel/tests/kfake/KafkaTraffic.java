@@ -198,6 +198,12 @@ final class KafkaTraffic
         }
     }
 
+    /** One Produce written by hand on a raw connection, read exactly as encoded (see {@link NativeProduceProbe}). */
+    @Override
+    public java.util.OptionalInt nativeProduceErrorCode(ClusterSession session) {
+        return NativeProduceProbe.errorCode(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+    }
+
     /** An idempotent producer of its own: one producer id and epoch, and sequences that advance from 0. */
     @Override
     public void sendIdempotentProduces(ClusterSession session, int count) {

@@ -127,7 +127,8 @@ public interface FetchFaultContract extends ObservationFixture {
     private List<ScenarioEvent> settled(FetchTraffic traffic, ClusterSession session, ObservationProbe probe) {
         long boundary = traffic.lastRecordedSequence(session);
         assertThat(probe.awaitSequence(boundary, observationTimeout()))
-                .as("the trace is delivered up to the last event of the traffic (%d)", boundary)
+                .as("the trace is delivered up to the last event of the traffic (%d); subscription error: %s; delivered so far: %d events",
+                        boundary, probe.error(), probe.events().size())
                 .isTrue();
         return probe.events();
     }

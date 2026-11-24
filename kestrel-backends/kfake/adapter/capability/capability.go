@@ -187,8 +187,8 @@ var ErrorCodes = []int16{
 	20, // NOT_ENOUGH_REPLICAS_AFTER_APPEND
 	29, // TOPIC_AUTHORIZATION_FAILED
 	45, // OUT_OF_ORDER_SEQUENCE_NUMBER
-	// 46 DUPLICATE_SEQUENCE_NUMBER is deliberately absent: a Kafka client reads it as the acknowledgment of a duplicate,
-	// so no client reports it as an error and the execution contract cannot prove what a client was told.
+	46,  // DUPLICATE_SEQUENCE_NUMBER: a Kafka client reads it as the acknowledgment of a duplicate and reports no error, so
+	//      the contract proves it through the response the backend wrote and a native probe, not through a client exception
 	47,  // INVALID_PRODUCER_EPOCH
 	59,  // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
 	120, // TRANSACTION_ABORTABLE
