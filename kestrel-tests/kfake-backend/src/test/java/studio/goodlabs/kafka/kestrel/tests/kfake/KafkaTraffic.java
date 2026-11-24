@@ -295,6 +295,28 @@ final class KafkaTraffic
         }
     }
 
+    /** One Produce whose value is random bytes of the given size (a compressor cannot shrink them), and what the client was told. */
+    @Override
+    public ProduceResult produceWithPayload(ClusterSession session, int payloadBytes) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value(), id -> producer(session));
+        byte[] value = new byte[payloadBytes];
+        new java.util.Random(7).nextBytes(value);
+        try {
+            producer.send(new ProducerRecord<>("contract-topic", 0, null, value)).get(15, TimeUnit.SECONDS);
+            return ProduceResult.ok();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof NetworkException) {
+                return ProduceResult.disconnected();
+            }
+            return ProduceResult.error(Errors.forException(e.getCause()).code());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produce neither succeeded nor failed within 15s", e);
+        }
+    }
+
     /** A member of the KIP-848 consumer protocol: it heartbeats until it is assigned the partition, then stops. */
     @Override
     public void runConsumerProtocolMember(ClusterSession session, String group) {

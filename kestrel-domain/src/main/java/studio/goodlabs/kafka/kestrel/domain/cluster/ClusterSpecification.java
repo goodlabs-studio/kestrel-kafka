@@ -82,6 +82,9 @@ public record ClusterSpecification(
         if (topics.stream().anyMatch(topic -> !topic.configs().isEmpty())) {
             derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_CONFIG));
         }
+        if (topics.stream().anyMatch(topic -> topic.configs().containsKey("max.message.bytes"))) {
+            derived.add(new CapabilityRequirement(CoreCapabilities.TOPIC_MAX_MESSAGE_BYTES));
+        }
         if (security.tls().isPresent()) {
             derived.add(new CapabilityRequirement(CoreCapabilities.CLUSTER_TLS));
         }

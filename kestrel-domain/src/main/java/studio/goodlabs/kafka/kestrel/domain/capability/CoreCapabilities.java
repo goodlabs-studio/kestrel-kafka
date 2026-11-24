@@ -30,6 +30,12 @@ public final class CoreCapabilities {
      * {@code TopicSpec} with configs, at startup or in a {@code CreateTopic} mutation.
      */
     public static final CapabilityId TOPIC_CONFIG = new CapabilityId("cluster.topic.config");
+    /**
+     * A topic created with {@code max.message.bytes} has it <em>enforced</em>: a record batch over it is refused with
+     * {@code MESSAGE_TOO_LARGE} by the backend, never merely stored. Derived from the topic's configuration, so a backend that
+     * stores the setting and ignores it is refused, not silently run.
+     */
+    public static final CapabilityId TOPIC_MAX_MESSAGE_BYTES = new CapabilityId("cluster.topic.config.max-message-bytes");
 
     /** A request for an unknown topic creates it (#84). Derived from an enabled {@code TopicAutoCreation}. */
     public static final CapabilityId TOPIC_AUTO_CREATE = new CapabilityId("cluster.topic.auto-create");

@@ -87,6 +87,14 @@ public interface ObservationTraffic {
     }
 
     /**
+     * One Produce to {@code contract-topic}, partition 0, whose value is {@code payloadBytes} bytes of data a compressor cannot
+     * shrink, and what the client was told. Needed only by a backend that advertises {@code cluster.topic.config.max-message-bytes}.
+     */
+    default ProduceResult produceWithPayload(ClusterSession session, int payloadBytes) {
+        throw new UnsupportedOperationException("this traffic driver cannot produce a payload of a given size");
+    }
+
+    /**
      * Sends {@code count} Produce requests of one record each to {@code contract-topic}, partition
      * 0, from <em>one idempotent producer</em> (one producer id and epoch, base sequences 0 to
      * count-1), and returns once the backend has handled the last. Needed only by a backend that

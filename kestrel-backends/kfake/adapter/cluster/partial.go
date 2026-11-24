@@ -58,6 +58,12 @@ func (s PartialSpec) selects(topic string, partition int32) bool {
 
 // rewritePartial removes the selected partitions from r in place, so kfake never applies them.
 func (c *Cluster) rewritePartial(r kmsg.Request, spec PartialSpec) PartialResult {
+	return c.rewriteWhere(r, func(topic string, partition int32, _ int) bool { return spec.selects(topic, partition) })
+}
+
+// rewriteWhere removes from r, in place, every partition for which selected(topic, partition, size) is true, where size is the
+// size in bytes of the records the request carries for it (0 for an API that carries none).
+func (c *Cluster) rewriteWhere(r kmsg.Request, selected func(topic string, partition int32, size int) bool) PartialResult {
 	switch req := r.(type) {
 	case *kmsg.ProduceRequest:
 		var kept []kmsg.ProduceRequestTopic
@@ -66,7 +72,7 @@ func (c *Cluster) rewritePartial(r kmsg.Request, spec PartialSpec) PartialResult
 			name := c.topicName(t.Topic, t.TopicID)
 			var keep []kmsg.ProduceRequestTopicPartition
 			for _, p := range t.Partitions {
-				if spec.selects(name, p.Partition) {
+				if selected(name, p.Partition, len(p.Records)) {
 					removed = append(removed, removedEntry{Topic: t.Topic, TopicID: t.TopicID, Partition: p.Partition})
 				} else {
 					keep = append(keep, p)
@@ -91,7 +97,7 @@ func (c *Cluster) rewritePartial(r kmsg.Request, spec PartialSpec) PartialResult
 		for _, t := range req.Topics {
 			var keep []kmsg.OffsetCommitRequestTopicPartition
 			for _, p := range t.Partitions {
-				if spec.selects(t.Topic, p.Partition) {
+				if selected(t.Topic, p.Partition, 0) {
 					removed = append(removed, removedEntry{Topic: t.Topic, Partition: p.Partition})
 				} else {
 					keep = append(keep, p)
@@ -188,6 +194,25 @@ func mergePartial(api, version int16, p []byte, removed []removedEntry, code int
 		}
 		return nil
 	})
+}
+
+// CurrentRequestID is the id of the request the request loop is handling, once the engine bound it. ok is false when no frame was
+// claimed for it.
+func (t *Transport) CurrentRequestID() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current == nil || t.current.requestID == "" {
+		return "", false
+	}
+	return t.current.requestID, true
+}
+
+// hasPartial says whether a rule already answers part of the request.
+func (t *Transport) hasPartial(requestID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.byRequest[requestID]
+	return f != nil && f.partial != nil
 }
 
 // PartialAnswer makes the response to requestID report code for the partitions that were removed from the request, merged into

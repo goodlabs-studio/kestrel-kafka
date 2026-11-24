@@ -692,8 +692,11 @@ func (c *tconn) Write(p []byte) (int, error) {
 				code := f.substitute.code
 				f.responseError = &code
 			} else {
-				// Only some partitions fail: the response has no top-level error, and its entities say which.
-				f.responseCause = f.partial.applied()
+				// Only some partitions fail: the response has no top-level error, and its entities say which. The broker's own
+				// refusal (a record over a topic's maximum) has no fault behind it, so nothing causes the response.
+				if f.partial.applied != nil {
+					f.responseCause = f.partial.applied()
+				}
 			}
 			n, werr := c.writeThrough(replaced)
 			if werr == nil && n == len(replaced) {

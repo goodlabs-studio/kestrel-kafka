@@ -27,6 +27,7 @@ public final class ContractRegistry {
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(CoreCapabilities.CLUSTER_TLS, TlsContract.class);
         contracts.put(GroupLifecycleContract.PROTOCOL, GroupLifecycleContract.class);
+        contracts.put(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.TOPIC_MAX_MESSAGE_BYTES, TopicLimitContract.class);
         contracts.put(RuleLifetimeContract.COUNTED, RuleLifetimeContract.class);
         contracts.put(RuleLifetimeContract.PERSISTENT, RuleLifetimeContract.class);
         contracts.put(ApiCeilingContract.SET_CEILING, ApiCeilingContract.class);

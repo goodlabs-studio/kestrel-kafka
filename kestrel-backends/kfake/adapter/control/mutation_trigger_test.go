@@ -92,7 +92,9 @@ func TestTheNthProduceTriggersALeaderMoveThatCompletesAfterItsResponseAndIsRecor
 			"precedes it (response at %d, fault at %d)", seq, applied.GetSequence())
 	}
 	count := 0
-	for _, ev := range h.collectUntil("s1", func(ev *wire.ScenarioEvent) bool { return ev.GetResponseWritten() != nil && ev.GetSequence() > applied.GetSequence() }) {
+	for _, ev := range h.collectUntil("s1", func(ev *wire.ScenarioEvent) bool {
+		return ev.GetResponseWritten() != nil && ev.GetSequence() > applied.GetSequence()
+	}) {
 		if ev.GetFaultApplied() != nil {
 			count++
 		}

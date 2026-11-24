@@ -366,3 +366,11 @@ Choices made by the implementation that a reviewer may want to change; each is r
 2. **Capability.** A rule that repeats needs `fault.lifetime.counted` or `fault.lifetime.persistent`, derived by `FaultCapabilities.required`. A backend that cannot repeat a rule does not advertise them and is refused at arming naming the id, never left to fire the rule once.
 3. **One-shot by nature.** A hold resolves once per hold (section 3a) and a mutation trigger claims once, so a rule that holds or triggers and repeats is refused invalid before anything is armed. A count of 0 or below -1 is invalid, never read as once.
 4. **Not built.** A lifetime in time (a rule that expires after a duration) and a lifetime counted across scope keys.
+
+## Amendment: enforced topic limits (protocol-test capabilities, #56)
+
+**Status:** Accepted with this change (additive: one derived capability and one standing behaviour of the backend, not a fault).
+
+1. **Stored is not enforced.** kfake keeps a topic's `max.message.bytes` and refuses nothing. A scenario that sets it to see the broker refuse an oversized record must not run against a backend that ignores it, so a topic created with `max.message.bytes` derives the requirement `cluster.topic.config.max-message-bytes`, and a backend that does not advertise it is refused before provisioning.
+2. **Behaviour.** For an acknowledged Produce, a partition whose record batch (as it arrives, so compressed, as Kafka compares it) exceeds the limit of its topic is refused with `MESSAGE_TOO_LARGE`; the other partitions of the request are applied normally, and a request with every partition over the limit is answered whole and applied not at all. It uses the partial-answer mechanism of the scoped-errors amendment, but it is the broker's own refusal: no `FaultApplied` is recorded and nothing causes the response; the `ResponseWritten` of that request carries the per-partition error. A rule that already answers part of the request decides.
+3. **Limits.** A limit set at creation only (a later alteration by a client is not tracked); an acks=0 Produce has no response and is left as kfake handles it; the broker-wide `message.max.bytes` is not enforced.

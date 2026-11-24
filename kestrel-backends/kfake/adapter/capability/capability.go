@@ -23,6 +23,9 @@ const (
 	DeleteTopic      = "cluster.mutation.delete-topic"
 	ExpandPartitions = "cluster.mutation.expand-partitions"
 	TopicConfig      = "cluster.topic.config"
+	// TopicMaxMessageBytes says max.message.bytes of a topic is enforced for an acknowledged Produce (the broker refuses an
+	// oversized batch with MESSAGE_TOO_LARGE), not merely stored.
+	TopicMaxMessageBytes = "cluster.topic.config.max-message-bytes"
 
 	// Broker lifecycle (#85). Only what kfake models: a broker joins or leaves for good. A broker that is
 	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
@@ -195,7 +198,7 @@ var ErrorCodes = []int16{
 	20, // NOT_ENOUGH_REPLICAS_AFTER_APPEND
 	29, // TOPIC_AUTHORIZATION_FAILED
 	45, // OUT_OF_ORDER_SEQUENCE_NUMBER
-	46,  // DUPLICATE_SEQUENCE_NUMBER: a Kafka client reads it as the acknowledgment of a duplicate and reports no error, so
+	46, // DUPLICATE_SEQUENCE_NUMBER: a Kafka client reads it as the acknowledgment of a duplicate and reports no error, so
 	//      the contract proves it through the response the backend wrote and a native probe, not through a client exception
 	47,  // INVALID_PRODUCER_EPOCH
 	59,  // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
@@ -337,7 +340,7 @@ func Advertised() []string {
 	ids := []string{
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
-		CreateTopic, DeleteTopic, TopicConfig, TopicAutoCreate, AddBroker, RemoveBroker,
+		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,

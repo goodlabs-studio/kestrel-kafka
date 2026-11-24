@@ -43,6 +43,9 @@ public sealed interface ClusterMutation {
             if (!topic.configs().isEmpty()) {
                 required.add(CoreCapabilities.TOPIC_CONFIG);
             }
+            if (topic.configs().containsKey("max.message.bytes")) {
+                required.add(CoreCapabilities.TOPIC_MAX_MESSAGE_BYTES);
+            }
             return Set.copyOf(required);
         }
     }
