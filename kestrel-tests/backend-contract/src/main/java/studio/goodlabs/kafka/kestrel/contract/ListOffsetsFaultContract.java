@@ -53,7 +53,7 @@ public interface ListOffsetsFaultContract extends ObservationFixture {
     KafkaApiKey LISTOFFSETS_API = KafkaApiKey.of(2);
 
     /** The errors a Kafka client retries by itself when it asks for offsets: it refreshes metadata and asks again. */
-    Set<Integer> LISTOFFSETS_RETRIED = Set.of(3, 5, 6);
+    Set<Integer> LISTOFFSETS_RETRIED = Set.of(3, 5, 6, 74, 78);
 
     Pattern LISTOFFSETS_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-2\\.code-(neg)?(\\d+)");
 

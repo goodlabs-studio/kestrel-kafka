@@ -170,10 +170,19 @@ const MatchGroup = "group"
 var ErrorCodes = []int16{
 	-1, // UNKNOWN_SERVER_ERROR
 	3,  // UNKNOWN_TOPIC_OR_PARTITION
+	5,  // LEADER_NOT_AVAILABLE
 	6,  // NOT_LEADER_OR_FOLLOWER
 	7,  // REQUEST_TIMED_OUT
 	10, // MESSAGE_TOO_LARGE (non-retriable, so a client sees it)
-	59, // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
+	19, // NOT_ENOUGH_REPLICAS
+	20, // NOT_ENOUGH_REPLICAS_AFTER_APPEND
+	29, // TOPIC_AUTHORIZATION_FAILED
+	45, // OUT_OF_ORDER_SEQUENCE_NUMBER
+	// 46 DUPLICATE_SEQUENCE_NUMBER is deliberately absent: a Kafka client reads it as the acknowledgment of a duplicate,
+	// so no client reports it as an error and the execution contract cannot prove what a client was told.
+	47,  // INVALID_PRODUCER_EPOCH
+	59,  // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
+	120, // TRANSACTION_ABORTABLE
 }
 
 // AfterApplyErrorCodes are, per API, the Kafka error codes whose genuine response is replaced after the request was
@@ -228,6 +237,8 @@ var ListOffsetsErrorCodes = []int16{
 	3,  // UNKNOWN_TOPIC_OR_PARTITION
 	6,  // NOT_LEADER_OR_FOLLOWER
 	29, // TOPIC_AUTHORIZATION_FAILED
+	74, // FENCED_LEADER_EPOCH (the consumer refreshes its metadata and asks again)
+	78, // OFFSET_NOT_AVAILABLE (retriable: the consumer asks again)
 }
 
 // HeartbeatErrorCodes are the Kafka error codes a Heartbeat can be answered with before it is applied (D4-07), each
@@ -264,9 +275,10 @@ var (
 
 // FetchErrorCodes are the Kafka error codes a Fetch can be answered with before it is applied (D5a-10), each driven
 // through an unmodified Kafka consumer by the fetch contract: 6 (NOT_LEADER_OR_FOLLOWER) is retried after a metadata
-// refresh; 1 (OFFSET_OUT_OF_RANGE) and 29 (TOPIC_AUTHORIZATION_FAILED) surface as what they are, so 1 is the supported
+// refresh, and so are 74 (FENCED_LEADER_EPOCH), 100 (UNKNOWN_TOPIC_ID) and 103 (INCONSISTENT_TOPIC_ID); 1 (OFFSET_OUT_OF_RANGE)
+// and 29 (TOPIC_AUTHORIZATION_FAILED) surface as what they are, so 1 is the supported
 // way to make a client see an out-of-range position without moving the log.
-var FetchErrorCodes = []int16{1, 6, 29}
+var FetchErrorCodes = []int16{1, 6, 29, 74, 100, 103}
 
 // Advertised returns every capability the backend honors, sorted.
 func Advertised() []string {
