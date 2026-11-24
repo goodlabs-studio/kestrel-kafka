@@ -78,6 +78,15 @@ public interface AdminFaultContract extends ObservationFixture {
          * told once the operation finished or the client gave up.
          */
         Outcome run(ClusterSession session, int api);
+
+        /**
+         * The error code the answer to one hand-written request of {@code api} carries for its topic, read off the wire, with no
+         * client library in between to retry or interpret it. Empty when this traffic cannot write one. It is the evidence of what
+         * the wire carried, apart from whether the cluster ends up as if the request had never failed.
+         */
+        default OptionalInt wireAnswer(ClusterSession session, int api) {
+            return OptionalInt.empty();
+        }
     }
 
     default Optional<AdminTraffic> adminTraffic() {
@@ -185,6 +194,30 @@ public interface AdminFaultContract extends ObservationFixture {
                 assertThat(written.errors().flatMap(e -> e.completeEntities()).orElse(List.of()))
                         .as("%s: the answer reports the error for the topics the request named", id)
                         .anyMatch(e -> e.error().equals(KafkaErrorCode.of(code)));
+            }
+        }
+    }
+
+    @Test
+    default void theErrorTheRuleInjectsIsWhatTheWireCarriesWhateverBecomesOfTheOperation() {
+        List<CapabilityId> cells = adminCells();
+        Assumptions.assumeFalse(cells.isEmpty(), "no administration error is advertised");
+        requireArming();
+        AdminTraffic traffic = requireAdminTraffic();
+        for (CapabilityId capability : cells) {
+            Matcher cell = ADMIN_ERROR.matcher(capability.value());
+            assertThat(cell.matches()).isTrue();
+            int api = Integer.parseInt(cell.group(1));
+            int code = Integer.parseInt(cell.group(2));
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                session.faults().arm(failing("wire-" + api + "-" + code, api, 1, code, RequestPhase.BEFORE_APPLY));
+
+                OptionalInt first = traffic.wireAnswer(session, api);
+                Assumptions.assumeTrue(first.isPresent(), "this traffic writes no request by hand");
+                assertThat(first).as("%s: the very first answer on the wire, before any retry could have hidden it", capability.value())
+                        .hasValue(code);
+                assertThat(traffic.wireAnswer(session, api)).as("%s: the rule fired once, so the next request is the cluster's own", capability.value())
+                        .isNotEqualTo(OptionalInt.of(code));
             }
         }
     }

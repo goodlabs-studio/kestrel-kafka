@@ -616,6 +616,12 @@ final class KafkaTraffic
     }
 
     @Override
+    public java.util.OptionalInt wireAnswer(ClusterSession session, int api) {
+        String topic = api == 19 ? "admin-wire-topic" : "contract-topic";
+        return NativeAdminProbe.answer(session.bootstrapEndpoints().addresses().get(0), api, topic);
+    }
+
+    @Override
     public int fetchErrorFrom(ClusterSession session, int broker, TopicPartition partition) {
         return NativeProduceProbe.fetchError(
                 session.bootstrapEndpoints().addresses().get(broker), partition.topic(), partition.partition());
