@@ -493,6 +493,42 @@ message RuleAction {
   message ReturnPartitionError {
     int32 error_code = 1;
   }
+  // Change what the genuine response of the matched request REPORTS, after it was handled natively, and nothing of the cluster.
+  // A closed set of typed operations (ADR-0015 amendment, typed response patches); only at REQUEST_PHASE_BEFORE_SEND. Its
+  // capabilities are fault.before-send.patch.api-N.<op>.
+  message PatchResponse {
+    message DropBroker {
+      int32 broker_id = 1;
+    }
+    message RewriteBroker {
+      int32 broker_id = 1;
+      string host = 2;
+      int32 port = 3;
+    }
+    message SetPartitionLeader {
+      string topic = 1;
+      int32 partition = 2;
+      int32 leader = 3;
+    }
+    message SetPartitionError {
+      string topic = 1;
+      int32 partition = 2;
+      int32 error_code = 3;
+    }
+    message SetThrottle {
+      int32 millis = 1;
+    }
+    message Patch {
+      oneof patch {
+        DropBroker drop_broker = 1;
+        RewriteBroker rewrite_broker = 2;
+        SetPartitionLeader set_partition_leader = 3;
+        SetPartitionError set_partition_error = 4;
+        SetThrottle set_throttle = 5;
+      }
+    }
+    repeated Patch patches = 1;
+  }
   message Disconnect {}
   message Observe {}
   message ApplyMutation {
@@ -529,6 +565,7 @@ message RuleAction {
     HoldRequest hold_request = 5;
     WithholdResponse withhold_response = 6;
     ReturnPartitionError return_partition_error = 8;
+    PatchResponse patch_response = 9;
   }
 }
 

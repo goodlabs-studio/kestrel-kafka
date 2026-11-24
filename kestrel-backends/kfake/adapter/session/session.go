@@ -40,6 +40,9 @@ const (
 	// ActionReset closes the connection with a TCP reset instead of an orderly close (D2-03).
 	ActionReset
 	ActionApplyMutation
+	// ActionPatchResponse changes what the genuine response of the request reports, at before-send only (ADR-0015 amendment,
+	// "typed response patches"); the cluster is never touched.
+	ActionPatchResponse
 	// ActionReturnPartitionError fails the selected partitions of the request with ErrorCode and lets the others execute
 	// normally (before apply only; ADR-0015 amendment, scoped errors).
 	ActionReturnPartitionError
@@ -76,6 +79,8 @@ type Rule struct {
 	// Move its parameters when it is a leader move, the one kind the backend can trigger.
 	MutationKind string
 	Move         *MoveSpec
+	// Patches are the operations of an ActionPatchResponse.
+	Patches []cluster.PatchOp
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
 	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
 	ReleaseAfter time.Duration
@@ -99,6 +104,10 @@ func (r Rule) Required() ([]string, error) {
 		ids = append(ids, capability.ErrorID(r.Phase, r.API, r.ErrorCode))
 	case ActionReturnPartitionError:
 		ids = append(ids, capability.PartialErrorID(r.Phase, r.API, r.ErrorCode))
+	case ActionPatchResponse:
+		for _, op := range r.Patches {
+			ids = append(ids, capability.PatchID(r.Phase, r.API, string(op.Kind)))
+		}
 	case ActionDisconnect:
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
 	case ActionReset:
@@ -151,6 +160,7 @@ type pendingFault struct {
 	code    int16
 	after   time.Duration // the release bound of a timed hold, 0 for none
 	move    *MoveSpec     // the leader move an ActionApplyMutation applies
+	patches []cluster.PatchOp
 	topic   string        // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
 	part    int32
 	matched uint64 // sequence of the RuleMatched event
@@ -199,6 +209,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.FetchAPI, s.decide)
 	cl.Execute(capability.SyncGroupAPI, s.decide)
 	cl.Execute(capability.ApiVersionsAPI, s.decide)
+	cl.Execute(capability.MetadataAPI, s.decide)
 	return s, nil
 }
 
@@ -225,6 +236,10 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	switch {
 	case r.Action == ActionHoldRequest && r.Phase != capability.PhaseBeforeApply:
 		return 0, fmt.Errorf("%w: a request is held before it is applied, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	case r.Action == ActionPatchResponse && r.Phase != capability.PhaseBeforeSend:
+		return 0, fmt.Errorf("%w: a response is patched before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	case r.Action == ActionPatchResponse && len(r.Patches) == 0:
+		return 0, fmt.Errorf("%w: a patch names no operation", requestmatch.ErrInvalidRule)
 	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
 		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
 	}
@@ -380,7 +395,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, patches: r.Patches, topic: r.Topic, part: partitionOrAny(r.Partition)}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -416,6 +431,18 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
+	case ActionPatchResponse:
+		if req.NoResponse {
+			s.obs.Fail(fmt.Errorf("rule %s: a response patch cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
+			return cluster.Decision{Kind: cluster.Disconnect}
+		}
+		// The request is handled natively; the genuine response is patched when it is written, where FaultApplied is
+		// recorded, after the request took effect and only if there is a response.
+		ops := p.patches
+		tr.PatchResponse(p.request, ops, func() uint64 {
+			return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "patch-response", p.matched, p.gen)
+		})
+		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionReturnPartitionError:
 		if req.NoResponse {
 			s.obs.Fail(fmt.Errorf("rule %s: a ReturnPartitionError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))

@@ -29,6 +29,20 @@ public sealed interface RuleAction {
         }
     }
 
+    /**
+     * Change what the genuine response of the request reports, after the request was handled natively, and nothing of the
+     * cluster. Only at {@code BEFORE_SEND}, where a response exists; its capabilities are
+     * {@code fault.before-send.patch.api-N.<op>}, one per operation. See {@link ResponsePatch}.
+     */
+    record PatchResponse(java.util.List<ResponsePatch> patches) implements RuleAction {
+        public PatchResponse {
+            patches = java.util.List.copyOf(patches);
+            if (patches.isEmpty()) {
+                throw new IllegalArgumentException("a patch names at least one operation");
+            }
+        }
+    }
+
     /** Close the connection the request arrived on. */
     record DisconnectConnection() implements RuleAction {}
 

@@ -298,6 +298,8 @@ type frame struct {
 	// natively before this runs, so the mutation never affects the request that claimed it; its response is written only after
 	// the mutation completed, which is what lets its FaultApplied precede the response that concludes the request.
 	beforeResponse func()
+	// patch changes what the genuine response reports when it is written (see patch.go).
+	patch *patchAnswer
 	// partial reports an error for the partitions that were removed from the request, merged into the genuine response.
 	partial *partialAnswer
 	// substitute replaces the error codes of the genuine response after the request was applied (typed outcomes
@@ -672,10 +674,12 @@ func (c *tconn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 	c.t.runBeforeResponse(f)
-	if f.substitute != nil || f.partial != nil {
+	if f.substitute != nil || f.partial != nil || f.patch != nil {
 		var replaced []byte
 		var serr error
-		if f.substitute != nil {
+		if f.patch != nil {
+			replaced, serr = patchResponse(f.api, f.version, p, f.patch.ops, c.t.resolve)
+		} else if f.substitute != nil {
 			replaced, serr = substituteResponse(f.api, f.version, p, f.substitute.code)
 		} else {
 			replaced, serr = mergePartial(f.api, f.version, p, f.partial.removed, f.partial.code)
@@ -687,7 +691,10 @@ func (c *tconn) Write(p []byte) (int, error) {
 				obs.Defect(serr)
 			}
 		} else {
-			if f.substitute != nil {
+			if f.patch != nil {
+				// A patch is not an error answer: the response keeps whatever top-level code it had.
+				f.responseCause = f.patch.applied()
+			} else if f.substitute != nil {
 				f.responseCause = f.substitute.applied()
 				code := f.substitute.code
 				f.responseError = &code

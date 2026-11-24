@@ -65,6 +65,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
             new CapabilityId("fault.after-apply-before-response.error.api-0.code-20"),
             new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
+            new CapabilityId("fault.before-send.patch.api-3.drop-broker"),
             new CapabilityId("fault.lifetime.counted"),
             new CapabilityId("fault.lifetime.persistent"),
             new CapabilityId("fault.before-apply.error.api-18.code-35"),

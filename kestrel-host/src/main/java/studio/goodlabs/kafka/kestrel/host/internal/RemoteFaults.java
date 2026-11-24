@@ -65,6 +65,45 @@ final class RemoteFaults {
                 new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue()), times(wire)));
     }
 
+    private static studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch(RemoteProto.ResponsePatchSpec wire) {
+        switch (wire.getPatchCase()) {
+            case DROP_BROKER:
+                if (!wire.getDropBroker().hasBrokerId()) {
+                    throw new IllegalArgumentException("a drop-broker patch states its broker (0 is a real broker, so not set is not 0)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker(wire.getDropBroker().getBrokerId());
+            case REWRITE_BROKER: {
+                RemoteProto.RewriteBrokerPatch p = wire.getRewriteBroker();
+                if (!p.hasBrokerId() || !p.hasHost() || !p.hasPort()) {
+                    throw new IllegalArgumentException("a rewrite-broker patch states its broker, host and port");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker(p.getBrokerId(), p.getHost(), p.getPort());
+            }
+            case SET_PARTITION_LEADER: {
+                RemoteProto.SetPartitionLeaderPatch p = wire.getSetPartitionLeader();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasLeader()) {
+                    throw new IllegalArgumentException("a set-leader patch states its topic, partition and leader (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionLeader(p.getTopic(), p.getPartition(), p.getLeader());
+            }
+            case SET_PARTITION_ERROR: {
+                RemoteProto.SetPartitionErrorPatch p = wire.getSetPartitionError();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasErrorCode()) {
+                    throw new IllegalArgumentException("a set-partition-error patch states its topic, partition and error code");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError(
+                        p.getTopic(), p.getPartition(), KafkaErrorCode.of(p.getErrorCode()));
+            }
+            case SET_THROTTLE:
+                if (!wire.getSetThrottle().hasMillis()) {
+                    throw new IllegalArgumentException("a set-throttle patch states its time (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(wire.getSetThrottle().getMillis());
+            default:
+                throw new IllegalArgumentException("a patch names no operation");
+        }
+    }
+
     /** Not set is once; 0 and anything below -1 are refused, never read as once. */
     private static int times(RemoteProto.FaultSelector wire) {
         if (!wire.hasOccurrenceTimes()) {
@@ -114,6 +153,19 @@ final class RemoteFaults {
                     throw new IllegalArgumentException("an error action must state its error code (0 is a real code, so not set is not 0)");
                 }
                 return new RuleAction.ReturnError(KafkaErrorCode.of(wire.getReturnError().getErrorCode()));
+            case PATCH_RESPONSE: {
+                if (phase != RequestPhase.BEFORE_SEND) {
+                    throw new IllegalArgumentException("a response is patched before it is sent: its phase is before send");
+                }
+                java.util.List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> patches = new java.util.ArrayList<>();
+                for (RemoteProto.ResponsePatchSpec patch : wire.getPatchResponse().getPatchesList()) {
+                    patches.add(patch(patch));
+                }
+                if (patches.isEmpty()) {
+                    throw new IllegalArgumentException("a patch names at least one operation");
+                }
+                return new RuleAction.PatchResponse(patches);
+            }
             case RETURN_PARTITION_ERROR:
                 if (!wire.getReturnPartitionError().hasErrorCode()) {
                     throw new IllegalArgumentException("a partition error action must state its error code (0 is a real code, so not set is not 0)");

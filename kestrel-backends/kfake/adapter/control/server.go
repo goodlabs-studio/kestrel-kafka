@@ -1035,6 +1035,18 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
 		}
 		rule.Action, rule.ErrorCode = session.ActionReturnError, int16(code)
+	case *wire.RuleAction_PatchResponse_:
+		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
+			return session.Rule{}, errors.New("a response is patched before it is sent: PatchResponse is valid only at the before-send phase")
+		}
+		rule.Action = session.ActionPatchResponse
+		for _, patch := range a.PatchResponse.GetPatches() {
+			op, err := patchOp(patch)
+			if err != nil {
+				return session.Rule{}, err
+			}
+			rule.Patches = append(rule.Patches, op)
+		}
 	case *wire.RuleAction_ReturnPartitionError_:
 		code := a.ReturnPartitionError.GetErrorCode()
 		if code < -32768 || code > 32767 {
@@ -1118,6 +1130,38 @@ func compatibilityOf(spec cluster.Spec, brokers map[int32][]cluster.APIRange) *w
 		out.Brokers = append(out.Brokers, &wire.ClusterCompatibility_Broker{BrokerId: id, Profile: profile})
 	}
 	return out
+}
+
+// patchOp is the backend form of one patch of a rule.
+func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
+	switch {
+	case p.GetDropBroker() != nil:
+		return cluster.PatchOp{Kind: cluster.PatchDropBroker, Broker: p.GetDropBroker().GetBrokerId()}, nil
+	case p.GetRewriteBroker() != nil:
+		r := p.GetRewriteBroker()
+		if r.GetHost() == "" || r.GetPort() < 1 || r.GetPort() > 65535 {
+			return cluster.PatchOp{}, errors.New("a broker rewrite names a host and a port between 1 and 65535")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchRewriteBroker, Broker: r.GetBrokerId(), Host: r.GetHost(), Port: r.GetPort()}, nil
+	case p.GetSetPartitionLeader() != nil:
+		l := p.GetSetPartitionLeader()
+		if l.GetTopic() == "" || l.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a leader patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPartitionLeader, Topic: l.GetTopic(), Partition: l.GetPartition(), Leader: l.GetLeader()}, nil
+	case p.GetSetPartitionError() != nil:
+		e := p.GetSetPartitionError()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {
+			return cluster.PatchOp{}, errors.New("a partition error patch names a topic, a non-negative partition and a Kafka error code")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPartitionError, Topic: e.GetTopic(), Partition: e.GetPartition(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetThrottle() != nil:
+		if p.GetSetThrottle().GetMillis() < 0 {
+			return cluster.PatchOp{}, errors.New("a throttle time is not negative")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetThrottle, Millis: p.GetSetThrottle().GetMillis()}, nil
+	}
+	return cluster.PatchOp{}, errors.New("a patch names no operation, or one this version does not know")
 }
 
 // mutationOfRule names the kind of the mutation a rule applies (as the Java side's ClusterMutation.kind() does) and, for a

@@ -90,6 +90,9 @@ public final class ContractRegistry {
         if (ApiCeilingContract.HANDSHAKE_FAULT.matcher(capability.value()).matches()) {
             return Optional.of(ApiCeilingContract.class);
         }
+        if (ResponsePatchContract.isPatchId(capability)) {
+            return Optional.of(ResponsePatchContract.class);
+        }
         if (PartialErrorContract.isPartialErrorId(capability)) {
             return Optional.of(PartialErrorContract.class);
         }

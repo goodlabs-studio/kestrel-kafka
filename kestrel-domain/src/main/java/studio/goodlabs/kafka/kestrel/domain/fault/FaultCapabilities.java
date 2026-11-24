@@ -72,6 +72,8 @@ public final class FaultCapabilities {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));
         } else if (action instanceof RuleAction.ReturnPartitionError partial) {
             required.add(id(prefix + "partial-error." + api + "." + code(partial.error())));
+        } else if (action instanceof RuleAction.PatchResponse patch) {
+            patch.patches().forEach(p -> required.add(id(prefix + "patch." + api + "." + p.kind())));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             required.add(id(prefix + "disconnect." + api));
         } else if (action instanceof RuleAction.ResetConnection) {

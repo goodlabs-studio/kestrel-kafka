@@ -54,6 +54,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
 import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
@@ -852,6 +853,12 @@ public final class WireMapper {
         ControlProto.RuleAction.Builder builder = ControlProto.RuleAction.newBuilder();
         if (action instanceof RuleAction.ReturnError e) {
             builder.setReturnError(ControlProto.RuleAction.ReturnError.newBuilder().setErrorCode(e.error().value()));
+        } else if (action instanceof RuleAction.PatchResponse patch) {
+            ControlProto.RuleAction.PatchResponse.Builder out = ControlProto.RuleAction.PatchResponse.newBuilder();
+            for (ResponsePatch p : patch.patches()) {
+                out.addPatches(toWire(p));
+            }
+            builder.setPatchResponse(out);
         } else if (action instanceof RuleAction.ReturnPartitionError e) {
             builder.setReturnPartitionError(
                     ControlProto.RuleAction.ReturnPartitionError.newBuilder().setErrorCode(e.error().value()));
@@ -876,6 +883,48 @@ public final class WireMapper {
                     + ": add it to the control protocol and to WireMapper");
         }
         return builder.build();
+    }
+
+    private static ControlProto.RuleAction.PatchResponse.Patch toWire(ResponsePatch patch) {
+        ControlProto.RuleAction.PatchResponse.Patch.Builder out = ControlProto.RuleAction.PatchResponse.Patch.newBuilder();
+        if (patch instanceof ResponsePatch.DropBroker p) {
+            out.setDropBroker(ControlProto.RuleAction.PatchResponse.DropBroker.newBuilder().setBrokerId(p.broker()));
+        } else if (patch instanceof ResponsePatch.RewriteBroker p) {
+            out.setRewriteBroker(ControlProto.RuleAction.PatchResponse.RewriteBroker.newBuilder()
+                    .setBrokerId(p.broker()).setHost(p.host()).setPort(p.port()));
+        } else if (patch instanceof ResponsePatch.SetPartitionLeader p) {
+            out.setSetPartitionLeader(ControlProto.RuleAction.PatchResponse.SetPartitionLeader.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setLeader(p.leader()));
+        } else if (patch instanceof ResponsePatch.SetPartitionError p) {
+            out.setSetPartitionError(ControlProto.RuleAction.PatchResponse.SetPartitionError.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetThrottle p) {
+            out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
+        } else {
+            throw new IllegalStateException("no wire mapping for response patch " + patch.getClass().getName()
+                    + ": add it to the control protocol and to WireMapper");
+        }
+        return out.build();
+    }
+
+    private static ResponsePatch fromWire(ControlProto.RuleAction.PatchResponse.Patch patch) {
+        switch (patch.getPatchCase()) {
+            case DROP_BROKER:
+                return new ResponsePatch.DropBroker(patch.getDropBroker().getBrokerId());
+            case REWRITE_BROKER:
+                return new ResponsePatch.RewriteBroker(patch.getRewriteBroker().getBrokerId(),
+                        patch.getRewriteBroker().getHost(), patch.getRewriteBroker().getPort());
+            case SET_PARTITION_LEADER:
+                return new ResponsePatch.SetPartitionLeader(patch.getSetPartitionLeader().getTopic(),
+                        patch.getSetPartitionLeader().getPartition(), patch.getSetPartitionLeader().getLeader());
+            case SET_PARTITION_ERROR:
+                return new ResponsePatch.SetPartitionError(patch.getSetPartitionError().getTopic(),
+                        patch.getSetPartitionError().getPartition(), KafkaErrorCode.of(patch.getSetPartitionError().getErrorCode()));
+            case SET_THROTTLE:
+                return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
+            default:
+                throw new IllegalArgumentException("a patch names no operation, or one not known to this version");
+        }
     }
 
     public static FaultRule fromWire(ControlProto.FaultRule rule) {
@@ -904,6 +953,13 @@ public final class WireMapper {
         switch (action.getActionCase()) {
             case RETURN_ERROR:
                 return new RuleAction.ReturnError(KafkaErrorCode.of(action.getReturnError().getErrorCode()));
+            case PATCH_RESPONSE: {
+                java.util.List<ResponsePatch> patches = new java.util.ArrayList<>();
+                for (ControlProto.RuleAction.PatchResponse.Patch patch : action.getPatchResponse().getPatchesList()) {
+                    patches.add(fromWire(patch));
+                }
+                return new RuleAction.PatchResponse(patches);
+            }
             case RETURN_PARTITION_ERROR:
                 return new RuleAction.ReturnPartitionError(KafkaErrorCode.of(action.getReturnPartitionError().getErrorCode()));
             case DISCONNECT:

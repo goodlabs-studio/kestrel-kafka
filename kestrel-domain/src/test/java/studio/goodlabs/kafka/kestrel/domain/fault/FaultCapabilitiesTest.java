@@ -25,6 +25,7 @@ class FaultCapabilitiesTest {
     private static final Map<Class<?>, RuleAction> SAMPLES = Map.of(
             RuleAction.ReturnError.class, new RuleAction.ReturnError(KnownKafkaIds.REQUEST_TIMED_OUT),
             RuleAction.ReturnPartitionError.class, new RuleAction.ReturnPartitionError(KnownKafkaIds.REQUEST_TIMED_OUT),
+            RuleAction.PatchResponse.class, new RuleAction.PatchResponse(java.util.List.of(new ResponsePatch.SetThrottle(100))),
             RuleAction.DisconnectConnection.class, new RuleAction.DisconnectConnection(),
             RuleAction.ResetConnection.class, new RuleAction.ResetConnection(),
             RuleAction.Observe.class, new RuleAction.Observe(),

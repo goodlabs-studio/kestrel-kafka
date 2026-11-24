@@ -236,6 +236,38 @@ final class Fingerprint {
         switch (action.getKindCase()) {
             case RETURN_ERROR:
                 return "return-error:" + (action.getReturnError().hasErrorCode() ? Integer.toString(action.getReturnError().getErrorCode()) : "unset");
+            case PATCH_RESPONSE: {
+                StringBuilder patches = new StringBuilder("patch-response");
+                for (RemoteProto.ResponsePatchSpec p : action.getPatchResponse().getPatchesList()) {
+                    patches.append('|').append(p.getPatchCase().name().toLowerCase(java.util.Locale.ROOT));
+                    switch (p.getPatchCase()) {
+                        case DROP_BROKER:
+                            patches.append(':').append(p.getDropBroker().hasBrokerId() ? p.getDropBroker().getBrokerId() : "unset");
+                            break;
+                        case REWRITE_BROKER:
+                            patches.append(':').append(p.getRewriteBroker().hasBrokerId() ? p.getRewriteBroker().getBrokerId() : "unset")
+                                    .append(':').append(p.getRewriteBroker().hasHost() ? framed(p.getRewriteBroker().getHost()) : "unset")
+                                    .append(':').append(p.getRewriteBroker().hasPort() ? p.getRewriteBroker().getPort() : "unset");
+                            break;
+                        case SET_PARTITION_LEADER:
+                            patches.append(':').append(p.getSetPartitionLeader().hasTopic() ? framed(p.getSetPartitionLeader().getTopic()) : "unset")
+                                    .append(':').append(p.getSetPartitionLeader().hasPartition() ? p.getSetPartitionLeader().getPartition() : "unset")
+                                    .append(':').append(p.getSetPartitionLeader().hasLeader() ? p.getSetPartitionLeader().getLeader() : "unset");
+                            break;
+                        case SET_PARTITION_ERROR:
+                            patches.append(':').append(p.getSetPartitionError().hasTopic() ? framed(p.getSetPartitionError().getTopic()) : "unset")
+                                    .append(':').append(p.getSetPartitionError().hasPartition() ? p.getSetPartitionError().getPartition() : "unset")
+                                    .append(':').append(p.getSetPartitionError().hasErrorCode() ? p.getSetPartitionError().getErrorCode() : "unset");
+                            break;
+                        case SET_THROTTLE:
+                            patches.append(':').append(p.getSetThrottle().hasMillis() ? p.getSetThrottle().getMillis() : "unset");
+                            break;
+                        default:
+                            patches.append(":unset");
+                    }
+                }
+                return patches.toString();
+            }
             case RETURN_PARTITION_ERROR:
                 return "return-partition-error:" + (action.getReturnPartitionError().hasErrorCode()
                         ? Integer.toString(action.getReturnPartitionError().getErrorCode()) : "unset");

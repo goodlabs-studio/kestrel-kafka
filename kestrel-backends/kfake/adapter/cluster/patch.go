@@ -1,0 +1,145 @@
+package cluster
+
+import (
+	"fmt"
+
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// A response patch (ADR-0015 amendment, "typed response patches") changes what the genuine response of a request REPORTS, and
+// nothing of the cluster: native cluster state, the protocol representation of an answer and its delivery stay independent. The
+// set of operations is closed and each is typed to the response it edits; there is no callback and no general patch language. A
+// patched response is structurally valid and may be deliberately inconsistent (a leader the brokers do not list); malformed
+// encoding is the wire-fault layer's.
+
+// PatchKind names an operation, as the Java side's ResponsePatch.kind() does.
+type PatchKind string
+
+const (
+	PatchDropBroker         PatchKind = "drop-broker"
+	PatchRewriteBroker      PatchKind = "rewrite-broker"
+	PatchSetPartitionLeader PatchKind = "set-leader"
+	PatchSetPartitionError  PatchKind = "set-partition-error"
+	PatchSetThrottle        PatchKind = "set-throttle"
+)
+
+// PatchOp is one operation of a patch.
+type PatchOp struct {
+	Kind      PatchKind
+	Broker    int32
+	Host      string
+	Port      int32
+	Topic     string
+	Partition int32
+	Leader    int32
+	Code      int16
+	Millis    int32
+}
+
+// patchResponse applies ops to the response frame p of api at version and encodes it again under the original header. An
+// operation that does not belong to the response (a broker patch of a Produce answer) is an error, never ignored: the caller
+// writes the genuine response and reports a defect.
+func patchResponse(api, version int16, p []byte, ops []PatchOp, resolve TopicResolver) ([]byte, error) {
+	return rewriteResponse(api, version, p, func(resp kmsg.Response) error {
+		for _, op := range ops {
+			if err := applyPatch(resp, op, resolve); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func applyPatch(resp kmsg.Response, op PatchOp, resolve TopicResolver) error {
+	switch r := resp.(type) {
+	case *kmsg.MetadataResponse:
+		return patchMetadata(r, op, resolve)
+	case *kmsg.ProduceResponse:
+		if op.Kind == PatchSetThrottle {
+			r.ThrottleMillis = op.Millis
+			return nil
+		}
+	case *kmsg.FetchResponse:
+		if op.Kind == PatchSetThrottle {
+			r.ThrottleMillis = op.Millis
+			return nil
+		}
+	}
+	return fmt.Errorf("transport: the patch %q does not apply to this response", op.Kind)
+}
+
+func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) error {
+	switch op.Kind {
+	case PatchDropBroker:
+		kept := r.Brokers[:0:0]
+		found := false
+		for _, b := range r.Brokers {
+			if b.NodeID == op.Broker {
+				found = true
+				continue
+			}
+			kept = append(kept, b)
+		}
+		if !found {
+			return fmt.Errorf("transport: the response lists no broker %d to drop", op.Broker)
+		}
+		r.Brokers = kept
+	case PatchRewriteBroker:
+		for i := range r.Brokers {
+			if r.Brokers[i].NodeID == op.Broker {
+				r.Brokers[i].Host, r.Brokers[i].Port = op.Host, op.Port
+				return nil
+			}
+		}
+		return fmt.Errorf("transport: the response lists no broker %d to rewrite", op.Broker)
+	case PatchSetPartitionLeader, PatchSetPartitionError:
+		for i := range r.Topics {
+			name := ""
+			if r.Topics[i].Topic != nil {
+				name = *r.Topics[i].Topic
+			}
+			if name == "" && resolve != nil {
+				if n, ok := resolve(r.Topics[i].TopicID); ok {
+					name = n
+				}
+			}
+			if name != op.Topic {
+				continue
+			}
+			for j := range r.Topics[i].Partitions {
+				if r.Topics[i].Partitions[j].Partition != op.Partition {
+					continue
+				}
+				if op.Kind == PatchSetPartitionLeader {
+					r.Topics[i].Partitions[j].Leader = op.Leader
+				} else {
+					r.Topics[i].Partitions[j].ErrorCode = op.Code
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("transport: the response has no partition %s-%d to patch", op.Topic, op.Partition)
+	default:
+		return fmt.Errorf("transport: the patch %q does not apply to a Metadata response", op.Kind)
+	}
+	return nil
+}
+
+// PatchResponse makes the response to requestID be patched with ops when it is written, which is after the request was handled
+// natively, so the cluster is never touched. applied runs at that moment and returns the sequence of the FaultApplied it
+// recorded, so the fault is recorded only if there is a response.
+func (t *Transport) PatchResponse(requestID string, ops []PatchOp, applied func() uint64) {
+	if t.refuseAmbiguous(requestID, "patch its response") {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if f := t.byRequest[requestID]; f != nil && !f.noResponse {
+		f.patch = &patchAnswer{ops: ops, applied: applied}
+	}
+}
+
+type patchAnswer struct {
+	ops     []PatchOp
+	applied func() uint64
+}

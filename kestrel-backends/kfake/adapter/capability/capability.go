@@ -163,6 +163,9 @@ const (
 	// JoinGroupAPI and SyncGroupAPI are the two requests a classic member makes to enter a group (D4-07).
 	JoinGroupAPI int16 = 11
 
+	// MetadataAPI is the API a client asks for brokers, topics and leaders with. Only response patches act on it.
+	MetadataAPI int16 = 3
+
 	// ApiVersionsAPI is the API a client opens every connection with. A handshake fault answers it with an error
 	// (ADR-0015 amendment, "advertised ceilings"); it takes precedence over a version ceiling.
 	ApiVersionsAPI int16 = 18
@@ -234,6 +237,19 @@ const (
 	LifetimeCounted    = "fault.lifetime.counted"
 	LifetimePersistent = "fault.lifetime.persistent"
 )
+
+// PatchOps are, per API, the response patches a rule can apply at before-send (ADR-0015 amendment, "typed response patches"):
+// each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
+// the cluster is shown unchanged, by the patch contract.
+var PatchOps = map[int16][]string{
+	3: {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error"}, // Metadata
+	0: {"set-throttle"}, // Produce
+}
+
+// PatchID is the capability of a rule that applies the patch op to the response of api at phase.
+func PatchID(phase string, api int16, op string) string {
+	return fmt.Sprintf("fault.%s.patch.api-%d.%s", phase, api, op)
+}
 
 // MutationID is the capability of a rule that applies a mutation of kind at phase on api.
 func MutationID(phase string, api int16, kind string) string {
@@ -373,6 +389,11 @@ func Advertised() []string {
 	}
 	for _, code := range ApiVersionsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ApiVersionsAPI, code))
+	}
+	for api, ops := range PatchOps {
+		for _, op := range ops {
+			ids = append(ids, PatchID(PhaseBeforeSend, api, op))
+		}
 	}
 	for api, codes := range PartialErrorCodes {
 		for _, code := range codes {

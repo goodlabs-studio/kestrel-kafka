@@ -1618,6 +1618,57 @@ class HostContractTest {
         return rule.toBuilder().setSelector(selector).build();
     }
 
+    private static RemoteProto.FaultRuleSpec patchRule(String ruleId, RemoteProto.RequestPhase phase, RemoteProto.ResponsePatchSpec... patches) {
+        RemoteProto.PatchResponseAction.Builder action = RemoteProto.PatchResponseAction.newBuilder();
+        for (RemoteProto.ResponsePatchSpec patch : patches) {
+            action.addPatches(patch);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(3).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(phase)
+                .setAction(RemoteProto.FaultAction.newBuilder().setPatchResponse(action))
+                .build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec dropBroker(Integer broker) {
+        RemoteProto.DropBrokerPatch.Builder p = RemoteProto.DropBrokerPatch.newBuilder();
+        if (broker != null) {
+            p.setBrokerId(broker);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setDropBroker(p).build();
+    }
+
+    @Test
+    void c150_aResponsePatchIsArmedOnlyAtBeforeSendWithStatedValuesTheBackendHoldsExactlyTheRuleAndAnOperationOfAnotherApiIsRefusedUnsupported() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRule("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, dropBroker(1)))))
+                .as("a patch before send").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRule("p2", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND))))
+                .as("no operation").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRule("p3", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, dropBroker(null)))))
+                .as("a broker not stated (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertNoRecord(id, "a2");
+        assertNoRecord(id, "a3");
+
+        RemoteProto.Operation armed = arm(id, "a4", patchRule("p4", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, dropBroker(0)));
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("p4");
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(java.util.List.of(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker(0))));
+
+        RemoteProto.ResponsePatchSpec throttle = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetThrottle(RemoteProto.SetThrottlePatch.newBuilder().setMillis(100)).build();
+        assertThat(refusedWith(() -> arm(id, "a5", patchRule("p5", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, throttle))))
+                .as("an operation the session does not advertise for the rule's API")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "a5");
+    }
+
     @Test
     void c149_aRuleLifetimeIsArmedAsStatedAnAbsentOneIsOnceAndAZeroOrNegativeCountIsRefusedBeforeAnyRecord() {
         String id = openWithFaults("k1");

@@ -1122,7 +1122,58 @@ message FaultAction {
     // selected partitions are not applied. A selector that names no partition selects every partition (the full error).
     // Its phase is BEFORE_APPLY, and only the cells the session advertises are armed.
     ReturnPartitionErrorAction return_partition_error = 7;
+    // Proposed (feature fault.action.patch-response.v1): change what the genuine response of the matched request REPORTS, after the
+    // request was handled natively, and nothing of the cluster. A closed set of typed operations; its phase is BEFORE_SEND. Only the
+    // cells the session advertises (`fault.before-send.patch.api-N.<op>`) are armed; an operation that does not belong to the
+    // rule's API is refused unsupported naming its id, never ignored.
+    PatchResponseAction patch_response = 8;
   }
+}
+
+message PatchResponseAction {
+  // At least one. Every number that can be 0 or an id is `optional`: not set is refused, never read as 0.
+  repeated ResponsePatchSpec patches = 1;
+}
+
+message ResponsePatchSpec {
+  oneof patch {
+    DropBrokerPatch drop_broker = 1;
+    RewriteBrokerPatch rewrite_broker = 2;
+    SetPartitionLeaderPatch set_partition_leader = 3;
+    SetPartitionErrorPatch set_partition_error = 4;
+    SetThrottlePatch set_throttle = 5;
+  }
+}
+
+// A Metadata answer that omits the broker; the partitions that name it as leader are left as they are.
+message DropBrokerPatch {
+  optional int32 broker_id = 1;
+}
+
+// A Metadata answer that reports the broker at another host and port.
+message RewriteBrokerPatch {
+  optional int32 broker_id = 1;
+  optional string host = 2;
+  optional int32 port = 3;
+}
+
+// A Metadata answer that reports another leader for a partition (its leader epoch is left as it is).
+message SetPartitionLeaderPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int32 leader = 3;
+}
+
+// A Metadata answer that reports an error for a partition (for example LEADER_NOT_AVAILABLE).
+message SetPartitionErrorPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int32 error_code = 3;
+}
+
+// An answer that reports another throttle time.
+message SetThrottlePatch {
+  optional int32 millis = 1;
 }
 
 message ReturnPartitionErrorAction {

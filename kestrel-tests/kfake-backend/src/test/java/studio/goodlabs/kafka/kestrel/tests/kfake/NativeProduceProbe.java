@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.OptionalInt;
 import org.apache.kafka.common.compress.Compression;
+import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.message.OffsetCommitRequestData;
 import org.apache.kafka.common.message.OffsetCommitResponseData;
 import org.apache.kafka.common.message.ProduceRequestData;
@@ -20,6 +21,7 @@ import org.apache.kafka.common.record.MemoryRecords;
 import org.apache.kafka.common.record.RecordBatch;
 import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.MetadataRequest;
 import org.apache.kafka.common.requests.OffsetCommitRequest;
 import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.RequestHeader;
@@ -65,6 +67,39 @@ final class NativeProduceProbe {
             }
         }
         return codes;
+    }
+
+    /** The throttle time of the answer to one Produce of one record to {@code topic}-{@code partition}, read as encoded. */
+    static int produceThrottle(String address, String topic, int partition) {
+        ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
+        ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
+        MemoryRecords records = MemoryRecords.withRecords(
+                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
+        topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+        data.topicData().add(topicData);
+        ProduceRequest request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
+        return new ProduceResponseData(new ByteBufferAccessor(exchange(address, ApiKeys.PRODUCE, request)), VERSION).throttleTimeMs();
+    }
+
+    /** What the broker at {@code address} answers to one Metadata request for {@code topic}, read as encoded (partition 0). */
+    static studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnswer metadata(String address, String topic) {
+        MetadataRequest request = new MetadataRequest.Builder(java.util.List.of(topic), false).build(VERSION);
+        MetadataResponseData data = new MetadataResponseData(new ByteBufferAccessor(exchange(address, ApiKeys.METADATA, request)), VERSION);
+        Map<Integer, String> brokers = new java.util.TreeMap<>();
+        data.brokers().forEach(b -> brokers.put(b.nodeId(), b.host() + ":" + b.port()));
+        int leader = -1;
+        int error = 0;
+        for (var t : data.topics()) {
+            if (t.name().equals(topic)) {
+                for (var p : t.partitions()) {
+                    if (p.partitionIndex() == 0) {
+                        leader = p.leaderId();
+                        error = p.errorCode();
+                    }
+                }
+            }
+        }
+        return new studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnswer(brokers, leader, error);
     }
 
     /** The error code of each partition in the answer to ONE OffsetCommit of {@code group} for partitions 0..n of {@code topic}. */
