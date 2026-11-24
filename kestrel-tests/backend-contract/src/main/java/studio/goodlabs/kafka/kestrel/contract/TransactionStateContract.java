@@ -106,6 +106,37 @@ public interface TransactionStateContract extends BackendContractFixture {
         }
     }
 
+    /**
+     * The broker's own timeout (ask 9): a transaction left open past the timeout its producer asked for is aborted by the cluster,
+     * not by any client. The witness, not a client's answer, shows it: the partitions it had added are gone, the start is gone, and
+     * the producer is still the cluster's. A real broker checks on a cleanup interval, so the wait is generous.
+     */
+    @Test
+    default void aTransactionLeftOpenPastItsTimeoutIsAbortedByTheBrokerAndNothingStaysOpen() throws InterruptedException {
+        assumeAdvertised();
+        TransactionStateTraffic traffic = requireTraffic();
+        try (ClusterSession session = createBackend().start(sampleSpec());
+                TransactionVisibilityContract.OpenTransaction open =
+                        traffic.begin(session, "contract-txn-expiring", Duration.ofSeconds(1), 1)) {
+            StateValue.TransactionStateValue during = read(session, "contract-txn-expiring");
+            assertThat(open).as("the transaction is left open: no client ends it").isNotNull();
+            assertThat(during.timeoutMs()).as("the short timeout its producer asked for").isEqualTo(1_000);
+
+            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            StateValue.TransactionStateValue after = during;
+            while (!after.partitions().isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(200);
+                after = read(session, "contract-txn-expiring");
+            }
+
+            assertThat(after.partitions()).as("the broker aborted the expired transaction: nothing is open").isEmpty();
+            assertThat(after.startMs()).as("a transaction that is not open began at no time").isEqualTo(OptionalLong.empty());
+            assertThat(after.exists()).as("the producer is still the cluster's").isTrue();
+            assertThat(after.producerId()).as("and it is the same producer").isEqualTo(during.producerId());
+            assertThat(after.state()).as("the state is no longer the open one").isNotEqualTo(during.state());
+        }
+    }
+
     @Test
     default void aTransactionThatEndedHasNothingOpenAndNoStartIsInvented() {
         assumeAdvertised();

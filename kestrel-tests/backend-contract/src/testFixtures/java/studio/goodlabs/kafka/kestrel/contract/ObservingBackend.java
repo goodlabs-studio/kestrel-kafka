@@ -979,7 +979,9 @@ public final class ObservingBackend implements ClusterBackend {
         /** Reading the state ends the transaction it reads. */
         READ_ENDS_THE_TRANSACTION,
         /** The read is observed as a request of the system under test. */
-        READ_OBSERVED_AS_CLIENT_TRAFFIC
+        READ_OBSERVED_AS_CLIENT_TRAFFIC,
+        /** A transaction left open past its timeout is never aborted: it stays open for ever. */
+        EXPIRED_TRANSACTION_STAYS_OPEN
     }
 
     /** The capability the double advertises to be held to {@link TransactionStateContract}; apart from the rest, so a test class that does not implement it is not asked to. */
@@ -1588,6 +1590,10 @@ public final class ObservingBackend implements ClusterBackend {
                     return txnStateFlaw == TxnStateFlaw.UNKNOWN_ID_EXISTS
                             ? new StateValue.TransactionStateValue(asked.transactionalId(), true, "Empty", 1, 0, 0, OptionalLong.empty(), List.of())
                             : new StateValue.TransactionStateValue(asked.transactionalId(), false, "", 0, 0, 0, OptionalLong.empty(), List.of());
+                }
+                if (txn.open && txnStateFlaw != TxnStateFlaw.EXPIRED_TRANSACTION_STAYS_OPEN
+                        && System.currentTimeMillis() >= txn.startMs + txn.timeoutMs) {
+                    txn.open = false; // the cluster aborts a transaction left open past its timeout
                 }
                 boolean open = txn.open && txnStateFlaw != TxnStateFlaw.OPEN_REPORTED_AS_IDLE;
                 boolean partitions = open || (!txn.open && txnStateFlaw == TxnStateFlaw.PARTITIONS_KEPT_AFTER_END);
