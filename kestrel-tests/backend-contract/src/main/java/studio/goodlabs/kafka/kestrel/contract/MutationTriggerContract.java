@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
@@ -57,6 +58,15 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
         return MUTATION_TRIGGER.matcher(capability.value()).matches();
     }
 
+    /**
+     * What a backend's test class supplies to send one request of an API other than Produce, by hand, and wait for its answer:
+     * the requests of {@link ReadHoldContract.ReadHoldTraffic}, which are the ones this contract needs (Fetch, Heartbeat,
+     * TxnOffsetCommit and AddPartitionsToTxn each answer, an error answer included, natively).
+     */
+    default Optional<ReadHoldContract.ReadHoldTraffic> triggerTraffic() {
+        return Optional.empty();
+    }
+
     private List<CapabilityId> advertisedTriggers() {
         return createBackend().capabilities().supported().stream()
                 .filter(MutationTriggerContract::isMutationTriggerId)
@@ -78,7 +88,9 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
             assertThat(cell.matches()).isTrue();
             String id = capability.value();
             assertThat(cell.group(3)).as("%s: the one kind this contract drives", id).isEqualTo("move-leader");
-            assertThat(cell.group(2)).as("%s: only Produce is driven by this contract's traffic", id).isEqualTo("0");
+            int api = Integer.parseInt(cell.group(2));
+            assertThat(api == 0 || ReadHoldContract.READ_APIS.contains(api))
+                    .as("%s: this contract has traffic for Produce and for the APIs of the signal hold traffic", id).isTrue();
             RequestPhase phase = RequestPhase.valueOf(cell.group(1).toUpperCase(java.util.Locale.ROOT).replace('-', '_'));
             ClusterSpecification three = new ClusterSpecification(
                     3, List.of(new TopicSpec("contract-topic", 1)), KafkaTarget.of(3, 7));
@@ -89,24 +101,37 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
                 int target = (before + 1) % 3;
                 FaultRule rule = new FaultRule(
                         new RuleId("trigger-" + id),
-                        RequestSelector.of(new KafkaApiKey((short) 0), "contract-topic", 0, new Occurrence(2, OccurrenceScope.TOPIC_PARTITION)),
+                        api == 0
+                                ? RequestSelector.of(new KafkaApiKey((short) 0), "contract-topic", 0, new Occurrence(2, OccurrenceScope.TOPIC_PARTITION))
+                                : new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
+                                        new Occurrence(2, OccurrenceScope.CLUSTER)),
                         phase,
                         new RuleAction.ApplyMutation(new ClusterMutation.MoveLeader(partition, new BrokerId(target))));
                 assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
                 ArmedRule armed = session.faults().arm(rule);
                 ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
 
-                for (int i = 1; i <= 2; i++) {
-                    assertThat(traffic.produce(session).acknowledged())
-                            .as("%s: produce %d precedes the move and is handled natively, the one that claims the trigger "
-                                    + "included", id, i).isTrue();
+                if (api == 0) {
+                    for (int i = 1; i <= 2; i++) {
+                        assertThat(traffic.produce(session).acknowledged())
+                                .as("%s: produce %d precedes the move and is handled natively, the one that claims the trigger "
+                                        + "included", id, i).isTrue();
+                    }
+                    ObservationTraffic.ProduceResult after = traffic.produce(session);
+                    assertThat(after.acknowledged() || after.errorCode().equals(java.util.OptionalInt.of(6)))
+                            .as("%s: a request after the claim is acknowledged, or told by the old leader that it no longer leads "
+                                    + "(NOT_LEADER_OR_FOLLOWER), which is what a leader move is for; never a lost connection or "
+                                    + "another error: %s", id, after)
+                            .isTrue();
+                } else {
+                    ReadHoldContract.ReadHoldTraffic sender = triggerTraffic().orElseThrow(() -> new AssertionError(
+                            "the backend advertises a trigger on api " + api + " but its test class supplies no traffic to prove it"));
+                    for (int i = 1; i <= 3; i++) {
+                        assertThat(sender.start(session, api).awaitAnswered(java.time.Duration.ofSeconds(10)))
+                                .as("%s: request %d is answered natively, the one that claims the trigger and the one after it "
+                                        + "included (a move is not a lost connection)", id, i).isTrue();
+                    }
                 }
-                ObservationTraffic.ProduceResult after = traffic.produce(session);
-                assertThat(after.acknowledged() || after.errorCode().equals(java.util.OptionalInt.of(6)))
-                        .as("%s: a request after the claim is acknowledged, or told by the old leader that it no longer leads "
-                                + "(NOT_LEADER_OR_FOLLOWER), which is what a leader move is for; never a lost connection or "
-                                + "another error: %s", id, after)
-                        .isTrue();
 
                 ScenarioEvent.FaultApplied applied = probe.awaitFirst(ScenarioEvent.FaultApplied.class, observationTimeout())
                         .orElseThrow(() -> new AssertionError(id + ": the completion barrier (the rule's FaultApplied) never arrived"));

@@ -298,6 +298,11 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic> triggerTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<ScramTraffic> scramTraffic() {
         return Optional.of(new ScramKafkaTraffic());
     }

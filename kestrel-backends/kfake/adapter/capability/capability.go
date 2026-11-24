@@ -247,7 +247,7 @@ var ErrorCodes = []int16{
 // MutationTriggerAPIs are the APIs whose Nth matching request can trigger a cluster mutation (ADR-0015 amendment, "counted
 // triggers with a completion barrier"): the request is handled natively and the mutation runs after its response was written,
 // on a goroutine of the backend, never inside kfake's request loop. Extend it together with its contract.
-var MutationTriggerAPIs = []int16{ProduceAPI}
+var MutationTriggerAPIs = []int16{ProduceAPI, FetchAPI, HeartbeatAPI, TxnOffsetCommitAPI, AddPartitionsToTxnAPI}
 
 // PartialErrorCodes are, per API, the error codes a rule can report for only the selected partitions of a request, before it
 // is applied (ADR-0015 amendment, "scoped errors"): the selected partitions are not applied and the others execute normally.
