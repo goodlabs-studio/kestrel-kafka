@@ -1945,8 +1945,12 @@ public final class ObservingBackend implements ClusterBackend {
                 }
             }
 
+            /** Whether the connection was opened only to learn the size of a request: it carries nothing and is closed. */
+            private volatile boolean sized;
+
             @Override
             public int requestBytes() {
+                sized = true;
                 return StallClient.REQUEST;
             }
 
@@ -1962,8 +1966,20 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public void close() {
+                boolean idle;
                 synchronized (lock) {
                     openClients.remove(this);
+                    idle = sized && plain == null;
+                }
+                if (idle) {
+                    // A real backend accepted the connection when it was opened and records its close.
+                    long number;
+                    synchronized (lock) {
+                        number = ++connections;
+                    }
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, number), Optional.empty()));
                 }
             }
         }

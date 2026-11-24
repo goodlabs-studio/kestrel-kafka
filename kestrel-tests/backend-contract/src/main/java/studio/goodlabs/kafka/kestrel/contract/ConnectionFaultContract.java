@@ -264,6 +264,24 @@ public interface ConnectionFaultContract extends ObservationFixture {
         }
     }
 
+    /**
+     * The size of one request, learned on a connection that is opened and closed before a rule is armed. A connect returns
+     * once the kernel has completed the handshake, which can be before the backend has accepted the connection, and a rule
+     * armed in between would act on that late accept instead of on the connection under test. So the arming waits for the
+     * backend to have recorded the close of the sizing connection, which it can only do once it accepted it.
+     */
+    private long sizedBeforeArming(ConnectionTraffic traffic, ClusterSession session, ObservationProbe probe) {
+        int closedBefore = (int) probe.events().stream().filter(e -> e instanceof ScenarioEvent.ConnectionClosed).count();
+        long frame;
+        try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
+            frame = sizing.requestBytes();
+        }
+        assertThat(probe.awaitMatching(events -> events.stream().filter(e -> e instanceof ScenarioEvent.ConnectionClosed).count()
+                        > closedBefore, observationTimeout()))
+                .as("the backend accepted and closed the sizing connection before the rule is armed").isTrue();
+        return frame;
+    }
+
     private static void assertHeld(ConnectionTraffic.Reply reply, int bytes, String what) {
         assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
         assertThat(reply.complete()).as(what + ": the reply is not complete").isFalse();
@@ -355,10 +373,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
         int whole = wholeReply(traffic);
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
-            long frame;
-            try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
-                frame = sizing.requestBytes();
-            }
+            long frame = sizedBeforeArming(traffic, session, probe);
             session.faults().armConnection(stall("stall-input", new ConnectionAction.StallInput(frame, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 connection.send();
@@ -387,10 +402,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
         int whole = wholeReply(traffic);
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
-            long frame;
-            try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
-                frame = sizing.requestBytes();
-            }
+            long frame = sizedBeforeArming(traffic, session, probe);
             session.faults().armConnection(stall("blackhole", new ConnectionAction.Blackhole(frame, 0, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
