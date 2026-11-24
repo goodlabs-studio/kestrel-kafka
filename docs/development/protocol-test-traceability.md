@@ -36,7 +36,7 @@ the pinned-consumption run (#122) reports it.
 | 1 | Per-resource partial errors; top-level Fetch session errors (70, 71); CreateTopics/CreatePartitions/DeleteTopics NOT_CONTROLLER and quota; PushTelemetry | no | no | not yet | blocked: partial errors need a request-path split (the affected resources must not be mutated), see ADR-0015 amendment; the others are not started |
 | 3 | Reversible node availability (`cluster.mutation.set-broker-availability`), crash (`.crashed`), connection statistics (`state.read.connection-stats`), the close reasons `BROKER_UNAVAILABLE` and `BROKER_CRASHED` | yes (Java, control and remote protocol, sidecar) | Java: `BrokerAvailabilityContract` (+ bites) against the sidecar; Go: `adapter/control/availability_test.go`, `connection_stats_test.go` (race detector); remote rows C139 to C144 in both suites | not yet | Restart with identity and filesystem recovery are not modelled and not claimed. ORKA `SetNodeAvailable`, `CrashNode` and `ConnStats` tests are unblocked in capability; none has run. |
 | 4 | Holds on more APIs; explicit capture and replay | no | no | not yet | blocked: not started |
-| 5 | Counted topology triggers with a completion barrier | no | no | not yet | blocked: not started |
+| 5 | Counted triggers with a completion barrier: `fault.before-apply.mutation.api-0.move-leader` (Produce, leader move) | yes (Java, control protocol, sidecar); **not on the remote API** | Java: `MutationTriggerContract` against the sidecar; Go: `adapter/control/mutation_trigger_test.go` (race detector) | not yet | Not built: Fetch, Heartbeat, TxnOffsetCommit and AddPartitionsToTxn as the triggering API; coordinator and transaction-coordinator moves (kfake has only a global rehash); the after-apply phase; the remote projection of a mutation rule (`FaultAction` has no mutation member). Those ORKA tests stay blocked. |
 | 6 | Per-node and cluster API ceilings; ApiVersions handshake faults | no | no | not yet | blocked: not started (#66) |
 | 7 | Metadata and FindCoordinator rewriting; field patches | no | no | not yet | blocked: not started (#59) |
 | 8 | Topic recreate with a new id; compaction; topic config | no | no | not yet | blocked: not started |
@@ -59,3 +59,8 @@ During the first full `./gradlew build` after the after-apply work, `KfakeBacken
 - The sidecar retains 16 events in these contracts, and the failing probe needed 17 events from its arming cursor; a subscriber that falls behind that window is told the beginning is gone (`ObservationLost`), which `awaitSequence` reports as `false` with no other message. That is a **hypothesis**, not a finding.
 - What changed: the failure message of every trace-delivery assertion now carries the subscription's error and the number of events delivered, so the next occurrence names its cause. No timeout was raised and no assertion weakened.
 - Until the cause is known the initiative is not declared fully verified.
+
+## Open verification item: a load-sensitive stall contract (#257)
+
+In the full-class run after the trigger work, `KfakeBackendContractTest.aBlackholeStopsBothDirectionsAtTheirBoundaries` failed once with `a blackhole: the reply is not complete`; it passed 15 of 15 in isolation. This is the failure #257 describes (the contract judges a stall by when the test thread looked, not by when bytes arrived). It is not caused by the changes of this branch as far as isolated repetition shows, and it is **not fixed**: it is the open issue, and no assertion was weakened or skipped here.
+
