@@ -368,6 +368,15 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			s.obs.Fail(fmt.Errorf("rule %s: a ReturnError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
+		if p.phase == capability.PhaseAfterApply {
+			// The request proceeds and is applied natively, so its effect stands. What is replaced is the answer: the
+			// transport substitutes the codes of the genuine response when it is about to be written, which is where
+			// FaultApplied is recorded, after the request took effect, and only if there is a response.
+			tr.Substitute(p.request, p.code, func() uint64 {
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
+			})
+			return cluster.Decision{Kind: cluster.Proceed}
+		}
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}

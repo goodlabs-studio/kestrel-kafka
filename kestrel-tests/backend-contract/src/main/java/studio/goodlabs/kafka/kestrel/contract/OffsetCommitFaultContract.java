@@ -248,6 +248,82 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
         }
     }
 
+    /** The error codes answered after the commit was applied that the backend advertises. */
+    private List<Integer> afterApplyCodes() {
+        List<Integer> codes = new ArrayList<>();
+        for (CapabilityId id : advertisedOffsetCommitIds()) {
+            Matcher m = ERROR.matcher(id.value());
+            if (m.matches() && m.group(1).equals("after-apply-before-response")) {
+                codes.add((m.group(2) == null ? 1 : -1) * Integer.parseInt(m.group(3)));
+            }
+        }
+        return codes;
+    }
+
+    /**
+     * Given a rule that answers the 2nd commit of a group with error E after it was applied, when the group commits
+     * twice, then the fault is recorded at the after-apply phase on an OffsetCommit, the response written for that
+     * very request reports E, and the committed offset is the one that commit carried (read through a state witness)
+     * once the client is done: an answer that differs from the effect, never an effect that was not applied. A
+     * client retries a retriable E, so the later request carries the same offset and is acknowledged.
+     */
+    @Test
+    default void everyAdvertisedAfterApplyErrorAppliesTheCommitAndOnlyChangesTheAnswer() {
+        List<Integer> codes = afterApplyCodes();
+        Assumptions.assumeFalse(codes.isEmpty(), "no OffsetCommit error answered after apply is advertised");
+        requireObservation();
+        requireArming();
+        OffsetCommitTraffic traffic = requireOffsetCommitTraffic();
+
+        for (int code : codes) {
+            String id = "fault.after-apply-before-response.error.api-8.code-" + code;
+            FaultRule rule = new FaultRule(
+                    new RuleId("late-" + code),
+                    selector(GROUP, 2),
+                    RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
+                    new RuleAction.ReturnError(KafkaErrorCode.of(code)));
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = armAndWatch(session, rule);
+
+                assertThat(commitAndSettle(traffic, session, probe, GROUP, 5).acknowledged())
+                        .as("%s: the first commit of the group is not the 2nd", id).isTrue();
+                OffsetCommitTraffic.CommitResult second = commitAndSettle(traffic, session, probe, GROUP, 9);
+                if (!CLIENT_RETRIED.contains(code) && code != 7) {
+                    assertThat(second.errorCode()).as("%s: what the client was told", id).hasValue(code);
+                }
+
+                List<ScenarioEvent> trace = traceUpToNow(traffic, session, probe);
+                ScenarioEvent.FaultApplied fault = trace.stream()
+                        .filter(e -> e instanceof ScenarioEvent.FaultApplied)
+                        .map(e -> (ScenarioEvent.FaultApplied) e)
+                        .findFirst()
+                        .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
+                assertThat(fault.ruleId()).isEqualTo(rule.id());
+                assertThat(fault.phase()).as("%s: it names its phase", id).isEqualTo(RequestPhase.AFTER_APPLY_BEFORE_RESPONSE);
+                assertThat(trace)
+                        .as("%s: the faulted request is an OffsetCommit", id)
+                        .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
+                                && r.requestId().equals(fault.requestId())
+                                && r.api().equals(KnownKafkaIds.OFFSET_COMMIT));
+                if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                    ScenarioEvent.ResponseWritten response = trace.stream()
+                            .filter(e -> e instanceof ScenarioEvent.ResponseWritten w
+                                    && w.requestId().equals(fault.requestId()))
+                            .map(e -> (ScenarioEvent.ResponseWritten) e)
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError(id + ": an answer is written, not lost"));
+                    assertThat(response.error())
+                            .as("%s: the response recorded for that commit reports the substituted code", id)
+                            .hasValueSatisfying(e -> assertThat((int) e.value()).isEqualTo(code));
+                }
+                ObservationAsserts.assertOrderAndCausality(trace);
+                committed(session, GROUP).ifPresent(offset -> assertThat(offset)
+                        .as("%s: the commit was applied, so the committed offset is the one it carried", id)
+                        .hasValue(9L));
+            }
+        }
+    }
+
     @Test
     default void aRuleForAGroupNobodyUsesIsNeverMatched() {
         List<Integer> codes = beforeApplyCodes();

@@ -63,6 +63,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             ObservationCapabilities.RULE_ARMING,
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
+            new CapabilityId("fault.after-apply-before-response.error.api-0.code-20"),
             new CapabilityId("fault.before-apply.reset.api-0"),
             new CapabilityId("fault.observe.api-0"));
 

@@ -116,7 +116,7 @@ public final class ContractRegistry {
         if (TransactionAmbiguityContract.isEndTxnAfterApplyId(capability)) {
             return Optional.of(TransactionAmbiguityContract.class);
         }
-        if (AfterApplyFaultContract.isAfterApplyId(capability)) {
+        if (AfterApplyFaultContract.isAfterApplyId(capability) || AfterApplyFaultContract.isAfterApplyErrorId(capability)) {
             return Optional.of(AfterApplyFaultContract.class);
         }
         if (FaultExecutionContract.isFaultExecutionId(capability)) {

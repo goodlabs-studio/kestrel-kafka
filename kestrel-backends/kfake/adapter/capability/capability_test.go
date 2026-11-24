@@ -26,7 +26,7 @@ func TestIdsFollowTheJavaSchemeWithNumericKafkaIds(t *testing.T) {
 		ErrorID(PhaseBeforeApply, 0, 7):   "fault.before-apply.error.api-0.code-7",
 		ErrorID(PhaseBeforeApply, 0, -1):  "fault.before-apply.error.api-0.code-neg1",
 		DisconnectID(PhaseBeforeApply, 0): "fault.before-apply.disconnect.api-0",
-		ResetID(PhaseAfterApply, 0):     "fault.after-apply-before-response.reset.api-0",
+		ResetID(PhaseAfterApply, 0):       "fault.after-apply-before-response.reset.api-0",
 		ObserveID(0):                      "fault.observe.api-0",
 	}
 	for got, want := range cases {
@@ -48,13 +48,18 @@ func TestOnlyTheAfterApplyFaultTheTransportProvesIsAdvertised(t *testing.T) {
 	for _, id := range Advertised() {
 		got[id] = true
 	}
-	for _, id := range []string{ResponseWritten, ConnectionClosed, DisconnectID(PhaseAfterApply, ProduceAPI)} {
+	for _, id := range []string{
+		ResponseWritten, ConnectionClosed, DisconnectID(PhaseAfterApply, ProduceAPI),
+		// Typed outcomes after apply: the ambiguous results of a write, proven by the after-apply error contract.
+		ErrorID(PhaseAfterApply, ProduceAPI, 7), ErrorID(PhaseAfterApply, ProduceAPI, 20), ErrorID(PhaseAfterApply, OffsetCommitAPI, 7),
+	} {
 		if !got[id] {
 			t.Errorf("%s is proven by the transport contracts and must be advertised", id)
 		}
 	}
 	for _, id := range []string{
-		ErrorID(PhaseAfterApply, ProduceAPI, 7), // answering after apply is not proven
+		ErrorID(PhaseAfterApply, ProduceAPI, 3), // only the proven ambiguous outcomes are answered after apply
+		ErrorID(PhaseAfterApply, FetchAPI, 6),   // and only for the APIs whose effect a witness reads
 		DisconnectID("before-send", ProduceAPI),
 	} {
 		if got[id] {

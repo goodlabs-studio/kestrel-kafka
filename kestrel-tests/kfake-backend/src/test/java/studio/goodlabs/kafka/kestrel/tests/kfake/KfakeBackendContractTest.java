@@ -408,6 +408,17 @@ class KfakeBackendContractTest
                         "state.read.log",
                         "state.guarantee.atomic-at-frontier",
                         "fault.before-send.disconnect.api-0",
-                        "fault.after-apply-before-response.error.api-0.code-7");
+                        "fault.after-apply-before-response.error.api-0.code-3");
+    }
+
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesExactlyTheAmbiguousOutcomesItAnswersAfterApply() {
+        org.assertj.core.api.Assertions.assertThat(createBackend().capabilities().supported().stream()
+                        .map(c -> c.value())
+                        .filter(id -> id.startsWith("fault.after-apply-before-response.error.")))
+                .containsExactlyInAnyOrder(
+                        "fault.after-apply-before-response.error.api-0.code-7",
+                        "fault.after-apply-before-response.error.api-0.code-20",
+                        "fault.after-apply-before-response.error.api-8.code-7");
     }
 }

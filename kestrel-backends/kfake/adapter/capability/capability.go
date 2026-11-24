@@ -176,6 +176,17 @@ var ErrorCodes = []int16{
 	59, // UNKNOWN_PRODUCER_ID (D3-05: an idempotent producer resets its identity and retries)
 }
 
+// AfterApplyErrorCodes are, per API, the Kafka error codes whose genuine response is replaced after the request was
+// applied (ADR-0015 amendment, "typed outcomes after apply"): the request is processed natively, so its effect
+// stands, and only the answer the client sees carries the code. They are the ambiguous outcomes of a write:
+// 7 REQUEST_TIMED_OUT, and for a Produce 20 NOT_ENOUGH_REPLICAS_AFTER_APPEND. A finite, proven set: each is driven
+// through an unmodified Kafka client and its effect is read from the log or the committed offsets, never from the
+// answer.
+var AfterApplyErrorCodes = map[int16][]int16{
+	ProduceAPI:      {7, 20},
+	OffsetCommitAPI: {7},
+}
+
 // OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
 // every partition of the request carrying the code and the commit not applied (#56). Each was driven through an
 // unmodified Kafka client by the offset-commit fault contract: 12 and 29 and 30 surface to the application as an
@@ -292,6 +303,11 @@ func Advertised() []string {
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
+	}
+	for api, codes := range AfterApplyErrorCodes {
+		for _, code := range codes {
+			ids = append(ids, ErrorID(PhaseAfterApply, api, code))
+		}
 	}
 	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))

@@ -1429,6 +1429,51 @@ class HostContractTest {
                         .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE));
     }
 
+    @Test
+    void c138_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentClientRetriesAndTheTraceShowsBothRequests() {
+        String id = openWithFaults("k1");
+        // The batch was appended once: the retry of the same producer identity and sequence did not duplicate it.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        RemoteProto.FaultRuleSpec rule = returnsError("r1").toBuilder()
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE)
+                .setAction(RemoteProto.FaultAction.newBuilder()
+                        .setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(20)))
+                .build();
+
+        RemoteProto.Operation armed = arm(id, "a1", rule);
+        // The cell is one the session advertises: nothing is refused, and the backend holds the rule as it was sent.
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("r1");
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(20)));
+
+        backend.last().matchedAndApplied(
+                "r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "return-error");
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(fired.getFired().getFaultApplied().getPhase())
+                .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE);
+        assertThat(witness.getPresent().getPartitionOffsets().getOffsets(0).getHighWatermark())
+                .as("applied once: the log holds the batch a single time").isEqualTo(1);
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(backend.last().armedRules()).isEmpty();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("r1"))
+                .singleElement().satisfies(e -> {
+                    assertThat(e.getFaultApplied().getPhase())
+                            .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE);
+                    assertThat(e.getFaultApplied().getActionKind()).isEqualTo("return-error");
+                });
+    }
+
     private void assertNothingArmed(String id) {
         assertThat(backend.last().armedRules()).as("nothing was armed in the backend").isEmpty();
         assertThat(armedIn(id)).as("nothing is in the ledger").isEmpty();

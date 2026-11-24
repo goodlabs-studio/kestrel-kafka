@@ -38,6 +38,93 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
  */
 public interface AfterApplyFaultContract extends FaultExecutionContract {
 
+    /**
+     * An error answered <em>after</em> the request was applied (ADR-0015 amendment, typed outcomes after apply): the
+     * request is processed natively, so its effect stands, and only the answer carries the code. OffsetCommit (API 8)
+     * is proven by {@link OffsetCommitFaultContract}, which reads the committed offset.
+     */
+    java.util.regex.Pattern AFTER_APPLY_ERROR = java.util.regex.Pattern.compile(
+            "fault\\.after-apply-before-response\\.error\\.api-(\\d+)\\.code-(neg)?(\\d+)");
+
+    /** Whether {@code capability} is an error answered after the request was applied, other than an OffsetCommit's. */
+    static boolean isAfterApplyErrorId(CapabilityId capability) {
+        Matcher m = AFTER_APPLY_ERROR.matcher(capability.value());
+        return m.matches() && !m.group(1).equals("8");
+    }
+
+    /**
+     * Given a rule that answers a Produce with error E after it was applied, when the client sends it, then it is told
+     * E, <em>and</em> its record is in the log (read through a Kafka client, never from the answer); the fault is
+     * recorded at its phase after the request took effect; the response written for that very request is the one
+     * reporting E, so the answer was written and not lost; and the rule fires once: the next request is acknowledged
+     * and applied too, so the log holds each record exactly once.
+     */
+    @Test
+    default void everyAdvertisedAfterApplyErrorAnswersAfterTheRequestWasApplied() {
+        List<CapabilityId> advertised = createBackend().capabilities().supported().stream()
+                .filter(AfterApplyFaultContract::isAfterApplyErrorId)
+                .sorted(Comparator.comparing(CapabilityId::value))
+                .toList();
+        Assumptions.assumeFalse(advertised.isEmpty(), "no error answered after apply is advertised");
+        requireObservation();
+        requireArming();
+
+        for (CapabilityId capability : advertised) {
+            Matcher cell = AFTER_APPLY_ERROR.matcher(capability.value());
+            assertThat(cell.matches()).isTrue();
+            String id = capability.value();
+            assertThat(cell.group(1)).as("%s: only Produce is driven by this contract's traffic", id).isEqualTo("0");
+            int code = (cell.group(2) == null ? 1 : -1) * Integer.parseInt(cell.group(3));
+            FaultRule rule = FaultExecutionContract.ruleFor(capability);
+            assertThat(rule.phase())
+                    .as("%s is answered after the request took effect", id)
+                    .isEqualTo(RequestPhase.AFTER_APPLY_BEFORE_RESPONSE);
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationTraffic traffic = requireTraffic();
+                ArmedRule armed = session.faults().arm(rule);
+                long cursor = armed.replayCursor().getAsLong();
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(cursor));
+
+                assertThat(traffic.recordsInLog(session)).as("%s: an empty log to begin with", id).isZero();
+                ObservationTraffic.ProduceResult first = traffic.produce(session);
+
+                assertThat(first.errorCode()).as("%s: the client was told the error", id).hasValue(code);
+                assertThat(traffic.recordsInLog(session))
+                        .as("%s: the request was applied whatever the client was told, so its record is in the log", id)
+                        .isEqualTo(1);
+
+                ScenarioEvent.FaultApplied applied =
+                        probe.awaitFirst(ScenarioEvent.FaultApplied.class, observationTimeout())
+                                .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
+                assertThat(applied.ruleId()).as("%s: the fault names its rule", id).isEqualTo(rule.id());
+                assertThat(applied.phase()).as("%s: the fault names its phase", id).isEqualTo(rule.phase());
+
+                if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                    ScenarioEvent.ResponseWritten written = probe.awaitFirst(
+                                    ScenarioEvent.ResponseWritten.class,
+                                    w -> w.requestId().equals(applied.requestId()),
+                                    observationTimeout())
+                            .orElseThrow(() -> new AssertionError(
+                                    id + ": the answered request has no ResponseWritten: an answer is written, not lost"));
+                    assertThat(written.error())
+                            .as("%s: the response recorded for that request reports the substituted code", id)
+                            .hasValueSatisfying(e -> assertThat((int) e.value()).isEqualTo(code));
+                    assertThat(written.causedBy())
+                            .as("%s: and names the fault that answered", id)
+                            .contains(applied.eventId());
+                }
+                ObservationAsserts.assertOrderAndCausality(probe.events());
+
+                assertThat(traffic.produce(session).acknowledged())
+                        .as("%s: the rule fires once, so the next request is acknowledged", id)
+                        .isTrue();
+                assertThat(traffic.recordsInLog(session))
+                        .as("%s: and applied, so each record is in the log exactly once", id)
+                        .isEqualTo(2);
+            }
+        }
+    }
+
     /** Whether {@code capability} is a disconnect or a reset at a phase after the request was applied. */
     static boolean isAfterApplyId(CapabilityId capability) {
         Matcher m = DISCONNECT.matcher(capability.value());

@@ -249,6 +249,9 @@ type frame struct {
 	responseError *int16
 	withhold      func() uint64 // after-apply: runs instead of writing the response
 	withholdReset bool          // the connection is then reset instead of closed in order (D2-03)
+	// substitute replaces the error codes of the genuine response after the request was applied (typed outcomes
+	// after apply); the response is then written, so it is an answer, never a lost acknowledgment.
+	substitute *substitution
 	// holdResponse retains the response (before-send): it runs when the response is about to be written, blocks
 	// until the hold is resolved, and says whether the response is to be written (released) or dropped. lost is
 	// closed when the connection is lost, so a hold can resolve on it; conn is the connection's id.
@@ -596,6 +599,34 @@ func (c *tconn) Write(p []byte) (int, error) {
 		seq := f.withhold()
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
+	}
+	if f.substitute != nil {
+		replaced, serr := substituteResponse(f.api, f.version, p, f.substitute.code)
+		if serr != nil {
+			// The fault cannot be executed on this response. The genuine one is written, and the session fails: a
+			// run must never read an unsubstituted response as the answer the rule asked for.
+			if obs := c.t.observer(); obs != nil {
+				obs.Defect(serr)
+			}
+		} else {
+			f.responseCause = f.substitute.applied()
+			code := f.substitute.code
+			f.responseError = &code
+			n, werr := c.writeThrough(replaced)
+			if werr == nil && n == len(replaced) {
+				n = len(p) // the caller wrote what kfake gave it, whole
+				if c.observed {
+					if obs := c.t.observer(); obs != nil {
+						errs, derr := decodeResponse(f.api, f.version, replaced[4:], c.t.resolve)
+						if derr != nil {
+							obs.Defect(derr)
+						}
+						obs.ResponseWritten(f.requestID, c.id, f.responseError, errs, len(replaced)-4, f.responseCause)
+					}
+				}
+			}
+			return n, werr
+		}
 	}
 	orig := p
 	if answer, ok := c.t.unsupportedMechanismAnswer(f, p); ok {

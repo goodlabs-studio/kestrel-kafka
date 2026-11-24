@@ -184,11 +184,11 @@ class KfakeEndToEndTest {
                         assertThat(unsupported.missing()).containsExactly(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG));
         try (ClusterSession session = backend.start(SPEC)) {
             FaultRule afterApply = produceFault("after", RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
-                    new RuleAction.ReturnError(new KafkaErrorCode((short) 7)));
+                    new RuleAction.ReturnError(new KafkaErrorCode((short) 3)));
             assertThatThrownBy(() -> session.faults().arm(afterApply))
                     .isInstanceOfSatisfying(BackendError.CapabilityMissing.class, e ->
                             assertThat(e.missing()).containsExactly(
-                                    new CapabilityId("fault.after-apply-before-response.error.api-0.code-7")));
+                                    new CapabilityId("fault.after-apply-before-response.error.api-0.code-3")));
             FaultRule unknownCode = produceFault("odd", RequestPhase.BEFORE_APPLY,
                     new RuleAction.ReturnError(new KafkaErrorCode((short) 1234)));
             assertThatThrownBy(() -> session.faults().arm(unknownCode)).isInstanceOf(BackendError.CapabilityMissing.class);

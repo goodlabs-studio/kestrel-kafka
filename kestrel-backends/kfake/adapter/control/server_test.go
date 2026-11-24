@@ -358,9 +358,9 @@ func TestARuleTheBackendCannotHonorIsRefusedWithTheExactMissingCapabilities(t *t
 		rule    *wire.FaultRule
 		missing string
 	}{
-		"after apply, which is not advertised": {
-			produceRule("a", wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, returnError(7)),
-			"fault.after-apply-before-response.error.api-0.code-7",
+		"after apply with a code that is not a proven ambiguous outcome": {
+			produceRule("a", wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, returnError(3)),
+			"fault.after-apply-before-response.error.api-0.code-3",
 		},
 		"an error code that is not advertised": {
 			produceRule("b", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(1234)),
@@ -508,7 +508,7 @@ func TestTheBackendNeverAdvertisesWhatItCannotRecordOrDo(t *testing.T) {
 	}
 	for _, id := range []string{
 		"state.read.log", "state.guarantee.atomic-at-frontier", "fault.before-send.disconnect.api-0",
-		"fault.after-apply-before-response.error.api-0.code-7",
+		"fault.after-apply-before-response.error.api-0.code-3",
 	} {
 		if caps[id] {
 			t.Errorf("%s must not be advertised: nothing in the backend can honor or record it", id)
