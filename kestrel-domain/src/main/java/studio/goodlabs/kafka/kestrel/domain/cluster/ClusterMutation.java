@@ -271,6 +271,23 @@ public sealed interface ClusterMutation {
     }
 
     /**
+     * Chooses which broker is the controller, natively: what Metadata and DescribeCluster report, and the broker that serves
+     * CreateTopics, DeleteTopics, CreatePartitions and the other controller-only requests, change together, and the others
+     * answer NOT_CONTROLLER. It is selection, not an election: nothing else about the cluster changes, and a controller that
+     * is chosen again is the same cluster. A broker the cluster does not have is an error, never a no-op.
+     */
+    record SetController(BrokerId broker) implements ClusterMutation {
+        public SetController {
+            Objects.requireNonNull(broker, "broker");
+        }
+
+        @Override
+        public String kind() {
+            return "set-controller";
+        }
+    }
+
+    /**
      * Replaces the password of a SCRAM principal the cluster already authenticates, in the cluster's own credential store.
      * It is a rotation: a connection that is already authenticated stays so, the next authentication of the user needs the
      * new password, and the principals the cluster has are the same afterwards. A user the cluster does not have for the

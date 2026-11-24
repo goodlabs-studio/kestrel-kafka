@@ -47,6 +47,11 @@ const (
 	// third_party/kfake/PATCHES.md), so the cluster's principals are not changed and nothing a client could use is added.
 	ChangeScramCredential = "cluster.mutation.change-scram-credential"
 
+	// SetController chooses which broker is the controller, natively (patch 2 of third_party/kfake/PATCHES.md): what Metadata and
+	// DescribeCluster report and the broker that serves the controller-only requests change together. It is selection and nothing
+	// else: no election is simulated, and a removed controller is still refused.
+	SetController = "cluster.mutation.set-controller"
+
 	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
 	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
 	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
@@ -410,7 +415,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

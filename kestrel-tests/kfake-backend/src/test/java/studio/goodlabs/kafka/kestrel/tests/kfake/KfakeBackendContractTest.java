@@ -76,6 +76,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.ApiCeilingContract,
                 studio.goodlabs.kafka.kestrel.contract.AdvertisedHostContract,
                 studio.goodlabs.kafka.kestrel.contract.ScramRotationContract,
+                studio.goodlabs.kafka.kestrel.contract.ControllerContract,
                 studio.goodlabs.kafka.kestrel.contract.RuleLifetimeContract,
                 studio.goodlabs.kafka.kestrel.contract.TopicLimitContract,
                 studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract,
@@ -300,6 +301,21 @@ class KfakeBackendContractTest
     @Override
     public Optional<studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic> triggerTraffic() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ControllerTraffic> controllerTraffic() {
+        return Optional.of(new ControllerTraffic() {
+            @Override
+            public int controllerReportedBy(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativePatchProbe.controllerReportedBy(session.bootstrapEndpoints().addresses().get(broker));
+            }
+
+            @Override
+            public int createTopicError(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker, String topic) {
+                return NativePatchProbe.createTopicError(session.bootstrapEndpoints().addresses().get(broker), topic);
+            }
+        });
     }
 
     @Override

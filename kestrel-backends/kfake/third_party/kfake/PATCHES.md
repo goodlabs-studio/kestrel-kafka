@@ -4,7 +4,7 @@ This directory is `github.com/twmb/franz-go/pkg/kfake` at the pseudo-version
 `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3), without its tests, resolved by a `replace` in
 `kestrel-backends/kfake/go.mod`. The BSD-3-Clause licence of the upstream module is kept in `LICENSE`
 (Copyright 2020, Travis Bischel). ADR-0018 ("Fork discipline" and the amendment of 2026-11-24) governs it: the patch set is
-capped at **three patches**, each says why it is not offered upstream, and it is rebased onto a newer upstream
+capped at **three patches** (two used), each says why it is not offered upstream, and it is rebased onto a newer upstream
 commit or withdrawn.
 
 Every hunk is marked `KESTREL patch N` in the source.
@@ -24,3 +24,16 @@ sidecar's wrapper implements the method, and only for a connection it created it
 
 **Upstream.** Not offered: an internal-trust hook in a simulator's accept path is specific to this framework, and nobody has
 been asked.
+
+## Patch 2: choose the controller (`cluster.go`)
+
+**Why.** kfake picks its controller when the cluster starts (the last node) and has no way to name another, and a controller that
+leaves or is replaced is the substance of ORKA's controller scenarios (ask 10). Reporting another controller in Metadata by
+rewriting the answer would be a claim about a cluster that did not change, so the selection must be the cluster's own.
+
+**What.** `Cluster.SetController(nodeID)` runs in the cluster's loop, like `MoveTopicPartition`, and sets the controller to the
+node. Everything kfake keys on the controller then follows natively: the controller id in Metadata and DescribeCluster, the broker
+that serves CreateTopics, DeleteTopics, CreatePartitions and AlterUserScramCredentials, and NOT_CONTROLLER from the others. An
+unknown node is an error and nothing changes.
+
+**Upstream.** A natural small proposal (a public call beside `AddNode` and `RemoveNode`); not offered, nobody has been asked.

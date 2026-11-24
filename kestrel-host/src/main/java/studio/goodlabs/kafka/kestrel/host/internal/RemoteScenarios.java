@@ -818,6 +818,12 @@ final class RemoteScenarios {
                 }
                 case COMPACT_LOGS:
                     return new ClusterMutation.CompactLogs();
+                case SET_CONTROLLER: {
+                    if (!wire.getSetController().hasBrokerId()) {
+                        throw new IllegalArgumentException("broker_id must be stated (0 is a real broker, so not set is not 0)");
+                    }
+                    return new ClusterMutation.SetController(new BrokerId(wire.getSetController().getBrokerId()));
+                }
                 case SET_ADVERTISED_HOST: {
                     RemoteProto.SetAdvertisedHostMutation set = wire.getSetAdvertisedHost();
                     if (!set.hasBrokerId()) {

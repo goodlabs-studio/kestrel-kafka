@@ -464,7 +464,13 @@ message ClusterMutation {
     string user = 2;
     string password = 3;
   }
+  // Chooses which broker is the controller, natively: Metadata and DescribeCluster report it and it alone serves the controller-only
+  // requests. No election is simulated; an unknown broker is an error, never a no-op.
+  message SetController {
+    uint32 broker_id = 1;
+  }
   oneof mutation {
+    SetController set_controller = 15;
     ChangeScramCredential change_scram_credential = 14;
     SetFollowers set_followers = 12;
     CompactLogs compact_logs = 13;

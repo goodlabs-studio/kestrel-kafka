@@ -1999,6 +1999,8 @@ message MutateStep {
     SetFollowersMutation set_followers = 12;
     // Proposed (feature `cluster.mutation.compact-logs.v1`).
     CompactLogsMutation compact_logs = 13;
+    // Proposed (feature `cluster.mutation.set-controller.v1`).
+    SetControllerMutation set_controller = 14;
   }
 }
 
@@ -2008,6 +2010,13 @@ message MutateStep {
 message SetFollowersMutation {
   TopicPartitionRef partition = 1;
   repeated int32 follower_ids = 2;
+}
+
+// Chooses which broker is the controller, natively: Metadata and DescribeCluster report it and it alone serves the controller-only
+// requests (CreateTopics, DeleteTopics, CreatePartitions); the others answer NOT_CONTROLLER. Selection, not an election. 0 is a real
+// broker id, so `broker_id` is `optional` and not set is refused. A broker the cluster does not have is refused by the backend.
+message SetControllerMutation {
+  optional int32 broker_id = 1;
 }
 
 // Compacts every compact topic once and applies retention to every topic, now. Global: nothing narrower is offered.

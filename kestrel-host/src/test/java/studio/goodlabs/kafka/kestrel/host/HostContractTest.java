@@ -1630,6 +1630,26 @@ class HostContractTest {
     }
 
     @Test
+    void c159_aControllerIsChosenOncePerKeyReachesTheBackendExactlyAsSentAndABrokerIsRequired() {
+        String id = openWithMutations("k1");
+        RemoteProto.MutateStep step = RemoteProto.MutateStep.newBuilder()
+                .setSetController(RemoteProto.SetControllerMutation.newBuilder().setBrokerId(0)).build();
+
+        RemoteProto.Operation first = mutate(id, "m1", step);
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-controller");
+        assertThat(mutate(id, "m1", step)).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(1);
+        var applied = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetController) backend.mutationsApplied.get(0);
+        assertThat(applied.broker().value()).as("0 is a real broker").isZero();
+        assertThat(refusedWith(() -> mutate(id, "m2", RemoteProto.MutateStep.newBuilder()
+                .setSetController(RemoteProto.SetControllerMutation.getDefaultInstance()).build())))
+                .as("no broker").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m2");
+    }
+
+    @Test
     void c154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend() {
         String id = openWithMutations("k1");
         RemoteProto.MutateStep step = RemoteProto.MutateStep.newBuilder()

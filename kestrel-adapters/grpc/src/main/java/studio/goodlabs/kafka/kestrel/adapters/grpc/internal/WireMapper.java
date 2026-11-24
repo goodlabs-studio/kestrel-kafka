@@ -701,6 +701,11 @@ public final class WireMapper {
             set.host().ifPresent(builder::setHost);
             return ControlProto.ClusterMutation.newBuilder().setSetAdvertisedHost(builder).build();
         }
+        if (mutation instanceof ClusterMutation.SetController set) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setSetController(ControlProto.ClusterMutation.SetController.newBuilder().setBrokerId(set.broker().value()))
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.ChangeScramCredential change) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setChangeScramCredential(ControlProto.ClusterMutation.ChangeScramCredential.newBuilder()
@@ -779,6 +784,8 @@ public final class WireMapper {
                     return new ClusterMutation.SetAdvertisedHost(
                             new BrokerId(set.getBrokerId()), set.hasHost() ? Optional.of(set.getHost()) : Optional.empty());
                 }
+                case SET_CONTROLLER:
+                    return new ClusterMutation.SetController(new BrokerId(mutation.getSetController().getBrokerId()));
                 case CHANGE_SCRAM_CREDENTIAL: {
                     ControlProto.ClusterMutation.ChangeScramCredential change = mutation.getChangeScramCredential();
                     return new ClusterMutation.ChangeScramCredential(fromWire(change.getMechanism()), change.getUser(), change.getPassword());

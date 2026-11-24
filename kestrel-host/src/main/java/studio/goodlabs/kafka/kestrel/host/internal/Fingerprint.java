@@ -207,6 +207,8 @@ final class Fingerprint {
             // A set of brokers: the order a caller named them in is not part of the request.
             field(canonical, "followers", set.followers().stream().map(f -> f.value()).sorted().map(String::valueOf)
                     .collect(java.util.stream.Collectors.joining(",")));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetController set) {
+            field(canonical, "broker", Integer.toString(set.broker().value()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost set) {
             field(canonical, "broker", Integer.toString(set.broker().value()));
             field(canonical, "host", set.host().orElse("restore"));

@@ -467,6 +467,11 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			host = &h
 		}
 		err2 = sess.SetAdvertisedHost(int32(set.GetBrokerId()), host)
+	case mut.GetSetController() != nil:
+		if mut.GetSetController().GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetSetController().GetBrokerId())
+		}
+		err2 = sess.SetController(int32(mut.GetSetController().GetBrokerId()))
 	case mut.GetChangeScramCredential() != nil:
 		change := mut.GetChangeScramCredential()
 		var mechanism cluster.ScramMechanism

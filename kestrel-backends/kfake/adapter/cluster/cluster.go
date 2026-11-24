@@ -370,7 +370,7 @@ func (c *Cluster) RemoveBroker(id int32) error {
 	case len(c.nodes) == 1:
 		return fmt.Errorf("%w: broker %d is the last broker of the cluster", ErrInvalid, id)
 	case id == c.controller:
-		return fmt.Errorf("%w: broker %d is the controller, and kfake does not elect another", ErrInvalid, id)
+		return fmt.Errorf("%w: broker %d is the controller: another is chosen first (set-controller), as kfake elects none", ErrInvalid, id)
 	}
 	if err := c.c.RemoveNode(id); err != nil {
 		return err
@@ -378,6 +378,24 @@ func (c *Cluster) RemoveBroker(id int32) error {
 	delete(c.nodes, id)
 	_, port, _ := net.SplitHostPort(n.local)
 	c.tr.CloseConnectionsOn(port)
+	return nil
+}
+
+// SetController makes broker id the controller: natively, in kfake (third_party/kfake/PATCHES.md, patch 2), so every answer that
+// names the controller and every request only the controller serves follows. An unknown broker is ErrNotFound and nothing changes.
+func (c *Cluster) SetController(id int32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return ErrClosed
+	}
+	if _, ok := c.nodes[id]; !ok {
+		return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+	}
+	if err := c.c.SetController(id); err != nil {
+		return fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	c.controller = id
 	return nil
 }
 

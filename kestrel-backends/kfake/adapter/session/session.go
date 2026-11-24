@@ -706,6 +706,14 @@ func (s *Session) ChangeScramCredential(ctx context.Context, mechanism cluster.S
 	return s.cl.ChangeScramCredential(ctx, mechanism, user, password)
 }
 
+// SetController chooses broker id as the controller.
+func (s *Session) SetController(id int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.SetController}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.SetController(id)
+}
+
 // SetAdvertisedHost changes (or, with a nil host, restores) the host the cluster advertises for broker id.
 func (s *Session) SetAdvertisedHost(id int32, host *string) error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.SetAdvertisedHost}); len(missing) > 0 {

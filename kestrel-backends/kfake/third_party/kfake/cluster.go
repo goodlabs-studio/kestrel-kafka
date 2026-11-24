@@ -1412,6 +1412,23 @@ func (c *Cluster) MoveTopicPartition(topic string, partition, nodeID int32) erro
 	return err
 }
 
+// SetController makes the node the cluster's controller: what Metadata and DescribeCluster report, and the broker that answers
+// CreateTopics, DeleteTopics, CreatePartitions and the other requests that only the controller serves. It returns an error if the
+// node does not exist. KESTREL patch 2 (see PATCHES.md): kfake picks its controller at start and has no way to choose another.
+func (c *Cluster) SetController(nodeID int32) error {
+	var err error
+	c.admin(func() {
+		for _, b := range c.bs {
+			if b.node == nodeID {
+				c.controller = b
+				return
+			}
+		}
+		err = fmt.Errorf("node %d not found", nodeID)
+	})
+	return err
+}
+
 // setLeader moves a partition to leader and bumps its epoch. If the leader
 // changes, share groups drop their acquisitions on the partition, as a new
 // Kafka leader does: acquisitions are never persisted.

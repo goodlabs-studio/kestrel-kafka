@@ -7,10 +7,14 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.util.List;
+import org.apache.kafka.common.message.CreateTopicsRequestData;
+import org.apache.kafka.common.message.CreateTopicsResponseData;
 import org.apache.kafka.common.message.FetchRequestData;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.message.FindCoordinatorRequestData;
 import org.apache.kafka.common.message.FindCoordinatorResponseData;
+import org.apache.kafka.common.message.MetadataRequestData;
+import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
@@ -67,6 +71,26 @@ final class NativePatchProbe {
             }
         }
         throw new AssertionError("the answer has no partition " + topic + "-0");
+    }
+
+    /** The controller id the broker at {@code address} reports in an answer to Metadata (version 5, no topics). */
+    static int controllerReportedBy(String address) {
+        MetadataRequestData data = new MetadataRequestData().setTopics(List.of()).setAllowAutoTopicCreation(false);
+        ByteBuffer body = exchange(address, ApiKeys.METADATA, (short) 5, data);
+        return new MetadataResponseData(new ByteBufferAccessor(body), (short) 5).controllerId();
+    }
+
+    /** The error code the broker at {@code address} answers one CreateTopics (version 5) for {@code topic} with. */
+    static int createTopicError(String address, String topic) {
+        CreateTopicsRequestData data = new CreateTopicsRequestData()
+                .setTimeoutMs(5_000)
+                .setTopics(new CreateTopicsRequestData.CreatableTopicCollection(List.of(
+                        new CreateTopicsRequestData.CreatableTopic()
+                                .setName(topic)
+                                .setNumPartitions(1)
+                                .setReplicationFactor((short) 1)).iterator()));
+        ByteBuffer body = exchange(address, ApiKeys.CREATE_TOPICS, (short) 5, data);
+        return new CreateTopicsResponseData(new ByteBufferAccessor(body), (short) 5).topics().iterator().next().errorCode();
     }
 
     private static ByteBuffer exchange(String address, ApiKeys key, short version, ApiMessage data) {

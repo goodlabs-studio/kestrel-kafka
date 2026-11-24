@@ -227,6 +227,62 @@ func TestC153_followersAreNamedForOnePartitionExecutedOncePerKeyAndRefusedWithou
 	}
 }
 
+func controllerStep(broker *int32) *remotev1.MutateStep {
+	return &remotev1.MutateStep{Mutation: &remotev1.MutateStep_SetController{
+		SetController: &remotev1.SetControllerMutation{BrokerId: broker}}}
+}
+
+func controllerOf(t *testing.T, addr string) int32 {
+	t.Helper()
+	req := kmsg.NewPtrMetadataRequest()
+	req.SetVersion(5)
+	resp := kmsg.NewPtrMetadataResponse()
+	resp.SetVersion(5)
+	if err := resp.ReadFrom(rawAnswer(t, addr, req, 5)); err != nil {
+		t.Fatal(err)
+	}
+	return resp.ControllerID
+}
+
+func TestC159_aControllerIsChosenOncePerKeyReportedNativelyAndRefusedWithoutABrokerOrForAnUnknownOne(t *testing.T) {
+	f := newFixture(t)
+	req := createRequest("k1", f.sess)
+	req.Specification.Brokers = 3
+	op, err := f.clients.sessions.CreateSession(f.h.principal(), req)
+	if err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("the cluster did not open: %v %v", op, err)
+	}
+	opened := op.GetCreateSession().GetOpened()
+	id := opened.GetSessionId()
+	before := controllerOf(t, opened.GetBootstrapServers()[0])
+	target := (before + 1) % 3
+
+	first := f.mutate(t, id, "m1", controllerStep(&target))
+	if first.GetExecuteMutation().GetKind() != "set-controller" {
+		t.Fatalf("the mutation is the controller selection: %v", first)
+	}
+	for _, addr := range opened.GetBootstrapServers() {
+		if got := controllerOf(t, addr); got != target {
+			t.Fatalf("every broker reports the chosen controller: %d, not %d", got, target)
+		}
+	}
+	repeat, err := f.mutateRaw(id, "m1", controllerStep(&target))
+	if err != nil || !proto.Equal(repeat, first) {
+		t.Fatalf("a repeat of the key returns the record and executes once: %v %v", repeat, err)
+	}
+	_, err = f.mutateRaw(id, "m2", controllerStep(nil))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "m2")
+	nine := int32(9)
+	bad, err := f.mutateRaw(id, "m3", controllerStep(&nine))
+	if err == nil && bad.GetState() == remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("a broker the cluster does not have is an error, never a no-op: %v", bad)
+	}
+	if got := controllerOf(t, opened.GetBootstrapServers()[0]); got != target {
+		t.Fatalf("a refused selection changed nothing: %d", got)
+	}
+}
+
 func TestC154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")
