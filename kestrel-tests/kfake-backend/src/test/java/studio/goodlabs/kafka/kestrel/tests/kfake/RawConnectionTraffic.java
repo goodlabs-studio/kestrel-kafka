@@ -61,7 +61,7 @@ final class RawConnectionTraffic implements ConnectionTraffic {
                 final byte[] head = new byte[4];
                 int received;      // bytes of the reply (size prefix included)
                 int expected = -1; // the whole frame, once its size prefix is in
-                long lastArrival;
+                final java.util.List<Reply.Arrival> arrivals = new java.util.ArrayList<>();
 
                 boolean complete() {
                     return expected >= 0 && received >= expected;
@@ -123,7 +123,7 @@ final class RawConnectionTraffic implements ConnectionTraffic {
                         System.arraycopy(bytes, i, current.head, current.received, take);
                     }
                     current.received += take;
-                    current.lastArrival = at;
+                    current.arrivals.add(new Reply.Arrival(current.received, at));
                     i += take;
                     if (current.expected < 0 && current.received == 4) {
                         current.expected = 4 + ByteBuffer.wrap(current.head).getInt();
@@ -169,7 +169,8 @@ final class RawConnectionTraffic implements ConnectionTraffic {
                                 replies.pollFirst();
                             }
                             int bytes = head == null ? 0 : head.received;
-                            return new Reply(bytes, complete, ended && !complete, head == null ? 0 : head.lastArrival);
+                            return new Reply(bytes, complete, ended && !complete,
+                                    head == null ? java.util.List.of() : java.util.List.copyOf(head.arrivals));
                         }
                         try {
                             lock.wait(Math.max(1, left / 1_000_000));

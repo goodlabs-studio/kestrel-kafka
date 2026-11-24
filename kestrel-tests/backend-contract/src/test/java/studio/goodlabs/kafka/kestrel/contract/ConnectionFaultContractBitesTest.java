@@ -183,4 +183,13 @@ class ConnectionFaultContractBitesTest {
                 .hasSize(STALL_TESTS.size())
                 .allSatisfy(outcome -> assertThat(outcome).doesNotContain("TestAbortedException"));
     }
+
+    @Test
+    void aTestThreadThatResumesPastTheBoundDoesNotLetAnEarlyPartialLeakThrough() throws Exception {
+        assertThat(lateFailures(ObservingBackend.ConnectionFlaw.STALL_OUTPUT_LEAKS_EARLY))
+                .as("two bytes past the boundary arrived early and the rest on the bound: the first byte beyond the boundary"
+                        + " is the evidence, so the late look does not hide the leak, and nothing aborts")
+                .anySatisfy(outcome -> assertThat(outcome).startsWith("stallOutputWritesUpToTheBoundaryAndHoldsTheRestUntilTheBound"))
+                .allSatisfy(outcome -> assertThat(outcome).doesNotContain("TestAbortedException"));
+    }
 }

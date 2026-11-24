@@ -292,8 +292,12 @@ public interface ConnectionFaultContract extends ObservationFixture {
         assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
         assertThat(reply.bytes()).as(what + ": the bytes before the boundary arrived").isGreaterThanOrEqualTo(allowed);
         if (reply.bytes() > allowed) {
-            assertThat(Duration.ofNanos(reply.lastArrivalNanos() - sentNanos))
-                    .as(what + ": bytes beyond the boundary arrived before the release bound")
+            // The first byte beyond the boundary, not the last of the reply: bytes that leaked early and a rest that came
+            // on time must not average out to a hold.
+            long first = reply.arrivalOfByte(allowed + 1)
+                    .orElseThrow(() -> new AssertionError(what + ": bytes beyond the boundary arrived with no arrival recorded"));
+            assertThat(Duration.ofNanos(first - sentNanos))
+                    .as(what + ": the first byte beyond the boundary arrived before the release bound")
                     .isGreaterThanOrEqualTo(bound);
         }
     }
