@@ -451,6 +451,53 @@ public final class ObservingBackend implements ClusterBackend {
         };
     }
 
+    /** One deliberate departure from the rule lifetime contract: each must be caught by {@link RuleLifetimeContract}. */
+    public enum LifetimeFlaw {
+        NONE,
+        /** A counted rule fires once, however many requests it was told to. */
+        COUNTED_FIRES_ONCE,
+        /** A counted rule never stops. */
+        COUNTED_NEVER_STOPS,
+        /** A rule fires from the first matching request, not from its nth. */
+        IGNORES_THE_NTH,
+        /** A persistent rule stops after one request. */
+        PERSISTENT_STOPS_AFTER_ONE
+    }
+
+    /** What the double can do to the lifetime of a rule, and the Produce error it tells a client. */
+    public static final Set<CapabilityId> ALL_LIFETIMES = Set.of(
+            RuleLifetimeContract.COUNTED, RuleLifetimeContract.PERSISTENT,
+            new CapabilityId("fault.before-apply.error.api-0.code-7"));
+
+    private volatile LifetimeFlaw lifetimeFlaw = LifetimeFlaw.NONE;
+
+    /** This double, with this deliberate departure from the rule lifetime contract. */
+    public ObservingBackend withLifetimeFlaw(LifetimeFlaw lifetimeFlaw) {
+        this.lifetimeFlaw = lifetimeFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies to read what a client is told by a Produce. */
+    public ObservationTraffic lifetimeTraffic() {
+        ObservationTraffic base = traffic();
+        return new ObservationTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return base.lastRecordedSequence(session);
+            }
+
+            @Override
+            public void sendRequest(ClusterSession session) {
+                base.sendRequest(session);
+            }
+
+            @Override
+            public ProduceResult produce(ClusterSession session) {
+                return ((Session) session).produceResult();
+            }
+        };
+    }
+
     /** What the double can do to the availability of its one broker, and the accounting it keeps. */
     public static final Set<CapabilityId> ALL_AVAILABILITY = Set.of(
             CoreCapabilities.CLUSTER_MUTATION,
@@ -2387,7 +2434,45 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         /** A Produce of one record with a value of {@code payload} bytes: a 100-byte frame plus the payload. */
+        private ObservationTraffic.ProduceResult lastProduce = ObservationTraffic.ProduceResult.ok();
+        private final Map<RuleId, Integer> lifetimeMatches = new java.util.HashMap<>();
+
+        /** One ordinary Produce, and what the client was told. */
+        ObservationTraffic.ProduceResult produceResult() {
+            handleRequest(false);
+            synchronized (lock) {
+                return lastProduce;
+            }
+        }
+
+        /** Whether a rule with a lifetime acts on this matching request; a rule with the default lifetime always does. */
+        private boolean fires(FaultRule rule) {
+            studio.goodlabs.kafka.kestrel.domain.fault.Occurrence o = rule.selector().occurrence();
+            if (!o.repeats() && o.nth() == 1) {
+                return true;
+            }
+            int n;
+            synchronized (lock) {
+                n = lifetimeMatches.merge(rule.id(), 1, Integer::sum);
+            }
+            int nth = lifetimeFlaw == LifetimeFlaw.IGNORES_THE_NTH ? 1 : o.nth();
+            int times = o.times();
+            if (lifetimeFlaw == LifetimeFlaw.COUNTED_FIRES_ONCE && !o.isPersistent()) {
+                times = 1;
+            }
+            if (lifetimeFlaw == LifetimeFlaw.COUNTED_NEVER_STOPS && !o.isPersistent()) {
+                times = studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT;
+            }
+            if (lifetimeFlaw == LifetimeFlaw.PERSISTENT_STOPS_AFTER_ONE && o.isPersistent()) {
+                times = 1;
+            }
+            return n >= nth && (times == studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT || n < nth + times);
+        }
+
         void handleRequest(boolean idempotent, int payload) {
+            synchronized (lock) {
+                lastProduce = ObservationTraffic.ProduceResult.ok();
+            }
             long requestNumber;
             List<FaultRule> rules;
             ProducerIdentity identity;
@@ -2430,12 +2515,20 @@ public final class ObservingBackend implements ClusterBackend {
             FaultRule applied = null;
             if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
                 for (FaultRule rule : rules) {
+                    if (!fires(rule)) {
+                        continue;
+                    }
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
                             eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
                             Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent), stamp(rule.id()))));
                     if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
                         applied = rule;
+                        synchronized (lock) {
+                            lastProduce = rule.action() instanceof RuleAction.ReturnError e
+                                    ? ObservationTraffic.ProduceResult.error(e.error().value())
+                                    : ObservationTraffic.ProduceResult.disconnected();
+                        }
                         last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
                                 rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id()))));
