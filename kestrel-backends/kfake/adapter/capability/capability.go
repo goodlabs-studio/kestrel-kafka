@@ -144,6 +144,12 @@ const (
 // without a binding is never held (ADR-0015 section 3a).
 var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
+// ReadHoldAPIs are the read-only APIs whose requests can be held before apply and whose responses can be withheld
+// (ListOffsets, OffsetFetch, FindCoordinator), released on signal only. A read has no effect to witness: its hold is
+// proven by the client that waits for the answer and is answered, once, after the release, with the genuine answer, by the
+// read hold contract. Their connection is attributable like any other request's, which Metadata's and ApiVersions' is not.
+var ReadHoldAPIs = []int16{ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI}
+
 // ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
 const (
 	ProduceAPI      int16 = 0
@@ -402,6 +408,9 @@ func Advertised() []string {
 	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
+	}
+	for _, api := range ReadHoldAPIs {
+		ids = append(ids, HoldID(api), WithholdID(api))
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))

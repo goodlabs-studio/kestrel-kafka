@@ -123,6 +123,9 @@ public interface HoldContract extends ObservationFixture {
                 continue;
             }
             int key = Integer.parseInt(m.group(1));
+            if (ReadHoldContract.READ_APIS.contains(key)) {
+                continue; // a read has no effect to witness: the read hold contract proves it with the client that waits
+            }
             HoldTraffic.Api api = null;
             for (HoldTraffic.Api candidate : HoldTraffic.Api.values()) {
                 if (candidate.key() == key) {
@@ -832,7 +835,7 @@ public interface HoldContract extends ObservationFixture {
         requireArming();
         Set<CapabilityId> have = createBackend().capabilities().supported();
         List<FaultRule> cells = new ArrayList<>();
-        for (int api : new int[] {18, 3, 1, 2}) { // ApiVersions, Metadata, Fetch, ListOffsets
+        for (int api : new int[] {18, 3, 1}) { // ApiVersions, Metadata, Fetch
             RequestSelector any = new RequestSelector(
                     new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
             cells.add(new FaultRule(new RuleId("hold-api-" + api), any, RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest()));

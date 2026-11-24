@@ -67,6 +67,7 @@ final class KafkaTraffic
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic,
                 FetchFaultContract.FetchTraffic,
                 studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic,
+                studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -609,6 +610,11 @@ final class KafkaTraffic
         } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
             throw new IllegalStateException("the admin operation did not finish", e);
         }
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.PendingRead start(ClusterSession session, int api) {
+        return NativeReadProbe.start(session.bootstrapEndpoints().addresses().get(0), api);
     }
 
     private static boolean topicExists(Properties config, String topic) {

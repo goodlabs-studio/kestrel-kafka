@@ -112,6 +112,7 @@ class KfakeBackendContractTest
                 AfterApplyFaultContract,
                 OffsetCommitFaultContract,
                 HoldContract,
+                studio.goodlabs.kafka.kestrel.contract.ReadHoldContract,
                 ConnectionFaultContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
                 studio.goodlabs.kafka.kestrel.contract.TlsContract,
@@ -239,6 +240,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic> readHoldTraffic() {
         return Optional.of(traffic());
     }
 

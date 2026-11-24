@@ -103,6 +103,9 @@ public final class ContractRegistry {
         if (MutationTriggerContract.isMutationTriggerId(capability)) {
             return Optional.of(MutationTriggerContract.class);
         }
+        if (ReadHoldContract.isReadHoldId(capability)) {
+            return Optional.of(ReadHoldContract.class);
+        }
         if (HoldContract.isHoldId(capability)) {
             return Optional.of(HoldContract.class);
         }

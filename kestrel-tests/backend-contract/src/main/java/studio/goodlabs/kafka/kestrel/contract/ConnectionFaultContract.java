@@ -270,6 +270,16 @@ public interface ConnectionFaultContract extends ObservationFixture {
         assertThat(reply.bytes()).as(what + ": bytes that arrived").isEqualTo(bytes);
     }
 
+    /**
+     * {@link #assertHeld} with the time the client looked at the connection, counted from its send. A reply that is complete
+     * only because the client looked after the release bound is not a hold released early, and the message says which it was.
+     */
+    private static void assertHeldSince(long sentNanos, ConnectionTraffic.Reply reply, int bytes, String what) {
+        long looked = Duration.ofNanos(System.nanoTime() - sentNanos).toMillis();
+        assertHeld(reply, bytes, what + " (the client looked " + looked + " ms after its send; the release bound is "
+                + STALL_BOUND.toMillis() + " ms)");
+    }
+
     private static void assertAfterBound(long sentNanos, String what) {
         assertThat(Duration.ofNanos(System.nanoTime() - sentNanos).plus(Duration.ofMillis(300)))
                 .as(what + ": nothing moved before the release bound")
@@ -290,7 +300,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a broker that stopped reading");
+                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a broker that stopped reading");
                 assertThat(requestsOf(probe)).as("nothing was read, so no request is recorded").isEmpty();
 
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
@@ -323,7 +333,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 6, "a response held back after 6 bytes");
+                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 6, "a response held back after 6 bytes");
                 assertThat(responsesOf(probe)).as("a response not written is not recorded as written").isEmpty();
 
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
@@ -358,7 +368,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
 
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a request beyond the input boundary");
+                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a request beyond the input boundary");
                 assertThat(requestsOf(probe)).as("only the request before the boundary was read").hasSize(1);
 
                 ConnectionTraffic.Reply second = connection.awaitReply(Duration.ofSeconds(10));
@@ -385,7 +395,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a blackhole");
+                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a blackhole");
                 connection.send();
 
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));

@@ -107,8 +107,21 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 	if HoldID(0) != "fault.before-apply.hold.api-0.signal" || WithholdID(8) != "fault.before-send.withhold.api-8.signal" {
 		t.Errorf("the ids follow the scheme of ADR-0015 section 3: %s %s", HoldID(0), WithholdID(8))
 	}
-	for _, api := range []int16{18 /* ApiVersions */, 3 /* Metadata */, 1 /* Fetch */, 2 /* ListOffsets */} {
+	for _, api := range []int16{18 /* ApiVersions */, 3 /* Metadata */, 1 /* Fetch */} {
 		for _, id := range []string{HoldID(api), WithholdID(api)} {
+			if got[id] {
+				t.Errorf("%s has no contract and must not be advertised", id)
+			}
+		}
+	}
+	// The read-only APIs are held on signal only, and proven by the read hold contract.
+	for _, api := range ReadHoldAPIs {
+		for _, id := range []string{HoldID(api), WithholdID(api)} {
+			if !got[id] {
+				t.Errorf("%s is proven by the read hold contract and must be advertised", id)
+			}
+		}
+		for _, id := range []string{HoldBoundID(api), WithholdBoundID(api)} {
 			if got[id] {
 				t.Errorf("%s has no contract and must not be advertised", id)
 			}
