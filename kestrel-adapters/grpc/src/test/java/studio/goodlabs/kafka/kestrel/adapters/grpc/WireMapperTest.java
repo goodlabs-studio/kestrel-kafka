@@ -103,6 +103,7 @@ class WireMapperTest {
         List<RuleAction> actions = List.of(
                 new RuleAction.ReturnError(KafkaErrorCode.of(7)),
                 new RuleAction.ReturnError(KafkaErrorCode.of(-1)),
+                new RuleAction.ReturnPartitionError(KafkaErrorCode.of(12)),
                 new RuleAction.DisconnectConnection(),
                 new RuleAction.ResetConnection(),
                 new RuleAction.Observe(),
@@ -452,7 +453,17 @@ class WireMapperTest {
                 ClusterMutation.AddBroker.withId(0),
                 new ClusterMutation.RemoveBroker(new BrokerId(2)),
                 new ClusterMutation.AdvanceLogStart(new TopicPartition("t", 3), 7),
-                new ClusterMutation.RehashCoordinators());
+                new ClusterMutation.RehashCoordinators(),
+                new ClusterMutation.SetBrokerAvailability(
+                        new BrokerId(1), studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED),
+                new ClusterMutation.SetApiVersionCeiling(
+                        java.util.Optional.of(new BrokerId(0)),
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),
+                        java.util.OptionalInt.of(5)),
+                new ClusterMutation.SetApiVersionCeiling(
+                        java.util.Optional.empty(),
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(3),
+                        java.util.OptionalInt.empty()));
 
         for (ClusterMutation mutation : mutations) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(mutation))).isEqualTo(mutation);

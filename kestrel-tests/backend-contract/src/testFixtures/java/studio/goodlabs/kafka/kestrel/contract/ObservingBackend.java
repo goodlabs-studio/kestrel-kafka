@@ -344,6 +344,62 @@ public final class ObservingBackend implements ClusterBackend {
         UNADVERTISED_CRASH_EXECUTED
     }
 
+    /** One deliberate departure from the API version ceiling contract: each must be caught by {@link ApiCeilingContract}. */
+    public enum CeilingFlaw {
+        NONE,
+        /** A ceiling above the native maximum raises it. */
+        RAISES_ABOVE_NATIVE,
+        /** A ceiling is enforced: a request above it is refused. */
+        ENFORCES_THE_CEILING,
+        /** Setting a ceiling closes the connections that were open. */
+        CLOSES_CONNECTIONS,
+        /** Removing a ceiling leaves it in place. */
+        REMOVAL_KEEPS_THE_CEILING,
+        /** A ceiling for one broker is applied to every broker. */
+        BROKER_CEILING_LEAKS,
+        /** The cluster's ceiling overrides the broker's own. */
+        CLUSTER_OVERRIDES_THE_BROKER,
+        /** A broker the cluster does not have is accepted. */
+        UNKNOWN_BROKER_ACCEPTED
+    }
+
+    /** What the double can do to the versions its two brokers advertise. */
+    public static final Set<CapabilityId> ALL_CEILINGS = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION, ApiCeilingContract.SET_CEILING);
+
+    private volatile CeilingFlaw ceilingFlaw = CeilingFlaw.NONE;
+
+    /** This double, with this deliberate departure from the API version ceiling contract. */
+    public ObservingBackend withCeilingFlaw(CeilingFlaw ceilingFlaw) {
+        this.ceilingFlaw = ceilingFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can read what a broker advertises. */
+    public ApiCeilingContract.ApiVersionsTraffic apiVersionsTraffic() {
+        return new ApiCeilingContract.ApiVersionsTraffic() {
+            @Override
+            public java.util.OptionalInt advertisedMax(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker, int api) {
+                return ((Session) session).advertisedMax(broker, api);
+            }
+
+            @Override
+            public int apiVersionsErrorCode(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return 0;
+            }
+
+            @Override
+            public boolean answersMetadataVersion5(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return ((Session) session).answersMetadataVersion5(broker);
+            }
+
+            @Override
+            public boolean liveConnectionStillServes(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return ((Session) session).liveConnectionStillServes();
+            }
+        };
+    }
+
     /** What the double can do to the availability of its one broker, and the accounting it keeps. */
     public static final Set<CapabilityId> ALL_AVAILABILITY = Set.of(
             CoreCapabilities.CLUSTER_MUTATION,
@@ -800,6 +856,11 @@ public final class ObservingBackend implements ClusterBackend {
         @Override
         public ClusterMutationPort mutations() {
             return mutation -> {
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling set
+                        && advertised.contains(ApiCeilingContract.SET_CEILING)) {
+                    setCeiling(set);
+                    return;
+                }
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
                         && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
                     setAvailability(set);
@@ -807,6 +868,65 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 throw missing(CoreCapabilities.CLUSTER_MUTATION);
             };
+        }
+
+        private static final Map<Integer, Integer> NATIVE_MAXIMA = Map.of(0, 9, 3, 12);
+
+        private void setCeiling(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling set) {
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                if (set.broker().isPresent() && set.broker().get().value() > 1
+                        && ceilingFlaw != CeilingFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + set.broker().get().value());
+                }
+                Integer scope = set.broker().isPresent() && ceilingFlaw != CeilingFlaw.BROKER_CEILING_LEAKS
+                        ? set.broker().get().value() : null;
+                // A null key is every broker.
+                Map<Integer, Integer> forScope = ceilings.computeIfAbsent(scope == null ? -1 : scope, k -> new HashMap<>());
+                if (set.maxVersion().isEmpty()) {
+                    if (ceilingFlaw != CeilingFlaw.REMOVAL_KEEPS_THE_CEILING) {
+                        forScope.remove((int) set.api().value());
+                    }
+                } else {
+                    forScope.put((int) set.api().value(), set.maxVersion().getAsInt());
+                }
+                if (ceilingFlaw == CeilingFlaw.CLOSES_CONNECTIONS) {
+                    ceilingClosedTheConnection = true;
+                }
+            }
+        }
+
+        java.util.OptionalInt advertisedMax(int broker, int api) {
+            synchronized (lock) {
+                Integer nativeMax = NATIVE_MAXIMA.get(api);
+                if (nativeMax == null) {
+                    return java.util.OptionalInt.empty();
+                }
+                Integer own = ceilings.getOrDefault(broker, Map.of()).get(api);
+                Integer all = ceilings.getOrDefault(-1, Map.of()).get(api);
+                Integer ceiling = ceilingFlaw == CeilingFlaw.CLUSTER_OVERRIDES_THE_BROKER && all != null ? all : own != null ? own : all;
+                if (ceiling == null) {
+                    return java.util.OptionalInt.of(nativeMax);
+                }
+                return java.util.OptionalInt.of(ceilingFlaw == CeilingFlaw.RAISES_ABOVE_NATIVE ? ceiling : Math.min(nativeMax, ceiling));
+            }
+        }
+
+        boolean answersMetadataVersion5(int broker) {
+            synchronized (lock) {
+                if (ceilingFlaw == CeilingFlaw.ENFORCES_THE_CEILING) {
+                    return advertisedMax(broker, 3).orElse(0) >= 5;
+                }
+                return true;
+            }
+        }
+
+        boolean liveConnectionStillServes() {
+            synchronized (lock) {
+                return !ceilingClosedTheConnection;
+            }
         }
 
         private void setAvailability(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set) {
@@ -1434,6 +1554,9 @@ public final class ObservingBackend implements ClusterBackend {
         private long acceptedConnections;
         private long rejectedConnections;
         private int availabilityConnectionNumber;
+        /** The ceilings by broker (null for every broker) and API; the double's two brokers advertise Produce 9 and Metadata 12. */
+        private final Map<Integer, Map<Integer, Integer>> ceilings = new HashMap<>();
+        private boolean ceilingClosedTheConnection;
         private String lastRefusedConnection;
 
         ArmedRule armConnectionRule(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
