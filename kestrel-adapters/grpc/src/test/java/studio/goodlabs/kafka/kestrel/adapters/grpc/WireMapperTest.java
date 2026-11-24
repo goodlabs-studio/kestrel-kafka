@@ -477,6 +477,8 @@ class WireMapperTest {
                 new ClusterMutation.RehashCoordinators(),
                 new ClusterMutation.SetBrokerAvailability(
                         new BrokerId(1), studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED),
+                new ClusterMutation.SetAdvertisedHost(new BrokerId(1), Optional.of("rotated.example")),
+                new ClusterMutation.SetAdvertisedHost(new BrokerId(1), Optional.empty()),
                 new ClusterMutation.SetApiVersionCeiling(
                         java.util.Optional.of(new BrokerId(0)),
                         studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),

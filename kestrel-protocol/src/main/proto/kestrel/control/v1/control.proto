@@ -443,7 +443,14 @@ message ClusterMutation {
     int32 api_key = 2;
     optional int32 max_version = 3;
   }
+  // Changes the host a live broker ADVERTISES (Metadata, FindCoordinator, DescribeCluster), or restores it when host is not set.
+  // The listener, the open connections and the advertised port are untouched.
+  message SetAdvertisedHost {
+    uint32 broker_id = 1;
+    optional string host = 2;
+  }
   oneof mutation {
+    SetAdvertisedHost set_advertised_host = 11;
     SetApiVersionCeiling set_api_version_ceiling = 10;
     SetBrokerAvailability set_broker_availability = 9;
     AdvanceLogStart advance_log_start = 7;

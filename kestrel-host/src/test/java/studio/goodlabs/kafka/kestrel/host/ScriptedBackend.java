@@ -224,6 +224,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("cluster.mutation.create-topic"));
             all.add(new CapabilityId("cluster.mutation.set-broker-availability"));
             all.add(new CapabilityId("cluster.mutation.set-api-version-ceiling"));
+            all.add(new CapabilityId("cluster.mutation.set-advertised-host"));
             all.add(new CapabilityId("state.read.connection-stats"));
         }
         if (statesAdvertised) {

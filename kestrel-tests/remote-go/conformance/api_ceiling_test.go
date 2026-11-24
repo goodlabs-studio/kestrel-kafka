@@ -119,6 +119,80 @@ func TestC147_aVersionCeilingLowersOnlyWhatABrokerAdvertisesIsExecutedOncePerKey
 
 func ptr32(v int32) *int32 { return &v }
 
+func advertisedHostStep(broker *int32, host *string) *remotev1.MutateStep {
+	return &remotev1.MutateStep{Mutation: &remotev1.MutateStep_SetAdvertisedHost{
+		SetAdvertisedHost: &remotev1.SetAdvertisedHostMutation{BrokerId: broker, Host: host}}}
+}
+
+func metadataHosts(t *testing.T, addr string) map[int32]string {
+	t.Helper()
+	req := kmsg.NewPtrMetadataRequest()
+	req.SetVersion(5)
+	resp := kmsg.NewPtrMetadataResponse()
+	resp.SetVersion(5)
+	if err := resp.ReadFrom(rawAnswer(t, addr, req, 5)); err != nil {
+		t.Fatal(err)
+	}
+	hosts := map[int32]string{}
+	for _, b := range resp.Brokers {
+		hosts[b.NodeID] = b.Host
+	}
+	return hosts
+}
+
+func TestC151_anAdvertisedHostChangesOnlyWhatOneLiveBrokerIsReportedAsIsExecutedOncePerKeyAndRestores(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	addr := opened.GetBootstrapServers()[0]
+	zero := int32(0)
+	before := metadataHosts(t, addr)
+	if len(before) == 0 {
+		t.Fatalf("the cluster lists its brokers")
+	}
+	live := liveClient(t, addr)
+	defer live.Close()
+
+	rotated := "rotated.example"
+	first := f.mutate(t, id, "m1", advertisedHostStep(&zero, &rotated))
+	if first.GetExecuteMutation().GetKind() != "set-advertised-host" {
+		t.Fatalf("the mutation is the advertised host: %v", first)
+	}
+	after := metadataHosts(t, addr)
+	if after[0] != rotated {
+		t.Fatalf("broker 0 is reported at the new host: %v", after)
+	}
+	for node, host := range before {
+		if node != 0 && after[node] != host {
+			t.Fatalf("no other broker changes: %d %q", node, after[node])
+		}
+	}
+	if err := produceViaLive(live); err != nil {
+		t.Fatalf("a host change closes no connection: %v", err)
+	}
+	f.mutate(t, id, "m2", advertisedHostStep(&zero, nil))
+	if got := metadataHosts(t, addr); got[0] != before[0] {
+		t.Fatalf("restoring brings the original host back: %v", got)
+	}
+	repeat, err := f.mutateRaw(id, "m1", advertisedHostStep(&zero, &rotated))
+	if err != nil || !proto.Equal(repeat, first) || metadataHosts(t, addr)[0] != before[0] {
+		t.Fatalf("a repeat of the key returns the record and executes once: %v %v", repeat, err)
+	}
+
+	_, err = f.mutateRaw(id, "m3", advertisedHostStep(nil, &rotated))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "m3")
+	empty := ""
+	_, err = f.mutateRaw(id, "m4", advertisedHostStep(&zero, &empty))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "m4")
+	nine := int32(9)
+	op, err := f.mutateRaw(id, "m5", advertisedHostStep(&nine, &rotated))
+	if err == nil && op.GetState() == remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("an advertised host for a broker the cluster does not have is an error, never a no-op: %v", op)
+	}
+}
+
 func TestC148_aHandshakeFaultIsARuleOnApiVersionsWithNoTopicItTakesPrecedenceOverACeilingAndLeavesItInPlace(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")

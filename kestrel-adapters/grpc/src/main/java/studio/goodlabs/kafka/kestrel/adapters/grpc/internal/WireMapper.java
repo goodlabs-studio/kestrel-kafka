@@ -682,6 +682,12 @@ public final class WireMapper {
                             .setOffset(advance.offset()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.SetAdvertisedHost set) {
+            ControlProto.ClusterMutation.SetAdvertisedHost.Builder builder =
+                    ControlProto.ClusterMutation.SetAdvertisedHost.newBuilder().setBrokerId(set.broker().value());
+            set.host().ifPresent(builder::setHost);
+            return ControlProto.ClusterMutation.newBuilder().setSetAdvertisedHost(builder).build();
+        }
         if (mutation instanceof ClusterMutation.SetApiVersionCeiling set) {
             ControlProto.ClusterMutation.SetApiVersionCeiling.Builder builder =
                     ControlProto.ClusterMutation.SetApiVersionCeiling.newBuilder().setApiKey(set.api().value());
@@ -736,6 +742,11 @@ public final class WireMapper {
                             mutation.getAdvanceLogStart().getOffset());
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_ADVERTISED_HOST: {
+                    ControlProto.ClusterMutation.SetAdvertisedHost set = mutation.getSetAdvertisedHost();
+                    return new ClusterMutation.SetAdvertisedHost(
+                            new BrokerId(set.getBrokerId()), set.hasHost() ? Optional.of(set.getHost()) : Optional.empty());
+                }
                 case SET_API_VERSION_CEILING: {
                     ControlProto.ClusterMutation.SetApiVersionCeiling set = mutation.getSetApiVersionCeiling();
                     return new ClusterMutation.SetApiVersionCeiling(

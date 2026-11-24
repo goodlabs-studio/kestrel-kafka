@@ -1905,7 +1905,17 @@ message MutateStep {
     SetBrokerAvailabilityMutation set_broker_availability = 9;
     // Proposed (feature `cluster.mutation.set-api-version-ceiling.v1`).
     SetApiVersionCeilingMutation set_api_version_ceiling = 10;
+    // Proposed (feature `cluster.mutation.set-advertised-host.v1`).
+    SetAdvertisedHostMutation set_advertised_host = 11;
   }
+}
+
+// Changes the host the cluster ADVERTISES for a live broker (Metadata, FindCoordinator, DescribeCluster), or restores the host it
+// advertised when `host` is not set. The listener, the open connections and the advertised port are untouched. 0 is a real broker
+// id, so `broker_id` is `optional` and not set is refused; an empty `host` is refused.
+message SetAdvertisedHostMutation {
+  optional int32 broker_id = 1;
+  optional string host = 2;
 }
 
 // Lowers the maximum version of an API that a broker (every broker when broker_id is not set) ADVERTISES in ApiVersions, or restores

@@ -424,6 +424,17 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
 	case mut.GetRehashCoordinators() != nil:
 		err2 = sess.RehashCoordinators()
+	case mut.GetSetAdvertisedHost() != nil:
+		set := mut.GetSetAdvertisedHost()
+		if set.GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", set.GetBrokerId())
+		}
+		var host *string
+		if set.Host != nil {
+			h := set.GetHost()
+			host = &h
+		}
+		err2 = sess.SetAdvertisedHost(int32(set.GetBrokerId()), host)
 	case mut.GetSetApiVersionCeiling() != nil:
 		set := mut.GetSetApiVersionCeiling()
 		if set.GetApiKey() < 0 || set.GetApiKey() > math.MaxInt16 {

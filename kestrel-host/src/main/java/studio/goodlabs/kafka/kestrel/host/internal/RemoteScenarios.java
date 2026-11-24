@@ -810,6 +810,17 @@ final class RemoteScenarios {
                 }
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case SET_ADVERTISED_HOST: {
+                    RemoteProto.SetAdvertisedHostMutation set = wire.getSetAdvertisedHost();
+                    if (!set.hasBrokerId()) {
+                        throw new IllegalArgumentException("broker_id must be stated (0 is a real broker, so not set is not 0)");
+                    }
+                    if (set.hasHost() && set.getHost().isBlank()) {
+                        throw new IllegalArgumentException("host must not be empty (not set restores the advertised host)");
+                    }
+                    return new ClusterMutation.SetAdvertisedHost(
+                            new BrokerId(set.getBrokerId()), set.hasHost() ? java.util.Optional.of(set.getHost()) : java.util.Optional.empty());
+                }
                 case SET_API_VERSION_CEILING: {
                     RemoteProto.SetApiVersionCeilingMutation set = wire.getSetApiVersionCeiling();
                     if (!set.hasApiKey()) {

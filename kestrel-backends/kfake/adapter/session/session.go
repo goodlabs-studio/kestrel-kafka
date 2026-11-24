@@ -626,6 +626,14 @@ func (s *Session) SetApiVersionCeiling(broker *int32, api int16, max *int16) err
 	return s.cl.SetApiVersionCeiling(broker, api, max)
 }
 
+// SetAdvertisedHost changes (or, with a nil host, restores) the host the cluster advertises for broker id.
+func (s *Session) SetAdvertisedHost(id int32, host *string) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.SetAdvertisedHost}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.SetAdvertisedHost(id, host)
+}
+
 // RehashCoordinators executes the global coordinator redistribution.
 func (s *Session) RehashCoordinators() error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RehashCoordinators}); len(missing) > 0 {

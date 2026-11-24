@@ -74,6 +74,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.MutationTriggerContract,
                 studio.goodlabs.kafka.kestrel.contract.PartialErrorContract,
                 studio.goodlabs.kafka.kestrel.contract.ApiCeilingContract,
+                studio.goodlabs.kafka.kestrel.contract.AdvertisedHostContract,
                 studio.goodlabs.kafka.kestrel.contract.RuleLifetimeContract,
                 studio.goodlabs.kafka.kestrel.contract.TopicLimitContract,
                 studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract,
@@ -297,6 +298,16 @@ class KfakeBackendContractTest
     @Override
     public Optional<PatchTraffic> patchTraffic() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.PatchTraffic> advertisedHostTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ApiVersionsTraffic> advertisedHostLiveness() {
+        return Optional.of(new RawApiVersionsTraffic());
     }
 
     @Override

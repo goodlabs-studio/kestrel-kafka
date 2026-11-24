@@ -40,6 +40,7 @@ const (
 	// SetApiVersionCeiling lowers the maximum version of an API that a broker (or every broker) advertises, and restores it.
 	// It lowers only, closes nothing and enforces nothing (ADR-0015 amendment, "advertised ceilings").
 	SetApiVersionCeiling = "cluster.mutation.set-api-version-ceiling"
+	SetAdvertisedHost    = "cluster.mutation.set-advertised-host"
 
 	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
 	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
@@ -357,7 +358,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling,
+		AdvanceLogStart, RehashCoordinators, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

@@ -31,6 +31,7 @@ public final class ContractRegistry {
         contracts.put(RuleLifetimeContract.COUNTED, RuleLifetimeContract.class);
         contracts.put(RuleLifetimeContract.PERSISTENT, RuleLifetimeContract.class);
         contracts.put(ApiCeilingContract.SET_CEILING, ApiCeilingContract.class);
+        contracts.put(AdvertisedHostContract.SET_ADVERTISED_HOST, AdvertisedHostContract.class);
         contracts.put(BrokerAvailabilityContract.SET_AVAILABILITY, BrokerAvailabilityContract.class);
         contracts.put(BrokerAvailabilityContract.CRASHED, BrokerAvailabilityContract.class);
         contracts.put(BrokerAvailabilityContract.CONNECTION_STATS, BrokerAvailabilityContract.class);

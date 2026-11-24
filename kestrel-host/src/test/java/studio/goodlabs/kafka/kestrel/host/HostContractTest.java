@@ -1580,6 +1580,45 @@ class HostContractTest {
         return RemoteProto.MutateStep.newBuilder().setSetApiVersionCeiling(set).build();
     }
 
+    private static RemoteProto.MutateStep advertisedHostStep(Integer broker, String host) {
+        RemoteProto.SetAdvertisedHostMutation.Builder set = RemoteProto.SetAdvertisedHostMutation.newBuilder();
+        if (broker != null) {
+            set.setBrokerId(broker);
+        }
+        if (host != null) {
+            set.setHost(host);
+        }
+        return RemoteProto.MutateStep.newBuilder().setSetAdvertisedHost(set).build();
+    }
+
+    @Test
+    void c151_anAdvertisedHostIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedBrokerOrAnEmptyHostIsRefused() {
+        String id = openWithMutations("k1");
+        var type = studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost.class;
+
+        RemoteProto.Operation first = mutate(id, "m1", advertisedHostStep(0, "rotated.example"));
+        RemoteProto.Operation restore = mutate(id, "m2", advertisedHostStep(1, null));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-advertised-host");
+        assertThat(backend.mutationsApplied).hasSize(2).allSatisfy(m -> assertThat(m).isInstanceOf(type));
+        var one = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost) backend.mutationsApplied.get(0);
+        assertThat(one.broker().value()).as("0 is a real broker").isZero();
+        assertThat(one.host()).hasValue("rotated.example");
+        var two = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost) backend.mutationsApplied.get(1);
+        assertThat(two.host()).as("no host restores the advertised one").isEmpty();
+        assertThat(stateOf(restore)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(mutate(id, "m1", advertisedHostStep(0, "rotated.example"))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(2);
+
+        assertThat(refusedWith(() -> mutate(id, "m3", advertisedHostStep(null, "rotated.example"))))
+                .as("no broker (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m4", advertisedHostStep(0, ""))))
+                .as("an empty host").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m3");
+        assertNoRecord(id, "m4");
+    }
+
     @Test
     void c147_aVersionCeilingIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedApiOrACeilingBelowZeroIsRefused() {
         String id = openWithMutations("k1");

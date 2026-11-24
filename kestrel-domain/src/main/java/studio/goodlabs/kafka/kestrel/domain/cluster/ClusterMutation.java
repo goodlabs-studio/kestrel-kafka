@@ -178,6 +178,29 @@ public sealed interface ClusterMutation {
         }
     }
 
+    /**
+     * Changes the host that the cluster <em>advertises</em> for a live broker, or restores the one it advertised when
+     * {@code host} is empty. It changes what the broker's address is reported as in the answers that carry one (the brokers of
+     * Metadata, the coordinator of FindCoordinator, the brokers of DescribeCluster) and nothing else: the broker keeps
+     * listening where it was, every open connection stays open, and the port it advertises is unchanged. A client that
+     * refreshes its metadata dials the new host (which the test makes resolve to the same listener, as a DNS rotation does).
+     * A broker the cluster does not have is an error, never a no-op.
+     */
+    record SetAdvertisedHost(BrokerId broker, java.util.Optional<String> host) implements ClusterMutation {
+        public SetAdvertisedHost {
+            Objects.requireNonNull(broker, "broker");
+            Objects.requireNonNull(host, "host");
+            if (host.isPresent() && host.get().isBlank()) {
+                throw new IllegalArgumentException("an advertised host is not blank");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-advertised-host";
+        }
+    }
+
     record MoveLeader(TopicPartition partition, BrokerId newLeader) implements ClusterMutation {
         public MoveLeader {
             Objects.requireNonNull(partition, "partition");

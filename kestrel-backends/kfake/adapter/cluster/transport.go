@@ -155,6 +155,9 @@ type Transport struct {
 	// ceilings are the advertised API version ceilings (see ceiling.go). Guarded by mu.
 	ceilings map[ceilingKey]int16
 
+	// advertised is the host advertised for a broker, by node id (see advertised.go). Guarded by mu.
+	advertised map[int32]string
+
 	// ports is the availability gate and the connection accounting, by the port of the broker's listener. A missing
 	// entry is an available broker with nothing counted. It is guarded by mu, like the set of live connections, so that
 	// admitting a connection and collecting the ones an outage must close are ordered against each other.
@@ -674,6 +677,15 @@ func (c *tconn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 	c.t.runBeforeResponse(f)
+	wire := p // what kfake wrote, whole: the length the caller is told was written
+	if moved, changed, aerr := c.t.advertise(f.api, f.version, p); aerr != nil {
+		// An advertised host that cannot be applied is a defect: the genuine answer is written, and the session fails.
+		if obs := c.t.observer(); obs != nil {
+			obs.Defect(aerr)
+		}
+	} else if changed {
+		p = moved
+	}
 	if f.substitute != nil || f.partial != nil || f.patch != nil {
 		var replaced []byte
 		var serr error
@@ -707,7 +719,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 			}
 			n, werr := c.writeThrough(replaced)
 			if werr == nil && n == len(replaced) {
-				n = len(p) // the caller wrote what kfake gave it, whole
+				n = len(wire) // the caller wrote what kfake gave it, whole
 				if c.observed {
 					if obs := c.t.observer(); obs != nil {
 						errs, derr := decodeResponse(f.api, f.version, replaced[4:], c.t.resolve)
@@ -721,7 +733,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 			return n, werr
 		}
 	}
-	orig := p
+	orig := wire
 	if f.api == int16(kmsg.ApiVersions) {
 		clamped, changed, cerr := c.t.clampApiVersions(c.port, f.version, p)
 		if cerr != nil {

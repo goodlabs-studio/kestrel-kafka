@@ -190,6 +190,9 @@ final class Fingerprint {
             field(canonical, "broker", set.broker().isPresent() ? Integer.toString(set.broker().get().value()) : "all");
             field(canonical, "api", Integer.toString(set.api().value()));
             field(canonical, "max", set.maxVersion().isPresent() ? Integer.toString(set.maxVersion().getAsInt()) : "restore");
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost set) {
+            field(canonical, "broker", Integer.toString(set.broker().value()));
+            field(canonical, "host", set.host().orElse("restore"));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set) {
             field(canonical, "broker", Integer.toString(set.brokerId().value()));
             field(canonical, "availability", set.availability().name());
