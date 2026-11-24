@@ -99,17 +99,32 @@ class WireMapperTest {
     }
 
     @Test
+    void aResponsePatchWithEveryOperationSurvivesTheTripAtTheOnePhaseItHas() {
+        RuleAction patch = new RuleAction.PatchResponse(java.util.List.of(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker(1),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker(0, "h", 9092),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionLeader("t", 0, 7),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError("t", 0, KafkaErrorCode.of(5)),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(250)));
+        FaultRule rule = new FaultRule(
+                new RuleId("patch"),
+                new RequestSelector(KafkaApiKey.of(3), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_SEND,
+                patch);
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(rule))).isEqualTo(rule);
+        for (RequestPhase other : new RequestPhase[] {RequestPhase.BEFORE_APPLY, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE}) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> new FaultRule(rule.id(), rule.selector(), other, patch))
+                    .as("a response is patched only where one exists").isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void everyRuleActionAndSelectorShapeSurvivesTheTrip() {
         List<RuleAction> actions = List.of(
                 new RuleAction.ReturnError(KafkaErrorCode.of(7)),
                 new RuleAction.ReturnError(KafkaErrorCode.of(-1)),
                 new RuleAction.ReturnPartitionError(KafkaErrorCode.of(12)),
-                new RuleAction.PatchResponse(java.util.List.of(
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker(1),
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker(0, "h", 9092),
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionLeader("t", 0, 7),
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError("t", 0, KafkaErrorCode.of(5)),
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(250))),
                 new RuleAction.DisconnectConnection(),
                 new RuleAction.ResetConnection(),
                 new RuleAction.Observe(),

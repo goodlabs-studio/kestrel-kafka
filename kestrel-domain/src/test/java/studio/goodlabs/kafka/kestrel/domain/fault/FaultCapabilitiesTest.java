@@ -36,7 +36,7 @@ class FaultCapabilitiesTest {
                             new ClusterMutation.MoveLeader(new TopicPartition("orders", 0), new BrokerId(1))));
 
     private static FaultRule ruleWith(RuleAction action) {
-        RequestPhase phase = action instanceof RuleAction.WithholdResponse
+        RequestPhase phase = action instanceof RuleAction.WithholdResponse || action instanceof RuleAction.PatchResponse
                 ? RequestPhase.BEFORE_SEND
                 : RequestPhase.BEFORE_APPLY;
         return new FaultRule(
