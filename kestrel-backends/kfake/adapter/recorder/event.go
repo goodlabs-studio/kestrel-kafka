@@ -157,6 +157,109 @@ func (g *GroupRef) clone() *GroupRef {
 	return &c
 }
 
+// DetailsRef are the typed details of a request that its API and version carry (ADR-0006, amendment of #56). A nil member was
+// not on the wire for that request kind and version: it is not an empty list, a zero or false. Every list is in wire order and
+// bounded, by the backend and then by the event size bound, and says how many entries were cut.
+type DetailsRef struct {
+	CoordinatorKeys    *CoordinatorKeysRef
+	Groups             *GroupsRef
+	Topics             *TopicsRef
+	ProduceAcks        *int16
+	ProduceCompression *CompressionRef
+	EndTxnCommit       *bool
+}
+
+// CoordinatorKeysRef are the keys of a FindCoordinator. KeyType is nil for a version that has none.
+type CoordinatorKeysRef struct {
+	KeyType *int8
+	Keys    []string
+	// Omitted is how many keys were cut to keep the event within its bound (by the backend or by the recorder), and Truncated is
+	// true exactly when it is above zero.
+	Omitted   int
+	Truncated bool
+}
+
+// GroupsRef are the group ids an OffsetFetch or a LeaveGroup named.
+type GroupsRef struct {
+	Groups    []string
+	Omitted   int
+	Truncated bool
+}
+
+// TopicTargetRef is one topic a Metadata or a ListOffsets named, with the partition for a ListOffsets.
+type TopicTargetRef struct {
+	Topic     TopicRef
+	Partition *int32
+}
+
+// TopicsRef are the topics a Metadata or a ListOffsets named; AllTopics is a Metadata for every topic.
+type TopicsRef struct {
+	AllTopics bool
+	Targets   []TopicTargetRef
+	Omitted   int
+	Truncated bool
+}
+
+// BatchCodecRef is one record batch of a Produce and the codec its header declares.
+type BatchCodecRef struct {
+	Partition PartitionRef
+	Codec     int8
+}
+
+// CompressionRef is the codec of every batch of a Produce, in wire order.
+type CompressionRef struct {
+	Batches   []BatchCodecRef
+	Omitted   int
+	Truncated bool
+}
+
+func (d *DetailsRef) clone() *DetailsRef {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	if d.CoordinatorKeys != nil {
+		k := *d.CoordinatorKeys
+		k.Keys = append([]string(nil), d.CoordinatorKeys.Keys...)
+		if d.CoordinatorKeys.KeyType != nil {
+			t := *d.CoordinatorKeys.KeyType
+			k.KeyType = &t
+		}
+		c.CoordinatorKeys = &k
+	}
+	if d.Groups != nil {
+		g := *d.Groups
+		g.Groups = append([]string(nil), d.Groups.Groups...)
+		c.Groups = &g
+	}
+	if d.Topics != nil {
+		t := *d.Topics
+		t.Targets = make([]TopicTargetRef, len(d.Topics.Targets))
+		for i, target := range d.Topics.Targets {
+			if target.Partition != nil {
+				p := *target.Partition
+				target.Partition = &p
+			}
+			t.Targets[i] = target
+		}
+		c.Topics = &t
+	}
+	if d.ProduceAcks != nil {
+		a := *d.ProduceAcks
+		c.ProduceAcks = &a
+	}
+	if d.ProduceCompression != nil {
+		p := *d.ProduceCompression
+		p.Batches = append([]BatchCodecRef(nil), d.ProduceCompression.Batches...)
+		c.ProduceCompression = &p
+	}
+	if d.EndTxnCommit != nil {
+		b := *d.EndTxnCommit
+		c.EndTxnCommit = &b
+	}
+	return &c
+}
+
 // EntityKind says what an EntityErrorRef applies to.
 type EntityKind int
 
@@ -244,6 +347,9 @@ type Event struct {
 	// small and fixed in size apart from their identifiers, which are never shortened.
 	FetchSession *FetchSessionRef
 	Group        *GroupRef
+	// Details are the typed details its API and version carry, nil when none was reported. Its lists are bounded like
+	// Partitions, each by its own budget.
+	Details *DetailsRef
 	// Errors is what a ResponseWritten response reported, nil when none was reported.
 	Errors *ResponseErrorsRef
 	// Bytes is the size of the frame without its 4-byte length prefix: the request frame of a
@@ -295,6 +401,7 @@ func (e Event) clone() Event {
 	}
 	e.Producer = e.Producer.clone()
 	e.Group = e.Group.clone()
+	e.Details = e.Details.clone()
 	e.Errors = e.Errors.clone()
 	if e.Bytes != nil {
 		n := *e.Bytes
@@ -422,6 +529,13 @@ func bound(e Event, maxBytes int) Event {
 		e.Errors = r
 	}
 	e.Group = e.Group.clone()
+	if e.Details != nil {
+		d, cut := boundDetails(e.Details.clone(), maxBytes)
+		e.Details = d
+		if cut {
+			e.Truncated = true
+		}
+	}
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
@@ -431,6 +545,72 @@ func bound(e Event, maxBytes int) Event {
 		e.Bytes = &n
 	}
 	return e
+}
+
+// boundDetails applies the event size bound to each list of d, which the caller owns: each list has its own budget of maxBytes,
+// whole trailing entries are omitted and counted, nothing is shortened, and a list that lost entries says so. It reports whether
+// any list was cut.
+func boundDetails(d *DetailsRef, maxBytes int) (*DetailsRef, bool) {
+	cut := false
+	if k := d.CoordinatorKeys; k != nil {
+		kept, size := 0, 0
+		for _, key := range k.Keys {
+			if size+len(key)+4 > maxBytes {
+				break
+			}
+			size += len(key) + 4
+			kept++
+		}
+		if omitted := k.Omitted + len(k.Keys) - kept; omitted > 0 {
+			k.Omitted, k.Truncated, cut = omitted, true, true
+		}
+		k.Keys = k.Keys[:kept]
+	}
+	if g := d.Groups; g != nil {
+		kept, size := 0, 0
+		for _, group := range g.Groups {
+			if size+len(group)+4 > maxBytes {
+				break
+			}
+			size += len(group) + 4
+			kept++
+		}
+		if omitted := g.Omitted + len(g.Groups) - kept; omitted > 0 {
+			g.Omitted, g.Truncated, cut = omitted, true, true
+		}
+		g.Groups = g.Groups[:kept]
+	}
+	if t := d.Topics; t != nil {
+		kept, size := 0, 0
+		for _, target := range t.Targets {
+			cost := len(target.Topic.Name) + len(target.Topic.UnresolvedID) + 4
+			if size+cost > maxBytes {
+				break
+			}
+			size += cost
+			kept++
+		}
+		if omitted := t.Omitted + len(t.Targets) - kept; omitted > 0 {
+			t.Omitted, t.Truncated, cut = omitted, true, true
+		}
+		t.Targets = t.Targets[:kept]
+	}
+	if c := d.ProduceCompression; c != nil {
+		kept, size := 0, 0
+		for _, batch := range c.Batches {
+			cost := partitionCost(batch.Partition) + 1 // the codec
+			if size+cost > maxBytes {
+				break
+			}
+			size += cost
+			kept++
+		}
+		if omitted := c.Omitted + len(c.Batches) - kept; omitted > 0 {
+			c.Omitted, c.Truncated, cut = omitted, true, true
+		}
+		c.Batches = c.Batches[:kept]
+	}
+	return d, cut
 }
 
 // partitionCost is what one partition entry counts against the payload bound.

@@ -80,6 +80,9 @@ type Request struct {
 	// carried, nil for a request kind or version that carries none. Read from the wire.
 	FetchSession *FetchSession
 	Group        *GroupMember
+	// Details are the typed details its API and version carry (ADR-0006, amendment of #56), nil for a request that has none.
+	// Read from the wire, never defaulted.
+	Details *Details
 	// GroupID is the consumer group the request addresses, empty for a request that carries none. Unlike
 	// Group it is present in every version of the request kind (OffsetCommit version 0 has no member).
 	GroupID string
@@ -100,6 +103,7 @@ func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
 	r.Producer = r.Producer.clone()
 	r.Group = r.Group.clone()
+	r.Details = r.Details.clone()
 	if r.Connection != nil {
 		c := *r.Connection
 		r.Connection = &c

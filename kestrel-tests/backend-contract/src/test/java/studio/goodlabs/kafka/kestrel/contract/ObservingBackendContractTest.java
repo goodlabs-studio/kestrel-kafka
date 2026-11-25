@@ -14,6 +14,12 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         ProducerIdentityContract,
         FetchSessionContract,
         GroupMemberContract,
+        CoordinatorKeysContract,
+        RequestGroupsContract,
+        RequestTopicsContract,
+        ProduceAcksContract,
+        ProduceCompressionContract,
+        EndTxnCommitContract,
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract,
@@ -164,12 +170,18 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
         ProducerIdentityContract,
         FetchSessionContract,
         GroupMemberContract,
+        CoordinatorKeysContract,
+        RequestGroupsContract,
+        RequestTopicsContract,
+        ProduceAcksContract,
+        ProduceCompressionContract,
+        EndTxnCommitContract,
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract,
         StateWitnessContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 16;
 
     private final ObservingBackend backend = new ObservingBackend(
             ObservingBackend.ALL_OBSERVATION_AND_STATE, RETENTION, ObservingBackend.Flaw.NONE, true);

@@ -9,7 +9,13 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorKeysContract;
+import studio.goodlabs.kafka.kestrel.contract.EndTxnCommitContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
+import studio.goodlabs.kafka.kestrel.contract.ProduceAcksContract;
+import studio.goodlabs.kafka.kestrel.contract.ProduceCompressionContract;
+import studio.goodlabs.kafka.kestrel.contract.RequestGroupsContract;
+import studio.goodlabs.kafka.kestrel.contract.RequestTopicsContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
@@ -43,6 +49,12 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
         ProducerIdentityContract,
         FetchSessionContract,
         GroupMemberContract,
+        CoordinatorKeysContract,
+        RequestGroupsContract,
+        RequestTopicsContract,
+        ProduceAcksContract,
+        ProduceCompressionContract,
+        EndTxnCommitContract,
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract,
@@ -130,11 +142,17 @@ class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, Honest
         ProducerIdentityContract,
         FetchSessionContract,
         GroupMemberContract,
+        CoordinatorKeysContract,
+        RequestGroupsContract,
+        RequestTopicsContract,
+        ProduceAcksContract,
+        ProduceCompressionContract,
+        EndTxnCommitContract,
         ResponseErrorsContract,
         FrameBytesContract,
         ConnectionIdentityContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 16;
 
     private final ObservingBackend double_ =
             new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE, true);
@@ -254,6 +272,11 @@ final class HostedTraffic implements ObservationTraffic {
     @Override
     public void closeConnection(ClusterSession session) {
         direct.closeConnection(hosted(session));
+    }
+
+    @Override
+    public void sendByHand(ClusterSession session, DetailRequest request) {
+        direct.sendByHand(hosted(session), request);
     }
 }
 

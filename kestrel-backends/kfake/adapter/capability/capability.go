@@ -165,6 +165,13 @@ const (
 	ProducerIdentity = "observation.field.request-observed.producer-identity"
 	FetchSession     = "observation.field.request-observed.fetch-session"
 	GroupMember      = "observation.field.request-observed.group-member"
+	// The details of a request that its API and version carry (ADR-0006, amendment of #56), one capability each.
+	CoordinatorKeys    = "observation.field.request-observed.coordinator-keys"
+	RequestGroups      = "observation.field.request-observed.groups"
+	RequestTopics      = "observation.field.request-observed.topics"
+	ProduceAcks        = "observation.field.request-observed.produce-acks"
+	ProduceCompression = "observation.field.request-observed.produce-compression"
+	EndTxnCommit       = "observation.field.request-observed.end-txn-commit"
 	ResponseErrors   = "observation.field.response-written.errors"
 	RequestBytes     = "observation.field.request-observed.bytes"
 	ResponseBytes    = "observation.field.response-written.bytes"
@@ -453,7 +460,8 @@ func Advertised() []string {
 		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
-		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
+		ProducerIdentity, FetchSession, GroupMember, CoordinatorKeys, RequestGroups, RequestTopics, ProduceAcks, ProduceCompression, EndTxnCommit,
+		ResponseErrors, RequestBytes, ResponseBytes,
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		ObserveID(OffsetCommitAPI),

@@ -1,8 +1,18 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys;
+import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestDetails;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestGroups;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
+import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * How a backend's test class makes the backend handle real requests and connections, which the
@@ -221,5 +231,133 @@ public interface ObservationTraffic {
      */
     default void closeConnection(ClusterSession session) {
         throw new UnsupportedOperationException("this traffic driver cannot close a client connection");
+    }
+
+    /** How many entries the "many" detail requests name: several times {@link RequestDetails#MAX_LIST_ENTRIES}. */
+    int MANY_ENTRIES = 5_000;
+
+    /** {@code contract-topic}, partition 0: the partition a hand-written Produce is addressed to. */
+    PartitionReference DETAIL_PARTITION = new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
+
+    /**
+     * The requests a test writes by hand for the details of a request (ADR-0006, amendment of #56). Each names the API and the
+     * version it is written at and {@link #carries()}: the details that request's bytes hold, which is what a backend that
+     * advertises the matching capability must report, and nothing else. The bytes are written independently of the backend (the
+     * Apache Kafka client's own message classes, on a connection of the test's own), so what the request carried is known
+     * without asking the backend. A request that addresses a partition addresses {@code contract-topic}, partition 0.
+     */
+    enum DetailRequest {
+        /** A FindCoordinator v0 for the group {@code detail-group-a}: v0 has no key type. */
+        FIND_COORDINATOR_V0_GROUP(10, 0, RequestDetails.ofCoordinatorKeys(
+                new CoordinatorKeys(OptionalInt.empty(), List.of("detail-group-a"), false))),
+        /** A FindCoordinator v1 for the group {@code detail-group-a}: key type 0. */
+        FIND_COORDINATOR_V1_GROUP(10, 1, RequestDetails.ofCoordinatorKeys(
+                new CoordinatorKeys(OptionalInt.of(CoordinatorKeys.GROUP), List.of("detail-group-a"), false))),
+        /** A FindCoordinator v3 for the transactional id {@code detail-txn-a}: key type 1. */
+        FIND_COORDINATOR_V3_TRANSACTION(10, 3, RequestDetails.ofCoordinatorKeys(
+                new CoordinatorKeys(OptionalInt.of(CoordinatorKeys.TRANSACTION), List.of("detail-txn-a"), false))),
+        /** A FindCoordinator v4 for the groups {@code detail-group-b} then {@code detail-group-a}, in that order. */
+        FIND_COORDINATOR_V4_TWO_GROUPS(10, 4, RequestDetails.ofCoordinatorKeys(
+                new CoordinatorKeys(OptionalInt.of(CoordinatorKeys.GROUP), List.of("detail-group-b", "detail-group-a"), false))),
+        /** A FindCoordinator v4 for the transactional ids {@code detail-txn-a} then {@code detail-txn-b}. */
+        FIND_COORDINATOR_V4_TWO_TRANSACTIONS(10, 4, RequestDetails.ofCoordinatorKeys(new CoordinatorKeys(
+                OptionalInt.of(CoordinatorKeys.TRANSACTION), List.of("detail-txn-a", "detail-txn-b"), false))),
+
+        /** A Produce v9 with acks 0 and one uncompressed batch. */
+        PRODUCE_ACKS_NONE(0, 9, produce(0, ProduceCompression.NONE)),
+        /** A Produce v9 with acks 1 and one uncompressed batch. */
+        PRODUCE_ACKS_LEADER(0, 9, produce(1, ProduceCompression.NONE)),
+        /** A Produce v9 with acks -1 (all) and one uncompressed batch. */
+        PRODUCE_ACKS_ALL(0, 9, produce(-1, ProduceCompression.NONE)),
+        /** A Produce v9 with acks 1 and one gzip batch. */
+        PRODUCE_GZIP(0, 9, produce(1, ProduceCompression.GZIP)),
+        /** A Produce v9 with acks 1 and two batches for the partition, the first gzip and the second uncompressed. */
+        PRODUCE_GZIP_THEN_NONE(0, 9, new RequestDetails(
+                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.of(1),
+                Optional.of(new ProduceCompression(List.of(
+                        new ProduceCompression.BatchCodec(DETAIL_PARTITION, ProduceCompression.GZIP),
+                        new ProduceCompression.BatchCodec(DETAIL_PARTITION, ProduceCompression.NONE)), false)),
+                Optional.empty())),
+
+        /** An EndTxn v3 that commits the transaction of {@code detail-txn}. */
+        END_TXN_COMMIT(26, 3, RequestDetails.ofEndTxn(true)),
+        /** An EndTxn v3 that aborts the transaction of {@code detail-txn}. */
+        END_TXN_ABORT(26, 3, RequestDetails.ofEndTxn(false)),
+
+        /** A Metadata v9 for the topics {@code contract-topic} and {@code detail-missing}, by name, in that order. */
+        METADATA_TWO_TOPICS(3, 9, RequestDetails.ofTopics(new RequestTopics(false,
+                List.of(RequestTopics.Target.of("contract-topic"), RequestTopics.Target.of("detail-missing")), false))),
+        /** A Metadata v9 for every topic (a null topic list). */
+        METADATA_ALL_TOPICS(3, 9, RequestDetails.ofTopics(new RequestTopics(true, List.of(), false))),
+        /** A Metadata v9 for no topic (an empty topic list). */
+        METADATA_NO_TOPICS(3, 9, RequestDetails.ofTopics(new RequestTopics(false, List.of(), false))),
+        /** A Metadata v0 with an empty topic list, which in version 0 asks for every topic. */
+        METADATA_V0_EMPTY_LIST(3, 0, RequestDetails.ofTopics(new RequestTopics(true, List.of(), false))),
+
+        /** A ListOffsets v5 for partitions 0 and 1 of {@code contract-topic} and partition 0 of {@code detail-missing}. */
+        LIST_OFFSETS_THREE_PARTITIONS(2, 5, RequestDetails.ofTopics(new RequestTopics(false, List.of(
+                RequestTopics.Target.of("contract-topic", 0),
+                RequestTopics.Target.of("contract-topic", 1),
+                RequestTopics.Target.of("detail-missing", 0)), false))),
+
+        /** An OffsetFetch v7 for the group {@code detail-group-a}, which has one group field. */
+        OFFSET_FETCH_V7_GROUP(9, 7, RequestDetails.ofGroups(new RequestGroups(List.of("detail-group-a"), false))),
+        /** An OffsetFetch v8 for the groups {@code detail-group-b} then {@code detail-group-a}, in that order. */
+        OFFSET_FETCH_V8_TWO_GROUPS(9, 8, RequestDetails.ofGroups(
+                new RequestGroups(List.of("detail-group-b", "detail-group-a"), false))),
+
+        /** A Metadata v9 for {@link ObservationTraffic#MANY_ENTRIES} topics {@code many-topic-0} to {@code many-topic-N}, far past what an event retains. */
+        METADATA_MANY_TOPICS(3, 9, RequestDetails.ofTopics(new RequestTopics(false,
+                java.util.stream.IntStream.range(0, MANY_ENTRIES).mapToObj(i -> RequestTopics.Target.of("many-topic-" + i)).toList(), false))),
+        /** A FindCoordinator v4 for {@link ObservationTraffic#MANY_ENTRIES} groups {@code many-group-0} to {@code many-group-N}, far past what an event retains. */
+        FIND_COORDINATOR_V4_MANY_GROUPS(10, 4, RequestDetails.ofCoordinatorKeys(new CoordinatorKeys(
+                OptionalInt.of(CoordinatorKeys.GROUP),
+                java.util.stream.IntStream.range(0, MANY_ENTRIES).mapToObj(i -> "many-group-" + i).toList(), false))),
+
+        /** A LeaveGroup v2 for the group {@code detail-group-a} and one member. */
+        LEAVE_GROUP_V2(13, 2, RequestDetails.ofGroups(new RequestGroups(List.of("detail-group-a"), false))),
+        /** A LeaveGroup v3 for the group {@code detail-group-a} and two members (the members are not reported). */
+        LEAVE_GROUP_V3(13, 3, RequestDetails.ofGroups(new RequestGroups(List.of("detail-group-a"), false)));
+
+        private final int api;
+        private final int version;
+        private final RequestDetails carries;
+
+        DetailRequest(int api, int version, RequestDetails carries) {
+            this.api = api;
+            this.version = version;
+            this.carries = carries;
+        }
+
+        private static RequestDetails produce(int acks, int codec) {
+            return RequestDetails.ofProduce(acks, Optional.of(new ProduceCompression(
+                    List.of(new ProduceCompression.BatchCodec(DETAIL_PARTITION, codec)), false)));
+        }
+
+        /** The Kafka API key of the request. */
+        public int api() {
+            return api;
+        }
+
+        /** The version the request is written at. */
+        public int version() {
+            return version;
+        }
+
+        /** The details the bytes of this request hold: what a backend advertising the matching capabilities must report. */
+        public RequestDetails carries() {
+            return carries;
+        }
+    }
+
+    /**
+     * Writes {@code request} by hand on a connection of its own and returns once the backend has handled it (an answer was read,
+     * or for a Produce with acks 0, which has none, a later request of the same connection was). The backend may still be
+     * recording it, so a caller waits for {@link #lastRecordedSequence}. The request may be answered with an error (a commit of a
+     * transaction nobody opened): what it carried is what is observed, and nothing here depends on the answer. Needed only by a
+     * backend that advertises one of the {@code observation.field.request-observed} detail capabilities.
+     */
+    default void sendByHand(ClusterSession session, DetailRequest request) {
+        throw new UnsupportedOperationException("this traffic driver cannot write " + request + " by hand");
     }
 }

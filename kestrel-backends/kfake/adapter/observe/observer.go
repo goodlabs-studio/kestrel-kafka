@@ -130,6 +130,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Producer:          producerRef(req.Producer),
 		FetchSession:      fetchSessionRef(req.FetchSession),
 		Group:             groupRef(req.Group),
+		Details:           detailsRef(req.Details),
 		Bytes:             req.Bytes,
 		ConnectionID:      deref(req.Connection),
 
@@ -344,6 +345,42 @@ func fetchSessionRef(s *requestmatch.FetchSession) *recorder.FetchSessionRef {
 		return nil
 	}
 	return &recorder.FetchSessionRef{ID: s.ID, Epoch: s.Epoch, Forgotten: s.Forgotten}
+}
+
+// detailsRef is the details of a request as the recorder holds them, nil if the request carried none. The lists are already
+// bounded by the engine and the recorder bounds them again by bytes; what was cut is counted, never dropped silently.
+func detailsRef(d *requestmatch.Details) *recorder.DetailsRef {
+	if d == nil {
+		return nil
+	}
+	out := &recorder.DetailsRef{ProduceAcks: d.ProduceAcks, EndTxnCommit: d.EndTxnCommit}
+	if k := d.CoordinatorKeys; k != nil {
+		out.CoordinatorKeys = &recorder.CoordinatorKeysRef{KeyType: k.KeyType, Keys: k.Keys, Omitted: k.Omitted, Truncated: k.Omitted > 0}
+	}
+	if g := d.Groups; g != nil {
+		out.Groups = &recorder.GroupsRef{Groups: g.Groups, Omitted: g.Omitted, Truncated: g.Omitted > 0}
+	}
+	if t := d.Topics; t != nil {
+		topics := &recorder.TopicsRef{AllTopics: t.AllTopics, Omitted: t.Omitted, Truncated: t.Omitted > 0}
+		for _, target := range t.Targets {
+			topics.Targets = append(topics.Targets, recorder.TopicTargetRef{
+				Topic:     recorder.TopicRef{Name: target.Topic, UnresolvedID: target.UnresolvedTopicID},
+				Partition: target.Partition,
+			})
+		}
+		out.Topics = topics
+	}
+	if c := d.ProduceCompression; c != nil {
+		compression := &recorder.CompressionRef{Omitted: c.Omitted, Truncated: c.Omitted > 0}
+		for _, b := range c.Batches {
+			compression.Batches = append(compression.Batches, recorder.BatchCodecRef{
+				Partition: recorder.PartitionRef{Topic: recorder.TopicRef{Name: b.Entity.Topic, UnresolvedID: b.Entity.UnresolvedTopicID}, Partition: b.Entity.Partition},
+				Codec:     b.Codec,
+			})
+		}
+		out.ProduceCompression = compression
+	}
+	return out
 }
 
 func groupRef(g *requestmatch.GroupMember) *recorder.GroupRef {

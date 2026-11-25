@@ -810,6 +810,56 @@ func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
 	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation, MemberEpoch: g.MemberEpoch, GenerationOrMemberEpoch: g.GenerationOrMemberEpoch}
 }
 
+// requestDetailsOf is the wire form of the details of a request: unset when none was reported, and a member is set exactly
+// when the request kind and version carried it.
+func requestDetailsOf(d *recorder.DetailsRef) *wire.RequestDetails {
+	if d == nil {
+		return nil
+	}
+	out := &wire.RequestDetails{}
+	if k := d.CoordinatorKeys; k != nil {
+		keys := &wire.CoordinatorKeys{Keys: k.Keys, Truncated: k.Truncated}
+		if k.KeyType != nil {
+			t := int32(*k.KeyType)
+			keys.KeyType = &t
+		}
+		out.CoordinatorKeys = keys
+	}
+	if g := d.Groups; g != nil {
+		out.Groups = &wire.RequestGroups{Groups: g.Groups, Truncated: g.Truncated}
+	}
+	if t := d.Topics; t != nil {
+		topics := &wire.RequestTopics{AllTopics: t.AllTopics, Truncated: t.Truncated}
+		for _, target := range t.Targets {
+			w := &wire.RequestTopics_Target{}
+			if target.Topic.Name != "" {
+				w.Topic = &wire.RequestTopics_Target_TopicName{TopicName: target.Topic.Name}
+			} else {
+				w.Topic = &wire.RequestTopics_Target_TopicId{TopicId: target.Topic.UnresolvedID}
+			}
+			if target.Partition != nil {
+				p := uint32(*target.Partition)
+				w.Partition = &p
+			}
+			topics.Targets = append(topics.Targets, w)
+		}
+		out.Topics = topics
+	}
+	if d.ProduceAcks != nil {
+		acks := int32(*d.ProduceAcks)
+		out.ProduceAcks = &acks
+	}
+	if c := d.ProduceCompression; c != nil {
+		compression := &wire.ProduceCompression{Truncated: c.Truncated}
+		for _, b := range c.Batches {
+			compression.Batches = append(compression.Batches, &wire.ProduceCompression_BatchCodec{Partition: partitionOf(b.Partition), Codec: int32(b.Codec)})
+		}
+		out.ProduceCompression = compression
+	}
+	out.EndTxnCommit = d.EndTxnCommit
+	return out
+}
+
 // responseErrorsOf is the wire form of what a response reported: unset when nothing was reported.
 func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
 	if r == nil {
@@ -874,6 +924,7 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		ro.Producer = producerOf(e.Producer)
 		ro.FetchSession = fetchSessionOf(e.FetchSession)
 		ro.GroupMember = groupMemberOf(e.Group)
+		ro.Details = requestDetailsOf(e.Details)
 		ro.ResponseAttributionUnknown = e.ResponseAttributionUnknown
 		if e.ConnectionID != "" {
 			ro.ConnectionId = &e.ConnectionID

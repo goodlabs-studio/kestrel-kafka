@@ -610,6 +610,9 @@ message ObservedEvent {
     optional uint32 request_bytes = 10;
     bool response_attribution_unknown = 11;
     optional string connection_id = 12;
+    // The details its API and version carry (RequestDetails), from a session that advertises their capabilities. Not set means
+    // NOT REPORTED, never a request without details.
+    optional RequestDetails details = 13;
   }
   message RuleMatched {
     string rule_id = 1;
@@ -771,6 +774,74 @@ message FetchSession {
   int32 session_id = 1;
   int32 session_epoch = 2;
   uint32 forgotten_partitions = 3;
+}
+
+// The details of a request that its API and version carry (ADR-0006, amendment of #56; PROPOSED with the rest of this API until
+// its review), one optional member for each session capability observation.field.request-observed.<name>: read from the frame
+// of the request, never defaulted, and typed by API and version. A member that is NOT SET was not reported (the API or version
+// has none, or the session does not advertise the capability): a reader never reads it as zero, false, empty or complete. A
+// member that is set is what the wire carried, including values that look like defaults (acks 0, a commit flag of false, key
+// type 0). Every list is in wire order and bounded (at most 1024 entries, and by the event size bound); a list that was cut says
+// `truncated`, is a prefix and is never evidence of what the request did not name. Additive to kestrel.remote.v1: a reader that
+// does not know the member ignores it.
+message RequestDetails {
+  // FindCoordinator (coordinator-keys).
+  optional CoordinatorKeys coordinator_keys = 1;
+  // OffsetFetch and LeaveGroup (groups).
+  optional RequestGroups groups = 2;
+  // Metadata and ListOffsets (topics).
+  optional RequestTopics topics = 3;
+  // Produce (produce-acks): the required acknowledgements as the int16 of the wire (0, 1, -1 for all; another value as it is).
+  optional int32 produce_acks = 4;
+  // Produce (produce-compression).
+  optional ProduceCompression produce_compression = 5;
+  // EndTxn (end-txn-commit): true for a commit, false for an abort.
+  optional bool end_txn_commit = 6;
+}
+
+// The keys of a FindCoordinator in wire order. `key_type` is the byte the wire holds from version 1 (0 consumer group, 1
+// transactional id, 2 share group) and is NOT SET for version 0, which has none; a reader that finds a value it does not know
+// keeps it as that number and never reads it as a group.
+message CoordinatorKeys {
+  optional int32 key_type = 1;
+  repeated string keys = 2;
+  bool truncated = 3;
+}
+
+// The consumer group ids an OffsetFetch (one before version 8, a list from it) or a LeaveGroup (every version) named, in wire
+// order. A LeaveGroup version 3 also names members, which are not reported.
+message RequestGroups {
+  repeated string groups = 1;
+  bool truncated = 2;
+}
+
+// The topics a Metadata or a ListOffsets named. `all_topics` is a Metadata for every topic (a null list from version 1, an empty
+// one in version 0) and then there are no targets; an empty list from version 1 asks for none (all_topics false, no targets).
+message RequestTopics {
+  message Target {
+    // What the request carried: the name; for a version that names topics by id, the name the backend resolved the id to from
+    // its own state, or the id itself (as `topic_id`) when it could not. A topic carried by both is reported by its name.
+    oneof topic {
+      string topic_name = 1;
+      string topic_id = 2;
+    }
+    // Set for a ListOffsets target, never for a Metadata one.
+    optional uint32 partition = 3;
+  }
+  bool all_topics = 1;
+  repeated Target targets = 2;
+  bool truncated = 3;
+}
+
+// The codec of each record batch of a Produce in wire order: the low three bits of the batch attributes, as they are (0 none,
+// 1 gzip, 2 snappy, 3 lz4, 4 zstd). Not set at all when a batch could not be read.
+message ProduceCompression {
+  message BatchCodec {
+    PartitionReference partition = 1;
+    int32 codec = 2;
+  }
+  repeated BatchCodec batches = 1;
+  bool truncated = 2;
 }
 
 message GroupMember {

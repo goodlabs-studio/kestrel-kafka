@@ -111,6 +111,11 @@ public sealed interface ScenarioEvent {
      * candidate connection held the request, and is then immutable: no later event changes it. A
      * request marked {@code responseAttributionUnknown} has none, and so does one from a backend that
      * cannot say; absent means "not reported", never a default.
+     *
+     * <p>{@code details} are the typed details its API and version carry beyond the above (the coordinator keys of a
+     * FindCoordinator, the groups of an OffsetFetch or LeaveGroup, the topics of a Metadata or ListOffsets, the acks and
+     * compression of a Produce, the commit flag of an EndTxn), each under its own capability
+     * ({@link RequestDetails}); {@link RequestDetails#NONE} is "nothing reported", never a request without details.
      */
     record RequestObserved(
             EventId eventId,
@@ -128,9 +133,11 @@ public sealed interface ScenarioEvent {
             OptionalInt requestBytes,
             boolean responseAttributionUnknown,
             Optional<ConnectionId> connection,
+            RequestDetails details,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
+            Objects.requireNonNull(details, "details");
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireNoCause(causedBy, "RequestObserved");
             Objects.requireNonNull(requestId, "requestId");
@@ -149,6 +156,29 @@ public sealed interface ScenarioEvent {
                 throw new IllegalArgumentException("a request marked responseAttributionUnknown has no connection binding");
             }
             partitions = List.copyOf(partitions);
+        }
+
+        /** A request that reports no request details: the shape of every backend that advertises none of them. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                boolean responseAttributionUnknown,
+                Optional<ConnectionId> connection,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
+                    RequestDetails.NONE, causedBy);
         }
 
         /** A request that names no connection: the shape every backend without connection identity reports. */
@@ -170,7 +200,7 @@ public sealed interface ScenarioEvent {
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
                     producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, Optional.empty(),
-                    causedBy);
+                    RequestDetails.NONE, causedBy);
         }
 
         /** A request whose responses and closes were attributed to it, which is every request but a tolerated ambiguity. */

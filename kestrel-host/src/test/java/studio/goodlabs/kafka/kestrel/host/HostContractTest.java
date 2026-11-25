@@ -2365,6 +2365,101 @@ class HostContractTest {
                         RemoteReader.CloseReading.FAULT, RemoteReader.CloseReading.UNRECOGNISED);
     }
 
+    @Test
+    void c169_theTypedDetailsOfRequestsReachTheRemoteConsumerExactlyAsTheSessionReportedThemAndAreNotSetForOtherRequests() {
+        String id = open("k1").getSessionId();
+        var details = studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.class;
+        var topics = studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.class;
+        backend.last().requestWithDetails(10, 4, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofCoordinatorKeys(
+                new studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys(
+                        java.util.OptionalInt.of(1), List.of("txn-b", "txn-a"), false)));
+        backend.last().requestWithDetails(10, 0, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofCoordinatorKeys(
+                new studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys(java.util.OptionalInt.empty(), List.of("g"), true)));
+        backend.last().requestWithDetails(9, 8, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofGroups(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestGroups(List.of("g1", "g2"), false)));
+        backend.last().requestWithDetails(3, 12, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
+                        studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("a"),
+                        new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target(
+                                new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Unresolved("0102"), java.util.OptionalInt.empty())),
+                        false)));
+        backend.last().requestWithDetails(3, 9, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(true, List.of(), false)));
+        backend.last().requestWithDetails(2, 5, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
+                        studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("a", 3)), true)));
+        backend.last().requestWithDetails(0, 9, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofProduce(0, java.util.Optional.of(
+                new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression(List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec(
+                                new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
+                                        new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Resolved("a"), 1), 4)), false))));
+        backend.last().requestWithDetails(26, 3, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofEndTxn(false));
+        backend.last().requestWithDetails(12, 4, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.NONE);
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        List<RemoteProto.ObservedEvent.RequestObserved> requests = finished.getFinishSession().getComplete().getEventsList().stream()
+                .filter(RemoteProto.ObservedEvent::hasRequestObserved).map(RemoteProto.ObservedEvent::getRequestObserved).toList();
+        assertThat(requests).hasSize(9);
+        RemoteProto.CoordinatorKeys txn = requests.get(0).getDetails().getCoordinatorKeys();
+        assertThat(txn.getKeyType()).isEqualTo(1);
+        assertThat(txn.getKeysList()).as("in wire order").containsExactly("txn-b", "txn-a");
+        assertThat(txn.getTruncated()).isFalse();
+        RemoteProto.CoordinatorKeys v0 = requests.get(1).getDetails().getCoordinatorKeys();
+        assertThat(v0.hasKeyType()).as("a version with no key type reports none, which is not 0").isFalse();
+        assertThat(v0.getTruncated()).as("a cut list says so").isTrue();
+        assertThat(requests.get(2).getDetails().getGroups().getGroupsList()).containsExactly("g1", "g2");
+        RemoteProto.RequestTopics named = requests.get(3).getDetails().getTopics();
+        assertThat(named.getTargets(0).getTopicName()).isEqualTo("a");
+        assertThat(named.getTargets(1).getTopicId()).as("an id that was not resolved is the id, never a name").isEqualTo("0102");
+        assertThat(named.getTargets(0).hasPartition()).isFalse();
+        assertThat(requests.get(4).getDetails().getTopics().getAllTopics()).isTrue();
+        RemoteProto.RequestTopics listed = requests.get(5).getDetails().getTopics();
+        assertThat(listed.getTargets(0).getPartition()).isEqualTo(3);
+        assertThat(listed.getTruncated()).isTrue();
+        RemoteProto.RequestDetails produce = requests.get(6).getDetails();
+        assertThat(produce.hasProduceAcks()).isTrue();
+        assertThat(produce.getProduceAcks()).as("acks 0 is a carried value").isZero();
+        assertThat(produce.getProduceCompression().getBatches(0).getCodec()).isEqualTo(4);
+        assertThat(produce.getProduceCompression().getBatches(0).getPartition().getPartition()).isEqualTo(1);
+        RemoteProto.RequestDetails endTxn = requests.get(7).getDetails();
+        assertThat(endTxn.hasEndTxnCommit()).as("an abort is a reported false").isTrue();
+        assertThat(endTxn.getEndTxnCommit()).isFalse();
+        assertThat(requests.get(8).hasDetails()).as("a request with no details has no member, not an empty one").isFalse();
+        for (int i : new int[] {0, 1}) {
+            RemoteProto.RequestDetails d = requests.get(i).getDetails();
+            assertThat(d.hasGroups() || d.hasTopics() || d.hasProduceAcks() || d.hasProduceCompression() || d.hasEndTxnCommit())
+                    .as("a FindCoordinator reports only its keys").isFalse();
+        }
+        assertThat(requests.get(7).getDetails().hasCoordinatorKeys() || requests.get(7).getDetails().hasProduceAcks()).isFalse();
+        assertThat(details).isNotNull();
+        assertThat(topics).isNotNull();
+    }
+
+    @Test
+    void c170_aReaderNeverReadsAnUnsetDetailAsAValueACutListAsWholeOrAnUnknownKeyTypeAsAGroup() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.RequestDetails unset = RemoteProto.RequestDetails.getDefaultInstance();
+
+        assertThat(unset.hasProduceAcks() || unset.hasEndTxnCommit() || unset.hasCoordinatorKeys() || unset.hasGroups()
+                || unset.hasTopics() || unset.hasProduceCompression())
+                .as("members that are not set are not zero, false or empty: they are not reported").isFalse();
+        RemoteProto.RequestDetails carried = RemoteProto.RequestDetails.newBuilder().setProduceAcks(0).setEndTxnCommit(false).build();
+        assertThat(carried.hasProduceAcks() && carried.hasEndTxnCommit())
+                .as("acks 0 and a commit flag of false are carried values, distinct from not reported").isTrue();
+
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.getDefaultInstance()))
+                .as("version 0 has no key type").isEqualTo(RemoteReader.KeyTypeReading.NOT_REPORTED);
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.newBuilder().setKeyType(0).build()))
+                .isEqualTo(RemoteReader.KeyTypeReading.GROUP);
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.newBuilder().setKeyType(1).build()))
+                .isEqualTo(RemoteReader.KeyTypeReading.TRANSACTION);
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.newBuilder().setKeyType(77).build()))
+                .as("a key type of a newer schema is never read as a group").isEqualTo(RemoteReader.KeyTypeReading.UNRECOGNISED);
+        assertThat(reader.isWhole(true)).as("a cut list is a prefix, never the whole").isFalse();
+        assertThat(reader.isWhole(false)).isTrue();
+    }
+
     private static RemoteProto.StateQuery transactionQuery(String transactionalId) {
         return RemoteProto.StateQuery.newBuilder()
                 .setTransactionState(RemoteProto.TransactionStateQuery.newBuilder().setTransactionalId(transactionalId)).build();

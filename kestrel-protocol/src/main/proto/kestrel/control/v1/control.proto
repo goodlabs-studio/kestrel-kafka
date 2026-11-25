@@ -945,6 +945,67 @@ message GroupMember {
   optional int32 generation_or_member_epoch = 6;
 }
 
+// The details of a request that its API and version carry (ADR-0006, amendment of #56), one optional member for each
+// capability observation.field.request-observed.<name>: read from the frame, never defaulted. A member that is not set was
+// not reported (the API or version has none, or the backend does not advertise the capability); a set one is what the wire
+// carried, including the values that look like defaults (acks 0, a commit flag of false, key type 0).
+message RequestDetails {
+  // FindCoordinator (coordinator-keys).
+  optional CoordinatorKeys coordinator_keys = 1;
+  // OffsetFetch and LeaveGroup (groups).
+  optional RequestGroups groups = 2;
+  // Metadata and ListOffsets (topics).
+  optional RequestTopics topics = 3;
+  // Produce (produce-acks): the required acknowledgements as the int16 of the wire (0, 1, -1; another value as it is).
+  optional int32 produce_acks = 4;
+  // Produce (produce-compression).
+  optional ProduceCompression produce_compression = 5;
+  // EndTxn (end-txn-commit): true for a commit, false for an abort.
+  optional bool end_txn_commit = 6;
+}
+
+// The keys of a FindCoordinator, in wire order. key_type is the byte the wire holds from version 1 (0 group, 1 transactional
+// id, 2 share group) and is not set for version 0, which has none. truncated says keys is a prefix.
+message CoordinatorKeys {
+  optional int32 key_type = 1;
+  repeated string keys = 2;
+  bool truncated = 3;
+}
+
+// The group ids an OffsetFetch or a LeaveGroup named, in wire order. truncated says groups is a prefix.
+message RequestGroups {
+  repeated string groups = 1;
+  bool truncated = 2;
+}
+
+// The topics a Metadata or ListOffsets named. all_topics is a Metadata for every topic (then there are no targets); an empty
+// list from Metadata version 1 asks for none. truncated says targets is a prefix.
+message RequestTopics {
+  message Target {
+    // The name the request carried, or, for a version that names topics by id, the name the backend resolved the id to, or the
+    // id itself when it could not.
+    oneof topic {
+      string topic_name = 1;
+      string topic_id = 2;
+    }
+    // Set for a ListOffsets target, not for a Metadata one.
+    optional uint32 partition = 3;
+  }
+  bool all_topics = 1;
+  repeated Target targets = 2;
+  bool truncated = 3;
+}
+
+// The codec of each record batch of a Produce, in wire order: the low three bits of the batch attributes, as they are.
+message ProduceCompression {
+  message BatchCodec {
+    PartitionReference partition = 1;
+    int32 codec = 2;
+  }
+  repeated BatchCodec batches = 1;
+  bool truncated = 2;
+}
+
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records
 // observation order only, never processing order or causality (ADR-0003, ADR-0006).
 message ScenarioEvent {
@@ -986,6 +1047,10 @@ message ScenarioEvent {
     // response_attribution_unknown and for a backend that does not advertise the capability. Never a
     // default, and an empty string is not an absent one. Additive to version 1.
     optional string connection_id = 12;
+    // The details its API and version carry (RequestDetails: capabilities observation.field.request-observed.coordinator-keys,
+    // groups, topics, produce-acks, produce-compression and end-txn-commit). Unset when none was reported. Additive to
+    // version 1: a client that does not know the field ignores it, and a backend that advertises none never sets it.
+    optional RequestDetails details = 13;
   }
   message RuleMatched {
     string rule_id = 1;
