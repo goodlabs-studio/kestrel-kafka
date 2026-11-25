@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -661,6 +662,13 @@ func (t *Transport) ReplaceCertificate(pair tls.Certificate) error {
 	}
 	next := t.tls.Clone()
 	next.Certificates = []tls.Certificate{pair}
+	// A clone keeps the keys that sealed the session tickets already issued, and a client holding one resumes its session instead of
+	// handshaking: TLS 1.3 resumption sends no certificate, so the replacement would never reach it. Fresh keys end those sessions.
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return err
+	}
+	next.SetSessionTicketKeys([][32]byte{key})
 	t.tls = next
 	return nil
 }
