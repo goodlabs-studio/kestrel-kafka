@@ -155,13 +155,21 @@ func applyPatch(resp kmsg.Response, op PatchOp, resolve TopicResolver) error {
 // the key is the one that changes and the others are untouched; before it an answer is for one key and has no key to compare, so
 // the whole answer carries the error.
 func patchCoordinatorError(r *kmsg.FindCoordinatorResponse, op PatchOp) error {
+	// An entry that reports an error names no broker, as a real broker's does: node -1, no host, port -1. A patch to no error (0) leaves
+	// the broker the cluster named.
 	if len(r.Coordinators) == 0 {
 		r.ErrorCode = op.Code
+		if op.Code != 0 {
+			r.NodeID, r.Host, r.Port = -1, "", -1
+		}
 		return nil
 	}
 	for i := range r.Coordinators {
 		if r.Coordinators[i].Key == op.Key {
 			r.Coordinators[i].ErrorCode = op.Code
+			if op.Code != 0 {
+				r.Coordinators[i].NodeID, r.Coordinators[i].Host, r.Coordinators[i].Port = -1, "", -1
+			}
 			return nil
 		}
 	}

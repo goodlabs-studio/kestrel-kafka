@@ -60,6 +60,10 @@ public final class FaultCapabilities {
         if (rule.selector().group().isPresent()) {
             required.add(id("fault.match." + api + ".group"));
         }
+        // The serving broker is a predicate of its own: a backend that cannot select it is refused, never left to match every broker.
+        if (rule.selector().broker().isPresent()) {
+            required.add(id("fault.match." + api + ".broker"));
+        }
         // A Metadata request names topics and no partitions; a rule that selects one needs its own predicate, so that a backend that
         // predates it is refused and never matches every Metadata request.
         if (rule.selector().topic().isPresent() && rule.selector().api().value() == 3) {

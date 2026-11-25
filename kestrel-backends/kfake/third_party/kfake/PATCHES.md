@@ -59,6 +59,16 @@ RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; it
 
 **Upstream.** A natural small proposal (a public accessor beside `CurrentNode`); not offered, nobody has been asked.
 
+## Patch 4: move one key's coordinator (`cluster.go`, `groups.go`)
+
+**Why.** kfake derives the coordinator of every group and transactional id from one generation counter, so `RehashCoordinators` re-keys all of them and nothing can move one. ORKA's coordinator scenarios (a move after the Nth Heartbeat, TxnOffsetCommit or AddPartitionsToTxn, isolated to one group) need the move of one key with a destination and no other key moving; rehashing until the key moved is neither isolated (other groups see every intermediate generation) nor atomic. Rewriting FindCoordinator answers would claim a coordinator that the cluster did not change (ADR-0015 section 5).
+
+**What.** `Cluster.SetCoordinator(key, node)` runs in the cluster's loop and records the node for the key; `coordinator(key)` consults that record first and falls back to the hash when the node has left the cluster (the stale record is dropped). Everything keyed on the coordinator then follows natively: FindCoordinator, the NOT_COORDINATOR of the other brokers, the group and transaction state machines. `RehashCoordinators` forgets every chosen coordinator, as it re-keys every key. An unknown node is an error and nothing changes. The group state itself is not moved (kfake keeps it in one place).
+
+**Used by.** `adapter/cluster/cluster.go` `MoveCoordinator`, regression tests `adapter/control/coordinator_move_test.go` and the contract `CoordinatorMoveContract`.
+
+**Upstream.** A natural small proposal (a public call beside `RehashCoordinators`); not offered, nobody has been asked.
+
 ## Provenance, licence and maintenance
 
 **Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),

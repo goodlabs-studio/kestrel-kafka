@@ -110,6 +110,8 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Recommended.** An **Unsupported boundary** now, as #57 itself asks. A narrow upstream proposal (a per-group override) is worth drafting **only when** a scenario cannot be serialised; until then it would be speculative. Not a fork.
 
+**Superseded (2026-11-25, ORKA G09, #56).** Scenarios that move one group's coordinator after the Nth request are now blocked on exactly this, and ORKA's own mechanism (rehash repeatedly until the group moved and the others stayed) is not isolated: every intermediate generation is visible to other groups. The patched kfake (`third_party/kfake/PATCHES.md`, patch 4) holds a per-key coordinator override, so the move is native, atomic, chooses its destination and moves no other key; `cluster.mutation.move-group-coordinator` and `...move-transaction-coordinator` are advertised and the global rehash keeps its own meaning. Not offered upstream (nobody has been asked).
+
 ### 7. Faithful ISR, replication and storage (#65)
 
 **Current state.** kfake offers some public controls (`SetFollowers`, `ShufflePartitionLeaders`, `MoveTopicPartition`) but simulates no replication. #65 asks for Kafka-visible approximations and says not to promise real ISR, replication or storage correctness.

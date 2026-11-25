@@ -1231,6 +1231,14 @@ message FaultSelector {
   // disarmed. 0 and anything below -1 are refused, never read as once. A hold or a mutation trigger fires once and is refused if it
   // repeats. The counting unit is still the request.
   optional int32 occurrence_times = 6;
+  // Proposed (feature `fault.selector.group.v1`, per cell `fault.match.api-N.group`; #56): only the requests that carry this consumer group (the Java
+  // RequestSelector's group, now on the remote API). Not set is any group; set and empty is refused invalid-argument. A backend that does not
+  // advertise the cell for the API refuses the rule unsupported naming its id; a selector is never narrowed or ignored.
+  optional string group = 7;
+  // Proposed (feature `fault.selector.broker.v1`, per cell `fault.match.api-N.broker`; #56): only the requests the broker with this id received,
+  // so a rule can act on the leader's answers and leave a follower's untouched. Not set is any broker; a negative id is refused invalid-argument.
+  // A backend that does not advertise the cell for the API refuses the rule unsupported naming its id.
+  optional int32 broker_id = 8;
 }
 
 // TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.
@@ -1259,7 +1267,19 @@ message FaultAction {
     // cells the session advertises (`fault.before-send.patch.api-N.<op>`) are armed; an operation that does not belong to the
     // rule's API is refused unsupported naming its id, never ignored.
     PatchResponseAction patch_response = 8;
+    // Proposed (feature fault.action.apply-mutation.v1, #56, G08): apply a cluster mutation when the Nth matching request arrives (a counted
+    // trigger with a completion barrier). Its phase is BEFORE_APPLY: the request is handled natively and the mutation completes before
+    // the response that concludes the request is written, so a wait for the rule's fire is the barrier. Only the cells the session
+    // advertises (`fault.before-apply.mutation.api-N.<kind>`) are armed; a kind or an API that does not have one is refused unsupported
+    // naming its id. It fires once: a lifetime other than once is refused invalid-argument.
+    ApplyMutationAction apply_mutation = 9;
   }
+}
+
+message ApplyMutationAction {
+  // The same message a scenario's Mutate step and ExecuteMutation carry, so what changes is stated once. Secret-bearing mutations
+  // (a SCRAM credential, a TLS certificate) are never a rule's action: they are refused invalid-argument.
+  MutateStep mutation = 1;
 }
 
 message PatchResponseAction {
@@ -2212,7 +2232,28 @@ message MutateStep {
     ReplaceTlsCertificateMutation replace_tls_certificate = 18;
     // Proposed (feature `cluster.mutation.close-broker-connections.v1`).
     CloseBrokerConnectionsMutation close_broker_connections = 19;
+    // Proposed (feature `cluster.mutation.move-group-coordinator.v1`).
+    MoveGroupCoordinatorMutation move_group_coordinator = 20;
+    // Proposed (feature `cluster.mutation.move-transaction-coordinator.v1`).
+    MoveTransactionCoordinatorMutation move_transaction_coordinator = 21;
   }
+}
+
+// Makes another broker the coordinator of one consumer group, natively: the group's coordinator is what FindCoordinator names and what
+// serves the group's requests, and a request that reaches the old broker is answered NOT_COORDINATOR. The coordinator of every other
+// group and transactional id, and the group's own state, are untouched (the global RehashCoordinatorsMutation is never a substitute).
+// `group` is stated (an unstated or empty one is refused invalid-argument). `broker_id` is the destination; not set is the next broker, by
+// id and wrapping, after the current coordinator. A broker that is not a member is refused not-found, and one that already coordinates
+// the group, or a cluster of one broker, invalid-argument, because nothing would move.
+message MoveGroupCoordinatorMutation {
+  optional string group = 1;
+  optional int32 broker_id = 2;
+}
+
+// The same for the coordinator of one transactional id.
+message MoveTransactionCoordinatorMutation {
+  optional string transactional_id = 1;
+  optional int32 broker_id = 2;
 }
 
 // Keeps the cluster's answer to a Metadata or a FindCoordinator request, right now, under a name, by a request of the backend's own

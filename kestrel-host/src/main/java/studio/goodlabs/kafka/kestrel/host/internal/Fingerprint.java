@@ -234,12 +234,27 @@ final class Fingerprint {
             field(canonical, "availability", set.availability().name());
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections close) {
             field(canonical, "broker", Integer.toString(close.brokerId().value()));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveGroupCoordinator move) {
+            field(canonical, "group", move.group());
+            field(canonical, "destination", move.destination().map(b -> Integer.toString(b.value())).orElse("next"));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveTransactionCoordinator move) {
+            field(canonical, "transactional-id", move.transactionalId());
+            field(canonical, "destination", move.destination().map(b -> Integer.toString(b.value())).orElse("next"));
         }
         return sha256(canonical.toString());
     }
 
     static String ofDisarmConnection(String sessionId, String ruleId) {
         return sha256("disarm-connection/v1\n" + framed(sessionId) + framed(ruleId));
+    }
+
+    /** The identity of the mutation a rule applies: what it means when it can be read, and its wire form when it cannot (it is refused later). */
+    private static String mutation(RemoteProto.MutateStep step) {
+        try {
+            return ofMutation("", RemoteScenarios.mutation("fingerprint", step, true));
+        } catch (RuntimeException unreadable) {
+            return "unreadable:" + sha256(step.toString());
+        }
     }
 
     private static String optionalUnsigned(boolean set, int value) {
@@ -269,6 +284,12 @@ final class Fingerprint {
         field(canonical, "topic", selector.hasTopic() ? framed(selector.getTopic()) : "unset");
         field(canonical, "partition", selector.hasPartition() ? Integer.toString(selector.getPartition()) : "unset");
         field(canonical, "occurrence", Integer.toString(selector.getOccurrence()));
+        if (selector.hasGroup()) {
+            field(canonical, "group", framed(selector.getGroup())); // only when stated, so an arm without one keeps its identity
+        }
+        if (selector.hasBrokerId()) {
+            field(canonical, "broker", Integer.toString(selector.getBrokerId()));
+        }
         field(canonical, "scope", Integer.toString(selector.getScopeValue()));
         field(canonical, "times", selector.hasOccurrenceTimes() ? Integer.toString(selector.getOccurrenceTimes()) : "once");
     }
@@ -374,6 +395,9 @@ final class Fingerprint {
             case RETURN_PARTITION_ERROR:
                 return "return-partition-error:" + (action.getReturnPartitionError().hasErrorCode()
                         ? Integer.toString(action.getReturnPartitionError().getErrorCode()) : "unset");
+            case APPLY_MUTATION:
+                return "apply-mutation:" + (action.getApplyMutation().hasMutation()
+                        ? mutation(action.getApplyMutation().getMutation()) : "unset");
             case DISCONNECT_CONNECTION:
                 return "disconnect-connection";
             case OBSERVE:

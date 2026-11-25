@@ -228,6 +228,11 @@ final class KafkaTraffic
     }
 
     @Override
+    public String findCoordinatorEntry(ClusterSession session) {
+        return NativePatchProbe.findCoordinatorEntry(session.bootstrapEndpoints().addresses().get(0), studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.GROUP);
+    }
+
+    @Override
     public int findCoordinatorError(ClusterSession session) {
         return NativePatchProbe.findCoordinatorError(session.bootstrapEndpoints().addresses().get(0),
                 studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.GROUP);
@@ -1058,6 +1063,11 @@ final class KafkaTraffic
         } catch (Exception e) {
             throw new IllegalStateException("could not read the coordinator of group " + group, e);
         }
+    }
+
+    @Override
+    public int coordinatorOfTransaction(ClusterSession session, String transactionalId) {
+        return NativePatchProbe.findTransactionCoordinatorNode(session.bootstrapEndpoints().addresses().get(0), transactionalId);
     }
 
     @Override

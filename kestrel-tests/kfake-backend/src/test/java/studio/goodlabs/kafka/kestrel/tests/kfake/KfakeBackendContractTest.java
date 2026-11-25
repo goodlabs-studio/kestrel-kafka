@@ -103,6 +103,9 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.AdminFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
+                studio.goodlabs.kafka.kestrel.contract.CoordinatorMoveContract,
+                studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract,
+                studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract,
                 EndpointsContract,
                 TopicsContract,
                 ObservationContract,
@@ -260,6 +263,61 @@ class KfakeBackendContractTest
     @Override
     public Optional<CoordinatorRehashContract.CoordinatorView> coordinatorView() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> moveCoordinatorView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.RawErrorTraffic> rawErrorTraffic() {
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.RawErrorTraffic() {
+            @Override
+            public int joinGroup(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, String group) {
+                return NativeProduceProbe.joinGroupError(session.bootstrapEndpoints().addresses().get(0), group);
+            }
+
+            @Override
+            public int offsetCommit(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, String group) {
+                return NativeProduceProbe.commitCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", group, 7L).get(0);
+            }
+
+            @Override
+            public int fetch(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return NativeProduceProbe.fetchError(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+            }
+
+            @Override
+            public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return traffic().lastRecordedSequence(session);
+            }
+        });
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract.BrokerTraffic> brokerTraffic() {
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract.BrokerTraffic() {
+            @Override
+            public int fetch(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativeProduceProbe.fetchError(session.bootstrapEndpoints().addresses().get(broker), "contract-topic", 0);
+            }
+
+            @Override
+            public int produce(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativeProduceProbe.errorCode(session.bootstrapEndpoints().addresses().get(broker), "contract-topic", 0).orElse(0);
+            }
+
+            @Override
+            public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return traffic().lastRecordedSequence(session);
+            }
+        });
+    }
+
+    @Override
+    public boolean composesErrorAndPatch() {
+        return true;
     }
 
     @Override

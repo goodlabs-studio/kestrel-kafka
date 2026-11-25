@@ -7038,4 +7038,143 @@ class HostContractTest {
                 .as("a topic error is a Metadata patch: Fetch has none").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertNoRecord(id, "c1");
     }
+
+    // ---- C202 to C204 (#56, G08, G09, G23): a mutation as a rule's action, the targeted coordinator moves, and an error answer beside a patch.
+
+    private static RemoteProto.FaultRuleSpec mutationRule(int api, String ruleId, String group, RemoteProto.RequestPhase phase,
+            RemoteProto.MutateStep mutation) {
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(2)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        if (group != null) {
+            selector.setGroup(group);
+        }
+        RemoteProto.ApplyMutationAction.Builder action = RemoteProto.ApplyMutationAction.newBuilder();
+        if (mutation != null) {
+            action.setMutation(mutation);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector).setPhase(phase)
+                .setAction(RemoteProto.FaultAction.newBuilder().setApplyMutation(action)).build();
+    }
+
+    private static RemoteProto.MutateStep moveLeaderStep(Integer newLeader) {
+        RemoteProto.MoveLeaderMutation.Builder move = RemoteProto.MoveLeaderMutation.newBuilder()
+                .setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic("t").setPartition(0));
+        if (newLeader != null) {
+            move.setNewLeader(newLeader);
+        }
+        return RemoteProto.MutateStep.newBuilder().setMoveLeader(move).build();
+    }
+
+    private static RemoteProto.MutateStep moveGroupStep(String group, Integer broker) {
+        RemoteProto.MoveGroupCoordinatorMutation.Builder move = RemoteProto.MoveGroupCoordinatorMutation.newBuilder();
+        if (group != null) {
+            move.setGroup(group);
+        }
+        if (broker != null) {
+            move.setBrokerId(broker);
+        }
+        return RemoteProto.MutateStep.newBuilder().setMoveGroupCoordinator(move).build();
+    }
+
+    @Test
+    void c202_aMutationIsARulesActionArmedBeforeApplyWithEveryFieldStatedAndReachesTheBackendAsStatedASecretOrAnUnadvertisedCellIsRefused() {
+        String id = openWithFaults("k1");
+        RemoteProto.RequestPhase before = RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY;
+
+        assertThat(refusedWith(() -> arm(id, "a1", mutationRule(0, "m1", null, before, null))))
+                .as("an action that states no mutation").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", mutationRule(0, "m2", null, before, moveLeaderStep(null)))))
+                .as("a new leader not stated (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", mutationRule(0, "m3", null, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, moveLeaderStep(1)))))
+                .as("a trigger completes before the response: its phase is before apply").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        RemoteProto.MutateStep secret = RemoteProto.MutateStep.newBuilder().setChangeScramCredential(
+                RemoteProto.ChangeScramCredentialMutation.newBuilder().setUser("u").setPassword("never-echoed")).build();
+        assertThat(refusedWith(() -> arm(id, "a4", mutationRule(0, "m4", null, before, secret))))
+                .as("a secret-bearing mutation is never a rule's action").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "b1", mutationRule(0, "q1", null, before, moveLeaderStep(1))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation(
+                new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0),
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(1))));
+        // A cell the session does not advertise (a leader move on Fetch) is refused naming its id.
+        assertThat(refusedWith(() -> arm(id, "c1", mutationRule(1, "r1", null, before, moveLeaderStep(1)))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    @Test
+    void c203_aGroupCoordinatorMoveIsARuleActionOrAMutationStatingItsGroupAndTheDestinationIsOptionalAndAnUnadvertisedTriggerIsRefused() {
+        String id = openWithFaults("k1");
+        RemoteProto.RequestPhase before = RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY;
+
+        assertThat(refusedWith(() -> arm(id, "a1", mutationRule(12, "m1", "g", before, moveGroupStep(null, null)))))
+                .as("a group not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", mutationRule(12, "q1", "g", before, moveGroupStep("g", null))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation(
+                studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveGroupCoordinator.of("g")));
+        assertThat(backend.last().ruleOf("q1").selector().group()).contains("g");
+        assertThat(stateOf(arm(id, "b2", mutationRule(12, "q2", "h", before, moveGroupStep("h", 2))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation(
+                new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveGroupCoordinator("h",
+                        java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(2)))));
+        // The transaction coordinator trigger is not advertised by this session: refused naming its id.
+        RemoteProto.MutateStep txn = RemoteProto.MutateStep.newBuilder().setMoveTransactionCoordinator(
+                RemoteProto.MoveTransactionCoordinatorMutation.newBuilder().setTransactionalId("txn")).build();
+        assertThat(refusedWith(() -> arm(id, "c1", mutationRule(24, "r1", null, before, txn))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    @Test
+    void c204_aTypedErrorBeforeApplyAndAResponsePatchBeforeSendOnOneApiAreBothArmedAndReachTheBackendAsStated() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultRuleSpec error = RemoteProto.FaultRuleSpec.newBuilder().setRuleId("e")
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(0).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(10)))
+                .build();
+        assertThat(stateOf(arm(id, "b1", error))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "b2", patchRuleOn(0, "p", partitionError("t2", 0, 19))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("e").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+        assertThat(backend.last().ruleOf("p").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND);
+    }
+
+    // ---- C205 (#56): the broker predicate of a selector.
+
+    private static RemoteProto.FaultRuleSpec errorOnBroker(int api, String ruleId, Integer broker) {
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        if (broker != null) {
+            selector.setBrokerId(broker);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector)
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(10)))
+                .build();
+    }
+
+    @Test
+    void c205_aSelectorMayNameTheBrokerThatReceivedARequestANegativeIdIsRefusedAndAnApiWithoutItsCellIsRefusedNamingTheId() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", errorOnBroker(0, "p1", -1))))
+                .as("a negative broker id").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", errorOnBroker(0, "q1", 2)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").selector().broker()).contains(2);
+        assertThat(stateOf(arm(id, "b2", errorOnBroker(0, "q2", 0)))).as("0 is a real broker").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").selector().broker()).contains(0);
+        assertThat(stateOf(arm(id, "b3", errorOnBroker(0, "q3", null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q3").selector().broker()).isEmpty();
+        // The Fetch cell is not advertised by this session: refused naming its id.
+        assertThat(refusedWith(() -> arm(id, "c1", errorOnBroker(1, "r1", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
 }
+

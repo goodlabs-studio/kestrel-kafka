@@ -699,6 +699,12 @@ public final class ObservingBackend implements ClusterBackend {
             }
 
             @Override
+            public String findCoordinatorEntry(ClusterSession session) {
+                int error = ((Session) session).findCoordinatorError();
+                return error == 0 ? "0:0:localhost:9092" : error + ":-1::-1";
+            }
+
+            @Override
             public long[] fetchOffsets(ClusterSession session) {
                 return ((Session) session).fetchOffsets();
             }

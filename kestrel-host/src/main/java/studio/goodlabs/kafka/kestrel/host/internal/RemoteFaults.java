@@ -60,9 +60,11 @@ final class RemoteFaults {
         }
         Optional<String> topic = wire.hasTopic() ? Optional.of(wire.getTopic()) : Optional.empty();
         Optional<Integer> partition = wire.hasPartition() ? Optional.of(wire.getPartition()) : Optional.empty();
+        Optional<String> group = wire.hasGroup() ? Optional.of(wire.getGroup()) : Optional.empty();
         return new RequestSelector(
-                KafkaApiKey.of(wire.getApiKey()), topic, partition,
-                new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue()), times(wire)));
+                KafkaApiKey.of(wire.getApiKey()), topic, partition, group,
+                new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue()), times(wire)),
+                wire.hasBrokerId() ? Optional.of(wire.getBrokerId()) : Optional.empty());
     }
 
     private static studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch(RemoteProto.ResponsePatchSpec wire) {
@@ -272,6 +274,14 @@ final class RemoteFaults {
                 }
                 return new RuleAction.PatchResponse(patches);
             }
+            case APPLY_MUTATION:
+                if (phase != RequestPhase.BEFORE_APPLY) {
+                    throw new IllegalArgumentException("a mutation trigger handles the request natively first and completes before its response: its phase is before apply");
+                }
+                if (!wire.getApplyMutation().hasMutation()) {
+                    throw new IllegalArgumentException("a mutation trigger must state its mutation");
+                }
+                return new RuleAction.ApplyMutation(RemoteScenarios.mutation("apply_mutation", wire.getApplyMutation().getMutation(), false));
             case RETURN_PARTITION_ERROR:
                 if (!wire.getReturnPartitionError().hasErrorCode()) {
                     throw new IllegalArgumentException("a partition error action must state its error code (0 is a real code, so not set is not 0)");

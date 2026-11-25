@@ -57,10 +57,13 @@ const (
 	SetController = "cluster.mutation.set-controller"
 
 	// AdvanceLogStart moves the log start of a partition (DeleteRecords, D5b-08). RehashCoordinators recomputes the
-	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never a targeted
-	// move, which kfake cannot do (ADR-0018 section 6) and which has no id here.
-	AdvanceLogStart    = "cluster.mutation.advance-log-start"
-	RehashCoordinators = "cluster.mutation.rehash-coordinators"
+	// coordinator of every group and transactional id at once (D1-07): the global redistribution, never substituted for a
+	// targeted move. The targeted moves are their own capabilities (KESTREL patch 4 of kfake, ADR-0018 section 6): one group's
+	// or one transactional id's coordinator changes and no other key's does.
+	AdvanceLogStart            = "cluster.mutation.advance-log-start"
+	RehashCoordinators         = "cluster.mutation.rehash-coordinators"
+	MoveGroupCoordinator       = "cluster.mutation.move-group-coordinator"
+	MoveTransactionCoordinator = "cluster.mutation.move-transaction-coordinator"
 
 	// SetFollowers names the brokers that can serve Fetch for a partition besides its leader; CompactLogs compacts every
 	// compact topic once and applies retention, now.
@@ -172,9 +175,9 @@ const (
 	ProduceAcks        = "observation.field.request-observed.produce-acks"
 	ProduceCompression = "observation.field.request-observed.produce-compression"
 	EndTxnCommit       = "observation.field.request-observed.end-txn-commit"
-	ResponseErrors   = "observation.field.response-written.errors"
-	RequestBytes     = "observation.field.request-observed.bytes"
-	ResponseBytes    = "observation.field.response-written.bytes"
+	ResponseErrors     = "observation.field.response-written.errors"
+	RequestBytes       = "observation.field.request-observed.bytes"
+	ResponseBytes      = "observation.field.response-written.bytes"
 
 	// The connection an event concerns (#120): an opaque id minted at accept, never reused in a session.
 	RequestConnection        = "observation.field.request-observed.connection"
@@ -266,6 +269,13 @@ const (
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
 const MatchGroup = "group"
 
+// MatchBroker is the predicate that selects the requests one broker received (ADR-0005 amendment of #56): the serving broker is a property of
+// the connection, so the predicate is API-independent in the engine; a cell is advertised only for the APIs a contract drives.
+const MatchBroker = "broker"
+
+// MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
+var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI}
+
 // MatchTopic is the predicate that selects a Metadata request by a topic it names (ADR-0005 amendment of #56): the request is the
 // unit that is matched and counted, never the topic, and a request for every topic names none.
 const MatchTopic = "topic"
@@ -295,6 +305,15 @@ var ErrorCodes = []int16{
 // triggers with a completion barrier"): the request is handled natively and the mutation runs after its response was written,
 // on a goroutine of the backend, never inside kfake's request loop. Extend it together with its contract.
 var MutationTriggerAPIs = []int16{ProduceAPI, FetchAPI, HeartbeatAPI, TxnOffsetCommitAPI, AddPartitionsToTxnAPI}
+
+// MutationTriggerKinds are, per kind of mutation, the APIs whose Nth matching request can trigger it. A leader move can be
+// triggered by every API of MutationTriggerAPIs; a coordinator move only by the requests of the group (Heartbeat, TxnOffsetCommit)
+// or of the transaction (AddPartitionsToTxn) whose coordinator it moves, which are the ones a test of a move needs.
+var MutationTriggerKinds = map[string][]int16{
+	"move-leader":                  MutationTriggerAPIs,
+	"move-group-coordinator":       {HeartbeatAPI, TxnOffsetCommitAPI},
+	"move-transaction-coordinator": {AddPartitionsToTxnAPI},
+}
 
 // PartialErrorCodes are, per API, the error codes a rule can report for only the selected partitions of a request, before it
 // is applied (ADR-0015 amendment, "scoped errors"): the selected partitions are not applied and the others execute normally.
@@ -360,6 +379,7 @@ var AfterApplyErrorCodes = map[int16][]int16{
 // proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
 // concern a member of a group, which no contract drives yet.
 var OffsetCommitErrorCodes = []int16{
+	-1, // UNKNOWN_SERVER_ERROR (proven by the raw error code contract: a client's reading of it is not the code)
 	14, // COORDINATOR_LOAD_IN_PROGRESS (retriable)
 	22, // ILLEGAL_GENERATION
 	12, // OFFSET_METADATA_TOO_LARGE
@@ -413,7 +433,7 @@ var HeartbeatErrorCodes = []int16{22, 25, 27}
 // member must still end up assigned. 15 COORDINATOR_NOT_AVAILABLE, 16 NOT_COORDINATOR, 22 ILLEGAL_GENERATION,
 // 25 UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
 var (
-	JoinGroupErrorCodes = []int16{15, 16, 25, 27}
+	JoinGroupErrorCodes = []int16{15, 16, 25, 27, 30} // 30 GROUP_AUTHORIZATION_FAILED: proven by the raw error code contract, no consumer is assigned
 	SyncGroupErrorCodes = []int16{22, 25, 27}
 )
 
@@ -442,7 +462,7 @@ var (
 //
 // 70 (FETCH_SESSION_ID_NOT_FOUND) and 71 (INVALID_FETCH_SESSION_EPOCH) are the session errors, which a Fetch answer carries
 // as its own error code (version 7 and later) and not per partition: the client drops its session and fetches again.
-var FetchErrorCodes = []int16{1, 3, 5, 6, 29, 70, 71, 74, 100, 103, 106}
+var FetchErrorCodes = []int16{-1, 1, 3, 5, 6, 29, 70, 71, 74, 100, 103, 106}
 
 // AdminErrorCodes are, per topic administration API, the Kafka error codes a request can be answered with before it is
 // applied, each driven through an unmodified admin client by the admin contract: 41 (NOT_CONTROLLER) is retried by the
@@ -462,7 +482,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
+		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, CoordinatorKeys, RequestGroups, RequestTopics, ProduceAcks, ProduceCompression, EndTxnCommit,
@@ -511,8 +531,10 @@ func Advertised() []string {
 			ids = append(ids, PartialErrorID(PhaseBeforeApply, api, code))
 		}
 	}
-	for _, api := range MutationTriggerAPIs {
-		ids = append(ids, MutationID(PhaseBeforeApply, api, "move-leader"))
+	for kind, apis := range MutationTriggerKinds {
+		for _, api := range apis {
+			ids = append(ids, MutationID(PhaseBeforeApply, api, kind))
+		}
 	}
 	for api, codes := range AfterApplyErrorCodes {
 		for _, code := range codes {
@@ -521,6 +543,9 @@ func Advertised() []string {
 	}
 	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
 	ids = append(ids, MatchID(MetadataAPI, MatchTopic))
+	for _, api := range MatchBrokerAPIs {
+		ids = append(ids, MatchID(api, MatchBroker))
+	}
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
 	for _, code := range FindCoordinatorErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, FindCoordinatorAPI, code))
@@ -533,7 +558,7 @@ func Advertised() []string {
 	for _, code := range HeartbeatErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, HeartbeatAPI, code))
 	}
-	ids = append(ids, MatchID(JoinGroupAPI, MatchGroup), MatchID(SyncGroupAPI, MatchGroup))
+	ids = append(ids, MatchID(JoinGroupAPI, MatchGroup), MatchID(SyncGroupAPI, MatchGroup), MatchID(TxnOffsetCommitAPI, MatchGroup))
 	for _, code := range JoinGroupErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, JoinGroupAPI, code))
 	}

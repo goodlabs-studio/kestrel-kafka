@@ -63,6 +63,13 @@ type MoveSpec struct {
 	Node      int32
 }
 
+// CoordinatorMove is a targeted coordinator move: Key is the group or the transactional id, To the destination broker or a
+// negative number for the next broker after the current coordinator.
+type CoordinatorMove struct {
+	Key string
+	To  int32
+}
+
 // Rule is a fault rule in backend vocabulary.
 type Rule struct {
 	ID        string
@@ -70,6 +77,7 @@ type Rule struct {
 	Topic     string // "" for any
 	Partition *int32 // nil for any
 	Group     string // "" for any; only requests that carry a consumer group id
+	Broker    *int32 // nil for any; only requests the broker with this id received
 	Nth       int
 	// Times is how many matching requests the rule fires for from the Nth on: 0 and 1 once, N > 1 the next N, negative every one.
 	Times     int
@@ -81,6 +89,9 @@ type Rule struct {
 	// Move its parameters when it is a leader move, the one kind the backend can trigger.
 	MutationKind string
 	Move         *MoveSpec
+	// Coordinator is the parameters of the coordinator move a trigger of kind move-group-coordinator or
+	// move-transaction-coordinator applies.
+	Coordinator *CoordinatorMove
 	// Patches are the operations of an ActionPatchResponse.
 	Patches []cluster.PatchOp
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
@@ -101,6 +112,9 @@ func (r Rule) Required() ([]string, error) {
 	}
 	if r.Group != "" {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchGroup))
+	}
+	if r.Broker != nil {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchBroker))
 	}
 	if r.Topic != "" && r.API == capability.MetadataAPI {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchTopic))
@@ -160,7 +174,9 @@ type Session struct {
 	armMu   sync.Mutex // serialises the arming of rules, so a rule id is armed once across both kinds
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
-	closed  bool
+	// companion is the one rule whose response patch composes with pending's typed error answer on the same request (see composes).
+	companion *pendingFault
+	closed    bool
 }
 
 type pendingFault struct {
@@ -169,8 +185,9 @@ type pendingFault struct {
 	phase   string
 	action  ActionKind
 	code    int16
-	after   time.Duration // the release bound of a timed hold, 0 for none
-	move    *MoveSpec     // the leader move an ActionApplyMutation applies
+	after   time.Duration    // the release bound of a timed hold, 0 for none
+	move    *MoveSpec        // the leader move an ActionApplyMutation applies
+	coord   *CoordinatorMove // the coordinator move an ActionApplyMutation applies
 	patches []cluster.PatchOp
 	// replaceWith is the snapshot a withheld response is replaced by once released; appliedSeq is the sequence of the FaultApplied the
 	// withholding recorded, which is also the cause of the response that is then written.
@@ -294,7 +311,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,
-		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group},
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group, Broker: r.Broker},
 		Nth:      r.Nth,
 		Times:    r.Times,
 		Scope:    r.Scope,
@@ -474,20 +491,40 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pending != nil {
-		return
+	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	switch {
+	case s.pending == nil:
+		s.pending = p
+	case s.companion == nil && composes(s.pending, p):
+		s.companion = p
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+}
+
+// composes reports whether two rules matched by one request both act: a typed error answered before the request is applied and a response
+// patch at before-send. The patch changes what the answer reports (its throttle, say) and not what the error says, so the answer is the
+// error and the patch is applied to it as to any response; every other pair is the earliest armed rule alone, the other only matched
+// (ADR-0015 section 8 and the amendment "an error answer and a response patch").
+func composes(a, b *pendingFault) bool {
+	isError := func(p *pendingFault) bool {
+		return p.action == ActionReturnError && p.phase == capability.PhaseBeforeApply
+	}
+	isPatch := func(p *pendingFault) bool {
+		return p.action == ActionPatchResponse && p.phase == capability.PhaseBeforeSend
+	}
+	return (isError(a) && isPatch(b)) || (isPatch(a) && isError(b))
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
 func (s *Session) decide(req cluster.Request) cluster.Decision {
 	s.mu.Lock()
-	p := s.pending
-	s.pending = nil
+	p, companion := s.pending, s.companion
+	s.pending, s.companion = nil, nil
 	s.mu.Unlock()
 	if p == nil {
 		return cluster.Decision{Kind: cluster.Proceed}
+	}
+	if companion != nil && p.action == ActionPatchResponse {
+		p, companion = companion, p // the typed error answer acts, the patch changes what that answer reports
 	}
 	tr := s.cl.Transport()
 	switch p.action {
@@ -512,6 +549,13 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		}
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
+		if companion != nil {
+			// The synthetic answer is patched as a genuine one is, when it is written, where the patch's FaultApplied is recorded.
+			c := companion
+			tr.PatchResponse(c.request, c.patches, func() uint64 {
+				return s.obs.RecordFaultApplied(c.rule, c.request, c.phase, "patch-response", c.matched, c.gen)
+			})
+		}
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
 	case ActionPatchResponse:
 		if req.NoResponse {
@@ -612,6 +656,14 @@ func (s *Session) runTrigger(p *pendingFault, move *MoveSpec) {
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
+		return
+	}
+	if p.coord != nil {
+		if _, _, err := s.cl.MoveCoordinator(p.coord.Key, p.coord.To); err != nil {
+			s.obs.Fail(fmt.Errorf("rule %s: the triggered coordinator move of %q failed: %w", p.rule, p.coord.Key, err))
+			return
+		}
+		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", p.matched, p.gen)
 		return
 	}
 	if move == nil {
@@ -822,6 +874,24 @@ func (s *Session) RehashCoordinators() error {
 	}
 	s.cl.RehashCoordinators()
 	return nil
+}
+
+// MoveGroupCoordinator makes another broker the coordinator of one group (see cluster.MoveCoordinator).
+func (s *Session) MoveGroupCoordinator(group string, to int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveGroupCoordinator}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	_, _, err := s.cl.MoveCoordinator(group, to)
+	return err
+}
+
+// MoveTransactionCoordinator makes another broker the coordinator of one transactional id (see cluster.MoveCoordinator).
+func (s *Session) MoveTransactionCoordinator(transactionalID string, to int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveTransactionCoordinator}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	_, _, err := s.cl.MoveCoordinator(transactionalID, to)
+	return err
 }
 
 // CreateTopic creates a topic while the session runs.

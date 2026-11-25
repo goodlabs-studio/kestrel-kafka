@@ -81,7 +81,8 @@ public interface GroupJoinFaultContract extends ObservationFixture {
                 .sorted(Comparator.naturalOrder())
                 .forEach(id -> {
                     Matcher m = JOINFAULT_ERROR.matcher(id);
-                    if (m.matches() && m.group(1).equals("before-apply") && Integer.parseInt(m.group(2)) == api) {
+                    if (m.matches() && m.group(1).equals("before-apply") && Integer.parseInt(m.group(2)) == api
+                            && !RawErrorCodeContract.isRawErrorId(new CapabilityId(id))) {
                         codes.add((m.group(3) == null ? 1 : -1) * Integer.parseInt(m.group(4)));
                     }
                 });

@@ -927,6 +927,22 @@ final class RemoteScenarios {
                     }
                     return new ClusterMutation.SetBrokerAvailability(new BrokerId(set.getBrokerId()), availability);
                 }
+                case MOVE_GROUP_COORDINATOR: {
+                    RemoteProto.MoveGroupCoordinatorMutation move = wire.getMoveGroupCoordinator();
+                    if (!move.hasGroup() || move.getGroup().isBlank()) {
+                        throw new IllegalArgumentException("group must be stated");
+                    }
+                    return new ClusterMutation.MoveGroupCoordinator(move.getGroup(),
+                            move.hasBrokerId() ? java.util.Optional.of(new BrokerId(move.getBrokerId())) : java.util.Optional.empty());
+                }
+                case MOVE_TRANSACTION_COORDINATOR: {
+                    RemoteProto.MoveTransactionCoordinatorMutation move = wire.getMoveTransactionCoordinator();
+                    if (!move.hasTransactionalId() || move.getTransactionalId().isBlank()) {
+                        throw new IllegalArgumentException("transactional_id must be stated");
+                    }
+                    return new ClusterMutation.MoveTransactionCoordinator(move.getTransactionalId(),
+                            move.hasBrokerId() ? java.util.Optional.of(new BrokerId(move.getBrokerId())) : java.util.Optional.empty());
+                }
                 case CLOSE_BROKER_CONNECTIONS:
                     if (!wire.getCloseBrokerConnections().hasBrokerId()) {
                         throw new IllegalArgumentException("broker_id must be stated");

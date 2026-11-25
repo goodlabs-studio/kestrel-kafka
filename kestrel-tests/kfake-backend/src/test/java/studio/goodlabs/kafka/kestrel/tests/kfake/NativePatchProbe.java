@@ -42,6 +42,25 @@ final class NativePatchProbe {
                 .orElseThrow(() -> new AssertionError("the answer has no entry for " + group)).errorCode();
     }
 
+    /** The whole entry the answer carries for {@code group}: error code, node id, host and port, as {@code error:node:host:port}. */
+    static String findCoordinatorEntry(String address, String group) {
+        FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 0).setCoordinatorKeys(List.of(group));
+        ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, FIND_COORDINATOR, data);
+        FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), FIND_COORDINATOR);
+        FindCoordinatorResponseData.Coordinator c = response.coordinators().stream().filter(e -> e.key().equals(group)).findFirst()
+                .orElseThrow(() -> new AssertionError("the answer has no entry for " + group));
+        return c.errorCode() + ":" + c.nodeId() + ":" + c.host() + ":" + c.port();
+    }
+
+    /** The broker the answer names as the coordinator of the transactional id {@code key}. */
+    static int findTransactionCoordinatorNode(String address, String key) {
+        FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 1).setCoordinatorKeys(List.of(key));
+        ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, FIND_COORDINATOR, data);
+        FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), FIND_COORDINATOR);
+        return response.coordinators().stream().filter(c -> c.key().equals(key)).findFirst()
+                .orElseThrow(() -> new AssertionError("the answer has no entry for " + key)).nodeId();
+    }
+
     /** The broker the answer names as the coordinator of {@code group}, and nothing else of it: no client follows or repairs it. */
     static int findCoordinatorNode(String address, String group) {
         FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 0).setCoordinatorKeys(List.of(group));
