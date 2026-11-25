@@ -27,6 +27,7 @@ class ResponsePatchContractBitesTest {
     private static Set<CapabilityId> advertised() {
         Set<CapabilityId> all = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
         all.addAll(ObservingBackend.ALL_PATCHES);
+        all.addAll(ObservingBackend.PATCH_RULE_SELECTION);
         return all;
     }
 

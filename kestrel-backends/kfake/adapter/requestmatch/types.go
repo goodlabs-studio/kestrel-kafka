@@ -73,6 +73,9 @@ type Request struct {
 	Version  int16
 	Node     int32    // the broker that received it
 	Entities []Entity // the topic-partitions it addresses; empty for APIs without a known shape
+	// Topics are the topics a request of a topic-naming API (Metadata) asks about, by name; none for a request for every topic and
+	// for any other API. A rule that selects a topic matches only a request that names it.
+	Topics []string
 	// Producer is the producer identity the request carried, nil for a kind that carries none or
 	// whose identity cannot be read. Read from the wire, never inferred.
 	Producer *ProducerIdentity
@@ -101,6 +104,7 @@ type Request struct {
 // clone returns a copy that shares no memory with r.
 func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
+	r.Topics = append([]string(nil), r.Topics...)
 	r.Producer = r.Producer.clone()
 	r.Group = r.Group.clone()
 	r.Details = r.Details.clone()

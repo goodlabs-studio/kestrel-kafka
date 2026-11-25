@@ -82,6 +82,94 @@ final class NativePatchProbe {
         throw new AssertionError("the answer has no partition " + topic + "-0");
     }
 
+    /** What the answer to one Metadata request (version 7) that names {@code topic} reports, as named fields; see ResponsePatchContract. */
+    static java.util.Map<String, String> metadataReported(String address, String topic) {
+        MetadataRequestData data = new MetadataRequestData()
+                .setTopics(List.of(new MetadataRequestData.MetadataRequestTopic().setName(topic)))
+                .setAllowAutoTopicCreation(false);
+        ByteBuffer body = exchange(address, ApiKeys.METADATA, (short) 7, data);
+        MetadataResponseData response = new MetadataResponseData(new ByteBufferAccessor(body), (short) 7);
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+        for (var t : response.topics()) {
+            if (!t.name().equals(topic)) {
+                continue;
+            }
+            m.put("topicError", Integer.toString(t.errorCode()));
+            m.put("partitionCount", Integer.toString(t.partitions().size()));
+            var p = t.partitions().stream().filter(x -> x.partitionIndex() == 0).findFirst().orElse(null);
+            m.put("leader", p == null ? "-" : Integer.toString(p.leaderId()));
+            m.put("leaderEpoch", p == null ? "-" : Integer.toString(p.leaderEpoch()));
+            m.put("replicas", p == null ? "-" : joined(p.replicaNodes()));
+            m.put("isr", p == null ? "-" : joined(p.isrNodes()));
+            m.put("offline", p == null ? "-" : joined(p.offlineReplicas()));
+        }
+        if (m.isEmpty()) {
+            throw new AssertionError("the answer does not mention topic " + topic);
+        }
+        m.put("throttle", Integer.toString(response.throttleTimeMs()));
+        return m;
+    }
+
+    private static String joined(List<Integer> values) {
+        return values.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+    }
+
+    /** What the answer to one Fetch (version 11) of {@code topic}-0 from offset 0 reports, as named fields; see ResponsePatchContract. */
+    static java.util.Map<String, String> fetchReported(String address, String topic) {
+        FetchRequestData data = new FetchRequestData()
+                .setReplicaId(-1)
+                .setMaxWaitMs(100)
+                .setMinBytes(1)
+                .setMaxBytes(1 << 20)
+                .setIsolationLevel((byte) 0)
+                .setTopics(List.of(new FetchRequestData.FetchTopic()
+                        .setTopic(topic)
+                        .setPartitions(List.of(new FetchRequestData.FetchPartition()
+                                .setPartition(0)
+                                .setCurrentLeaderEpoch(-1)
+                                .setFetchOffset(0)
+                                .setLastFetchedEpoch(-1)
+                                .setLogStartOffset(-1)
+                                .setPartitionMaxBytes(1 << 20)))));
+        FetchResponseData response = new FetchResponseData(new ByteBufferAccessor(exchange(address, ApiKeys.FETCH, FETCH, data)), FETCH);
+        for (FetchResponseData.FetchableTopicResponse t : response.responses()) {
+            if (!t.topic().equals(topic)) {
+                continue;
+            }
+            for (FetchResponseData.PartitionData p : t.partitions()) {
+                if (p.partitionIndex() == 0) {
+                    java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+                    m.put("partitionError", Integer.toString(p.errorCode()));
+                    m.put("hwm", Long.toString(p.highWatermark()));
+                    m.put("lso", Long.toString(p.lastStableOffset()));
+                    m.put("logStart", Long.toString(p.logStartOffset()));
+                    m.put("recordBytes", Integer.toString(p.records() == null ? 0 : p.records().sizeInBytes()));
+                    m.put("preferred", Integer.toString(p.preferredReadReplica()));
+                    m.put("throttle", Integer.toString(response.throttleTimeMs()));
+                    return m;
+                }
+            }
+        }
+        throw new AssertionError("the answer has no partition " + topic + "-0");
+    }
+
+    /** What the answer to one CreateTopics (version 5) of {@code topic}, which exists, reports: its error and the throttle time. */
+    static java.util.Map<String, String> createTopicsReported(String address, String topic) {
+        CreateTopicsRequestData data = new CreateTopicsRequestData()
+                .setTimeoutMs(5_000)
+                .setTopics(new CreateTopicsRequestData.CreatableTopicCollection(List.of(
+                        new CreateTopicsRequestData.CreatableTopic()
+                                .setName(topic)
+                                .setNumPartitions(1)
+                                .setReplicationFactor((short) 1)).iterator()));
+        CreateTopicsResponseData response = new CreateTopicsResponseData(
+                new ByteBufferAccessor(exchange(address, ApiKeys.CREATE_TOPICS, (short) 5, data)), (short) 5);
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("topicError", Integer.toString(response.topics().iterator().next().errorCode()));
+        m.put("throttle", Integer.toString(response.throttleTimeMs()));
+        return m;
+    }
+
     /** The controller id the broker at {@code address} reports in an answer to Metadata (version 5, no topics). */
     static int controllerReportedBy(String address) {
         MetadataRequestData data = new MetadataRequestData().setTopics(List.of()).setAllowAutoTopicCreation(false);

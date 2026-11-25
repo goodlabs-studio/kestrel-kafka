@@ -102,6 +102,9 @@ func (r Rule) Required() ([]string, error) {
 	if r.Group != "" {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchGroup))
 	}
+	if r.Topic != "" && r.API == capability.MetadataAPI {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchTopic))
+	}
 	switch r.Action {
 	case ActionObserve:
 		ids = append(ids, capability.ObserveID(r.API))

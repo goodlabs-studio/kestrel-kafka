@@ -106,6 +106,31 @@ func hasGroup(api int16) bool {
 // id the request declared, so it must never be learned as one.
 var zeroTopicID [16]byte
 
+// namesTopics reports whether requests of this API name topics (without partitions), so that a rule can select one by topic.
+func namesTopics(api int16) bool { return kmsg.Key(api) == kmsg.Metadata }
+
+// topicsNamedBy is the topics a Metadata request names, by name or by an id the cluster resolves; nil for a request for every
+// topic (a null list) and for any other API. An id the cluster does not know is not a name and is left out.
+func topicsNamedBy(c *kfake.Cluster, r kmsg.Request) []string {
+	req, ok := r.(*kmsg.MetadataRequest)
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, t := range req.Topics {
+		name := ""
+		if t.Topic != nil {
+			name = *t.Topic
+		} else if resolved, _ := topicName(c, "", t.TopicID); resolved != "" {
+			name = resolved
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // hasEntities reports whether requests of this API can be matched by topic and partition.
 func hasEntities(api int16) bool {
 	switch kmsg.Key(api) {

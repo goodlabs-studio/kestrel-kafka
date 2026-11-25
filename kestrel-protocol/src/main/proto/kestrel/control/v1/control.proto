@@ -596,6 +596,40 @@ message RuleAction {
     message SetThrottle {
       int32 millis = 1;
     }
+    // Metadata: an error for one topic, with the partitions left out of its entry (#56, G12). The cluster is untouched.
+    message SetTopicError {
+      string topic = 1;
+      int32 error_code = 2;
+    }
+    // Metadata (from version 7): the leader epoch reported for one partition.
+    message SetLeaderEpoch {
+      string topic = 1;
+      int32 partition = 2;
+      int32 epoch = 3;
+    }
+    // Metadata: replicas appended to the replica list reported for one partition (SetPartitionReplicas replaces it).
+    message AppendPartitionReplicas {
+      string topic = 1;
+      int32 partition = 2;
+      repeated int32 replicas = 3;
+    }
+    // Metadata (from version 5): the offline replicas reported for one partition.
+    message SetOfflineReplicas {
+      string topic = 1;
+      int32 partition = 2;
+      repeated int32 replicas = 3;
+    }
+    // Fetch (from version 5): the log start offset reported for one partition (G13).
+    message SetLogStartOffset {
+      string topic = 1;
+      int32 partition = 2;
+      int64 offset = 3;
+    }
+    // Fetch: the records are left out of the answer for one partition; its watermarks are as they were.
+    message StripRecords {
+      string topic = 1;
+      int32 partition = 2;
+    }
     // FindCoordinator: the error reported for one coordinator key (from version 4 an answer has one entry per key and only that
     // entry changes; before it the one answer carries the error).
     message SetCoordinatorError {
@@ -654,6 +688,12 @@ message RuleAction {
         SetLastStableOffset set_last_stable_offset = 9;
         SetPreferredReadReplica set_preferred_read_replica = 12;
         SetPartitionReplicas set_partition_replicas = 13;
+        SetTopicError set_topic_error = 14;
+        SetLeaderEpoch set_leader_epoch = 15;
+        AppendPartitionReplicas append_partition_replicas = 16;
+        SetOfflineReplicas set_offline_replicas = 17;
+        SetLogStartOffset set_log_start_offset = 18;
+        StripRecords strip_records = 19;
       }
     }
     repeated Patch patches = 1;

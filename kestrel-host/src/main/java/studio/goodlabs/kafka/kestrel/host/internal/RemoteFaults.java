@@ -130,6 +130,48 @@ final class RemoteFaults {
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica(p.getTopic(), p.getPartition(), p.getReplica());
             }
+            case SET_TOPIC_ERROR: {
+                RemoteProto.SetTopicErrorPatch p = wire.getSetTopicError();
+                if (!p.hasTopic() || !p.hasErrorCode()) {
+                    throw new IllegalArgumentException("a set-topic-error patch states its topic and error code");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetTopicError(p.getTopic(), KafkaErrorCode.of(p.getErrorCode()));
+            }
+            case SET_LEADER_EPOCH: {
+                RemoteProto.SetLeaderEpochPatch p = wire.getSetLeaderEpoch();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasEpoch()) {
+                    throw new IllegalArgumentException("a set-leader-epoch patch states its topic, partition and epoch (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch(p.getTopic(), p.getPartition(), p.getEpoch());
+            }
+            case APPEND_PARTITION_REPLICAS: {
+                RemoteProto.AppendPartitionReplicasPatch p = wire.getAppendPartitionReplicas();
+                if (!p.hasTopic() || !p.hasPartition() || p.getReplicasCount() == 0) {
+                    throw new IllegalArgumentException("an append-partition-replicas patch states its topic, partition and at least one replica");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas(p.getTopic(), p.getPartition(), p.getReplicasList());
+            }
+            case SET_OFFLINE_REPLICAS: {
+                RemoteProto.SetOfflineReplicasPatch p = wire.getSetOfflineReplicas();
+                if (!p.hasTopic() || !p.hasPartition() || p.getReplicasCount() == 0) {
+                    throw new IllegalArgumentException("a set-offline-replicas patch states its topic, partition and at least one replica");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas(p.getTopic(), p.getPartition(), p.getReplicasList());
+            }
+            case SET_LOG_START_OFFSET: {
+                RemoteProto.SetLogStartOffsetPatch p = wire.getSetLogStartOffset();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasOffset()) {
+                    throw new IllegalArgumentException("a set-log-start-offset patch states its topic, partition and offset (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLogStartOffset(p.getTopic(), p.getPartition(), p.getOffset());
+            }
+            case STRIP_RECORDS: {
+                RemoteProto.StripRecordsPatch p = wire.getStripRecords();
+                if (!p.hasTopic() || !p.hasPartition()) {
+                    throw new IllegalArgumentException("a strip-records patch states its topic and partition (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.StripRecords(p.getTopic(), p.getPartition());
+            }
             case SET_THROTTLE:
                 if (!wire.getSetThrottle().hasMillis()) {
                     throw new IllegalArgumentException("a set-throttle patch states its time (0 is real)");

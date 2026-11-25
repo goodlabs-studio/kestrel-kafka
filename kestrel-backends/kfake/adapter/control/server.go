@@ -1344,6 +1344,44 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a last stable offset patch names a topic and a non-negative partition")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetLastStableOffset, Topic: w.GetTopic(), Partition: w.GetPartition(), Offset: w.GetOffset()}, nil
+	case p.GetSetTopicError() != nil:
+		e := p.GetSetTopicError()
+		if e.GetTopic() == "" || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {
+			return cluster.PatchOp{}, errors.New("a topic error patch names a topic and a Kafka error code")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetTopicError, Topic: e.GetTopic(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetLeaderEpoch() != nil:
+		e := p.GetSetLeaderEpoch()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetEpoch() < -1 {
+			return cluster.PatchOp{}, errors.New("a leader epoch patch names a topic, a non-negative partition and an epoch (-1 or more)")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetLeaderEpoch, Topic: e.GetTopic(), Partition: e.GetPartition(), Leader: e.GetEpoch()}, nil
+	case p.GetAppendPartitionReplicas() != nil:
+		e := p.GetAppendPartitionReplicas()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {
+			return cluster.PatchOp{}, errors.New("an append-replicas patch names a topic, a non-negative partition and at least one replica")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchAppendPartitionReplicas, Topic: e.GetTopic(), Partition: e.GetPartition(),
+			Replicas: append([]int32(nil), e.GetReplicas()...)}, nil
+	case p.GetSetOfflineReplicas() != nil:
+		e := p.GetSetOfflineReplicas()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {
+			return cluster.PatchOp{}, errors.New("an offline-replicas patch names a topic, a non-negative partition and at least one replica")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetOfflineReplicas, Topic: e.GetTopic(), Partition: e.GetPartition(),
+			Replicas: append([]int32(nil), e.GetReplicas()...)}, nil
+	case p.GetSetLogStartOffset() != nil:
+		e := p.GetSetLogStartOffset()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetOffset() < 0 {
+			return cluster.PatchOp{}, errors.New("a log start offset patch names a topic, a non-negative partition and a non-negative offset")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetLogStartOffset, Topic: e.GetTopic(), Partition: e.GetPartition(), Offset: e.GetOffset()}, nil
+	case p.GetStripRecords() != nil:
+		e := p.GetStripRecords()
+		if e.GetTopic() == "" || e.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a strip-records patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchStripRecords, Topic: e.GetTopic(), Partition: e.GetPartition()}, nil
 	case p.GetSetThrottle() != nil:
 		if p.GetSetThrottle().GetMillis() < 0 {
 			return cluster.PatchOp{}, errors.New("a throttle time is not negative")

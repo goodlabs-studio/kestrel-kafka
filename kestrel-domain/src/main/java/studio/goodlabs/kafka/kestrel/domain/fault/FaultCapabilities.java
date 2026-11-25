@@ -60,6 +60,11 @@ public final class FaultCapabilities {
         if (rule.selector().group().isPresent()) {
             required.add(id("fault.match." + api + ".group"));
         }
+        // A Metadata request names topics and no partitions; a rule that selects one needs its own predicate, so that a backend that
+        // predates it is refused and never matches every Metadata request.
+        if (rule.selector().topic().isPresent() && rule.selector().api().value() == 3) {
+            required.add(id("fault.match." + api + ".topic"));
+        }
         // A rule that fires more than once needs the lifetime it asks for: a backend that cannot repeat a rule is refused, never
         // left to fire it once and call that the rule.
         if (rule.selector().occurrence().isPersistent()) {

@@ -138,6 +138,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !MutationTriggerContract.isMutationTriggerId(id))
                 // A rule that fails only the selected partitions is proven by the partial error contract.
                 .filter(id -> !PartialErrorContract.isPartialErrorId(id))
+                // The topic predicate of a Metadata rule is proven by the patch contract, which names a topic in a Metadata request.
+                .filter(id -> !ResponsePatchContract.isTopicMatchId(id))
                 // A response patch changes what one answer reports: its own contract reads the answer.
                 .filter(id -> !ResponsePatchContract.isPatchId(id))
                 // A frame corruption spoils the encoded frame: its own contract reads the frame as bytes.

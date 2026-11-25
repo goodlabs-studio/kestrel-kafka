@@ -238,6 +238,34 @@ final class KafkaTraffic
         return NativePatchProbe.fetchOffsets(session.bootstrapEndpoints().addresses().get(0), "contract-topic");
     }
 
+    /**
+     * The broker that leads contract-topic-0: a partition is read and written at its leader, and any other broker answers
+     * NOT_LEADER_OR_FOLLOWER and no records. Asked of the cluster by a Metadata request of this probe's, so it is used for the
+     * Fetch and Produce rows only, where no Metadata rule is armed.
+     */
+    private static String leaderAddress(ClusterSession session) {
+        String address = session.bootstrapEndpoints().addresses().get(0);
+        return session.bootstrapEndpoints().addresses().get(
+                Integer.parseInt(NativePatchProbe.metadataReported(address, "contract-topic").get("leader")));
+    }
+
+    @Override
+    public java.util.Map<String, String> reported(ClusterSession session, int api, String topic) {
+        String address = session.bootstrapEndpoints().addresses().get(0);
+        switch (api) {
+            case 3:
+                return NativePatchProbe.metadataReported(address, topic);
+            case 1:
+                return NativePatchProbe.fetchReported(leaderAddress(session), "contract-topic");
+            case 0:
+                return NativeProduceProbe.produceReported(leaderAddress(session), "contract-topic", 0);
+            case 19:
+                return NativePatchProbe.createTopicsReported(address, "contract-topic");
+            default:
+                throw new AssertionError("no hand-written request for API " + api);
+        }
+    }
+
     @Override
     public int produceThrottleMillis(ClusterSession session) {
         return NativeProduceProbe.produceThrottle(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
