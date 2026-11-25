@@ -716,6 +716,8 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE = 6;
   // An explicit simulated crash reset the connection (RST). A reset the backend did not cause is never this.
   CONNECTION_CLOSE_REASON_BROKER_CRASHED = 7;
+  // An explicit mutation (close-broker-connections) closed the broker's connections in order; the broker stayed a member and available.
+  CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED = 8;
 }
 
 message PartitionReference {
@@ -2083,6 +2085,8 @@ message MutateStep {
     ChangeScramCredentialMutation change_scram_credential = 17;
     // Proposed (feature `cluster.mutation.replace-tls-certificate.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
     ReplaceTlsCertificateMutation replace_tls_certificate = 18;
+    // Proposed (feature `cluster.mutation.close-broker-connections.v1`).
+    CloseBrokerConnectionsMutation close_broker_connections = 19;
   }
 }
 
@@ -2214,6 +2218,14 @@ message RehashCoordinatorsMutation {}
 message SetBrokerAvailabilityMutation {
   optional int32 broker_id = 1;
   BrokerAvailability availability = 2;
+}
+
+// Closes, in order, every connection a broker had already admitted, without changing its availability or membership: the broker keeps
+// admitting connections (one dialled afterwards is served at the same endpoint), its endpoint, logs, leadership and advertised metadata
+// are untouched, and other brokers' connections are untouched. Each closed connection is recorded with one close whose reason is
+// CONNECTIONS_CLOSED. The call completes once they are closed locally; it says nothing of whether a remote client noticed.
+message CloseBrokerConnectionsMutation {
+  optional int32 broker_id = 1;
 }
 
 // TIER 2: an unspecified or unknown value is refused, never read as AVAILABLE.

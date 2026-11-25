@@ -256,6 +256,7 @@ final class RemoteReader {
         REFUSED,
         BROKER_UNAVAILABLE,
         BROKER_CRASHED,
+        CONNECTIONS_CLOSED,
         UNRECOGNISED
     }
 
@@ -280,6 +281,8 @@ final class RemoteReader {
                 return CloseReading.BROKER_UNAVAILABLE;
             case CONNECTION_CLOSE_REASON_BROKER_CRASHED:
                 return CloseReading.BROKER_CRASHED;
+            case CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED:
+                return CloseReading.CONNECTIONS_CLOSED;
             default:
                 return CloseReading.UNRECOGNISED;
         }

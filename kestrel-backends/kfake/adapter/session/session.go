@@ -670,6 +670,8 @@ func (t transportObserver) ConnectionClosed(requestID, connection string, reason
 		name = "broker-unavailable"
 	case cluster.CloseBrokerCrashed:
 		name = "broker-crashed"
+	case cluster.CloseConnectionsClosed:
+		name = "connections-closed"
 	}
 	t.obs.RecordConnectionClosed(requestID, connection, name, cause)
 }
@@ -706,6 +708,14 @@ func (s *Session) SetBrokerAvailability(broker int32, a cluster.Availability) er
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.SetBrokerAvailability(broker, a)
+}
+
+// CloseBrokerConnections closes the connections a member broker had admitted, leaving it available (see cluster.CloseBrokerConnections).
+func (s *Session) CloseBrokerConnections(broker int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.CloseBrokerConnections}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	return s.cl.CloseBrokerConnections(broker)
 }
 
 // SetApiVersionCeiling lowers (or, with a nil max, restores) the advertised maximum of api on broker (every broker when nil).

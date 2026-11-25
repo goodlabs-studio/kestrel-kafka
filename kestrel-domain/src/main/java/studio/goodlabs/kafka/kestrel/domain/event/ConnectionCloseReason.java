@@ -21,5 +21,10 @@ public enum ConnectionCloseReason {
      * An explicit simulated crash reset the connection. An unexpected reset the backend did not cause does not
      * establish that a broker crashed and is never recorded as this.
      */
-    BROKER_CRASHED
+    BROKER_CRASHED,
+    /**
+     * An explicit mutation closed the broker's connections in order; the broker stayed a member of the cluster and
+     * stayed available. It is neither an outage ({@link #BROKER_UNAVAILABLE}) nor a fault.
+     */
+    CONNECTIONS_CLOSED
 }

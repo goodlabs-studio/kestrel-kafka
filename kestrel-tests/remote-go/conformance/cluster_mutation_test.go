@@ -24,6 +24,11 @@ func setAvailability(broker int32, a remotev1.BrokerAvailability) *remotev1.Muta
 		SetBrokerAvailability: &remotev1.SetBrokerAvailabilityMutation{BrokerId: &broker, Availability: a}}}
 }
 
+func closeConnections(broker int32) *remotev1.MutateStep {
+	return &remotev1.MutateStep{Mutation: &remotev1.MutateStep_CloseBrokerConnections{
+		CloseBrokerConnections: &remotev1.CloseBrokerConnectionsMutation{BrokerId: &broker}}}
+}
+
 const (
 	available   = remotev1.BrokerAvailability_BROKER_AVAILABILITY_AVAILABLE
 	unavailable = remotev1.BrokerAvailability_BROKER_AVAILABILITY_UNAVAILABLE
@@ -226,6 +231,7 @@ const (
 	closeOutage
 	closeCrash
 	closeOther
+	closeConnectionsClosed
 )
 
 // readClose: tier 2. Only a reason this reader knows is a reading; an unspecified or newer one is unrecognised, never a peer
@@ -238,6 +244,8 @@ func readClose(r remotev1.ConnectionCloseReason) closeReading {
 		return closeOutage
 	case remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_CRASHED:
 		return closeCrash
+	case remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED:
+		return closeConnectionsClosed
 	case remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_FAULT, remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_SHUTDOWN,
 		remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED, remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED:
 		return closeOther
@@ -287,4 +295,126 @@ func produceViaLive(cl *kgo.Client) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return cl.ProduceSync(ctx, &kgo.Record{Value: []byte("again")}).FirstErr()
+}
+
+func TestC166_aCloseOfABrokersConnectionsIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndIsRefusedWithoutABrokerOrForAnUnknownOne(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	addr := opened.GetBootstrapServers()[0]
+	live := liveClient(t, addr)
+	defer live.Close()
+	before := f.connectionStats(t, id, 0)
+
+	first := f.mutate(t, id, "m1", closeConnections(0))
+	if first.GetExecuteMutation().GetKind() != "close-broker-connections" {
+		t.Fatalf("the result names the kind that took effect: %v", first)
+	}
+	afterFirst := f.connectionStats(t, id, 0)
+	if afterFirst.open >= before.open {
+		t.Fatalf("the backend received the mutation that was sent: open %d then %d", before.open, afterFirst.open)
+	}
+	// A repeat of the key returns the record and never executes again: a second execution would close the connection the
+	// client opened after the first.
+	if err := produceViaLive(live); err != nil {
+		t.Fatalf("the broker stayed available: the client works again at once: %v", err)
+	}
+	reopened := f.connectionStats(t, id, 0)
+	repeat, err := f.mutateRaw(id, "m1", closeConnections(0))
+	if err != nil || !proto.Equal(repeat, first) {
+		t.Fatalf("a repeat of the key and an equal request returns the record: %v %v", repeat, err)
+	}
+	if got := f.connectionStats(t, id, 0); got.open != reopened.open {
+		t.Fatalf("the repeat never executed twice: open %d then %d", reopened.open, got.open)
+	}
+	_, err = f.mutateRaw(id, "m1", closeConnections(1))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST)
+
+	_, err = f.mutateRaw(id, "m2", &remotev1.MutateStep{Mutation: &remotev1.MutateStep_CloseBrokerConnections{
+		CloseBrokerConnections: &remotev1.CloseBrokerConnectionsMutation{}}})
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "m2")
+
+	unknown, err := f.mutateRaw(id, "m3", closeConnections(97))
+	if err != nil || unknown.GetState() != remotev1.OperationState_FAILED || unknown.GetError().GetKind() != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
+		t.Fatalf("a broker the cluster does not have is a failed operation (not-found), never a no-op: %v %v", unknown, err)
+	}
+}
+
+func TestC167_closingABrokersConnectionsIsWitnessedByTheConnectionStatsAndTheFinishedTraceShowsOneCloseEachWithTheReasonConnectionsClosed(t *testing.T) {
+	f := newFixture(t)
+	opened := f.create(t, "k1")
+	id := opened.GetSessionId()
+	addr := opened.GetBootstrapServers()[0]
+	live := liveClient(t, addr)
+	defer live.Close()
+	served := f.connectionStats(t, id, 0)
+	if served.accepted < 1 || served.open < 1 || served.rejected != 0 {
+		t.Fatalf("a served client was admitted and is open, and nothing was refused yet: %+v", served)
+	}
+
+	f.mutate(t, id, "m1", closeConnections(0))
+	closed := f.connectionStats(t, id, 0)
+	if closed.open != 0 || closed.rejected != 0 || closed.accepted != served.accepted {
+		t.Fatalf("every admitted connection is closed locally, nothing was Rejected and the cumulative Accepted is as it was: %+v then %+v", served, closed)
+	}
+	if err := produceViaLive(live); err != nil {
+		t.Fatalf("the unmodified client works again at once at the same endpoint: %v", err)
+	}
+	if err := produceOnce(t, addr); err != nil {
+		t.Fatalf("a new client is served: %v", err)
+	}
+	back := f.connectionStats(t, id, 0)
+	if back.rejected != 0 || back.accepted <= closed.accepted || back.open < 1 {
+		t.Fatalf("the broker stayed available: connections dialled afterwards are Accepted and none is Rejected: %+v then %+v", closed, back)
+	}
+
+	finished := f.finish(t, id, "f")
+	if finished.GetFinishSession().GetComplete() == nil {
+		t.Fatalf("the finished trace must be complete: %v", finished)
+	}
+	byMutation, ids := 0, map[string]bool{}
+	for _, e := range eventsOf(finished) {
+		c := e.GetConnectionClosed()
+		if c == nil {
+			continue
+		}
+		if c.GetConnectionId() == "" || ids[c.GetConnectionId()] {
+			t.Fatalf("exactly one terminal close per connection, each naming it: %v", c)
+		}
+		ids[c.GetConnectionId()] = true
+		switch c.GetReason() {
+		case remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED:
+			byMutation++
+		case remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE, remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_CRASHED,
+			remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED, remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED:
+			t.Fatalf("closing connections is not an outage, a removal or a refusal: %v", c)
+		}
+	}
+	if int64(byMutation) != served.open {
+		t.Fatalf("one close with the reason connections-closed for each of the %d connections that were open, got %d", served.open, byMutation)
+	}
+}
+
+func TestC168_theCloseReasonConnectionsClosedIsReadAsExactlyThatAndNeverAsAnOutageAPeerCloseOrAFault(t *testing.T) {
+	if readClose(remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED) != closeConnectionsClosed {
+		t.Fatalf("connections-closed is read as exactly that")
+	}
+	for name, reason := range map[string]remotev1.ConnectionCloseReason{
+		"unspecified":    remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED,
+		"a newer schema": remotev1.ConnectionCloseReason(99),
+	} {
+		if got := readClose(reason); got != closeUnrecognised {
+			t.Fatalf("%s must stay unrecognised, never a cause: %v", name, got)
+		}
+	}
+	for _, other := range []remotev1.ConnectionCloseReason{
+		remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE,
+		remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_PEER,
+		remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_FAULT,
+	} {
+		if readClose(other) == closeConnectionsClosed {
+			t.Fatalf("%v must not be read as connections-closed", other)
+		}
+	}
 }

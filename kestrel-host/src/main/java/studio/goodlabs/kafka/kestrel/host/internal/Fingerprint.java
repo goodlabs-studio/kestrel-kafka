@@ -232,6 +232,8 @@ final class Fingerprint {
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set) {
             field(canonical, "broker", Integer.toString(set.brokerId().value()));
             field(canonical, "availability", set.availability().name());
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections close) {
+            field(canonical, "broker", Integer.toString(close.brokerId().value()));
         }
         return sha256(canonical.toString());
     }

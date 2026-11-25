@@ -1555,6 +1555,11 @@ class HostContractTest {
                 RemoteProto.SetBrokerAvailabilityMutation.newBuilder().setBrokerId(broker).setAvailability(availability)).build();
     }
 
+    private static RemoteProto.MutateStep closeConnections(int broker) {
+        return RemoteProto.MutateStep.newBuilder().setCloseBrokerConnections(
+                RemoteProto.CloseBrokerConnectionsMutation.newBuilder().setBrokerId(broker)).build();
+    }
+
     private RemoteProto.Operation mutate(String sessionId, String key, RemoteProto.MutateStep mutation) {
         return session.cluster.executeMutation(RemoteProto.ExecuteMutationRequest.newBuilder()
                 .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
@@ -2283,6 +2288,81 @@ class HostContractTest {
                 .hasSize(2);
         assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
                 .extracting(e -> e.getConnectionClosed().getConnectionId()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void c166_aCloseOfABrokersConnectionsIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndIsRefusedWithoutABrokerOrWhenNotAdvertised() {
+        String id = openWithMutations("k1");
+
+        RemoteProto.Operation first = mutate(id, "m1", closeConnections(0));
+        RemoteProto.Operation repeated = mutate(id, "m1", closeConnections(0));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("close-broker-connections");
+        assertThat(backend.mutationsApplied)
+                .as("the backend received exactly the mutation that was sent (0 being a real broker), once")
+                .containsExactly(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0)));
+        assertThat(repeated).isEqualTo(first);
+        assertThat(refusedWith(() -> mutate(id, "m1", closeConnections(1))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> mutate(id, "m2", RemoteProto.MutateStep.newBuilder().setCloseBrokerConnections(
+                        RemoteProto.CloseBrokerConnectionsMutation.getDefaultInstance()).build())))
+                .as("no broker (0 is a real broker, so not set is not 0)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m2");
+
+        assertThat(backend.mutationsApplied).hasSize(1);
+        backend.notAdvertised = java.util.Set.of("cluster.mutation.close-broker-connections");
+        String bare = openWithMutations("k2");
+        assertThat(refusedWith(() -> mutate(bare, "m3", closeConnections(0))))
+                .as("a session that does not advertise the mutation refuses it naming the id, never a no-op")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(bare, "m3");
+        assertThat(backend.mutationsApplied).hasSize(1);
+    }
+
+    @Test
+    void c167_aCloseOfABrokersConnectionsIsWitnessedByTheConnectionStatsAndTheFinishedTraceShowsOneCloseEachWithTheReasonConnectionsClosed() {
+        String id = openWithMutations("k1");
+        backend.statesAdvertised = true;
+        java.util.concurrent.atomic.AtomicReference<StateValue.ConnectionStatsValue> stats = new java.util.concurrent.atomic.AtomicReference<>(
+                new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 0, 2))));
+        backend.stateScript = request -> snapshot(request.query(), stats.get(), OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        RemoteProto.Operation closed = mutate(id, "m1", closeConnections(0));
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.CONNECTIONS_CLOSED, "conn-1");
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.CONNECTIONS_CLOSED, "conn-2");
+        stats.set(new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(3, 0, 1))));
+        RemoteProto.StateWitness witness = session.state.readState(RemoteProto.ReadStateRequest.newBuilder()
+                .setSessionId(id)
+                .setQuery(RemoteProto.StateQuery.newBuilder().setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder().addBrokers(0)))
+                .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)
+                .build());
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(stateOf(closed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.ConnectionStatsValue.Broker counts = witness.getPresent().getConnectionStats().getBrokers(0);
+        assertThat(counts.getOpen()).as("open drops by the two closed and the one dialled afterwards is open").isEqualTo(1);
+        assertThat(counts.getAccepted()).as("the broker stayed available: the new connection is Accepted").isEqualTo(3);
+        assertThat(counts.getRejected()).as("and none is Rejected").isZero();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getReason())
+                .containsOnly(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED)
+                .hasSize(2);
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getConnectionId()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void c168_theCloseReasonConnectionsClosedIsReadAsExactlyThatAndNeverAsAnOutageAPeerCloseOrAFault() {
+        RemoteReader reader = new RemoteReader();
+
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED))
+                .isEqualTo(RemoteReader.CloseReading.CONNECTIONS_CLOSED)
+                .isNotIn(RemoteReader.CloseReading.BROKER_UNAVAILABLE, RemoteReader.CloseReading.PEER,
+                        RemoteReader.CloseReading.FAULT, RemoteReader.CloseReading.UNRECOGNISED);
     }
 
     private static RemoteProto.StateQuery transactionQuery(String transactionalId) {

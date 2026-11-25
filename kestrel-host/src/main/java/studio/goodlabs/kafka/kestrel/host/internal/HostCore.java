@@ -85,7 +85,8 @@ public final class HostCore {
             "cluster.mutation.set-broker-availability.v1", "cluster.mutation.set-api-version-ceiling.v1",
             "cluster.mutation.set-advertised-host.v1", "cluster.mutation.set-followers.v1", "cluster.mutation.compact-logs.v1", "cluster.mutation.set-controller.v1",
             "cluster.mutation.acquire-response-snapshot.v1", "cluster.mutation.set-controller-forwarding.v1",
-            "cluster.mutation.change-scram-credential.v1", "cluster.mutation.replace-tls-certificate.v1");
+            "cluster.mutation.change-scram-credential.v1", "cluster.mutation.replace-tls-certificate.v1",
+            "cluster.mutation.close-broker-connections.v1");
     /**
      * The one conflict boundary of every cluster mutation of a session. It starts with a control character, which no rule id a
      * caller can name is made of, so it never collides with the boundary of a rule.

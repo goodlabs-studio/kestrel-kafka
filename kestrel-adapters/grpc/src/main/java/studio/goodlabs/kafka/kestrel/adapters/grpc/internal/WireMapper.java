@@ -750,6 +750,12 @@ public final class WireMapper {
                             .setAvailability(toWire(set.availability())))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.CloseBrokerConnections close) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setCloseBrokerConnections(ControlProto.ClusterMutation.CloseBrokerConnections.newBuilder()
+                            .setBrokerId(close.brokerId().value()))
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.RehashCoordinators) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setRehashCoordinators(ControlProto.ClusterMutation.RehashCoordinators.getDefaultInstance())
@@ -842,6 +848,9 @@ public final class WireMapper {
                     return new ClusterMutation.SetBrokerAvailability(
                             new BrokerId(mutation.getSetBrokerAvailability().getBrokerId()),
                             fromWire(mutation.getSetBrokerAvailability().getAvailability()));
+                case CLOSE_BROKER_CONNECTIONS:
+                    return new ClusterMutation.CloseBrokerConnections(
+                            new BrokerId(mutation.getCloseBrokerConnections().getBrokerId()));
                 case DELETE_TOPIC:
                     return new ClusterMutation.DeleteTopic(mutation.getDeleteTopic().getTopic());
                 case EXPAND_PARTITIONS:
@@ -1198,6 +1207,8 @@ public final class WireMapper {
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE;
             case BROKER_CRASHED:
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED;
+            case CONNECTIONS_CLOSED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -1219,6 +1230,8 @@ public final class WireMapper {
                 return ConnectionCloseReason.BROKER_UNAVAILABLE;
             case CONNECTION_CLOSE_REASON_BROKER_CRASHED:
                 return ConnectionCloseReason.BROKER_CRASHED;
+            case CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED:
+                return ConnectionCloseReason.CONNECTIONS_CLOSED;
             default:
                 throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
         }

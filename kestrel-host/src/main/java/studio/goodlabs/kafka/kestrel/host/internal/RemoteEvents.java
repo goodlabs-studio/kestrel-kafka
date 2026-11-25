@@ -71,6 +71,8 @@ final class RemoteEvents {
                 return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE;
             case BROKER_CRASHED:
                 return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED;
+            case CONNECTIONS_CLOSED:
+                return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }

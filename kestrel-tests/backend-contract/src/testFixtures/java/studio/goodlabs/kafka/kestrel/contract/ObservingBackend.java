@@ -354,6 +354,31 @@ public final class ObservingBackend implements ClusterBackend {
         UNADVERTISED_CRASH_EXECUTED
     }
 
+    /** One deliberate departure from the close-broker-connections contract: each must be caught by {@link CloseBrokerConnectionsContract}. */
+    public enum CloseFlaw {
+        NONE,
+        /** The connections the broker had admitted survive the mutation. */
+        CONNECTIONS_SURVIVE,
+        /** The close is recorded as an availability outage. */
+        RECORDED_AS_UNAVAILABLE,
+        /** The close is recorded as a close by the peer. */
+        RECORDED_AS_PEER,
+        /** A closed connection reports two closes. */
+        RECORDED_TWICE,
+        /** The broker stops admitting connections afterwards, as if it were unavailable. */
+        BROKER_REFUSES_AFTERWARDS,
+        /** The connections of the other brokers are closed too. */
+        CLOSES_OTHER_BROKERS,
+        /** A broker the cluster does not have is accepted as if it were there. */
+        UNKNOWN_BROKER_ACCEPTED,
+        /** The closed connections stay counted as open. */
+        OPEN_NOT_DECREMENTED,
+        /** The closed connections are counted as rejected. */
+        COUNTED_AS_REJECTED,
+        /** The mutation is executed although the double does not advertise it. */
+        UNADVERTISED_EXECUTED
+    }
+
     /** One deliberate departure from the API version ceiling contract: each must be caught by {@link ApiCeilingContract}. */
     public enum CeilingFlaw {
         NONE,
@@ -916,6 +941,40 @@ public final class ObservingBackend implements ClusterBackend {
 
     private volatile AvailabilityFlaw availabilityFlaw = AvailabilityFlaw.NONE;
 
+    /** What the double can do to the connections of a broker without changing its availability. */
+    public static final Set<CapabilityId> ALL_CLOSE_CONNECTIONS = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION, CloseBrokerConnectionsContract.CLOSE_CONNECTIONS);
+
+    private volatile CloseFlaw closeFlaw = CloseFlaw.NONE;
+
+    /** This double, with this deliberate departure from the close-broker-connections contract. */
+    public ObservingBackend withCloseFlaw(CloseFlaw closeFlaw) {
+        this.closeFlaw = closeFlaw;
+        return this;
+    }
+
+    /** The brokers of a session of this double: 0 to n-1, broker i at the port 9092 + i, the controller 0. */
+    public BrokerLifecycleContract.MembershipView membershipView() {
+        return new BrokerLifecycleContract.MembershipView() {
+            @Override
+            public BrokerLifecycleContract.Membership membership(ClusterSession session) {
+                int count = ((Session) session).brokerCount;
+                Set<Integer> brokers = new java.util.TreeSet<>();
+                Map<Integer, String> addresses = new java.util.TreeMap<>();
+                for (int i = 0; i < count; i++) {
+                    brokers.add(i);
+                    addresses.put(i, session.id().value() + ":" + (9092 + i));
+                }
+                return new BrokerLifecycleContract.Membership(brokers, 0, addresses);
+            }
+
+            @Override
+            public void answers(String hostAndPort) {
+                // the double serves every address it advertises
+            }
+        };
+    }
+
     /** This double, with this deliberate departure from the broker availability contract. */
     public ObservingBackend withAvailabilityFlaw(AvailabilityFlaw availabilityFlaw) {
         this.availabilityFlaw = availabilityFlaw;
@@ -943,7 +1002,25 @@ public final class ObservingBackend implements ClusterBackend {
 
     /** What a backend's test class supplies so a client can connect the way an unmodified one does. */
     public ConnectionTraffic connectionTraffic() {
-        return session -> ((Session) session).connectClient();
+        return new ConnectionTraffic() {
+            @Override
+            public Connection connect(ClusterSession session) {
+                return ((Session) session).connectClient(0);
+            }
+
+            @Override
+            public Connection connect(String hostAndPort) {
+                int colon = hostAndPort.lastIndexOf(':');
+                Session owner;
+                synchronized (started) {
+                    owner = started.stream()
+                            .filter(s -> hostAndPort.startsWith(s.id.value() + ":"))
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError("no session of this double serves " + hostAndPort));
+                }
+                return owner.connectClient(Integer.parseInt(hostAndPort.substring(colon + 1)) - 9092);
+            }
+        };
     }
 
     /** This double, with this deliberate departure from the hold contract. */
@@ -1262,6 +1339,7 @@ public final class ObservingBackend implements ClusterBackend {
     @Override
     public ClusterSession start(ClusterSpecification spec) {
         Session session = new Session("observing-" + sessions.incrementAndGet());
+        session.brokerCount = spec.brokers();
         spec.topics().stream()
                 .map(t -> t.configs().get("max.message.bytes"))
                 .filter(java.util.Objects::nonNull)
@@ -1451,6 +1529,15 @@ public final class ObservingBackend implements ClusterBackend {
                         && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
                     setAvailability(set);
                     return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections close
+                        && (advertised.contains(CloseBrokerConnectionsContract.CLOSE_CONNECTIONS)
+                                || closeFlaw == CloseFlaw.UNADVERTISED_EXECUTED)) {
+                    closeConnections(close);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections) {
+                    throw missing(CloseBrokerConnectionsContract.CLOSE_CONNECTIONS);
                 }
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding set
                         && advertised.contains(ControllerContract.SET_FORWARDING)) {
@@ -1646,13 +1733,56 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        private void closeConnections(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections close) {
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                int broker = close.brokerId().value();
+                if ((broker < 0 || broker >= brokerCount) && closeFlaw != CloseFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + broker);
+                }
+                if (closeFlaw == CloseFlaw.CONNECTIONS_SURVIVE) {
+                    return;
+                }
+                if (closeFlaw == CloseFlaw.BROKER_REFUSES_AFTERWARDS) {
+                    brokerAvailability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+                }
+                ConnectionCloseReason reason = closeFlaw == CloseFlaw.RECORDED_AS_UNAVAILABLE
+                        ? ConnectionCloseReason.BROKER_UNAVAILABLE
+                        : closeFlaw == CloseFlaw.RECORDED_AS_PEER
+                                ? ConnectionCloseReason.PEER
+                                : ConnectionCloseReason.CONNECTIONS_CLOSED;
+                for (Client client : List.copyOf(openClients)) {
+                    if (client.id == null || client.broken
+                            || (client.broker != broker && closeFlaw != CloseFlaw.CLOSES_OTHER_BROKERS)) {
+                        continue;
+                    }
+                    client.broken = true;
+                    if (closeFlaw == CloseFlaw.COUNTED_AS_REJECTED) {
+                        rejectedConnections++;
+                    }
+                    if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
+                        String id = client.id;
+                        int times = closeFlaw == CloseFlaw.RECORDED_TWICE ? 2 : 1;
+                        for (int i = 0; i < times; i++) {
+                            record(seq -> new ScenarioEvent.ConnectionClosed(
+                                    eventId(seq), seq, Instant.now(), reason,
+                                    Optional.empty(), Optional.of(new ConnectionId(id)), Optional.empty()));
+                        }
+                    }
+                }
+            }
+        }
+
         private StateValue connectionStats(StateQuery.ConnectionStats asked) {
             synchronized (lock) {
                 if (!asked.brokers().isEmpty() && !asked.brokers().equals(Set.of(0))) {
                     throw new BackendError.NotFound("no broker in " + asked.brokers());
                 }
                 long open = openClients.stream()
-                        .filter(c -> c.id != null && (!c.broken || availabilityFlaw == AvailabilityFlaw.OPEN_NOT_DECREMENTED))
+                        .filter(c -> c.id != null && (!c.broken || availabilityFlaw == AvailabilityFlaw.OPEN_NOT_DECREMENTED
+                                || closeFlaw == CloseFlaw.OPEN_NOT_DECREMENTED))
                         .count();
                 boolean tls = advertised.contains(TlsContract.TLS_HANDSHAKES);
                 return new StateValue.ConnectionStatsValue(Map.of(
@@ -2348,6 +2478,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
         private int availabilityConnectionNumber;
+        private int brokerCount = 1;
         /** The ceilings by broker (null for every broker) and API; the double's two brokers advertise Produce 9 and Metadata 12. */
         private final Map<Integer, Map<Integer, Integer>> ceilings = new HashMap<>();
         private boolean ceilingClosedTheConnection;
@@ -2393,6 +2524,8 @@ public final class ObservingBackend implements ClusterBackend {
             volatile boolean broken;
             /** The connection id of a connection the broker admitted, for the close an outage records. */
             volatile String id;
+            /** The broker the connection is to. */
+            volatile int broker;
 
             Client(boolean refused) {
                 this.refused = refused;
@@ -2662,7 +2795,7 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         /** A client connects: the first rule with a count left, in arming order, refuses it at accept. */
-        ConnectionTraffic.Connection connectClient() {
+        ConnectionTraffic.Connection connectClient(int broker) {
             synchronized (lock) {
                 connectionNumber++;
                 if (advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)
@@ -2685,6 +2818,7 @@ public final class ObservingBackend implements ClusterBackend {
                 if (acting == null) {
                     Client served = new Client(false);
                     served.id = "conn-a" + (++availabilityConnectionNumber);
+                    served.broker = broker;
                     acceptedConnections++;
                     openClients.add(served);
                     return served;

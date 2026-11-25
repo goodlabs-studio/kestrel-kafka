@@ -552,6 +552,11 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			return nil, invalid(ctx, "the broker availability is unspecified or not known to this version")
 		}
 		err2 = sess.SetBrokerAvailability(int32(set.GetBrokerId()), a)
+	case mut.GetCloseBrokerConnections() != nil:
+		if mut.GetCloseBrokerConnections().GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetCloseBrokerConnections().GetBrokerId())
+		}
+		err2 = sess.CloseBrokerConnections(int32(mut.GetCloseBrokerConnections().GetBrokerId()))
 	case mut.GetCreateTopic() != nil:
 		t := mut.GetCreateTopic()
 		if t.GetName() == "" || t.GetPartitions() < 1 {
@@ -1351,6 +1356,8 @@ func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, error) 
 		return "compact-logs", nil, nil
 	case m.GetSetBrokerAvailability() != nil:
 		return "set-broker-availability", nil, nil
+	case m.GetCloseBrokerConnections() != nil:
+		return "close-broker-connections", nil, nil
 	}
 	return "", nil, errors.New("a mutation rule names no mutation, or one this version does not know")
 }
@@ -1371,6 +1378,8 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE
 	case "broker-crashed":
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_CRASHED
+	case "connections-closed":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

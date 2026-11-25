@@ -24,7 +24,11 @@ final class RawConnectionTraffic implements ConnectionTraffic {
     @Override
     public Connection connect(ClusterSession session) {
         List<String> addresses = session.bootstrapEndpoints().addresses();
-        String address = addresses.get(0);
+        return connect(addresses.get(0));
+    }
+
+    @Override
+    public Connection connect(String address) {
         int colon = address.lastIndexOf(':');
         Socket socket = new Socket();
         try {
