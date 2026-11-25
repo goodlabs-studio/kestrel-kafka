@@ -57,7 +57,7 @@ public interface FetchFaultContract extends ObservationFixture {
      * The errors a Kafka consumer retries by itself on a Fetch: it refreshes its metadata and asks again, or, for the session
      * errors 70 and 71 that an answer carries as its own, drops its fetch session and fetches again.
      */
-    Set<Integer> FETCH_RETRIED = Set.of(3, 5, 6, 70, 71, 74, 100, 103);
+    Set<Integer> FETCH_RETRIED = Set.of(3, 6, 70, 71, 74, 100, 103);
 
     Pattern FETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-1\\.code-(neg)?(\\d+)");
 
@@ -145,7 +145,7 @@ public interface FetchFaultContract extends ObservationFixture {
         FetchTraffic traffic = requireFetchTraffic();
 
         for (int code : codes) {
-            String id = "fault.before-apply.error.api-1.code-" + code;
+            String id = "fault.before-apply.error.api-1.code-" + (code < 0 ? "neg" + -code : String.valueOf(code));
             FaultRule rule = failing("fetch-" + code, 1, code, RequestPhase.BEFORE_APPLY);
             assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
                     .as("the rule built for %s must need that capability", id).contains(id);

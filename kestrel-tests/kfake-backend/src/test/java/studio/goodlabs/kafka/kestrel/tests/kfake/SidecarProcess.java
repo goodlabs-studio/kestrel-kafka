@@ -37,8 +37,11 @@ final class SidecarProcess implements AutoCloseable {
             throw new IllegalStateException("kestrel.sidecar is not set: run the tests through Gradle, which builds the sidecar");
         }
         try {
+            // --exit-on-stdin-eof: the sidecar ends when this JVM does, however it ended (a build interrupted or killed leaves no sidecar
+            // behind holding its executable open). The process's standard input stays an open pipe nobody writes to, so only its owner
+            // dying closes it.
             process = new ProcessBuilder(executable, "--listen", "127.0.0.1:0", "--debug-listen", "127.0.0.1:0",
-                            "--retention", Integer.toString(retention))
+                            "--exit-on-stdin-eof", "--retention", Integer.toString(retention))
                     .redirectErrorStream(true)
                     .start();
         } catch (IOException e) {

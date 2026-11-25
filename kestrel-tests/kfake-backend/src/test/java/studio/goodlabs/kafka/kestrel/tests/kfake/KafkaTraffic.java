@@ -164,6 +164,10 @@ final class KafkaTraffic
             return CommitResult.ok();
         } catch (org.apache.kafka.common.errors.TimeoutException e) {
             throw new AssertionError("the commit neither succeeded nor failed within its timeout", e);
+        } catch (org.apache.kafka.common.errors.RebalanceInProgressException | org.apache.kafka.clients.consumer.CommitFailedException e) {
+            // The Java consumer reports ILLEGAL_GENERATION (and its siblings, a member the group forgot, a rebalance) as the commit
+            // having failed because the group moved on: that is what a client told 22 can show.
+            return CommitResult.error(Errors.ILLEGAL_GENERATION.code());
         } catch (org.apache.kafka.common.KafkaException e) {
             return CommitResult.error(Errors.forException(e).code());
         }
@@ -729,6 +733,14 @@ final class KafkaTraffic
                 } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException e) {
                     // A client-side exception with no Errors mapping: the position is out of range (code 1).
                     return FetchFaultContract.Read.error(read, Errors.OFFSET_OUT_OF_RANGE.code());
+                } catch (IllegalStateException e) {
+                    // The consumer does not know every error code a Fetch can carry: one it does not handle is reported as an unexpected
+                    // code, which is what a client told that code shows (LEADER_NOT_AVAILABLE and INVALID_RECORD are such codes).
+                    java.util.regex.Matcher unexpected = java.util.regex.Pattern.compile("Unexpected error code (-?[0-9]+)").matcher(String.valueOf(e.getMessage()));
+                    if (!unexpected.find()) {
+                        throw e;
+                    }
+                    return FetchFaultContract.Read.error(read, Integer.parseInt(unexpected.group(1)));
                 } catch (org.apache.kafka.common.KafkaException e) {
                     for (Throwable cause = e; cause != null; cause = cause.getCause()) {
                         Errors errors = Errors.forException(cause);
@@ -741,6 +753,23 @@ final class KafkaTraffic
             }
         }
         return FetchFaultContract.Read.complete(read);
+    }
+
+    /**
+     * A client that does not know what to make of an error code reports "Unexpected error in XResponse: " and the text Kafka gives that
+     * code: the code a client was told is then the one whose text it is (never UNKNOWN_SERVER_ERROR, whose text is generic).
+     */
+    private static java.util.OptionalInt errorNamedInMessage(Throwable throwable) {
+        String message = String.valueOf(throwable.getMessage());
+        if (!message.startsWith("Unexpected error in ")) {
+            return java.util.OptionalInt.empty();
+        }
+        for (Errors errors : Errors.values()) {
+            if (errors != Errors.UNKNOWN_SERVER_ERROR && errors != Errors.NONE && errors.message() != null && message.contains(errors.message())) {
+                return java.util.OptionalInt.of(errors.code());
+            }
+        }
+        return java.util.OptionalInt.empty();
     }
 
     @Override
@@ -771,6 +800,12 @@ final class KafkaTraffic
                 Errors errors = Errors.forException(cause);
                 if (errors != Errors.UNKNOWN_SERVER_ERROR) {
                     return TransactionFaultContract.Transacted.error(errors.code());
+                }
+            }
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                java.util.OptionalInt named = errorNamedInMessage(cause);
+                if (named.isPresent()) {
+                    return TransactionFaultContract.Transacted.error(named.getAsInt());
                 }
             }
             throw new IllegalStateException("the transactional producer failed in the client", e);

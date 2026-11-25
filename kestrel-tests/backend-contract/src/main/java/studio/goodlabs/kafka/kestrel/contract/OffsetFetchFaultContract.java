@@ -57,7 +57,7 @@ public interface OffsetFetchFaultContract extends ObservationFixture {
     String OFFSETFETCH_OTHER_GROUP = "offset-fetch-other";
 
     /** The errors a Kafka client retries by itself when it fetches offsets: loading, not available, or not the coordinator. */
-    Set<Integer> OFFSETFETCH_RETRIED = Set.of(14, 15, 16);
+    Set<Integer> OFFSETFETCH_RETRIED = Set.of(14, 15, 16, 88);
 
     Pattern OFFSETFETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-9\\.code-(neg)?(\\d+)");
     Pattern OFFSETFETCH_MATCH = Pattern.compile("fault\\.match\\.api-9\\.[a-z-]+");

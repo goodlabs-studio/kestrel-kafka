@@ -58,6 +58,12 @@ public interface TransactionFaultContract extends ObservationFixture {
     Map<Integer, Set<Integer>> TXN_RETRIED = Map.of(
             24, Set.of(15, 51), 25, Set.of(15, 51), 26, Set.of(15, 51), 28, Set.of(15));
 
+    /**
+     * What the Java client reports for a code it folds into another: it treats INVALID_PRODUCER_EPOCH (47) as the producer having been
+     * fenced, so a producer told 47 reports PRODUCER_FENCED (90). The cell is proven by that effect, the rule still fires once.
+     */
+    Map<Integer, Integer> TXN_REPORTED_AS = Map.of(47, 90);
+
     Pattern TXN_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-(24|25|26|28)\\.code-(neg)?(\\d+)");
 
     /** How a backend's test class drives a transaction: an unmodified transactional producer. */
@@ -163,7 +169,7 @@ public interface TransactionFaultContract extends ObservationFixture {
                 if (TXN_RETRIED.get(api).contains(code)) {
                     assertThat(first.committed()).as("%s: the client retries a retriable error and commits (%s)", id, first).isTrue();
                 } else {
-                    assertThat(first.errorCode()).as("%s: what the client was told", id).hasValue(code);
+                    assertThat(first.errorCode()).as("%s: what the client was told", id).hasValue(TXN_REPORTED_AS.getOrDefault(code, code));
                 }
 
                 List<ScenarioEvent> trace = settled(traffic, session, probe);

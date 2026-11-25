@@ -344,6 +344,8 @@ var AfterApplyErrorCodes = map[int16][]int16{
 // proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
 // concern a member of a group, which no contract drives yet.
 var OffsetCommitErrorCodes = []int16{
+	14, // COORDINATOR_LOAD_IN_PROGRESS (retriable)
+	22, // ILLEGAL_GENERATION
 	12, // OFFSET_METADATA_TOO_LARGE
 	15, // COORDINATOR_NOT_AVAILABLE
 	16, // NOT_COORDINATOR
@@ -366,6 +368,8 @@ var FindCoordinatorErrorCodes = []int16{
 // each driven through an unmodified Kafka consumer by the offset-fetch contract: 15 and 16 are retriable, so the
 // client finds its coordinator again and the retry succeeds; 30 surfaces as a group authorization failure.
 var OffsetFetchErrorCodes = []int16{
+	14, // COORDINATOR_LOAD_IN_PROGRESS (retriable)
+	88, // UNSTABLE_OFFSET_COMMIT (retriable)
 	15, // COORDINATOR_NOT_AVAILABLE
 	16, // NOT_COORDINATOR
 	30, // GROUP_AUTHORIZATION_FAILED
@@ -401,17 +405,17 @@ var (
 // (D3-08), each driven through an unmodified idempotent Kafka producer by the init-producer-id contract: 15 and 51 are
 // retried by the client. 31 (CLUSTER_AUTHORIZATION_FAILED) is deliberately absent: its client-visible effect was seen to
 // be unstable under load (once of about fifteen runs the client reported no error), so no contract can prove it.
-var InitProducerIdErrorCodes = []int16{15, 51}
+var InitProducerIdErrorCodes = []int16{15, 51, 53}
 
 // TransactionErrorCodes are the Kafka error codes the transaction APIs can be answered with before they are applied,
 // each driven through an unmodified transactional Java producer by the transaction fault contract: 15 (coordinator not
 // available) and 51 (concurrent transactions) are retried by the client, 90 (PRODUCER_FENCED) is fatal and surfaces as
 // what it is. TxnOffsetCommit has no 51: the client does not retry it.
 var (
-	AddPartitionsToTxnErrorCodes = []int16{15, 51, 90}
-	AddOffsetsToTxnErrorCodes    = []int16{15, 51, 90}
-	EndTxnErrorCodes             = []int16{15, 51, 90}
-	TxnOffsetCommitErrorCodes    = []int16{15, 90}
+	AddPartitionsToTxnErrorCodes = []int16{15, 47, 48, 51, 53, 90}
+	AddOffsetsToTxnErrorCodes    = []int16{15, 47, 48, 51, 90}
+	EndTxnErrorCodes             = []int16{15, 47, 48, 51, 90, 120}
+	TxnOffsetCommitErrorCodes    = []int16{15, 47, 48, 90}
 )
 
 // FetchErrorCodes are the Kafka error codes a Fetch can be answered with before it is applied (D5a-10), each driven
@@ -422,7 +426,7 @@ var (
 //
 // 70 (FETCH_SESSION_ID_NOT_FOUND) and 71 (INVALID_FETCH_SESSION_EPOCH) are the session errors, which a Fetch answer carries
 // as its own error code (version 7 and later) and not per partition: the client drops its session and fetches again.
-var FetchErrorCodes = []int16{1, 6, 29, 70, 71, 74, 100, 103}
+var FetchErrorCodes = []int16{1, 3, 5, 6, 29, 70, 71, 74, 100, 103, 106}
 
 // AdminErrorCodes are, per topic administration API, the Kafka error codes a request can be answered with before it is
 // applied, each driven through an unmodified admin client by the admin contract: 41 (NOT_CONTROLLER) is retried by the
@@ -433,7 +437,7 @@ var AdminErrorCodes = map[int16][]int16{
 	CreateTopicsAPI:     {41, 89},
 	DeleteTopicsAPI:     {41, 89},
 	CreatePartitionsAPI: {41, 89},
-	PushTelemetryAPI:    {89},
+	PushTelemetryAPI:    {89, 118},
 }
 
 // Advertised returns every capability the backend honors, sorted.

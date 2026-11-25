@@ -891,10 +891,13 @@ func (c *tconn) Write(p []byte) (int, error) {
 			p = clamped
 		}
 	}
+	closeAfter := false
 	if answer, ok := c.t.unsupportedMechanismAnswer(f, p); ok {
 		// kfake accepts any of the three mechanisms at the handshake whatever users it has; a broker that does not
-		// offer one answers UNSUPPORTED_SASL_MECHANISM, and so does this one (D6-10).
+		// offer one answers UNSUPPORTED_SASL_MECHANISM, and so does this one (D6-10), and then closes the connection, as
+		// Kafka does (owner decision of 2026-11-25: no second handshake is answered on the same connection).
 		p = answer
+		closeAfter = true
 	}
 	n, err := c.writeThrough(p)
 	if err == nil && n == len(p) && len(p) != len(orig) {
@@ -910,6 +913,9 @@ func (c *tconn) Write(p []byte) (int, error) {
 			}
 			obs.ResponseWritten(f.requestID, c.id, f.responseError, errs, len(p)-4, f.responseCause)
 		}
+	}
+	if closeAfter && err == nil {
+		_ = c.Close()
 	}
 	return n, err
 }

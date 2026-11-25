@@ -485,9 +485,35 @@ val verifiedForPinning by tasks.registering {
     dependsOn(verifyVersionCoherence, verifyPackageClassification, verifyPackageClassificationBites, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
 }
 
+/**
+ * What makes two builds of one revision differ: the `<lastUpdated>` of every `maven-metadata.xml` the publication writes is the time it
+ * was written (and so are its four checksum files), and nothing else of the staging repository is. A pin is identified by its checksum,
+ * so the time is fixed to the commit time of the revision, and the checksum files are written again to match (investigated 2026-11-25,
+ * pin 13 built twice: the only differing files were these).
+ */
+val normalizeStagingMetadata by tasks.registering {
+    description = "Fixes the publication time of the staging repository's maven-metadata.xml to the revision's commit time, so a pin is byte-reproducible."
+    dependsOn(verifiedForPinning)
+    doLast {
+        val committed = java.time.Instant.ofEpochSecond(gitOutput("show", "-s", "--format=%ct", "HEAD").toLong())
+        val stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(java.time.ZoneOffset.UTC).format(committed)
+        val digests = mapOf("md5" to "MD5", "sha1" to "SHA-1", "sha256" to "SHA-256", "sha512" to "SHA-512")
+        stagingRepo.get().asFile.walkTopDown().filter { it.isFile && it.name == "maven-metadata.xml" }.forEach { metadata ->
+            val text = metadata.readText().replace(Regex("<lastUpdated>\\d+</lastUpdated>"), "<lastUpdated>$stamp</lastUpdated>")
+            metadata.writeText(text)
+            val bytes = metadata.readBytes()
+            digests.forEach { (suffix, algorithm) ->
+                File(metadata.parentFile, "${metadata.name}.$suffix").writeText(
+                    MessageDigest.getInstance(algorithm).digest(bytes).joinToString("") { "%02x".format(it) },
+                )
+            }
+        }
+    }
+}
+
 val writePinManifest by tasks.registering {
     description = "Writes the manifest of a pin: version, source revision, platforms, pending gates and the checksum of every staged file."
-    dependsOn(verifiedForPinning, stageHostForPin)
+    dependsOn(verifiedForPinning, stageHostForPin, normalizeStagingMetadata)
     doLast {
         val revision = gitOutput("rev-parse", "HEAD")
         val dirty = gitOutput("status", "--porcelain").isNotEmpty()
