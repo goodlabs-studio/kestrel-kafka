@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
@@ -20,32 +23,78 @@ func replayResponse(name string) *patch {
 		ReplayResponse: &wire.RuleAction_PatchResponse_ReplayResponse{Snapshot: name}}}
 }
 
-// Given a captured Metadata answer and a cluster that then loses the topic, when the next Metadata request is replayed with the
-// snapshot, then the client is told what the cluster said before (the topic, with no error), while a request nobody replays is
-// answered with what is true now: only what the client is told was stale, never the cluster.
+// produceOne appends one record to t-0 with an unmodified Kafka client and waits for the acknowledgment.
+func produceOne(t *testing.T, addr string) {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(addr), kgo.DefaultProduceTopic("t"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cl.ProduceSync(ctx, &kgo.Record{Value: []byte("x")}).FirstErr(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// highWatermarkOf is the high watermark a Fetch of t-0 from offset 0, written by hand (version 11), reports.
+func highWatermarkOf(t *testing.T, addr string) int64 {
+	t.Helper()
+	req := kmsg.NewPtrFetchRequest()
+	req.SetVersion(11)
+	req.ReplicaID = -1
+	req.MaxWaitMillis = 100
+	req.MinBytes = 1
+	req.MaxBytes = 1 << 20
+	rt := kmsg.NewFetchRequestTopic()
+	rt.Topic = "t"
+	rp := kmsg.NewFetchRequestTopicPartition()
+	rp.CurrentLeaderEpoch = -1
+	rp.LastFetchedEpoch = -1
+	rp.LogStartOffset = -1
+	rp.PartitionMaxBytes = 1 << 20
+	rt.Partitions = append(rt.Partitions, rp)
+	req.Topics = append(req.Topics, rt)
+	resp := kmsg.NewPtrFetchResponse()
+	resp.SetVersion(11)
+	if err := resp.ReadFrom(rawExchange(t, addr, req, 11)); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Topics) != 1 || len(resp.Topics[0].Partitions) != 1 {
+		t.Fatalf("the answer has the one partition asked for: %+v", resp.Topics)
+	}
+	return resp.Topics[0].Partitions[0].HighWatermark
+}
+
+// Given a captured Fetch answer and a log that then grows, when the next Fetch is replayed with the snapshot, then the client is
+// told the end the log had (stale), while a Fetch nobody replays reports the real one: only what the client is told was stale.
 func TestAReplayedResponseIsStaleAndTheClusterMovedOn(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
 	addr := started.BootstrapAddresses[0]
 
-	h.armPatch(t, patchRule("keep", 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, captureResponse("before")))
-	captured := metadataOf(t, addr)
-	if len(captured.Topics) != 1 || captured.Topics[0].ErrorCode != 0 {
-		t.Fatalf("a capture delivers the genuine answer unchanged: %+v", captured.Topics)
+	produceOne(t, addr)
+	before := highWatermarkOf(t, addr)
+	if before != 1 {
+		t.Fatalf("one record is in the log: %d", before)
 	}
 
-	if err := h.mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_DeleteTopic_{
-		DeleteTopic: &wire.ClusterMutation_DeleteTopic{Topic: "t"}}}); err != nil {
-		t.Fatal(err)
+	h.armPatch(t, patchRule("keep", 1, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, captureResponse("before")))
+	if got := highWatermarkOf(t, addr); got != before {
+		t.Fatalf("a capture delivers the genuine answer unchanged: %d", got)
+	}
+	produceOne(t, addr)
+	if now := highWatermarkOf(t, addr); now != 2 {
+		t.Fatalf("the log grew, and an answer nobody selected is current: %d", now)
 	}
 
-	h.armPatch(t, patchRule("stale", 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, replayResponse("before")))
-	stale := metadataOf(t, addr)
-	if len(stale.Topics) != 1 || stale.Topics[0].ErrorCode != 0 || len(stale.Topics[0].Partitions) != 1 {
-		t.Fatalf("the replayed answer is the one captured, topic included: %+v", stale.Topics)
+	h.armPatch(t, patchRule("stale", 1, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, replayResponse("before")))
+	if got := highWatermarkOf(t, addr); got != before {
+		t.Fatalf("the replayed answer is the one captured, stale though the log moved on: %d", got)
 	}
-	if now := metadataOf(t, addr); len(now.Topics) != 1 || now.Topics[0].ErrorCode == 0 {
-		t.Fatalf("the cluster really lost the topic, and the next answer says so: %+v", now.Topics)
+	if got := highWatermarkOf(t, addr); got != 2 {
+		t.Fatalf("the replay fired once and the cluster is untouched: %d", got)
 	}
 
 	events := h.collectUntil("s1", func(ev *wire.ScenarioEvent) bool {
@@ -68,9 +117,9 @@ func TestReplayingASnapshotNeverCapturedFailsTheSessionAndWritesTheGenuineAnswer
 	started := h.start("s1", spec(1, nil))
 	addr := started.BootstrapAddresses[0]
 
-	h.armPatch(t, patchRule("stale", 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, replayResponse("never")))
-	if got := metadataOf(t, addr); len(got.Topics) != 1 || got.Topics[0].ErrorCode != 0 {
-		t.Fatalf("the genuine answer is written: %+v", got.Topics)
+	h.armPatch(t, patchRule("stale", 1, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, replayResponse("never")))
+	if got := highWatermarkOf(t, addr); got != 0 {
+		t.Fatalf("the genuine answer is written: %d", got)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -89,7 +138,7 @@ func TestReplayingASnapshotNeverCapturedFailsTheSessionAndWritesTheGenuineAnswer
 func TestACaptureIsTheOnlyPatchOfItsRule(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	h.start("s1", spec(1, nil))
-	err, _ := h.tryArm(patchRule("both", 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, captureResponse("x"), dropBroker(0)), "s1")
+	err, _ := h.tryArm(patchRule("both", 1, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, captureResponse("x"), dropBroker(0)), "s1")
 	if err == nil {
 		t.Fatal("a capture beside another patch is refused")
 	}
