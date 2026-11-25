@@ -28,6 +28,7 @@ class ResponseSnapshotContractBitesTest {
     private static Set<CapabilityId> advertised() {
         Set<CapabilityId> all = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
         all.addAll(ObservingBackend.ALL_SNAPSHOTS);
+        all.add(new CapabilityId("cluster.mutation.move-leader"));
         return all;
     }
 

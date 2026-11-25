@@ -460,7 +460,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** What the double can capture and replay: the answer of a Fetch. */
     public static final Set<CapabilityId> ALL_SNAPSHOTS = Set.of(
             new CapabilityId("fault.before-send.patch.api-1.capture-response"),
-            new CapabilityId("fault.before-send.patch.api-1.replay-response"));
+            new CapabilityId("fault.before-send.patch.api-1.replay-response"),
+            new CapabilityId("fault.before-send.patch.api-3.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-3.replay-response"));
 
     private volatile SnapshotFlaw snapshotFlaw = SnapshotFlaw.NONE;
 
@@ -1377,6 +1379,15 @@ public final class ObservingBackend implements ClusterBackend {
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
                         && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
                     setAvailability(set);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move
+                        && advertised.contains(new CapabilityId("cluster.mutation.move-leader"))) {
+                    synchronized (lock) {
+                        if (!frozen) {
+                            leaders.put(move.partition(), move.newLeader().value());
+                        }
+                    }
                     return;
                 }
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost set
@@ -3026,11 +3037,29 @@ public final class ObservingBackend implements ClusterBackend {
         /** What the genuine Metadata answer reports: two brokers, partition 0 led by broker 0 with no error. */
         ResponsePatchContract.MetadataAnswer metadata() {
             Map<Integer, String> brokers = reportedBrokers();
-            int leader = 0;
+            int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
             int error = 0;
-            java.util.List<Integer> replicas = java.util.List.of(0);
-            java.util.List<Integer> isr = java.util.List.of(0);
+            java.util.List<Integer> replicas = java.util.List.of(leader);
+            java.util.List<Integer> isr = java.util.List.of(leader);
+            ResponsePatchContract.MetadataAnswer replayed = null;
             for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.METADATA)) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
+                    metadataSnapshots.put(capture.snapshot(), new ResponsePatchContract.MetadataAnswer(
+                            brokers, leader, error, replicas, isr));
+                    if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
+                        leader = -1;
+                    }
+                }
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
+                    if (snapshotFlaw == SnapshotFlaw.REPLAY_FREEZES_THE_CLUSTER) {
+                        synchronized (lock) {
+                            frozen = true;
+                        }
+                    }
+                    if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {
+                        replayed = metadataSnapshots.get(replay.snapshot());
+                    }
+                }
                 if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionReplicas set) {
                     replicas = set.replicas();
                     isr = set.isr();
@@ -3044,6 +3073,14 @@ public final class ObservingBackend implements ClusterBackend {
                 } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError set) {
                     error = set.error().value();
                 }
+            }
+            if (snapshotFlaw == SnapshotFlaw.EVERY_ANSWER_IS_CAPTURED) {
+                for (String name : metadataSnapshots.keySet()) {
+                    metadataSnapshots.put(name, new ResponsePatchContract.MetadataAnswer(brokers, leader, error, replicas, isr));
+                }
+            }
+            if (replayed != null) {
+                return replayed;
             }
             return new ResponsePatchContract.MetadataAnswer(brokers, leader, error, replicas, isr);
         }
@@ -3078,6 +3115,7 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private final Map<TopicPartition, Integer> leaders = new java.util.HashMap<>();
+        private final Map<String, ResponsePatchContract.MetadataAnswer> metadataSnapshots = new java.util.HashMap<>();
 
         int leaderOf(TopicPartition partition) {
             synchronized (lock) {

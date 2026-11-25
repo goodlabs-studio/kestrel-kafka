@@ -46,6 +46,9 @@ public interface ResponseSnapshotContract extends ObservationFixture {
     CapabilityId CAPTURE = new CapabilityId("fault.before-send.patch.api-1.capture-response");
     CapabilityId REPLAY = new CapabilityId("fault.before-send.patch.api-1.replay-response");
 
+    CapabilityId CAPTURE_METADATA = new CapabilityId("fault.before-send.patch.api-3.capture-response");
+    CapabilityId REPLAY_METADATA = new CapabilityId("fault.before-send.patch.api-3.replay-response");
+
     /** Whether {@code capability} is a capture or a replay cell. */
     static boolean isSnapshotId(CapabilityId capability) {
         return capability.value().matches("fault\\.before-send\\.patch\\.api-\\d+\\.(capture|replay)-response");
@@ -119,6 +122,72 @@ public interface ResponseSnapshotContract extends ObservationFixture {
                         .isEqualTo(1);
             }
             ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    /**
+     * The same, for a Metadata answer: a leader move that follows the capture makes the replayed answer stale (it still names the old
+     * leader) while the cluster, and the next answer, name the new one.
+     */
+    @Test
+    default void aMetadataAnswerIsCapturedAndReplayedStaleAfterTheLeaderMoves() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CAPTURE_METADATA), CAPTURE_METADATA + " is not advertised");
+        assertThat(createBackend().capabilities().supports(REPLAY_METADATA))
+                .as("a capture is advertised only with the replay that gives it meaning").isTrue();
+        requireObservation();
+        requireArming();
+        ResponsePatchContract.PatchTraffic traffic = requireSnapshotTraffic();
+        ClusterSpecification spec = new ClusterSpecification(2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
+        try (ClusterSession session = createBackend().start(spec)) {
+            ResponsePatchContract.MetadataAnswer before = traffic.metadata(session, 0);
+            assertThat(before.leader()).isNotNegative();
+
+            RequestSelector selector = new RequestSelector(new KafkaApiKey((short) 3), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
+            FaultRule capture = new FaultRule(new RuleId("capture-metadata"), selector, RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(new ResponsePatch.CaptureResponse(SNAPSHOT))));
+            assertThat(FaultCapabilities.required(capture)).contains(CAPTURE_METADATA);
+            ArmedRule armed = session.faults().arm(capture);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+            assertThat(traffic.metadata(session, 0)).as("a capture delivers the genuine answer unchanged").isEqualTo(before);
+
+            int target = before.leader() == 0 ? 1 : 0;
+            session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(
+                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0),
+                    new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(target)));
+            assertThat(traffic.metadata(session, 0).leader()).as("an answer nobody selected is current: the leader moved").isEqualTo(target);
+
+            FaultRule replay = new FaultRule(new RuleId("replay-metadata"), selector, RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(new ResponsePatch.ReplayResponse(SNAPSHOT))));
+            assertThat(FaultCapabilities.required(replay)).contains(REPLAY_METADATA);
+            session.faults().arm(replay);
+            assertThat(traffic.metadata(session, 0))
+                    .as("the replayed answer is the one captured: it still names the old leader").isEqualTo(before);
+            assertThat(traffic.metadata(session, 0).leader())
+                    .as("the replay fired once and changed nothing of the cluster: the next answer names the new leader").isEqualTo(target);
+            int back = before.leader();
+            session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(
+                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0),
+                    new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(back)));
+            assertThat(traffic.metadata(session, 0).leader())
+                    .as("the cluster is still live after a replay: a later move is seen").isEqualTo(back);
+
+            for (String id : List.of("capture-metadata", "replay-metadata")) {
+                ScenarioEvent.FaultApplied applied = probe.awaitFirst(ScenarioEvent.FaultApplied.class,
+                                f -> f.ruleId().value().equals(id), observationTimeout())
+                        .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
+                assertThat(applied.phase()).as("%s is recorded at before-send", id).isEqualTo(RequestPhase.BEFORE_SEND);
+                long boundary = traffic.lastRecordedSequence(session);
+                assertThat(probe.awaitSequence(boundary, observationTimeout()))
+                        .as("%s: the trace is delivered; subscription error %s", id, probe.error()).isTrue();
+                assertThat(probe.events().stream()
+                                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w
+                                        && w.requestId().equals(applied.requestId())
+                                        && w.causedBy().equals(Optional.of(applied.eventId())))
+                                .count())
+                        .as("%s: the response recorded for that request is attributed to the fault", id)
+                        .isEqualTo(1);
+            }
         }
     }
 }
