@@ -224,7 +224,7 @@ public interface CloseBrokerConnectionsContract extends ObservationFixture {
     }
 
     @Test
-    default void aBrokerTheClusterDoesNotHaveIsAnErrorNeverANoOp() {
+    default void closingTheConnectionsOfABrokerTheClusterDoesNotHaveIsAnErrorNeverANoOp() {
         Assumptions.assumeTrue(createBackend().capabilities().supports(CLOSE_CONNECTIONS),
                 "close-broker-connections is not advertised");
         try (ClusterSession session = createBackend().start(sampleSpec())) {
@@ -234,7 +234,7 @@ public interface CloseBrokerConnectionsContract extends ObservationFixture {
     }
 
     @Test
-    default void whatTheBackendDoesNotAdvertiseIsRefusedNamingTheMissingId() {
+    default void closingConnectionsIsRefusedNamingTheMissingIdWhenNotAdvertised() {
         Set<CapabilityId> have = createBackend().capabilities().supported();
         Assumptions.assumeTrue(!have.contains(CLOSE_CONNECTIONS), "close-broker-connections is advertised");
         try (ClusterSession session = createBackend().start(sampleSpec())) {
