@@ -42,6 +42,15 @@ final class NativePatchProbe {
                 .orElseThrow(() -> new AssertionError("the answer has no entry for " + group)).errorCode();
     }
 
+    /** The broker the answer names as the coordinator of {@code group}, and nothing else of it: no client follows or repairs it. */
+    static int findCoordinatorNode(String address, String group) {
+        FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 0).setCoordinatorKeys(List.of(group));
+        ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, FIND_COORDINATOR, data);
+        FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), FIND_COORDINATOR);
+        return response.coordinators().stream().filter(c -> c.key().equals(group)).findFirst()
+                .orElseThrow(() -> new AssertionError("the answer has no entry for " + group)).nodeId();
+    }
+
     /** The high watermark and the last stable offset the answer reports for {@code topic}-0, fetched from offset 0. */
     static long[] fetchOffsets(String address, String topic) {
         FetchRequestData data = new FetchRequestData()

@@ -49,6 +49,22 @@ public interface ResponseSnapshotContract extends ObservationFixture {
     CapabilityId CAPTURE_METADATA = new CapabilityId("fault.before-send.patch.api-3.capture-response");
     CapabilityId REPLAY_METADATA = new CapabilityId("fault.before-send.patch.api-3.replay-response");
 
+    CapabilityId CAPTURE_COORDINATOR = new CapabilityId("fault.before-send.patch.api-10.capture-response");
+    CapabilityId REPLAY_COORDINATOR = new CapabilityId("fault.before-send.patch.api-10.replay-response");
+
+    /** How a client of the cluster learns which broker coordinates a group, as the rehash contract reads it. */
+    default Optional<CoordinatorRehashContract.CoordinatorView> snapshotCoordinatorView() {
+        return Optional.empty();
+    }
+
+    /**
+     * A client that follows a coordinator answer, is told by the broker it asked that it is not the coordinator, and asks again:
+     * what a real client does with a stale answer. Optional, because only a backend with such a client can show it.
+     */
+    default Optional<CoordinatorRehashContract.CoordinatorView> snapshotRepairingClientView() {
+        return Optional.empty();
+    }
+
     /** Whether {@code capability} is a capture or a replay cell. */
     static boolean isSnapshotId(CapabilityId capability) {
         return capability.value().matches("fault\\.before-send\\.patch\\.api-\\d+\\.(capture|replay)-response");
@@ -187,6 +203,78 @@ public interface ResponseSnapshotContract extends ObservationFixture {
                                 .count())
                         .as("%s: the response recorded for that request is attributed to the fault", id)
                         .isEqualTo(1);
+            }
+        }
+    }
+
+    /**
+     * The same, for a FindCoordinator answer, which ORKA's scenarios need stale: a coordinator answer captured before the coordinators
+     * are rehashed and replayed after names the old coordinator while the cluster, and the next answer, name the new one, and a client
+     * that follows the stale answer is repaired by the next. The rehash is global, so the contract rehashes until the group it captured
+     * has moved, which it must eventually do.
+     */
+    @Test
+    default void aCoordinatorAnswerIsCapturedAndReplayedStaleAfterTheCoordinatorsAreRehashed() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CAPTURE_COORDINATOR), CAPTURE_COORDINATOR + " is not advertised");
+        assertThat(createBackend().capabilities().supports(REPLAY_COORDINATOR))
+                .as("a capture is advertised only with the replay that gives it meaning").isTrue();
+        requireObservation();
+        requireArming();
+        CoordinatorRehashContract.CoordinatorView view = snapshotCoordinatorView().orElseThrow(() -> new AssertionError(
+                "the backend advertises capture and replay of a coordinator answer but its test class supplies no CoordinatorView to prove it"));
+        ClusterSpecification spec = new ClusterSpecification(3, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
+        String group = "snapshot-group";
+        try (ClusterSession session = createBackend().start(spec)) {
+            RequestSelector selector = new RequestSelector(new KafkaApiKey((short) 10), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
+            FaultRule capture = new FaultRule(new RuleId("capture-coordinator"), selector, RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(new ResponsePatch.CaptureResponse(SNAPSHOT))));
+            assertThat(FaultCapabilities.required(capture)).contains(CAPTURE_COORDINATOR);
+            ArmedRule armed = session.faults().arm(capture);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+
+            int captured = view.coordinatorOf(session, group);
+            assertThat(captured).as("a capture delivers a coordinator of the cluster").isBetween(0, 2);
+            assertThat(view.coordinatorOf(session, group)).as("and delivers it unchanged: the next, native, answer is the same")
+                    .isEqualTo(captured);
+
+            int now = captured;
+            for (int rehashes = 0; rehashes < 30 && now == captured; rehashes++) {
+                session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RehashCoordinators());
+                now = view.coordinatorOf(session, group);
+            }
+            assertThat(now).as("rehashing the coordinators moves the group, as a client reads it").isNotEqualTo(captured);
+
+            FaultRule replay = new FaultRule(new RuleId("replay-coordinator"), selector, RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(new ResponsePatch.ReplayResponse(SNAPSHOT))));
+            assertThat(FaultCapabilities.required(replay)).contains(REPLAY_COORDINATOR);
+            session.faults().arm(replay);
+            assertThat(view.coordinatorOf(session, group))
+                    .as("the replayed answer is the one captured: stale, the old coordinator").isEqualTo(captured);
+            assertThat(view.coordinatorOf(session, group))
+                    .as("the replay fired once and changed nothing of the cluster: the next answer repairs it").isEqualTo(now);
+            final int current = now;
+            snapshotRepairingClientView().ifPresent(client -> {
+                FaultRule again = new FaultRule(new RuleId("replay-coordinator-again"), selector, RequestPhase.BEFORE_SEND,
+                        new RuleAction.PatchResponse(List.of(new ResponsePatch.ReplayResponse(SNAPSHOT))));
+                session.faults().arm(again);
+                assertThat(client.coordinatorOf(session, group))
+                        .as("a client that follows the stale answer is repaired by the next: the broker it was sent to is not the "
+                                + "coordinator, and the coordinator it learns afterwards is the current one").isEqualTo(current);
+            });
+            int before = now;
+            int after = now;
+            for (int rehashes = 0; rehashes < 30 && after == before; rehashes++) {
+                session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RehashCoordinators());
+                after = view.coordinatorOf(session, group);
+            }
+            assertThat(after).as("the cluster is still live after a replay: a later rehash is still seen").isNotEqualTo(before);
+
+            for (String id : List.of("capture-coordinator", "replay-coordinator")) {
+                ScenarioEvent.FaultApplied applied = probe.awaitFirst(ScenarioEvent.FaultApplied.class,
+                                f -> f.ruleId().value().equals(id), observationTimeout())
+                        .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
+                assertThat(applied.phase()).as("%s is recorded at before-send", id).isEqualTo(RequestPhase.BEFORE_SEND);
             }
         }
     }

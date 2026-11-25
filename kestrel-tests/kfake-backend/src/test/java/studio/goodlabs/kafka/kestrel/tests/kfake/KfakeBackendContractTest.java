@@ -365,6 +365,19 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> snapshotCoordinatorView() {
+        // A request written by hand, whose answer no client follows or repairs.
+        return Optional.of((session, group) ->
+                NativePatchProbe.findCoordinatorNode(session.bootstrapEndpoints().addresses().get(0), group));
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> snapshotRepairingClientView() {
+        // An unmodified admin client, which follows a stale coordinator, is told it is not one, and asks again.
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<PatchTraffic> snapshotTraffic() {
         return Optional.of(traffic());
     }

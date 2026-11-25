@@ -29,6 +29,7 @@ class ResponseSnapshotContractBitesTest {
         Set<CapabilityId> all = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
         all.addAll(ObservingBackend.ALL_SNAPSHOTS);
         all.add(new CapabilityId("cluster.mutation.move-leader"));
+        all.add(CoordinatorRehashContract.REHASH_COORDINATORS);
         return all;
     }
 
@@ -46,6 +47,11 @@ class ResponseSnapshotContractBitesTest {
             @Override
             public int observationRetention() {
                 return RETENTION;
+            }
+
+            @Override
+            public Optional<CoordinatorRehashContract.CoordinatorView> snapshotCoordinatorView() {
+                return Optional.of(backend.coordinatorView());
             }
 
             @Override

@@ -463,12 +463,19 @@ public final class ObservingBackend implements ClusterBackend {
         REPLAY_FREEZES_THE_CLUSTER
     }
 
+    /** How a client asks the double who coordinates a group: through FindCoordinator, which a patch can capture and replay. */
+    public CoordinatorRehashContract.CoordinatorView coordinatorView() {
+        return (session, group) -> ((Session) session).coordinatorOf(group);
+    }
+
     /** What the double can capture and replay: the answer of a Fetch. */
     public static final Set<CapabilityId> ALL_SNAPSHOTS = Set.of(
             new CapabilityId("fault.before-send.patch.api-1.capture-response"),
             new CapabilityId("fault.before-send.patch.api-1.replay-response"),
             new CapabilityId("fault.before-send.patch.api-3.capture-response"),
-            new CapabilityId("fault.before-send.patch.api-3.replay-response"));
+            new CapabilityId("fault.before-send.patch.api-3.replay-response"),
+            new CapabilityId("fault.before-send.patch.api-10.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-10.replay-response"));
 
     private volatile SnapshotFlaw snapshotFlaw = SnapshotFlaw.NONE;
 
@@ -1388,6 +1395,15 @@ public final class ObservingBackend implements ClusterBackend {
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
                         && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
                     setAvailability(set);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RehashCoordinators
+                        && advertised.contains(CoordinatorRehashContract.REHASH_COORDINATORS)) {
+                    synchronized (lock) {
+                        if (!frozen) {
+                            coordinatorEpoch++;
+                        }
+                    }
                     return;
                 }
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move
@@ -3136,6 +3152,41 @@ public final class ObservingBackend implements ClusterBackend {
 
         private final Map<TopicPartition, Integer> leaders = new java.util.HashMap<>();
         private final Map<String, ResponsePatchContract.MetadataAnswer> metadataSnapshots = new java.util.HashMap<>();
+        private final Map<String, Integer> coordinatorSnapshots = new java.util.HashMap<>();
+        private int coordinatorEpoch;
+
+        /** The coordinator of a group as a client learns it from one FindCoordinator, as captured or replayed by a patch. */
+        int coordinatorOf(String group) {
+            int node;
+            synchronized (lock) {
+                node = Math.floorMod(group.hashCode() + coordinatorEpoch, 3);
+            }
+            Integer replayed = null;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 10))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
+                    coordinatorSnapshots.put(capture.snapshot(), node);
+                    if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
+                        node = -1;
+                    }
+                }
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
+                    if (snapshotFlaw == SnapshotFlaw.REPLAY_FREEZES_THE_CLUSTER) {
+                        synchronized (lock) {
+                            frozen = true;
+                        }
+                    }
+                    if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {
+                        replayed = coordinatorSnapshots.get(replay.snapshot());
+                    }
+                }
+            }
+            if (snapshotFlaw == SnapshotFlaw.EVERY_ANSWER_IS_CAPTURED) {
+                for (String name : coordinatorSnapshots.keySet()) {
+                    coordinatorSnapshots.put(name, node);
+                }
+            }
+            return replayed != null ? replayed : node;
+        }
 
         int leaderOf(TopicPartition partition) {
             synchronized (lock) {

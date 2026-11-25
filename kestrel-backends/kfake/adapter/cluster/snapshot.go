@@ -3,6 +3,9 @@ package cluster
 import (
 	"encoding/binary"
 	"fmt"
+
+	"github.com/twmb/franz-go/pkg/kbin"
+	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
 // Capture and replay of a response (ADR-0015 amendment, "response capture and replay"). Both are operations of the closed
@@ -58,15 +61,68 @@ func (t *Transport) replay(name string, api, version int16, p []byte) ([]byte, e
 	if !ok {
 		return nil, fmt.Errorf("transport: the snapshot %q was never captured, so it cannot be replayed", name)
 	}
-	if s.api != api || s.version != version {
-		return nil, fmt.Errorf("transport: the snapshot %q answers API %d version %d, not API %d version %d", name, s.api, s.version, api, version)
+	if s.api != api {
+		return nil, fmt.Errorf("transport: the snapshot %q answers API %d, not API %d", name, s.api, api)
 	}
 	if len(p) < 8 {
 		return nil, fmt.Errorf("transport: a response with no correlation id cannot be replaced by a snapshot")
 	}
-	out := make([]byte, 4+len(s.body))
-	binary.BigEndian.PutUint32(out[:4], uint32(len(s.body)))
-	copy(out[4:], s.body)
+	body := s.body
+	if s.version != version {
+		// The client asked at another version than the one captured: the snapshot is decoded where it was captured and encoded at
+		// the version of the request, which drops what that version does not carry and fills what it does, as a broker answering
+		// that request would (ORKA's fakekafka does the same). Only the APIs whose versions differ in representation, not in
+		// meaning, are normalised; the others need the same version.
+		var err error
+		if body, err = normalizeSnapshot(api, s.version, version, s.body); err != nil {
+			return nil, fmt.Errorf("transport: the snapshot %q (API %d version %d) cannot answer version %d: %w", name, api, s.version, version, err)
+		}
+	}
+	out := make([]byte, 4+len(body))
+	binary.BigEndian.PutUint32(out[:4], uint32(len(body)))
+	copy(out[4:], body)
 	copy(out[4:8], p[4:8]) // the request's own correlation id
 	return out, nil
+}
+
+// normalizeSnapshot re-encodes a captured response body (correlation id, [tagged fields], body) from one version to another.
+func normalizeSnapshot(api, from, to int16, body []byte) ([]byte, error) {
+	if api != int16(kmsg.Metadata) && api != int16(kmsg.FindCoordinator) {
+		return nil, fmt.Errorf("versions of this API differ in meaning, not only in representation")
+	}
+	src := kmsg.ResponseForKey(api)
+	src.SetVersion(from)
+	r := kbin.Reader{Src: body}
+	corr := r.Int32()
+	if src.IsFlexible() {
+		kmsg.SkipTags(&r)
+	}
+	if err := safeReadFrom(src, r.Src); err != nil {
+		return nil, fmt.Errorf("the snapshot did not decode: %w", err)
+	}
+	if fc, ok := src.(*kmsg.FindCoordinatorResponse); ok {
+		if err := normalizeFindCoordinator(fc, to); err != nil {
+			return nil, err
+		}
+	}
+	src.SetVersion(to)
+	out := binary.BigEndian.AppendUint32(nil, uint32(corr))
+	if src.IsFlexible() {
+		out = append(out, 0) // no tagged fields in the header
+	}
+	return src.AppendTo(out), nil
+}
+
+// normalizeFindCoordinator moves the one coordinator between its two representations: before version 4 an answer is for one key and
+// carries it at the top, from version 4 it carries one entry per key. Upwards is refused: a version-3 answer does not say which key it
+// was for, and an entry under a guessed key would be a coordinator for a group nobody asked about.
+func normalizeFindCoordinator(r *kmsg.FindCoordinatorResponse, to int16) error {
+	if to >= 4 && len(r.Coordinators) == 0 {
+		return fmt.Errorf("an answer before version 4 does not name the key it was for, so it cannot answer a request that asks by key")
+	}
+	if to < 4 && len(r.Coordinators) > 0 {
+		c := r.Coordinators[0]
+		r.NodeID, r.Host, r.Port, r.ErrorCode, r.ErrorMessage = c.NodeID, c.Host, c.Port, c.ErrorCode, c.ErrorMessage
+	}
+	return nil
 }
