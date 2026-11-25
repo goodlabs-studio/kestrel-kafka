@@ -68,7 +68,7 @@ the ORKA repository can say.
 | Requirement (needs document) | Disposition | Evidence or limitation |
 | --- | --- | --- |
 | Events carry the fields the ORKA recorder reads: node, version | implemented and contract-verified | `RequestObserved.broker` and the API version (`ObservationContract`) |
-| ... response error code | implemented and contract-verified | `observation.field.response-written.errors` (`ResponseErrors`, top-level and per partition) |
+| ... response error code | implemented and contract-verified | `observation.field.response-written.errors` (`ResponseErrors`, top-level and per partition; per resource, with its type and name, for DescribeConfigs; also the top-level code of SaslHandshake, where the code of the frame written is reported, including the transport-substituted `UNSUPPORTED_SASL_MECHANISM`, and of PushTelemetry, and the partitions of OffsetForLeaderEpoch: ADR-0006 amendment of #56, `ResponseErrorsContract`, ORKA ledger gap G05 / F-SUB-3) |
 | ... producer id, epoch, base sequence | implemented and contract-verified | `ProducerIdentity` (id, epoch, transactional id, a base sequence per batch), `ProducerIdentityContract` |
 | ... fetch session id, epoch, forgotten partitions | implemented and contract-verified | `FetchSession`, `FetchSessionContract` |
 | ... group member id, instance id, generation or member epoch | implemented and contract-verified | `GroupMember`, `GroupMemberContract` |

@@ -888,6 +888,7 @@ message ResponseErrors {
       TopicEntity topic = 2;             // a whole topic
       string group_id = 3;               // a consumer group
       string coordinator_key = 4;        // the key a coordinator lookup was for
+      ConfigResource config_resource = 5;  // a configuration resource (DescribeConfigs)
     }
     int32 error_code = 10;
     // The group an entity of an OffsetFetch v8+ response belongs to; unset when it belongs to none.
@@ -898,6 +899,11 @@ message ResponseErrors {
       string topic_name = 1;
       string topic_id = 2;  // hex, only when the backend could not resolve the id
     }
+  }
+  // A configuration resource as the wire names it: its type (2 topic, 4 broker, ...) and its name.
+  message ConfigResource {
+    int32 resource_type = 1;
+    string name = 2;
   }
   optional int32 top_level_error_code = 1;
   repeated EntityError entities = 2;

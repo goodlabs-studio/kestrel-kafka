@@ -300,6 +300,16 @@ final class KafkaTraffic
         waitForRecordedEvents(session);
     }
 
+    /** A request written by hand, whose answer is read off the wire by the Apache Kafka message classes. */
+    @Override
+    public studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors askByHand(
+            ClusterSession session, studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.HandRequest request) {
+        studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors answered =
+                NativeAnswerProbe.ask(session.bootstrapEndpoints().addresses().get(0), request);
+        waitForRecordedEvents(session);
+        return answered;
+    }
+
     /** A consumer that asks for an offset far beyond the end of the log, so the Fetch reports the partition out of range. */
     @Override
     public void fetchBeyondTheEndOfTheLog(ClusterSession session) {

@@ -103,9 +103,9 @@ func TestGroupResponsesReportTheirTopLevelCode(t *testing.T) {
 }
 
 func TestAnApiWithoutAnExtractorReportsNothing(t *testing.T) {
-	resp := kmsg.NewPtrDescribeConfigsResponse()
-	resp.Version = 4
-	got, err := decodeResponse(32, 4, frameOf(resp, true), nil)
+	resp := kmsg.NewPtrDescribeGroupsResponse() // describes groups with a code each, and has no extractor
+	resp.Version = 5
+	got, err := decodeResponse(15, 5, frameOf(resp, true), nil)
 	if err != nil || got != nil {
 		t.Fatalf("not reported, got %+v, %v", got, err)
 	}
@@ -294,5 +294,95 @@ func TestOffsetFetchBeforeVersion8StaysOnTheTopLevelTopics(t *testing.T) {
 	got, err := decodeResponse(9, 7, frameOf(resp, true), nil)
 	if err != nil || got == nil || code(got.TopLevel) != 0 || len(got.Entities) != 1 || got.Entities[0].Code != 3 || got.Entities[0].Group != "" {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// G05: the four APIs whose answers carried no error identity.
+
+func TestASaslHandshakeReportsItsTopLevelCodeAtEveryVersion(t *testing.T) {
+	for _, v := range []int16{0, 1} {
+		for _, c := range []int16{0, 33} {
+			resp := kmsg.NewPtrSASLHandshakeResponse()
+			resp.Version = v
+			resp.ErrorCode = c
+			resp.SupportedMechanisms = []string{"PLAIN"}
+			got, err := decodeResponse(17, v, frameOf(resp, false), nil)
+			if err != nil || got == nil || got.TopLevel == nil || *got.TopLevel != c || len(got.Entities) != 0 {
+				t.Fatalf("v%d code %d: got %+v, %v", v, c, got, err)
+			}
+		}
+	}
+}
+
+func TestAPushTelemetryReportsItsTopLevelCodeAndZeroIsACarriedValue(t *testing.T) {
+	for _, c := range []int16{0, 117, 118} {
+		resp := kmsg.NewPtrPushTelemetryResponse()
+		resp.ErrorCode = c
+		got, err := decodeResponse(72, 0, frameOf(resp, true), nil)
+		if err != nil || got == nil || got.TopLevel == nil || *got.TopLevel != c || len(got.Entities) != 0 {
+			t.Fatalf("code %d: got %+v, %v", c, got, err)
+		}
+	}
+}
+
+func TestADescribeConfigsReportsACodePerResourceWithItsTypeAndNameAndNoTopLevelCode(t *testing.T) {
+	for _, v := range []int16{0, 2, 4} {
+		resp := kmsg.NewPtrDescribeConfigsResponse()
+		resp.Version = v
+		for _, r := range []struct {
+			name string
+			typ  kmsg.ConfigResourceType
+			code int16
+		}{{"orders", kmsg.ConfigResourceTypeTopic, 0}, {"missing", kmsg.ConfigResourceTypeTopic, 3}, {"1", kmsg.ConfigResourceTypeBroker, 0}} {
+			res := kmsg.NewDescribeConfigsResponseResource()
+			res.ResourceName, res.ResourceType, res.ErrorCode = r.name, r.typ, r.code
+			resp.Resources = append(resp.Resources, res)
+		}
+		got, err := decodeResponse(32, v, frameOf(resp, v >= 4), nil)
+		if err != nil || got == nil {
+			t.Fatalf("v%d: got %+v, %v", v, got, err)
+		}
+		if got.TopLevel != nil {
+			t.Fatalf("v%d: a DescribeConfigs response has no top-level code: %d", v, code(got.TopLevel))
+		}
+		want := []EntityError{
+			{Kind: EntityResource, ResourceType: int8(kmsg.ConfigResourceTypeTopic), Key: "orders", Code: 0},
+			{Kind: EntityResource, ResourceType: int8(kmsg.ConfigResourceTypeTopic), Key: "missing", Code: 3},
+			{Kind: EntityResource, ResourceType: int8(kmsg.ConfigResourceTypeBroker), Key: "1", Code: 0},
+		}
+		if len(got.Entities) != len(want) {
+			t.Fatalf("v%d: entities = %+v", v, got.Entities)
+		}
+		for i := range want {
+			if got.Entities[i] != want[i] {
+				t.Fatalf("v%d: entity %d = %+v, want %+v", v, i, got.Entities[i], want[i])
+			}
+		}
+	}
+}
+
+func TestAnOffsetForLeaderEpochReportsACodePerPartitionAndNoTopLevelCode(t *testing.T) {
+	for _, v := range []int16{0, 3, 4} {
+		resp := kmsg.NewPtrOffsetForLeaderEpochResponse()
+		resp.Version = v
+		topic := kmsg.NewOffsetForLeaderEpochResponseTopic()
+		topic.Topic = "orders"
+		for i, c := range []int16{0, 3, 74} {
+			p := kmsg.NewOffsetForLeaderEpochResponseTopicPartition()
+			p.Partition = int32(i)
+			p.ErrorCode = c
+			topic.Partitions = append(topic.Partitions, p)
+		}
+		resp.Topics = append(resp.Topics, topic)
+		got, err := decodeResponse(23, v, frameOf(resp, v >= 4), nil)
+		if err != nil || got == nil || got.TopLevel != nil || len(got.Entities) != 3 {
+			t.Fatalf("v%d: got %+v, %v", v, got, err)
+		}
+		for i, c := range []int16{0, 3, 74} {
+			e := got.Entities[i]
+			if e.Kind != EntityPartition || e.Topic != "orders" || e.Partition != int32(i) || e.Code != c {
+				t.Fatalf("v%d: entity %d = %+v", v, i, e)
+			}
+		}
 	}
 }

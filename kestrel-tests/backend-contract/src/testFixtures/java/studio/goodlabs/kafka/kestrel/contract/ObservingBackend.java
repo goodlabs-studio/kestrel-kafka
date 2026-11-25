@@ -138,6 +138,18 @@ public final class ObservingBackend implements ClusterBackend {
         ERRORS_PARTITION_CODE_NONE,
         /** An OffsetFetch reports its groups but not the partitions under them. */
         ERRORS_OFFSET_FETCH_NESTED_DROPPED,
+        /** The top-level code of a SaslHandshake and of a PushTelemetry is not reported. */
+        ERRORS_HAND_TOP_LEVEL_DROPPED,
+        /** A SaslHandshake answered UNSUPPORTED_SASL_MECHANISM is reported as the NONE the cluster would have answered. */
+        ERRORS_SASL_ANSWER_NONE,
+        /** A SaslHandshake answered UNSUPPORTED_SASL_MECHANISM is reported on a request that is not the one it answered. */
+        ERRORS_SASL_WRONG_REQUEST,
+        /** The resources of a DescribeConfigs are all reported under the name of the first. */
+        ERRORS_RESOURCE_IDENTITY_LOST,
+        /** A DescribeConfigs and an OffsetForLeaderEpoch are reported with a top-level code they do not have. */
+        ERRORS_HAND_TOP_LEVEL_INVENTED,
+        /** The failed partition of an OffsetForLeaderEpoch is reported as NONE. */
+        ERRORS_EPOCH_PARTITION_CODE_NONE,
         /** The ambiguous commit value is reported as a classic generation. */
         GROUP_COMMIT_VALUE_AS_GENERATION,
         /** The request size is the same whatever the request carried. */
@@ -1294,6 +1306,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendFetches(ClusterSession session, int count) {
                 ((Session) session).handleFetches(count);
+            }
+
+            @Override
+            public ResponseErrors askByHand(ClusterSession session, HandRequest request) {
+                return ((Session) session).handleHandRequest(request);
             }
 
             @Override
@@ -4051,13 +4068,84 @@ public final class ObservingBackend implements ClusterBackend {
             answered(KafkaApiKey.of(9), (short) 9, committed);
         }
 
+        /**
+         * A request written by hand and the answer the cluster gives it. The answer is returned as an independent reader of the
+         * frame would read it; what is recorded is that, with the deliberate flaw of the double, if it has one.
+         */
+        ResponseErrors handleHandRequest(ObservationTraffic.HandRequest hand) {
+            KafkaErrorCode none = KafkaErrorCode.of(0);
+            KafkaErrorCode missing = KafkaErrorCode.of(3);
+            PartitionReference absent = new PartitionReference(new TopicReference.Resolved("missing-topic"), 0);
+            ResponseErrors truth;
+            short version;
+            switch (hand) {
+                case SASL_HANDSHAKE_UNSUPPORTED_MECHANISM:
+                    truth = new ResponseErrors(Optional.of(KafkaErrorCode.of(33)), List.of(), false);
+                    version = 1;
+                    break;
+                case SASL_HANDSHAKE_SUPPORTED_MECHANISM:
+                    truth = new ResponseErrors(Optional.of(none), List.of(), false);
+                    version = 1;
+                    break;
+                case PUSH_TELEMETRY_UNKNOWN_SUBSCRIPTION:
+                    truth = new ResponseErrors(Optional.of(KafkaErrorCode.of(117)), List.of(), false);
+                    version = 0;
+                    break;
+                case DESCRIBE_CONFIGS_PRESENT_AND_MISSING_TOPIC:
+                    truth = new ResponseErrors(Optional.empty(), List.of(
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(2, "contract-topic"), none),
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(2, "missing-topic"), missing)), false);
+                    version = 4;
+                    break;
+                case OFFSET_FOR_LEADER_EPOCH_PRESENT_AND_MISSING_TOPIC:
+                    truth = new ResponseErrors(Optional.empty(), List.of(
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), none),
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(absent), missing)), false);
+                    version = 4;
+                    break;
+                default:
+                    throw new IllegalArgumentException("unknown hand-written request " + hand);
+            }
+            Optional<KafkaErrorCode> top = truth.topLevel();
+            List<ResponseErrors.EntityError> entities = truth.entities();
+            boolean sasl = hand.api() == 17;
+            if (flaw == Flaw.ERRORS_HAND_TOP_LEVEL_DROPPED && (sasl || hand.api() == 72)) {
+                top = Optional.empty();
+            }
+            if (flaw == Flaw.ERRORS_SASL_ANSWER_NONE && hand == ObservationTraffic.HandRequest.SASL_HANDSHAKE_UNSUPPORTED_MECHANISM) {
+                top = Optional.of(none);
+            }
+            if (flaw == Flaw.ERRORS_HAND_TOP_LEVEL_INVENTED && (hand.api() == 32 || hand.api() == 23)) {
+                top = Optional.of(none);
+            }
+            if (flaw == Flaw.ERRORS_RESOURCE_IDENTITY_LOST && hand.api() == 32) {
+                entities = entities.stream()
+                        .map(e -> new ResponseErrors.EntityError(
+                                new ResponseErrors.Entity.ConfigResource(2, "contract-topic"), e.error()))
+                        .toList();
+            }
+            if (flaw == Flaw.ERRORS_EPOCH_PARTITION_CODE_NONE && hand.api() == 23) {
+                entities = entities.stream().map(e -> new ResponseErrors.EntityError(e.entity(), none)).toList();
+            }
+            boolean wrongRequest = flaw == Flaw.ERRORS_SASL_WRONG_REQUEST
+                    && hand == ObservationTraffic.HandRequest.SASL_HANDSHAKE_UNSUPPORTED_MECHANISM;
+            answered(KafkaApiKey.of(hand.api()), version, new ResponseErrors(top, entities, false), wrongRequest);
+            return truth;
+        }
+
         /** A request of some other API and the response written for it, with the errors that response reported. */
         private void answered(KafkaApiKey api, short version, ResponseErrors errors) {
+            answered(api, version, errors, false);
+        }
+
+        /** As above; {@code responseToAnother} writes the response against a request that is not the one that was asked. */
+        private void answered(KafkaApiKey api, short version, ResponseErrors errors, boolean responseToAnother) {
             long requestNumber;
             synchronized (lock) {
                 requestNumber = ++requests;
             }
             RequestId request = new RequestId("req-" + requestNumber);
+            RequestId respondedTo = responseToAnother ? new RequestId("req-" + (requestNumber + 1000)) : request;
             if (!has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 return;
             }
@@ -4065,7 +4153,7 @@ public final class ObservingBackend implements ClusterBackend {
                     eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty())));
             if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        eventId(seq), seq, Instant.now(), respondedTo, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         Optional.of(observed)));
             }

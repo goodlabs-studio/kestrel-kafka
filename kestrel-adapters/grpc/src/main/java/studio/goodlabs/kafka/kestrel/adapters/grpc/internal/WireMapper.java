@@ -1414,6 +1414,9 @@ public final class WireMapper {
                 out.setGroupId(g.groupId());
             } else if (entity.entity() instanceof ResponseErrors.Entity.CoordinatorKey k) {
                 out.setCoordinatorKey(k.key());
+            } else if (entity.entity() instanceof ResponseErrors.Entity.ConfigResource r) {
+                out.setConfigResource(ControlProto.ResponseErrors.ConfigResource.newBuilder()
+                        .setResourceType(r.resourceType()).setName(r.name()));
             } else {
                 throw new IllegalStateException("unmapped response entity " + entity.entity());
             }
@@ -1446,6 +1449,10 @@ public final class WireMapper {
                     break;
                 case COORDINATOR_KEY:
                     mapped = new ResponseErrors.Entity.CoordinatorKey(entity.getCoordinatorKey());
+                    break;
+                case CONFIG_RESOURCE:
+                    mapped = new ResponseErrors.Entity.ConfigResource(
+                            entity.getConfigResource().getResourceType(), entity.getConfigResource().getName());
                     break;
                 default:
                     throw new IllegalArgumentException("a response error names no entity");

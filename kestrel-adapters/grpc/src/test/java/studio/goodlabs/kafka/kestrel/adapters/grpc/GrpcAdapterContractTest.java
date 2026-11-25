@@ -221,6 +221,12 @@ final class HostedTraffic implements ObservationTraffic {
     }
 
     @Override
+    public studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors askByHand(
+            ClusterSession session, HandRequest request) {
+        return direct.askByHand(hosted(session), request);
+    }
+
+    @Override
     public void sendFetches(ClusterSession session, int count) {
         direct.sendFetches(hosted(session), count);
     }

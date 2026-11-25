@@ -352,6 +352,16 @@ class WireMapperTest {
                                         new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("t"), 0)),
                                         KafkaErrorCode.of(0))), false)),
                         Optional.of(cause)),
+                new ScenarioEvent.ResponseWritten(
+                        new EventId("e5e"), 6, WHEN, request, Optional.empty(),
+                        Optional.of(new ResponseErrors(Optional.empty(), List.of(
+                                new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(2, "t"), KafkaErrorCode.of(0)),
+                                new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(4, "t"), KafkaErrorCode.of(3))), false)),
+                        Optional.of(cause)),
+                new ScenarioEvent.ResponseWritten(
+                        new EventId("e5f"), 6, WHEN, request, Optional.empty(),
+                        Optional.of(new ResponseErrors(Optional.of(KafkaErrorCode.of(33)), List.of(), false)),
+                        Optional.of(cause)),
                 new ScenarioEvent.RequestObserved(
                         new EventId("e2g"), 3, WHEN, request, KafkaApiKey.of(18), (short) 3, 0, List.of(), false,
                         Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), true,
