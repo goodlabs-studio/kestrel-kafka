@@ -1174,7 +1174,22 @@ message ResponsePatchSpec {
     // Proposed (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
     SetHighWatermarkPatch set_high_watermark = 8;
     SetLastStableOffsetPatch set_last_stable_offset = 9;
+    // Proposed (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
+    CaptureResponsePatch capture_response = 10;
+    ReplayResponsePatch replay_response = 11;
   }
+}
+
+// Keeps the genuine response of the matched request under `snapshot`, whole as encoded, and delivers it unchanged. Explicit: nothing is
+// captured unless a rule says so, and arming puts no request to the cluster. `snapshot` is `optional`: not set is refused.
+message CaptureResponsePatch {
+  optional string snapshot = 1;
+}
+
+// Answers the matched request with the snapshot of that name instead of its genuine response, under the request's own correlation id.
+// The request is handled natively first, so the cluster moves on and only what the client is told is stale.
+message ReplayResponsePatch {
+  optional string snapshot = 1;
 }
 
 // A FindCoordinator answer that reports an error for one coordinator key. From version 4 an answer has one entry per key and only

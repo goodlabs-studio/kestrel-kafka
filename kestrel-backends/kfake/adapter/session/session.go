@@ -245,8 +245,8 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		return 0, fmt.Errorf("%w: a response is patched before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
 	case r.Action == ActionPatchResponse && len(r.Patches) == 0:
 		return 0, fmt.Errorf("%w: a patch names no operation", requestmatch.ErrInvalidRule)
-	case r.Action == ActionPatchResponse && len(r.Patches) > 1 && cluster.HasCorruption(r.Patches):
-		return 0, fmt.Errorf("%w: a frame corruption is the only patch of its rule", requestmatch.ErrInvalidRule)
+	case r.Action == ActionPatchResponse && len(r.Patches) > 1 && (cluster.HasCorruption(r.Patches) || cluster.HasSnapshotOp(r.Patches)):
+		return 0, fmt.Errorf("%w: a frame corruption, a capture or a replay is the only patch of its rule", requestmatch.ErrInvalidRule)
 	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
 		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
 	}

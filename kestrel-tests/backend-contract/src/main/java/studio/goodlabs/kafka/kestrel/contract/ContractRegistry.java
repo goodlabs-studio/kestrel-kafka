@@ -99,6 +99,9 @@ public final class ContractRegistry {
         if (FrameCorruptionContract.isCorruptionId(capability)) {
             return Optional.of(FrameCorruptionContract.class);
         }
+        if (ResponseSnapshotContract.isSnapshotId(capability)) {
+            return Optional.of(ResponseSnapshotContract.class);
+        }
         if (ResponsePatchContract.isPatchId(capability)) {
             return Optional.of(ResponsePatchContract.class);
         }

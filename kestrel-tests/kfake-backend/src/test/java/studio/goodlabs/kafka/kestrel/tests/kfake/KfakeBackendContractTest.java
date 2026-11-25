@@ -80,6 +80,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.RuleLifetimeContract,
                 studio.goodlabs.kafka.kestrel.contract.TopicLimitContract,
                 studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract,
+                studio.goodlabs.kafka.kestrel.contract.ResponseSnapshotContract,
                 studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract,
                 ClusterMutationContract,
                 LogStartContract,
@@ -360,6 +361,11 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<PatchTraffic> patchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<PatchTraffic> snapshotTraffic() {
         return Optional.of(traffic());
     }
 

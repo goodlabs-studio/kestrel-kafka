@@ -119,6 +119,7 @@ type Transport struct {
 	mu        sync.Mutex
 	conns     map[*tconn]struct{}
 	byRequest map[string]*frame
+	snapshots map[string]snapshot // captured responses by name (snapshot.go); guarded by mu
 	obs       TransportObserver
 	shutdown  bool
 	nextConn  uint64 // the last connection number minted (#120)
@@ -793,11 +794,22 @@ func (c *tconn) Write(p []byte) (int, error) {
 	} else if changed {
 		p = moved
 	}
-	if f.substitute != nil || f.partial != nil || f.patch != nil {
+	capturing := f.patch != nil && IsCapture(f.patch.ops)
+	if capturing {
+		// A capture keeps the genuine response, as the client is about to see it, and delivers it unchanged. Its record is
+		// the fault's own, caused by this request, so a run can say that the capture happened and when.
+		c.t.capture(f.patch.ops[0].Snapshot, f.api, f.version, p)
+		f.responseCause = f.patch.applied()
+	}
+	if f.substitute != nil || f.partial != nil || (f.patch != nil && !capturing) {
 		var replaced []byte
 		var serr error
 		if f.patch != nil {
-			replaced, serr = patchResponse(f.api, f.version, p, f.patch.ops, c.t.resolve)
+			if IsReplay(f.patch.ops) {
+				replaced, serr = c.t.replay(f.patch.ops[0].Snapshot, f.api, f.version, p)
+			} else {
+				replaced, serr = patchResponse(f.api, f.version, p, f.patch.ops, c.t.resolve)
+			}
 		} else if f.substitute != nil {
 			replaced, serr = substituteResponse(f.api, f.version, p, f.substitute.code)
 		} else {

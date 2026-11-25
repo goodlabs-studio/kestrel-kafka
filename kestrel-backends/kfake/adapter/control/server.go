@@ -1242,6 +1242,18 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetThrottle, Millis: p.GetSetThrottle().GetMillis()}, nil
 	}
+	if c := p.GetCaptureResponse(); c != nil {
+		if c.GetSnapshot() == "" {
+			return cluster.PatchOp{}, errors.New("a capture names its snapshot")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchCaptureResponse, Snapshot: c.GetSnapshot()}, nil
+	}
+	if c := p.GetReplayResponse(); c != nil {
+		if c.GetSnapshot() == "" {
+			return cluster.PatchOp{}, errors.New("a replay names its snapshot")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchReplayResponse, Snapshot: c.GetSnapshot()}, nil
+	}
 	if c := p.GetCorruptFrame(); c != nil {
 		switch c.GetMode() {
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_WRONG_CORRELATION_ID:

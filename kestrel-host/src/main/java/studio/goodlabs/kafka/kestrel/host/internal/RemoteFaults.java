@@ -121,6 +121,16 @@ final class RemoteFaults {
                     throw new IllegalArgumentException("a set-throttle patch states its time (0 is real)");
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(wire.getSetThrottle().getMillis());
+            case CAPTURE_RESPONSE:
+                if (!wire.getCaptureResponse().hasSnapshot()) {
+                    throw new IllegalArgumentException("a capture names its snapshot");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse(wire.getCaptureResponse().getSnapshot());
+            case REPLAY_RESPONSE:
+                if (!wire.getReplayResponse().hasSnapshot()) {
+                    throw new IllegalArgumentException("a replay names its snapshot");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse(wire.getReplayResponse().getSnapshot());
             case CORRUPT_FRAME: {
                 if (!wire.getCorruptFrame().hasMode()) {
                     throw new IllegalArgumentException("a frame corruption states its mode");

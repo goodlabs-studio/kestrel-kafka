@@ -989,6 +989,10 @@ public final class WireMapper {
                     .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
         } else if (patch instanceof ResponsePatch.SetThrottle p) {
             out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
+        } else if (patch instanceof ResponsePatch.CaptureResponse p) {
+            out.setCaptureResponse(ControlProto.RuleAction.PatchResponse.CaptureResponse.newBuilder().setSnapshot(p.snapshot()));
+        } else if (patch instanceof ResponsePatch.ReplayResponse p) {
+            out.setReplayResponse(ControlProto.RuleAction.PatchResponse.ReplayResponse.newBuilder().setSnapshot(p.snapshot()));
         } else if (patch instanceof ResponsePatch.CorruptFrame p) {
             out.setCorruptFrame(ControlProto.RuleAction.PatchResponse.CorruptFrame.newBuilder().setMode(toWire(p.mode())));
         } else {
@@ -1048,6 +1052,10 @@ public final class WireMapper {
                         patch.getSetLastStableOffset().getPartition(), patch.getSetLastStableOffset().getOffset());
             case SET_THROTTLE:
                 return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
+            case CAPTURE_RESPONSE:
+                return new ResponsePatch.CaptureResponse(patch.getCaptureResponse().getSnapshot());
+            case REPLAY_RESPONSE:
+                return new ResponsePatch.ReplayResponse(patch.getReplayResponse().getSnapshot());
             case CORRUPT_FRAME:
                 return new ResponsePatch.CorruptFrame(fromWire(patch.getCorruptFrame().getMode()));
             default:

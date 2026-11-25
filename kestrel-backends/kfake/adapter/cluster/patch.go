@@ -32,6 +32,10 @@ const (
 	PatchWrongCorrelationID PatchKind = "wrong-correlation-id"
 	PatchGarbageBody        PatchKind = "garbage-body"
 	PatchTruncate           PatchKind = "truncate"
+
+	// Capture and replay of a response (see snapshot.go): each is the only operation of its rule, and names a snapshot.
+	PatchCaptureResponse PatchKind = "capture-response"
+	PatchReplayResponse  PatchKind = "replay-response"
 )
 
 // PatchOp is one operation of a patch.
@@ -47,6 +51,7 @@ type PatchOp struct {
 	Millis    int32
 	Key       string // the coordinator key of a FindCoordinator patch
 	Offset    int64  // the offset of a Fetch watermark patch
+	Snapshot  string // the name of the snapshot a capture keeps or a replay answers with
 }
 
 // patchResponse applies ops to the response frame p of api at version and encodes it again under the original header. An

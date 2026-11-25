@@ -576,8 +576,20 @@ message RuleAction {
     message CorruptFrame {
       FrameCorruption mode = 1;
     }
+    // Keeps the genuine response of the matched request under a name, whole as encoded, and delivers it unchanged. Explicit: nothing
+    // is captured unless a rule says so. The only patch of its rule (ADR-0015 amendment, response capture and replay).
+    message CaptureResponse {
+      string snapshot = 1;
+    }
+    // Answers the matched request with the snapshot of that name instead of its genuine response (under the request's own
+    // correlation id). The request is handled natively first. A snapshot never captured, or of another API or version, is a defect.
+    message ReplayResponse {
+      string snapshot = 1;
+    }
     message Patch {
       oneof patch {
+        CaptureResponse capture_response = 10;
+        ReplayResponse replay_response = 11;
         DropBroker drop_broker = 1;
         RewriteBroker rewrite_broker = 2;
         SetPartitionLeader set_partition_leader = 3;

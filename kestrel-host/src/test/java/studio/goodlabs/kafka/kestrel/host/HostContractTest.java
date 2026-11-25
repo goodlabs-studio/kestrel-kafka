@@ -1862,6 +1862,43 @@ class HostContractTest {
                         new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset("t", 0, 9L))));
     }
 
+    private static RemoteProto.ResponsePatchSpec snapshotPatch(boolean capture, String snapshot) {
+        if (capture) {
+            RemoteProto.CaptureResponsePatch.Builder p = RemoteProto.CaptureResponsePatch.newBuilder();
+            if (snapshot != null) {
+                p.setSnapshot(snapshot);
+            }
+            return RemoteProto.ResponsePatchSpec.newBuilder().setCaptureResponse(p).build();
+        }
+        RemoteProto.ReplayResponsePatch.Builder p = RemoteProto.ReplayResponsePatch.newBuilder();
+        if (snapshot != null) {
+            p.setSnapshot(snapshot);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setReplayResponse(p).build();
+    }
+
+    @Test
+    void c160_aCaptureOrReplayIsArmedAsTheOnlyPatchWithItsSnapshotNamedAndTheBackendHoldsExactlyTheRule() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(1, "p1", snapshotPatch(true, null)))))
+                .as("a capture that names no snapshot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(1, "p2", snapshotPatch(false, null)))))
+                .as("a replay that names no snapshot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(0, "p3", snapshotPatch(true, "s")))))
+                .as("a capture of an API the session does not advertise it for").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        for (String key : new String[] {"a1", "a2", "a3"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "a4", patchRuleOn(1, "p4", snapshotPatch(true, "s"))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p4").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse("s"))));
+        assertThat(stateOf(arm(id, "a5", patchRuleOn(1, "p5", snapshotPatch(false, "s"))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse("s"))));
+    }
+
     private static RemoteProto.ResponsePatchSpec corruption(RemoteProto.FrameCorruption mode) {
         RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder();
         if (mode != null) {

@@ -110,7 +110,45 @@ public sealed interface ResponsePatch {
         }
     }
 
-    /** An answer that reports another throttle time. */
+    /**
+     * Keeps the genuine response of the matched request under a name, whole as it is encoded, and delivers it unchanged. Capture is
+     * explicit: nothing is captured unless a rule says so, arming a rule puts no request to the cluster, and the capture is recorded
+     * (the rule's FaultApplied, caused by the request) so a run can say it happened. The only patch of its rule.
+     */
+    record CaptureResponse(String snapshot) implements ResponsePatch {
+        public CaptureResponse {
+            Objects.requireNonNull(snapshot, "snapshot");
+            if (snapshot.isBlank()) {
+                throw new IllegalArgumentException("a capture names its snapshot");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "capture-response";
+        }
+    }
+
+    /**
+     * Answers the matched request with the snapshot of that name instead of its genuine response, under the request's own correlation
+     * id. The request is handled natively first, so the cluster moves on and only what the client is told is stale. A snapshot that
+     * was never captured, or that answers another API or version, cannot be replayed: the genuine response is written and the
+     * session fails. The only patch of its rule.
+     */
+    record ReplayResponse(String snapshot) implements ResponsePatch {
+        public ReplayResponse {
+            Objects.requireNonNull(snapshot, "snapshot");
+            if (snapshot.isBlank()) {
+                throw new IllegalArgumentException("a replay names its snapshot");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "replay-response";
+        }
+    }
+
     /**
      * FindCoordinator: the error reported for one coordinator key. From version 4 an answer has one entry per key, so only the
      * entry of {@code key} changes and the others are as the cluster answered; before it the one answer carries the error.
@@ -164,6 +202,7 @@ public sealed interface ResponsePatch {
         }
     }
 
+    /** An answer that reports another throttle time. */
     record SetThrottle(int millis) implements ResponsePatch {
         public SetThrottle {
             if (millis < 0) {

@@ -142,6 +142,7 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !ResponsePatchContract.isPatchId(id))
                 // A frame corruption spoils the encoded frame: its own contract reads the frame as bytes.
                 .filter(id -> !FrameCorruptionContract.isCorruptionId(id))
+                .filter(id -> !ResponseSnapshotContract.isSnapshotId(id))
                 // A handshake fault answers ApiVersions, which has no topic: the ceiling contract drives it.
                 .filter(id -> !ApiCeilingContract.HANDSHAKE_FAULT.matcher(id.value()).matches())
                 // A connection rule acts on a connection, not a request: its own contract drives it.

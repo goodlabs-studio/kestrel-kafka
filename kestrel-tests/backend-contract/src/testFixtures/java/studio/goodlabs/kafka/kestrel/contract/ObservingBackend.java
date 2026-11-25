@@ -432,6 +432,32 @@ public final class ObservingBackend implements ClusterBackend {
 
     private volatile PatchFlaw patchFlaw = PatchFlaw.NONE;
 
+    /** One deliberate departure from the response snapshot contract: each must be caught by {@link ResponseSnapshotContract}. */
+    public enum SnapshotFlaw {
+        NONE,
+        /** A replay answers with the cluster's current answer, not the snapshot: nothing is stale. */
+        REPLAY_ANSWERS_FRESH,
+        /** Every answer replaces the snapshot, so the one captured is lost to whatever was answered after it. */
+        EVERY_ANSWER_IS_CAPTURED,
+        /** A capture does not deliver the genuine answer: the client is told the log is empty. */
+        CAPTURE_SWALLOWS_THE_ANSWER,
+        /** A replay holds the cluster still: the log stops growing, so the next answer is stale too. */
+        REPLAY_FREEZES_THE_CLUSTER
+    }
+
+    /** What the double can capture and replay: the answer of a Fetch. */
+    public static final Set<CapabilityId> ALL_SNAPSHOTS = Set.of(
+            new CapabilityId("fault.before-send.patch.api-1.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-1.replay-response"));
+
+    private volatile SnapshotFlaw snapshotFlaw = SnapshotFlaw.NONE;
+
+    /** This double, with this deliberate departure from the response snapshot contract. */
+    public ObservingBackend withSnapshotFlaw(SnapshotFlaw snapshotFlaw) {
+        this.snapshotFlaw = snapshotFlaw;
+        return this;
+    }
+
     /** This double, with this deliberate departure from the response patch contract. */
     public ObservingBackend withPatchFlaw(PatchFlaw patchFlaw) {
         this.patchFlaw = patchFlaw;
@@ -2982,14 +3008,39 @@ public final class ObservingBackend implements ClusterBackend {
             return error;
         }
 
-        /** The high watermark and the last stable offset the answer to one Fetch reports; the log is empty. */
+        private long logEnd;
+        private final Map<String, long[]> snapshots = new java.util.HashMap<>();
+        private boolean frozen;
+
+        /** The high watermark and the last stable offset the answer to one Fetch reports: the log's end, as patched or replayed. */
         long[] fetchOffsets() {
-            long[] offsets = {0, 0};
+            long end;
+            synchronized (lock) {
+                end = logEnd;
+            }
+            long[] offsets = {end, end};
             for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 1))) {
                 if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark set) {
                     offsets[0] = set.offset();
                 } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset set) {
                     offsets[1] = set.offset();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
+                    snapshots.put(capture.snapshot(), offsets.clone());
+                    if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
+                        offsets = new long[] {0, 0};
+                    }
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
+                    if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {
+                        offsets = snapshots.get(replay.snapshot()).clone();
+                    }
+                    if (snapshotFlaw == SnapshotFlaw.REPLAY_FREEZES_THE_CLUSTER) {
+                        frozen = true;
+                    }
+                }
+            }
+            if (snapshotFlaw == SnapshotFlaw.EVERY_ANSWER_IS_CAPTURED) {
+                for (String name : snapshots.keySet()) {
+                    snapshots.put(name, offsets.clone());
                 }
             }
             return offsets;
@@ -2997,6 +3048,11 @@ public final class ObservingBackend implements ClusterBackend {
 
         /** The throttle time of the answer to one Produce. */
         int produceThrottle() {
+            synchronized (lock) {
+                if (!frozen) {
+                    logEnd++;
+                }
+            }
             int throttle = 0;
             for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.PRODUCE)) {
                 if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle set) {
