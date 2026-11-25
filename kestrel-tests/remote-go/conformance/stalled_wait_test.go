@@ -14,7 +14,8 @@ func TestC161_aWaitOnAStallRuleFindsTheStalledConnectionAndAWaitForTheOtherKindI
 	f := newFixture(t)
 	opened := f.create(t, "k1")
 	id := opened.GetSessionId()
-	f.armConn(t, id, "a1", connRule("c1", 1, refuseAction()))
+	// Only the stall rule is armed while the connection is dialled: the first rule with a count left decides, so a refuse rule
+	// armed first would take the connection and the stall would never act. The refuse rule is armed once the stall is found.
 	f.armConn(t, id, "a2", connRule("c2", 1, stopReadingAction(u32(1000))))
 
 	early, err := f.waitConnStalled(id, "c2", 200)
@@ -43,6 +44,7 @@ func TestC161_aWaitOnAStallRuleFindsTheStalledConnectionAndAWaitForTheOtherKindI
 	if err != nil || readConnectionWait(again) != "stalled" {
 		t.Fatalf("an event that preceded the call is found again: %v %v", again, err)
 	}
+	f.armConn(t, id, "a1", connRule("c1", 1, refuseAction()))
 	if _, err := f.waitConnRaw(id, "c2", 100); kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
 		t.Fatalf("a stall is not waited on as a refusal: %v", err)
 	}
