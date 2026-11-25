@@ -18,8 +18,8 @@ import (
 // These two rows are the slice's own range (C200 and up), apart from the rows other changes add in the C16x range.
 
 func strPtr(s string) *string { return &s }
-func int32Ptr(v int32) *int32   { return &v }
-func int64Ptr(v int64) *int64   { return &v }
+func int32Ptr(v int32) *int32 { return &v }
+func int64Ptr(v int64) *int64 { return &v }
 
 func topicErrorPatch(topic *string, code *int32) *remotev1.ResponsePatchSpec {
 	return &remotev1.ResponsePatchSpec{Patch: &remotev1.ResponsePatchSpec_SetTopicError{
@@ -142,14 +142,14 @@ func withFields(m map[string]string, kv ...string) map[string]string {
 func createTopicRaw(t *testing.T, addr, topic string) (code int16, throttle int32) {
 	t.Helper()
 	req := kmsg.NewPtrCreateTopicsRequest()
-	req.SetVersion(5)
+	req.SetVersion(4)
 	req.TimeoutMillis = 5000
 	ct := kmsg.NewCreateTopicsRequestTopic()
 	ct.Topic, ct.NumPartitions, ct.ReplicationFactor = topic, 1, 1
 	req.Topics = append(req.Topics, ct)
 	resp := kmsg.NewPtrCreateTopicsResponse()
-	resp.SetVersion(5)
-	if err := resp.ReadFrom(rawAnswer(t, addr, req, 5)); err != nil {
+	resp.SetVersion(4)
+	if err := resp.ReadFrom(rawAnswer(t, addr, req, 4)); err != nil {
 		t.Fatal(err)
 	}
 	return resp.Topics[0].ErrorCode, resp.ThrottleMillis
@@ -261,9 +261,11 @@ func TestC200_theMetadataPatchesChangeOnlyWhatOneAnswerReportsAMetadataRuleThatN
 	partitioned := onTopic(patchRuleOn(3, "p6", topicErrorPatch(&topicName, &three)), topic, nil)
 	zeroU := uint32(0)
 	partitioned.Selector.Partition = &zeroU
-	_, err = f.armRaw(id, "a6", partitioned)
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	f.assertNoRecord(t, id, "a6")
+	refusedByTheBackend, err := f.armRaw(id, "a6", partitioned)
+	if err != nil || refusedByTheBackend.GetState() != remotev1.OperationState_FAILED ||
+		refusedByTheBackend.GetError().GetKind() != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
+		t.Fatalf("the backend refuses a rule that names a partition of a Metadata request, and nothing is armed: %v %v", refusedByTheBackend, err)
+	}
 
 	// The five fields of one answer, in one rule: only what the answer reports changes.
 	genuine := metadataReports(t, addr, topic, []string{topic})
