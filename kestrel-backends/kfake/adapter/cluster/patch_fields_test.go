@@ -197,3 +197,44 @@ func TestAnAdminThrottleIsReported(t *testing.T) {
 		t.Fatalf("throttle = %d", got.ThrottleMillis)
 	}
 }
+
+// Given a batched FindCoordinator answer in which two keys were found, when one is patched to an error, then that entry names no broker (node -1,
+// no host, port -1), as a real broker's error entry does, and the other entry still names the broker the cluster chose (G24). Before version 4 the
+// whole answer is the one entry.
+func TestAFindCoordinatorKeyPatchedToAnErrorNamesNoBroker(t *testing.T) {
+	r := kmsg.NewPtrFindCoordinatorResponse()
+	r.Version = 4
+	for _, key := range []string{"g1", "g2"} {
+		c := kmsg.NewFindCoordinatorResponseCoordinator()
+		c.Key, c.NodeID, c.Host, c.Port = key, 2, "h", 9092
+		r.Coordinators = append(r.Coordinators, c)
+	}
+	out, err := patchResponse(int16(kmsg.FindCoordinator), 4, patchFrameOf(r), []PatchOp{{Kind: PatchSetCoordinatorError, Key: "g2", Code: 15}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := kmsg.NewPtrFindCoordinatorResponse()
+	got.Version = 4
+	decodePatched(t, got, out)
+	g1, g2 := got.Coordinators[0], got.Coordinators[1]
+	if g1.ErrorCode != 0 || g1.NodeID != 2 || g1.Host != "h" || g1.Port != 9092 {
+		t.Fatalf("the other key keeps the broker the cluster named: %+v", g1)
+	}
+	if g2.ErrorCode != 15 || g2.NodeID != -1 || g2.Host != "" || g2.Port != -1 {
+		t.Fatalf("the errored key names no broker: %+v", g2)
+	}
+
+	old := kmsg.NewPtrFindCoordinatorResponse()
+	old.Version = 3
+	old.NodeID, old.Host, old.Port = 2, "h", 9092
+	out, err = patchResponse(int16(kmsg.FindCoordinator), 3, patchFrameOf(old), []PatchOp{{Kind: PatchSetCoordinatorError, Key: "g1", Code: 15}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOld := kmsg.NewPtrFindCoordinatorResponse()
+	gotOld.Version = 3
+	decodePatched(t, gotOld, out)
+	if gotOld.ErrorCode != 15 || gotOld.NodeID != -1 || gotOld.Host != "" || gotOld.Port != -1 {
+		t.Fatalf("the whole answer is the error and names no broker: %+v", gotOld)
+	}
+}

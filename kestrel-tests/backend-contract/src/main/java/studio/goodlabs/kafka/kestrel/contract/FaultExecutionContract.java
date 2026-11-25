@@ -135,7 +135,7 @@ public interface FaultExecutionContract extends ObservationFixture {
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
                 // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.
-                .filter(id -> !MutationTriggerContract.isMutationTriggerId(id))
+                .filter(id -> !MutationTriggerContract.isTriggerContractId(id))
                 // A rule that fails only the selected partitions is proven by the partial error contract.
                 .filter(id -> !PartialErrorContract.isPartialErrorId(id))
                 // The topic predicate of a Metadata rule is proven by the patch contract, which names a topic in a Metadata request.

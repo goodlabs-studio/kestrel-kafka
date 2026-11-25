@@ -32,6 +32,11 @@ public interface CoordinatorRehashContract extends BackendContractFixture {
     /** How a client of the cluster learns which broker coordinates a group. */
     interface CoordinatorView {
         int coordinatorOf(ClusterSession session, String group);
+
+        /** Which broker coordinates the transactions of {@code transactionalId}, as a client reads it (FindCoordinator of key type 1). */
+        default int coordinatorOfTransaction(ClusterSession session, String transactionalId) {
+            throw new AssertionError("the test class supplies no way to read a transaction coordinator");
+        }
     }
 
     default Optional<CoordinatorView> coordinatorView() {

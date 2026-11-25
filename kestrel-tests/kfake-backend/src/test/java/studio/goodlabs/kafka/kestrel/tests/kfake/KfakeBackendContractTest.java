@@ -103,6 +103,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.AdminFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
+                studio.goodlabs.kafka.kestrel.contract.CoordinatorMoveContract,
                 EndpointsContract,
                 TopicsContract,
                 ObservationContract,
@@ -260,6 +261,16 @@ class KfakeBackendContractTest
     @Override
     public Optional<CoordinatorRehashContract.CoordinatorView> coordinatorView() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> moveCoordinatorView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public boolean composesErrorAndPatch() {
+        return true;
     }
 
     @Override

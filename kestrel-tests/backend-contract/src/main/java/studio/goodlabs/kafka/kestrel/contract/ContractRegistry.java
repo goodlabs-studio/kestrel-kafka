@@ -24,6 +24,8 @@ public final class ContractRegistry {
         contracts.put(GroupStateContract.GROUP_STATE, GroupStateContract.class);
         contracts.put(LogStartContract.ADVANCE_LOG_START, LogStartContract.class);
         contracts.put(CoordinatorRehashContract.REHASH_COORDINATORS, CoordinatorRehashContract.class);
+        contracts.put(CoordinatorMoveContract.MOVE_GROUP_COORDINATOR, CoordinatorMoveContract.class);
+        contracts.put(CoordinatorMoveContract.MOVE_TRANSACTION_COORDINATOR, CoordinatorMoveContract.class);
         contracts.put(FollowerFetchContract.SET_FOLLOWERS, FollowerFetchContract.class);
         contracts.put(CompactionContract.COMPACT_LOGS, CompactionContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
@@ -122,7 +124,7 @@ public final class ContractRegistry {
         if (PartialErrorContract.isPartialErrorId(capability)) {
             return Optional.of(PartialErrorContract.class);
         }
-        if (MutationTriggerContract.isMutationTriggerId(capability)) {
+        if (MutationTriggerContract.isTriggerContractId(capability)) {
             return Optional.of(MutationTriggerContract.class);
         }
         if (ReadHoldContract.isReadHoldId(capability)) {

@@ -49,7 +49,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * (intervening requests are permitted), nor that the move and the claim are atomic. A backend that gives that stronger
  * guarantee says so with a capability of its own, which this contract does not prove and no backend may advertise.
  */
-public interface MutationTriggerContract extends ClusterMutationContract, ObservationFixture {
+public interface MutationTriggerContract extends ClusterMutationContract, ObservationFixture, CoordinatorMoveContract {
 
     Pattern MUTATION_TRIGGER = Pattern.compile("fault\\.([a-z-]+)\\.mutation\\.api-(\\d+)\\.([a-z-]+)");
 
@@ -57,6 +57,22 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
     static boolean isMutationTriggerId(CapabilityId capability) {
         return MUTATION_TRIGGER.matcher(capability.value()).matches();
     }
+
+    /** The group predicate of a TxnOffsetCommit rule, proven here because this contract is what drives that API with a rule on it. */
+    CapabilityId TXN_OFFSET_COMMIT_GROUP = new CapabilityId("fault.match.api-28.group");
+
+    /** Whether {@code capability} is proven by this contract: a trigger cell or the group predicate of the TxnOffsetCommit trigger. */
+    static boolean isTriggerContractId(CapabilityId capability) {
+        return isMutationTriggerId(capability) || capability.equals(TXN_OFFSET_COMMIT_GROUP);
+    }
+
+    /**
+     * The groups and the transactional id the traffic of {@link ReadHoldContract.ReadHoldTraffic} names in its Heartbeat, TxnOffsetCommit and
+     * AddPartitionsToTxn requests: the keys whose coordinator a trigger on those requests moves.
+     */
+    String HEARTBEAT_GROUP = "signal-hold-heartbeat";
+    String TXN_OFFSET_COMMIT_GROUP_ID = "signal-hold-group";
+    String TRANSACTIONAL_ID = "signal-hold-txn";
 
     /**
      * What a backend's test class supplies to send one request of an API other than Produce, by hand, and wait for its answer:
@@ -87,7 +103,9 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
             Matcher cell = MUTATION_TRIGGER.matcher(capability.value());
             assertThat(cell.matches()).isTrue();
             String id = capability.value();
-            assertThat(cell.group(3)).as("%s: the one kind this contract drives", id).isEqualTo("move-leader");
+            String kind = cell.group(3);
+            assertThat(kind).as("%s: the kinds this contract drives", id)
+                    .isIn("move-leader", "move-group-coordinator", "move-transaction-coordinator");
             int api = Integer.parseInt(cell.group(2));
             assertThat(api == 0 || ReadHoldContract.READ_APIS.contains(api))
                     .as("%s: this contract has traffic for Produce and for the APIs of the signal hold traffic", id).isTrue();
@@ -97,16 +115,30 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
             try (ClusterSession session = createBackend().start(three)) {
                 ObservationTraffic traffic = requireTraffic();
                 TopicPartition partition = new TopicPartition("contract-topic", 0);
-                int before = view.leaderOf(session, partition);
+                boolean leader = kind.equals("move-leader");
+                boolean groupKind = kind.equals("move-group-coordinator");
+                String key = api == 12 ? HEARTBEAT_GROUP : api == 28 ? TXN_OFFSET_COMMIT_GROUP_ID : TRANSACTIONAL_ID;
+                CoordinatorRehashContract.CoordinatorView coordinators = leader ? null : moveCoordinatorView().orElseThrow(() -> new AssertionError(
+                        "the backend advertises " + id + " but its test class supplies no CoordinatorView to prove it"));
+                java.util.function.IntSupplier read = () -> leader ? view.leaderOf(session, partition)
+                        : groupKind ? coordinators.coordinatorOf(session, key) : coordinators.coordinatorOfTransaction(session, key);
+                int before = read.getAsInt();
                 int target = (before + 1) % 3;
+                String bystander = "bystander-of-" + key;
+                int bystanderBefore = leader ? -1
+                        : groupKind ? coordinators.coordinatorOf(session, bystander) : coordinators.coordinatorOfTransaction(session, bystander);
+                ClusterMutation mutation = leader ? new ClusterMutation.MoveLeader(partition, new BrokerId(target))
+                        : groupKind ? ClusterMutation.MoveGroupCoordinator.of(key) : ClusterMutation.MoveTransactionCoordinator.of(key);
+                // A request of a group is selected by the group where the API carries one: the predicate is part of what is proven.
+                Optional<String> group = api == 12 || api == 28 ? Optional.of(key) : Optional.empty();
                 FaultRule rule = new FaultRule(
                         new RuleId("trigger-" + id),
                         api == 0
                                 ? RequestSelector.of(new KafkaApiKey((short) 0), "contract-topic", 0, new Occurrence(2, OccurrenceScope.TOPIC_PARTITION))
-                                : new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
+                                : new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), group,
                                         new Occurrence(2, OccurrenceScope.CLUSTER)),
                         phase,
-                        new RuleAction.ApplyMutation(new ClusterMutation.MoveLeader(partition, new BrokerId(target))));
+                        new RuleAction.ApplyMutation(mutation));
                 assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
                 ArmedRule armed = session.faults().arm(rule);
                 ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
@@ -137,8 +169,13 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
                         .orElseThrow(() -> new AssertionError(id + ": the completion barrier (the rule's FaultApplied) never arrived"));
                 assertThat(applied.ruleId()).isEqualTo(rule.id());
                 assertThat(applied.phase()).as("%s: it names its phase", id).isEqualTo(phase);
-                assertThat(view.leaderOf(session, partition))
-                        .as("%s: the leader a client sees once the completion is recorded", id).isEqualTo(target);
+                assertThat(read.getAsInt())
+                        .as("%s: the leader or coordinator a client sees once the completion is recorded", id).isEqualTo(target);
+                if (!leader) {
+                    int bystanderAfter = groupKind
+                            ? coordinators.coordinatorOf(session, bystander) : coordinators.coordinatorOfTransaction(session, bystander);
+                    assertThat(bystanderAfter).as("%s: no other key's coordinator moved", id).isEqualTo(bystanderBefore);
+                }
 
                 long boundary = traffic.lastRecordedSequence(session);
                 assertThat(probe.awaitSequence(boundary, observationTimeout()))
@@ -157,6 +194,35 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
                         .isGreaterThan(applied.sequence());
                 ObservationAsserts.assertOrderAndCausality(trace);
             }
+        }
+    }
+
+    @Test
+    default void aGroupPredicateOnATxnOffsetCommitSelectsOnlyThatGroupsRequests() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(TXN_OFFSET_COMMIT_GROUP),
+                "the group predicate of TxnOffsetCommit is not advertised");
+        requireObservation();
+        requireArming();
+        CoordinatorRehashContract.CoordinatorView coordinators = moveCoordinatorView().orElseThrow(() -> new AssertionError(
+                "the backend advertises " + TXN_OFFSET_COMMIT_GROUP + " but its test class supplies no CoordinatorView to prove it"));
+        ReadHoldContract.ReadHoldTraffic sender = triggerTraffic().orElseThrow(() -> new AssertionError(
+                "the backend advertises " + TXN_OFFSET_COMMIT_GROUP + " but its test class supplies no traffic to prove it"));
+        ClusterSpecification three = new ClusterSpecification(3, List.of(new TopicSpec("contract-topic", 1)), KafkaTarget.of(3, 7));
+        try (ClusterSession session = createBackend().start(three)) {
+            int before = coordinators.coordinatorOf(session, TXN_OFFSET_COMMIT_GROUP_ID);
+            FaultRule other = new FaultRule(new RuleId("other-group"),
+                    new RequestSelector(new KafkaApiKey((short) 28), Optional.empty(), Optional.empty(), Optional.of("some-other-group"),
+                            new Occurrence(1, OccurrenceScope.CLUSTER)),
+                    RequestPhase.BEFORE_APPLY, new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(TXN_OFFSET_COMMIT_GROUP_ID)));
+            ArmedRule armed = session.faults().arm(other);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+            for (int i = 1; i <= 2; i++) {
+                assertThat(sender.start(session, 28).awaitAnswered(java.time.Duration.ofSeconds(10)))
+                        .as("a TxnOffsetCommit of another group is answered natively").isTrue();
+            }
+            assertThat(probe.awaitFirst(ScenarioEvent.FaultApplied.class, java.time.Duration.ofSeconds(1)))
+                    .as("a rule for another group is not matched by this group's requests, so it never fires").isEmpty();
+            assertThat(coordinators.coordinatorOf(session, TXN_OFFSET_COMMIT_GROUP_ID)).as("nothing moved").isEqualTo(before);
         }
     }
 }

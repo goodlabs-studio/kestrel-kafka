@@ -63,6 +63,8 @@ class RealKafkaConformanceWitness {
     private static ClusterSession kfake;
     /** What the real broker answered to its very first FindCoordinator, before its offsets topic existed. */
     private static int firstFindCoordinatorOfAFreshBroker;
+    /** The whole entry of that answer (error, node id, host, port): what a real broker reports for a key it answers with an error. */
+    private static String firstFindCoordinatorEntryOfAFreshBroker;
 
     @BeforeAll
     static void start() throws Exception {
@@ -104,7 +106,8 @@ class RealKafkaConformanceWitness {
         sidecar = new SidecarProcess(64);
         kfake = GrpcClusterBackend.connect(sidecar.channel()).start(
                 new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7)));
-        firstFindCoordinatorOfAFreshBroker = NativePatchProbe.findCoordinatorError(realAddress, "first-group");
+        firstFindCoordinatorEntryOfAFreshBroker = NativePatchProbe.findCoordinatorEntry(realAddress, "first-group");
+        firstFindCoordinatorOfAFreshBroker = Integer.parseInt(firstFindCoordinatorEntryOfAFreshBroker.split(":", -1)[0]);
         // The real broker has no topic yet: the same one, made the same way a client would.
         assertThat(NativePatchProbe.createTopicError(realAddress, TOPIC)).as("the broker creates the topic").isZero();
     }
@@ -182,6 +185,16 @@ class RealKafkaConformanceWitness {
         assertThat(firstFindCoordinatorOfAFreshBroker).as("Apache Kafka, before its offsets topic exists").isEqualTo(15);
         assertThat(NativePatchProbe.findCoordinatorError(kfake.bootstrapEndpoints().addresses().get(0), "first-group"))
                 .as("kfake, whose coordinator is always available: a divergence, recorded until it ends").isZero();
+    }
+
+    /**
+     * What a real broker's FindCoordinator entry names when it answers with an error (G24): no broker, node -1, no host, port -1. The
+     * {@code set-coordinator-error} patch reports the same, so a client and a test read an errored entry as they would from Kafka.
+     */
+    @Test
+    void aRealBrokersErroredFindCoordinatorEntryNamesNoBroker() {
+        assertThat(firstFindCoordinatorEntryOfAFreshBroker).as("Apache Kafka %s: error, node, host, port of the entry that carried an error", IMAGE)
+                .isEqualTo("15:-1::-1");
     }
 
     /**

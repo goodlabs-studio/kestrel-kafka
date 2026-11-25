@@ -75,6 +75,14 @@ public interface ResponsePatchContract extends ObservationFixture {
         }
 
         /**
+         * The whole entry the answer to one FindCoordinator written by hand for {@link #GROUP} carries, as {@code error:node:host:port}
+         * (from version 4, its own entry). A real broker's entry that carries an error names no broker: {@code error:-1::-1}.
+         */
+        default String findCoordinatorEntry(ClusterSession session) {
+            throw new AssertionError("the test class supplies no FindCoordinator entry to prove a coordinator patch");
+        }
+
+        /**
          * The high watermark, the last stable offset and the preferred read replica (-1 when the answer names none) a Fetch of
          * {@code contract-topic}-0 from offset 0, written by hand, reports.
          */
@@ -105,6 +113,16 @@ public interface ResponsePatchContract extends ObservationFixture {
     }
 
     String GROUP = "patch-group";
+
+    /**
+     * Whether the backend composes a typed error answered before apply with a response patch at before send on one request (ADR-0015
+     * amendment "an error answer and a response patch"). The general rule, for every API and every patch: the answer is the error, the patch
+     * changes what that answer reports, each rule is recorded as applied once; every other pair of overlapping rules is unchanged (the
+     * earliest armed acts alone, the other is only matched).
+     */
+    default boolean composesErrorAndPatch() {
+        return false;
+    }
 
     default Optional<PatchTraffic> patchTraffic() {
         return Optional.empty();
@@ -283,7 +301,9 @@ public interface ResponsePatchContract extends ObservationFixture {
                             .as("%s: the rule fired once and the cluster was never changed: the next answer is the genuine one", id)
                             .isEqualTo(genuine);
                 } else if (api == 10) {
-                    assertThat(traffic.findCoordinatorError(session)).as("%s: the error the patch states for the key", id).isEqualTo(15);
+                    assertThat(traffic.findCoordinatorEntry(session))
+                            .as("%s: the error the patch states for the key, and the entry names no broker, as a real broker's error entry does (G24)", id)
+                            .isEqualTo("15:-1::-1");
                     assertThat(traffic.findCoordinatorError(session))
                             .as("%s: the rule fired once and the cluster was never changed: the next answer is the genuine one", id)
                             .isEqualTo(genuineCoordinator);
@@ -500,6 +520,62 @@ public interface ResponsePatchContract extends ObservationFixture {
                         .as("%s is refused, never armed and ignored", c.id())
                         .isInstanceOfSatisfying(BackendError.CapabilityMissing.class,
                                 e -> assertThat(e.missing()).extracting(CapabilityId::value).contains(c.id()));
+            }
+        }
+    }
+
+    private static FaultRule produceRule(String id, RequestPhase phase, RuleAction action) {
+        return new FaultRule(new RuleId(id), RequestSelector.of(new KafkaApiKey((short) 0), TOPIC, 0,
+                new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)), phase, action);
+    }
+
+    /**
+     * Given a typed error answered before apply and a response patch at before send that both match one Produce, whichever was armed first,
+     * the answer is the error and carries the patch's throttle, both rules are recorded as applied once (the patch when the answer is written),
+     * and the next answer is the cluster's own. Given two patches, or two errors, the earliest armed acts alone and the other is only matched
+     * (the rule of ADR-0015 section 8, unchanged).
+     */
+    @Test
+    default void anErrorAnswerAndAResponsePatchComposeAndEveryOtherOverlapIsTheEarliestArmedAlone() {
+        CapabilityId error6 = new CapabilityId("fault.before-apply.error.api-0.code-6");
+        CapabilityId error7 = new CapabilityId("fault.before-apply.error.api-0.code-7");
+        CapabilityId throttle = new CapabilityId("fault.before-send.patch.api-0.set-throttle");
+        Assumptions.assumeTrue(createBackend().capabilities().supports(error6) && createBackend().capabilities().supports(error7)
+                && createBackend().capabilities().supports(throttle), "no Produce error and throttle patch to overlap");
+        requireObservation();
+        requireArming();
+        PatchTraffic traffic = requirePatchTraffic();
+        Assumptions.assumeTrue(composesErrorAndPatch(), "the backend does not advertise the composition");
+        RuleAction err6 = new RuleAction.ReturnError(KafkaErrorCode.of(6));
+        RuleAction err7 = new RuleAction.ReturnError(KafkaErrorCode.of(7));
+        RuleAction slow = new RuleAction.PatchResponse(List.of(new ResponsePatch.SetThrottle(250)));
+        RuleAction slower = new RuleAction.PatchResponse(List.of(new ResponsePatch.SetThrottle(500)));
+        ClusterSpecification two = new ClusterSpecification(2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
+        record Overlap(String name, FaultRule first, FaultRule second, String error, String throttle, int applied) { }
+        List<Overlap> overlaps = List.of(
+                new Overlap("the error armed first, then the patch",
+                        produceRule("e", RequestPhase.BEFORE_APPLY, err6), produceRule("t", RequestPhase.BEFORE_SEND, slow), "6", "250", 2),
+                new Overlap("the patch armed first, then the error",
+                        produceRule("t", RequestPhase.BEFORE_SEND, slow), produceRule("e", RequestPhase.BEFORE_APPLY, err6), "6", "250", 2),
+                new Overlap("two patches: the earliest armed alone",
+                        produceRule("t1", RequestPhase.BEFORE_SEND, slow), produceRule("t2", RequestPhase.BEFORE_SEND, slower), "0", "250", 1),
+                new Overlap("two errors: the earliest armed alone",
+                        produceRule("e1", RequestPhase.BEFORE_APPLY, err6), produceRule("e2", RequestPhase.BEFORE_APPLY, err7), "6", "0", 1));
+        for (Overlap overlap : overlaps) {
+            try (ClusterSession session = createBackend().start(two)) {
+                ArmedRule armed = session.faults().arm(overlap.first());
+                session.faults().arm(overlap.second());
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+                java.util.Map<String, String> answer = traffic.reported(session, 0);
+                assertThat(answer.get("partitionError")).as("%s: the error the answer reports", overlap.name()).isEqualTo(overlap.error());
+                assertThat(answer.get("throttle")).as("%s: the throttle the answer reports", overlap.name()).isEqualTo(overlap.throttle());
+                long boundary = traffic.lastRecordedSequence(session);
+                assertThat(probe.awaitSequence(boundary, observationTimeout()))
+                        .as("%s: the trace is delivered; subscription error %s", overlap.name(), probe.error()).isTrue();
+                assertThat(count(probe.events(), ScenarioEvent.FaultApplied.class))
+                        .as("%s: the rules that acted are recorded as applied, and only those", overlap.name()).isEqualTo(overlap.applied());
+                assertThat(count(probe.events(), ScenarioEvent.RuleMatched.class))
+                        .as("%s: both rules matched the one request, whether or not they acted", overlap.name()).isEqualTo(2);
             }
         }
     }
