@@ -94,7 +94,10 @@ class ResponseSnapshotContractBitesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ObservingBackend.PatchFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+    // The last four flaws are those of a field patch, which only ResponsePatchContract reads.
+    @EnumSource(value = ObservingBackend.PatchFlaw.class, names = {"NONE", "TOPIC_SELECTOR_MATCHES_EVERY_METADATA_REQUEST",
+        "PATCH_CHANGES_THE_CLUSTER", "PERSISTENT_RULE_FIRES_ONCE", "DISARMED_RULE_GOES_ON_PATCHING"},
+            mode = EnumSource.Mode.EXCLUDE)
     void everyDeliberatePatchDepartureIsCaughtForCaptureAndReplayToo(ObservingBackend.PatchFlaw flaw) throws Exception {
         assertThat(failures(ObservingBackend.SnapshotFlaw.NONE, flaw, advertised()))
                 .as("a double that %s must fail the contract", flaw).isNotEmpty();

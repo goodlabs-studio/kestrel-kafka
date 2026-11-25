@@ -76,7 +76,6 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-send.patch.api-3.set-leader-epoch"),
             new CapabilityId("fault.before-send.patch.api-3.append-partition-replicas"),
             new CapabilityId("fault.before-send.patch.api-3.set-offline-replicas"),
-            new CapabilityId("fault.before-send.patch.api-3.set-throttle"),
             new CapabilityId("fault.match.api-3.topic"),
             new CapabilityId("fault.before-send.patch.api-1.set-partition-error"),
             new CapabilityId("fault.before-send.patch.api-1.set-log-start-offset"),

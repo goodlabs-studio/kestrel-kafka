@@ -6881,7 +6881,7 @@ class HostContractTest {
         }
 
         assertThat(stateOf(arm(id, "b1", patchRuleOn(3, "q1", topicError("t", 3), leaderEpoch("t", 0, 77),
-                appendReplicas("t", 0, 7), offlineReplicas("t", 0, 7), throttle(250)))))
+                appendReplicas("t", 0, 7), offlineReplicas("t", 0, 7)))))
                 .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
         assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
                 java.util.List.of(
@@ -6889,8 +6889,7 @@ class HostContractTest {
                                 studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(3)),
                         new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch("t", 0, 77),
                         new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas("t", 0, java.util.List.of(7)),
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas("t", 0, java.util.List.of(7)),
-                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(250))));
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas("t", 0, java.util.List.of(7)))));
 
         // A Metadata rule that names a topic (and no partition), and fires for every answer until it is disarmed.
         assertThat(stateOf(arm(id, "b2", patchRuleOnTopic(3, "q2", "t", -1, topicError("t", 3)))))
