@@ -1,11 +1,55 @@
 package cluster
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
+
+func createTopicErrorAtVersion(t *testing.T, addr, topic string, version int16) int16 {
+	t.Helper()
+	req := kmsg.NewPtrCreateTopicsRequest()
+	req.SetVersion(version)
+	req.TimeoutMillis = 5000
+	ct := kmsg.NewCreateTopicsRequestTopic()
+	ct.Topic, ct.NumPartitions, ct.ReplicationFactor = topic, 1, 1
+	req.Topics = append(req.Topics, ct)
+	resp := ask(t, addr, req).(*kmsg.CreateTopicsResponse)
+	if len(resp.Topics) == 0 {
+		t.Fatalf("the answer names no topic: %+v", resp)
+	}
+	return resp.Topics[0].ErrorCode
+}
+
+// F-CTRL-1 (ORKA, 2026-11-25): a delegation is a request of the backend's own, so it reaches the controller by the address the broker is
+// bound to and never by the one the cluster advertises. With an advertised host that is not the bind host, a controller request sent to
+// another broker is still executed by the controller and answered, and the delegation is still reported.
+func TestADelegationReachesTheControllerWhateverHostTheClusterAdvertises(t *testing.T) {
+	c := start(t, 2, Endpoints{BindHost: "127.0.0.1", AdvertisedHost: "localhost"})
+	var mu sync.Mutex
+	var reports []DelegationReport
+	c.InstallControllerDelegation(func() string { return "request-under-test" }, func(d DelegationReport) {
+		mu.Lock()
+		defer mu.Unlock()
+		reports = append(reports, d)
+	})
+	c.SetControllerForwarding(true)
+	addrs := c.Addrs()
+	controller := c.Controller()
+	other := (controller + 1) % 2
+	for _, version := range []int16{5, 7} { // flexible versions: the helper frames a flexible header; below the first flexible one the control test covers it
+		if got := createTopicErrorAtVersion(t, addrs[other], fmt.Sprintf("advertised-v%d", version), version); got != 0 {
+			t.Fatalf("v%d: the controller executed the request although the cluster advertises another host: %d", version, got)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reports) != 2 || reports[0].From != other || reports[0].To != controller {
+		t.Fatalf("each delegation is reported with the receiving broker and the controller: %+v", reports)
+	}
+}
 
 func deleteTopicErrorAt(t *testing.T, addr, topic string) int16 {
 	t.Helper()

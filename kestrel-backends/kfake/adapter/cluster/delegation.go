@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync/atomic"
 	"time"
 
@@ -108,12 +109,18 @@ func (c *Cluster) delegate(ctx context.Context, r kmsg.Request, to int32) (kmsg.
 	return c.ownRequest(ctx, index, cp)
 }
 
-// listenerIndex is the position of the listener bound to local, or -1.
+// listenerIndex is the position of the listener bound to the port of local, or -1. The port is what identifies a broker's listener: the
+// address a listener reports is the one the cluster advertises (Addr), which is not where it is bound once a host is advertised
+// (ClusterSpecification.endpoints), and a request of the backend's own never leaves the process, so it never uses the advertised name.
 func (t *Transport) listenerIndex(local string) int {
+	_, port, err := net.SplitHostPort(local)
+	if err != nil {
+		return -1
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for i, l := range t.listeners {
-		if l.Addr().String() == local {
+		if _, bound, err := net.SplitHostPort(l.Listener.Addr().String()); err == nil && bound == port {
 			return i
 		}
 	}
