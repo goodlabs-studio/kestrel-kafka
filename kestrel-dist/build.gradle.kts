@@ -468,8 +468,14 @@ val hostPinDir = rootProject.layout.buildDirectory.dir("host-pin")
 val stageHostForPin by tasks.registering(Sync::class) {
     description = "Stages the self-contained host jar for the pin (never for publication)."
     dependsOn(":kestrel-host:hostAllJar")
-    from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar"))
-    into(hostPinDir.map { it.dir("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion") })
+    // The sync root is the whole host-pin directory, not this version's folder: a Sync removes what its destination holds and the
+    // copy does not name, so the host jars of every earlier build in this checkout leave with it. Synced into the version's folder
+    // alone they stayed, and a pin carried every version ever built there (found 2026-11-25: two builds of one revision, one
+    // 355 MB with pins 2 to 13 inside, one with pin 13 inside).
+    from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar")) {
+        into("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion")
+    }
+    into(hostPinDir)
 }
 
 fun gitOutput(vararg args: String): String {
