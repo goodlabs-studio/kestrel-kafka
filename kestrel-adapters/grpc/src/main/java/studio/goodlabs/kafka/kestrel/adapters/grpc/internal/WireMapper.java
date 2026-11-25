@@ -1996,7 +1996,9 @@ public final class WireMapper {
                 Map<Integer, StateValue.ConnectionCounts> brokers = new java.util.LinkedHashMap<>();
                 for (ControlProto.ConnectionStatsValue.Broker entry : value.getConnectionStats().getBrokersList()) {
                     if (brokers.put(entry.getBrokerId(),
-                            new StateValue.ConnectionCounts(entry.getAccepted(), entry.getRejected(), entry.getOpen())) != null) {
+                            new StateValue.ConnectionCounts(entry.getAccepted(), entry.getRejected(), entry.getOpen(),
+                                    entry.hasTlsHandshakesCompleted() ? java.util.OptionalLong.of(entry.getTlsHandshakesCompleted()) : java.util.OptionalLong.empty(),
+                                    entry.hasTlsHandshakesFailed() ? java.util.OptionalLong.of(entry.getTlsHandshakesFailed()) : java.util.OptionalLong.empty())) != null) {
                         throw new IllegalArgumentException("a broker is reported twice in one answer");
                     }
                 }

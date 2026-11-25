@@ -43,7 +43,15 @@ class TlsContractBitesTest {
         /** The backend also serves plaintext on the TLS endpoint. */
         SERVES_PLAINTEXT,
         /** A served request is not observed: the transport saw only ciphertext. */
-        FRAMES_HIDDEN
+        FRAMES_HIDDEN,
+        /** No handshake is ever counted. */
+        HANDSHAKES_NEVER_COUNTED,
+        /** A failed handshake is counted as a completed one. */
+        FAILED_HANDSHAKE_COUNTED_AS_COMPLETED,
+        /** A plaintext connection to the TLS endpoint is not counted as a failed handshake. */
+        PLAINTEXT_NOT_COUNTED,
+        /** A completed handshake is counted twice. */
+        COMPLETION_COUNTED_TWICE
     }
 
     private static final String GOOD = TlsFixtures.certificate("good");
@@ -54,6 +62,8 @@ class TlsContractBitesTest {
         Set<CapabilityId> ids = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
         if (advertised) {
             ids.add(CoreCapabilities.CLUSTER_TLS);
+            ids.add(TlsContract.TLS_HANDSHAKES);
+            ids.add(BrokerAvailabilityContract.CONNECTION_STATS);
         }
         ObservingBackend inner = new ObservingBackend(ids, 128, ObservingBackend.Flaw.NONE);
         Map<String, String> served = new ConcurrentHashMap<>();
@@ -79,6 +89,15 @@ class TlsContractBitesTest {
             @Override
             public TlsContract.TlsAttempt produce(ClusterSession session, String trusted, boolean verifyHostname) {
                 String presented = served.get(session.id().value());
+                if (flaw != Flaw.HANDSHAKES_NEVER_COUNTED) {
+                    boolean completes = (trusted.equals(presented) || trusted.equals(TlsFixtures.trustAnchor("expired")) && presented.equals(EXPIRED))
+                            && !(verifyHostname && presented.equals(WRONG_HOST)) && !presented.equals(EXPIRED);
+                    boolean counted = completes || flaw == Flaw.FAILED_HANDSHAKE_COUNTED_AS_COMPLETED;
+                    inner.recordTlsHandshake(session, counted);
+                    if (completes && flaw == Flaw.COMPLETION_COUNTED_TWICE) {
+                        inner.recordTlsHandshakeAgain(session, true);
+                    }
+                }
                 boolean trusts = trusted.equals(presented) || trusted.equals(TlsFixtures.trustAnchor("expired")) && presented.equals(EXPIRED);
                 if (!trusts && flaw != Flaw.SERVES_UNTRUSTED) {
                     return TlsContract.TlsAttempt.handshakeFailed("PKIX path building failed");
@@ -97,6 +116,9 @@ class TlsContractBitesTest {
 
             @Override
             public TlsContract.TlsAttempt producePlaintext(ClusterSession session) {
+                if (flaw != Flaw.HANDSHAKES_NEVER_COUNTED && flaw != Flaw.PLAINTEXT_NOT_COUNTED) {
+                    inner.recordTlsHandshake(session, false);
+                }
                 if (flaw == Flaw.SERVES_PLAINTEXT) {
                     inner.traffic().sendRequest(session);
                     return TlsContract.TlsAttempt.ok();

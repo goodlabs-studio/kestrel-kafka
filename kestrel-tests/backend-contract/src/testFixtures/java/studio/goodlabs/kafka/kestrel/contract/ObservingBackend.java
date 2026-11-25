@@ -404,6 +404,16 @@ public final class ObservingBackend implements ClusterBackend {
         };
     }
 
+    /** What a simulated TLS client tells the double: a connection of its session made a handshake that completed or did not. */
+    public void recordTlsHandshake(ClusterSession session, boolean completed) {
+        ((Session) session).recordTlsHandshake(completed, true);
+    }
+
+    /** A handshake counted again for a connection already counted: the departure of a backend that counts one connection twice. */
+    public void recordTlsHandshakeAgain(ClusterSession session, boolean completed) {
+        ((Session) session).recordTlsHandshake(completed, false);
+    }
+
     /** One deliberate departure from the response patch contract: each must be caught by {@link ResponsePatchContract}. */
     public enum PatchFlaw {
         NONE,
@@ -1539,8 +1549,11 @@ public final class ObservingBackend implements ClusterBackend {
                 long open = openClients.stream()
                         .filter(c -> c.id != null && (!c.broken || availabilityFlaw == AvailabilityFlaw.OPEN_NOT_DECREMENTED))
                         .count();
+                boolean tls = advertised.contains(TlsContract.TLS_HANDSHAKES);
                 return new StateValue.ConnectionStatsValue(Map.of(
-                        0, new StateValue.ConnectionCounts(acceptedConnections, rejectedConnections, open)));
+                        0, new StateValue.ConnectionCounts(acceptedConnections, rejectedConnections, open,
+                                tls ? java.util.OptionalLong.of(tlsCompleted) : java.util.OptionalLong.empty(),
+                                tls ? java.util.OptionalLong.of(tlsFailed) : java.util.OptionalLong.empty())));
             }
         }
 
@@ -2213,6 +2226,22 @@ public final class ObservingBackend implements ClusterBackend {
                 studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
         private long acceptedConnections;
         private long rejectedConnections;
+        private long tlsCompleted;
+        private long tlsFailed;
+
+        /** A connection that made a TLS handshake, which completed or did not: admitted, and counted once. */
+        void recordTlsHandshake(boolean completed, boolean admitted) {
+            synchronized (lock) {
+                if (admitted) {
+                    acceptedConnections++;
+                }
+                if (completed) {
+                    tlsCompleted++;
+                } else {
+                    tlsFailed++;
+                }
+            }
+        }
         private int availabilityConnectionNumber;
         /** The ceilings by broker (null for every broker) and API; the double's two brokers advertise Produce 9 and Metadata 12. */
         private final Map<Integer, Map<Integer, Integer>> ceilings = new HashMap<>();

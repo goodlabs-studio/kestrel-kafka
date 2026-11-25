@@ -2050,7 +2050,7 @@ class HostContractTest {
         RemoteProto.Operation down = mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE));
         backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.BROKER_UNAVAILABLE, "conn-1");
         backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.BROKER_UNAVAILABLE, "conn-2");
-        stats.set(new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 3, 0))));
+        stats.set(new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 3, 0, OptionalLong.of(1), OptionalLong.of(1)))));
         RemoteProto.StateWitness witness = session.state.readState(RemoteProto.ReadStateRequest.newBuilder()
                 .setSessionId(id)
                 .setQuery(RemoteProto.StateQuery.newBuilder().setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder().addBrokers(0)))
@@ -2065,6 +2065,8 @@ class HostContractTest {
         assertThat(counts.getOpen()).as("every admitted connection was closed locally").isZero();
         assertThat(counts.getAccepted()).as("a refused connection is Rejected and never Accepted").isEqualTo(2);
         assertThat(counts.getRejected()).isEqualTo(3);
+        assertThat(counts.getTlsHandshakesCompleted()).as("TLS handshakes are reported when the backend reports them").isEqualTo(1);
+        assertThat(counts.getTlsHandshakesFailed()).isEqualTo(1);
         List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
         assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
                 .extracting(e -> e.getConnectionClosed().getReason())

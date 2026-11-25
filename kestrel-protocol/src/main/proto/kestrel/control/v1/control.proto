@@ -1175,6 +1175,9 @@ message ConnectionStatsValue {
     int64 accepted = 2;
     int64 rejected = 3;
     int64 open = 4;
+    // Capability state.field.connection-stats.tls-handshakes. Not set is not reported, never 0.
+    optional int64 tls_handshakes_completed = 5;
+    optional int64 tls_handshakes_failed = 6;
   }
   repeated Broker brokers = 1;
 }

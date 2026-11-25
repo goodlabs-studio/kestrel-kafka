@@ -287,12 +287,16 @@ final class RemoteWitnesses {
             wire.setTransactionState(out);
         } else if (value instanceof StateValue.ConnectionStatsValue stats) {
             RemoteProto.ConnectionStatsValue.Builder out = RemoteProto.ConnectionStatsValue.newBuilder();
-            new java.util.TreeMap<>(stats.brokers()).forEach((broker, counts) -> out.addBrokers(
-                    RemoteProto.ConnectionStatsValue.Broker.newBuilder()
-                            .setBrokerId(broker)
-                            .setAccepted(counts.accepted())
-                            .setRejected(counts.rejected())
-                            .setOpen(counts.open())));
+            new java.util.TreeMap<>(stats.brokers()).forEach((broker, counts) -> {
+                RemoteProto.ConnectionStatsValue.Broker.Builder entry = RemoteProto.ConnectionStatsValue.Broker.newBuilder()
+                        .setBrokerId(broker)
+                        .setAccepted(counts.accepted())
+                        .setRejected(counts.rejected())
+                        .setOpen(counts.open());
+                counts.tlsHandshakesCompleted().ifPresent(entry::setTlsHandshakesCompleted);
+                counts.tlsHandshakesFailed().ifPresent(entry::setTlsHandshakesFailed);
+                out.addBrokers(entry);
+            });
             wire.setConnectionStats(out);
         } else if (value instanceof StateValue.TopologyValue topology) {
             RemoteProto.TopologyValue.Builder out = RemoteProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());

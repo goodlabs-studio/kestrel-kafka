@@ -28,6 +28,10 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  */
 public interface TlsContract extends ObservationFixture {
 
+    /** The TLS handshake counters of the connection stats witness (ask 11). */
+    studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId TLS_HANDSHAKES =
+            new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("state.field.connection-stats.tls-handshakes");
+
     /** What a client saw when it tried to produce one record over a connection it set up as described. */
     record TlsAttempt(boolean succeeded, boolean handshakeFailure, String detail) {
         public static TlsAttempt ok() {
@@ -178,6 +182,75 @@ public interface TlsContract extends ObservationFixture {
 
             assertThat(attempt.succeeded()).as("plaintext on a TLS endpoint is never served").isFalse();
             assertNoProduce(session, probe, client);
+        }
+    }
+
+    /** The handshakes of every broker, summed: completed, failed and accepted, as the connection stats witness reports them. */
+    private long[] handshakes(ClusterSession session) {
+        var snapshot = session.state().snapshot(new studio.goodlabs.kafka.kestrel.domain.state.StateRequest(
+                new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.ConnectionStats(java.util.Set.of()),
+                studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.UNORDERED));
+        assertThat(snapshot.answer()).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present.class);
+        var value = (studio.goodlabs.kafka.kestrel.domain.state.StateValue.ConnectionStatsValue)
+                ((studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present) snapshot.answer()).value();
+        long completed = 0;
+        long failed = 0;
+        long accepted = 0;
+        for (var counts : value.brokers().values()) {
+            completed += counts.tlsHandshakesCompleted().orElseThrow(() -> new AssertionError(
+                    "the backend advertises the TLS handshake counters but does not report them"));
+            failed += counts.tlsHandshakesFailed().orElseThrow(() -> new AssertionError(
+                    "the backend advertises the TLS handshake counters but does not report them"));
+            accepted += counts.accepted();
+        }
+        assertThat(completed + failed).as("a handshake is counted once per admitted connection").isLessThanOrEqualTo(accepted);
+        return new long[] {completed, failed, accepted};
+    }
+
+    /** The counters once {@code condition} holds, read again until it does (the broker counts a handshake when its read returns). */
+    private long[] handshakesWhen(ClusterSession session, java.util.function.Predicate<long[]> condition) {
+        long deadline = System.nanoTime() + observationTimeout().toNanos();
+        long[] seen = handshakes(session);
+        while (!condition.test(seen) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while waiting for the handshake counters", e);
+            }
+            seen = handshakes(session);
+        }
+        return seen;
+    }
+
+    /**
+     * The TLS handshakes a broker's connections made (ask 11), witnessed as fields of its connection stats: a client that trusts the
+     * certificate completes one, and a client that distrusts it, and one that speaks plaintext to the endpoint, each fail one and
+     * never complete it. A failure is never counted as a completion, and a handshake is counted once per admitted connection.
+     */
+    @Test
+    default void theTlsHandshakesAreCountedAsCompletedOrFailedAndAFailureIsNeverACompletion() {
+        assumeTlsAdvertised();
+        Assumptions.assumeTrue(createBackend().capabilities().supports(TLS_HANDSHAKES), TLS_HANDSHAKES + " is not advertised");
+        TlsClient client = requireClient();
+        try (ClusterSession session = createBackend().start(tlsSpec("good"))) {
+            long[] none = handshakes(session);
+            assertThat(none[0] + none[1]).as("nothing has connected, so no handshake is counted").isZero();
+
+            assertThat(client.produce(session, TlsFixtures.certificate("good"), true).succeeded()).isTrue();
+            long[] served = handshakesWhen(session, c -> c[0] >= 1);
+            assertThat(served[0]).as("a client that trusts the certificate completes a handshake").isGreaterThanOrEqualTo(1);
+            assertThat(served[1]).as("and none failed").isZero();
+
+            assertThat(client.produce(session, TlsFixtures.certificate("other"), true).handshakeFailure()).isTrue();
+            long[] distrusted = handshakesWhen(session, c -> c[1] >= 1);
+            assertThat(distrusted[1]).as("a client that distrusts the certificate fails a handshake").isGreaterThanOrEqualTo(1);
+            assertThat(distrusted[0]).as("and no completion is added for it").isEqualTo(served[0]);
+
+            client.producePlaintext(session);
+            long[] plaintext = handshakesWhen(session, c -> c[1] > distrusted[1]);
+            assertThat(plaintext[1]).as("plaintext on a TLS endpoint is a failed handshake").isGreaterThan(distrusted[1]);
+            assertThat(plaintext[0]).as("and never a completed one").isEqualTo(served[0]);
         }
     }
 

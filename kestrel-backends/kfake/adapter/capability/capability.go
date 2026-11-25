@@ -99,6 +99,10 @@ const (
 	// StateConnectionStats is the connection accounting of a broker (accepted, rejected, open), read from the transport.
 	StateConnectionStats = "state.read.connection-stats"
 
+	// StateTLSHandshakes is the TLS handshake accounting of a broker's connections (completed, failed), as fields of the connection
+	// stats. A handshake is counted once, when the first read of the connection returns: it completed or it did not.
+	StateTLSHandshakes = "state.field.connection-stats.tls-handshakes"
+
 	// StateTransactionState is the state of a transactional id (state, producer, timeout, open partitions), read by the backend
 	// putting DescribeTransactions to its own cluster on a connection of its own (own.go), because kfake exports no transaction state.
 	StateTransactionState = "state.read.transaction-state"
@@ -284,9 +288,9 @@ const (
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
 	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "wrong-correlation-id", "garbage-body", "truncate"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                                                              // Produce
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                       // Produce
 	10: {"set-coordinator-error"},                                                                                                  // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "capture-response", "replay-response"},                                                                           // Fetch
+	1:  {"set-high-watermark", "set-last-stable-offset", "capture-response", "replay-response"},                                    // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.
@@ -413,7 +417,7 @@ var AdminErrorCodes = map[int16][]int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,

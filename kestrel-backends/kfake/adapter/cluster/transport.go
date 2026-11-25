@@ -86,10 +86,16 @@ const (
 // the availability gate refused is never counted in it), Rejected those the availability gate refused, and Open the
 // admitted connections still live. Only connections of the system under test count: the backend's own probes, made
 // before the observer is attached, do not, and a connection a connection rule refused at accept is that rule's event.
+//
+// TLSCompleted and TLSFailed count the TLS handshakes of the admitted connections of a TLS broker: one per connection, decided when
+// its first read returns (the handshake runs there). A client that connects and closes without a handshake, one that speaks plaintext
+// to the TLS endpoint and one that distrusts the certificate are failures; none is counted twice and none is counted before it ended.
 type ConnStats struct {
-	Accepted int64
-	Rejected int64
-	Open     int
+	Accepted     int64
+	Rejected     int64
+	Open         int
+	TLSCompleted int64
+	TLSFailed    int64
 }
 
 // portState is the availability and the accounting of the broker listening on one port.
@@ -611,6 +617,9 @@ type tconn struct {
 	lost     chan struct{}
 	lostOnce sync.Once
 
+	// tlsCounted is set once the TLS handshake of this connection was decided and counted (countHandshake); guarded by mu.
+	tlsCounted bool
+
 	// stall is set when a connection rule stalls this connection at accept (D2-04, D2-06 to D2-08).
 	stall *connStall
 
@@ -642,6 +651,7 @@ func (c *tconn) Read(p []byte) (int, error) {
 		p = p[:limit]
 	}
 	n, err := c.Conn.Read(p)
+	c.countHandshake()
 	if n > 0 && c.stall != nil {
 		c.stall.read.Add(int64(n))
 	}
@@ -652,6 +662,30 @@ func (c *tconn) Read(p []byte) (int, error) {
 		c.noteReadError(err)
 	}
 	return n, err
+}
+
+// countHandshake decides the TLS handshake of an admitted connection when its first read has returned, once.
+func (c *tconn) countHandshake() {
+	conn, ok := c.Conn.(*tls.Conn)
+	if !ok || !c.observed {
+		return
+	}
+	c.mu.Lock()
+	if c.tlsCounted {
+		c.mu.Unlock()
+		return
+	}
+	c.tlsCounted = true
+	c.mu.Unlock()
+	completed := conn.ConnectionState().HandshakeComplete
+	c.t.mu.Lock()
+	ps := c.t.portLocked(c.port)
+	if completed {
+		ps.stats.TLSCompleted++
+	} else {
+		ps.stats.TLSFailed++
+	}
+	c.t.mu.Unlock()
 }
 
 // noteReadError records a failed read: end of stream is a close, anything else a reset or a close under the reader.

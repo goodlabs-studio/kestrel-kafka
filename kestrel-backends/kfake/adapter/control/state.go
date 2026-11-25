@@ -204,7 +204,9 @@ func connectionStatsValue(stats map[int32]cluster.ConnStats) *wire.StateValue {
 	body := &wire.ConnectionStatsValue{}
 	for _, id := range ids {
 		st := stats[id]
-		body.Brokers = append(body.Brokers, &wire.ConnectionStatsValue_Broker{BrokerId: id, Accepted: st.Accepted, Rejected: st.Rejected, Open: int64(st.Open)})
+		completed, failed := st.TLSCompleted, st.TLSFailed
+		body.Brokers = append(body.Brokers, &wire.ConnectionStatsValue_Broker{BrokerId: id, Accepted: st.Accepted, Rejected: st.Rejected, Open: int64(st.Open),
+			TlsHandshakesCompleted: &completed, TlsHandshakesFailed: &failed})
 	}
 	return &wire.StateValue{Value: &wire.StateValue_ConnectionStats{ConnectionStats: body}}
 }

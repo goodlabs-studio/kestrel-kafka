@@ -169,12 +169,22 @@ public sealed interface StateValue {
     }
 
     /** The accounting of one broker's connections (see {@link StateQuery.ConnectionStats}). */
-    record ConnectionCounts(long accepted, long rejected, long open) {
+    record ConnectionCounts(long accepted, long rejected, long open, OptionalLong tlsHandshakesCompleted, OptionalLong tlsHandshakesFailed) {
         public ConnectionCounts {
             if (accepted < 0 || rejected < 0 || open < 0 || open > accepted) {
                 throw new IllegalArgumentException("connection counts are not an accounting: accepted " + accepted
                         + ", rejected " + rejected + ", open " + open);
             }
+            if (tlsHandshakesCompleted.orElse(0) < 0 || tlsHandshakesFailed.orElse(0) < 0
+                    || tlsHandshakesCompleted.orElse(0) + tlsHandshakesFailed.orElse(0) > accepted) {
+                throw new IllegalArgumentException("TLS handshakes are counted once per admitted connection: completed "
+                        + tlsHandshakesCompleted + ", failed " + tlsHandshakesFailed + ", accepted " + accepted);
+            }
+        }
+
+        /** Counts of a backend that does not report TLS handshakes: absent is not reported, never zero. */
+        public ConnectionCounts(long accepted, long rejected, long open) {
+            this(accepted, rejected, open, OptionalLong.empty(), OptionalLong.empty());
         }
     }
 
