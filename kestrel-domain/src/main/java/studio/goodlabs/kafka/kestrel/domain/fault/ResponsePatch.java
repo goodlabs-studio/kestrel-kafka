@@ -78,7 +78,11 @@ public sealed interface ResponsePatch {
         }
     }
 
-    /** A Metadata answer that reports an error for a partition (for example LEADER_NOT_AVAILABLE). */
+    /**
+     * An answer that reports an error for a partition (for example LEADER_NOT_AVAILABLE in Metadata). The rule's API says which
+     * answer: Metadata, Fetch (the partition's error beside its watermarks and records) or Produce (one entity of a multi-topic
+     * answer is rewritten and the others, and what the cluster stored, are as they were).
+     */
     record SetPartitionError(String topic, int partition, KafkaErrorCode error) implements ResponsePatch {
         public SetPartitionError {
             Objects.requireNonNull(topic, "topic");
@@ -238,6 +242,108 @@ public sealed interface ResponsePatch {
         @Override
         public String kind() {
             return "set-last-stable-offset";
+        }
+    }
+
+    /**
+     * A Metadata answer that reports an error for a whole topic, with no partitions in its entry (a topic still being created, one
+     * that is unknown), as a broker's answer is. The cluster is untouched: the topic and its partitions exist as they did.
+     */
+    record SetTopicError(String topic, KafkaErrorCode error) implements ResponsePatch {
+        public SetTopicError {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(error, "error");
+            if (topic.isBlank()) {
+                throw new IllegalArgumentException("a patch names a topic");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-topic-error";
+        }
+    }
+
+    /** A Metadata answer (version 7 and later) that reports another leader epoch for a partition; the leader is untouched. */
+    record SetLeaderEpoch(String topic, int partition, int epoch) implements ResponsePatch {
+        public SetLeaderEpoch {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0 || epoch < -1) {
+                throw new IllegalArgumentException("a patch names a topic, a non-negative partition and an epoch of -1 or more");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-leader-epoch";
+        }
+    }
+
+    /**
+     * A Metadata answer whose replica list for a partition has {@code replicas} appended to what the cluster reported
+     * ({@link SetPartitionReplicas} replaces it). The in-sync replicas are untouched: a listed follower that is not in sync.
+     */
+    record AppendPartitionReplicas(String topic, int partition, java.util.List<Integer> replicas) implements ResponsePatch {
+        public AppendPartitionReplicas {
+            Objects.requireNonNull(topic, "topic");
+            replicas = java.util.List.copyOf(replicas);
+            if (topic.isBlank() || partition < 0 || replicas.isEmpty()) {
+                throw new IllegalArgumentException("a patch names a topic, a non-negative partition and at least one replica");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "append-partition-replicas";
+        }
+    }
+
+    /** A Metadata answer (version 5 and later) that reports {@code replicas} as the offline replicas of a partition. */
+    record SetOfflineReplicas(String topic, int partition, java.util.List<Integer> replicas) implements ResponsePatch {
+        public SetOfflineReplicas {
+            Objects.requireNonNull(topic, "topic");
+            replicas = java.util.List.copyOf(replicas);
+            if (topic.isBlank() || partition < 0 || replicas.isEmpty()) {
+                throw new IllegalArgumentException("a patch names a topic, a non-negative partition and at least one replica");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-offline-replicas";
+        }
+    }
+
+    /** A Fetch answer (version 5 and later) that reports another log start offset for a partition; the log is untouched. */
+    record SetLogStartOffset(String topic, int partition, long offset) implements ResponsePatch {
+        public SetLogStartOffset {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0 || offset < 0) {
+                throw new IllegalArgumentException("a patch names a topic, a non-negative partition and a non-negative offset");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-log-start-offset";
+        }
+    }
+
+    /**
+     * A Fetch answer that carries no records for a partition: its watermarks are as the cluster answered, so a consumer is told
+     * there is data it is not given (what a leader that redirects a read to another replica answers). The log is untouched.
+     */
+    record StripRecords(String topic, int partition) implements ResponsePatch {
+        public StripRecords {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0) {
+                throw new IllegalArgumentException("a patch names a topic and a non-negative partition");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "strip-records";
         }
     }
 

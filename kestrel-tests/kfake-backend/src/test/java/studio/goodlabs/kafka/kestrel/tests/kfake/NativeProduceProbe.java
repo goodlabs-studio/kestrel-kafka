@@ -69,6 +69,30 @@ final class NativeProduceProbe {
         return codes;
     }
 
+    /** The error code and the throttle time of the answer to one Produce of one record to {@code topic}-{@code partition}, read as encoded. */
+    static Map<String, String> produceReported(String address, String topic, int partition) {
+        ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
+        ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
+        MemoryRecords records = MemoryRecords.withRecords(
+                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
+        topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+        data.topicData().add(topicData);
+        ProduceRequest request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
+        ProduceResponseData response = new ProduceResponseData(new ByteBufferAccessor(exchange(address, ApiKeys.PRODUCE, request)), VERSION);
+        Map<String, String> reported = new LinkedHashMap<>();
+        for (var topicResponse : response.responses()) {
+            if (topicResponse.name().equals(topic)) {
+                for (var partitionResponse : topicResponse.partitionResponses()) {
+                    if (partitionResponse.index() == partition) {
+                        reported.put("partitionError", Integer.toString(partitionResponse.errorCode()));
+                    }
+                }
+            }
+        }
+        reported.put("throttle", Integer.toString(response.throttleTimeMs()));
+        return reported;
+    }
+
     /** The throttle time of the answer to one Produce of one record to {@code topic}-{@code partition}, read as encoded. */
     static int produceThrottle(String address, String topic, int partition) {
         ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);

@@ -1044,6 +1044,24 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.SetPreferredReadReplica p) {
             out.setSetPreferredReadReplica(ControlProto.RuleAction.PatchResponse.SetPreferredReadReplica.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setReplica(p.replica()));
+        } else if (patch instanceof ResponsePatch.SetTopicError p) {
+            out.setSetTopicError(ControlProto.RuleAction.PatchResponse.SetTopicError.newBuilder()
+                    .setTopic(p.topic()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetLeaderEpoch p) {
+            out.setSetLeaderEpoch(ControlProto.RuleAction.PatchResponse.SetLeaderEpoch.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setEpoch(p.epoch()));
+        } else if (patch instanceof ResponsePatch.AppendPartitionReplicas p) {
+            out.setAppendPartitionReplicas(ControlProto.RuleAction.PatchResponse.AppendPartitionReplicas.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()));
+        } else if (patch instanceof ResponsePatch.SetOfflineReplicas p) {
+            out.setSetOfflineReplicas(ControlProto.RuleAction.PatchResponse.SetOfflineReplicas.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()));
+        } else if (patch instanceof ResponsePatch.SetLogStartOffset p) {
+            out.setSetLogStartOffset(ControlProto.RuleAction.PatchResponse.SetLogStartOffset.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.StripRecords p) {
+            out.setStripRecords(ControlProto.RuleAction.PatchResponse.StripRecords.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()));
         } else if (patch instanceof ResponsePatch.SetThrottle p) {
             out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
         } else if (patch instanceof ResponsePatch.CaptureResponse p) {
@@ -1114,6 +1132,23 @@ public final class WireMapper {
             case SET_PREFERRED_READ_REPLICA:
                 return new ResponsePatch.SetPreferredReadReplica(patch.getSetPreferredReadReplica().getTopic(),
                         patch.getSetPreferredReadReplica().getPartition(), patch.getSetPreferredReadReplica().getReplica());
+            case SET_TOPIC_ERROR:
+                return new ResponsePatch.SetTopicError(patch.getSetTopicError().getTopic(),
+                        KafkaErrorCode.of(patch.getSetTopicError().getErrorCode()));
+            case SET_LEADER_EPOCH:
+                return new ResponsePatch.SetLeaderEpoch(patch.getSetLeaderEpoch().getTopic(),
+                        patch.getSetLeaderEpoch().getPartition(), patch.getSetLeaderEpoch().getEpoch());
+            case APPEND_PARTITION_REPLICAS:
+                return new ResponsePatch.AppendPartitionReplicas(patch.getAppendPartitionReplicas().getTopic(),
+                        patch.getAppendPartitionReplicas().getPartition(), patch.getAppendPartitionReplicas().getReplicasList());
+            case SET_OFFLINE_REPLICAS:
+                return new ResponsePatch.SetOfflineReplicas(patch.getSetOfflineReplicas().getTopic(),
+                        patch.getSetOfflineReplicas().getPartition(), patch.getSetOfflineReplicas().getReplicasList());
+            case SET_LOG_START_OFFSET:
+                return new ResponsePatch.SetLogStartOffset(patch.getSetLogStartOffset().getTopic(),
+                        patch.getSetLogStartOffset().getPartition(), patch.getSetLogStartOffset().getOffset());
+            case STRIP_RECORDS:
+                return new ResponsePatch.StripRecords(patch.getStripRecords().getTopic(), patch.getStripRecords().getPartition());
             case SET_THROTTLE:
                 return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
             case CAPTURE_RESPONSE:

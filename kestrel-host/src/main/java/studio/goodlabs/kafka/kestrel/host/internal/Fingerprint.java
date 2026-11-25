@@ -331,6 +331,34 @@ final class Fingerprint {
                         case REPLAY_RESPONSE:
                             patches.append(':').append(p.getReplayResponse().hasSnapshot() ? framed(p.getReplayResponse().getSnapshot()) : "unset");
                             break;
+                        case SET_TOPIC_ERROR:
+                            patches.append(':').append(p.getSetTopicError().hasTopic() ? framed(p.getSetTopicError().getTopic()) : "unset")
+                                    .append(':').append(p.getSetTopicError().hasErrorCode() ? p.getSetTopicError().getErrorCode() : "unset");
+                            break;
+                        case SET_LEADER_EPOCH:
+                            patches.append(':').append(p.getSetLeaderEpoch().hasTopic() ? framed(p.getSetLeaderEpoch().getTopic()) : "unset")
+                                    .append(':').append(p.getSetLeaderEpoch().hasPartition() ? p.getSetLeaderEpoch().getPartition() : "unset")
+                                    .append(':').append(p.getSetLeaderEpoch().hasEpoch() ? p.getSetLeaderEpoch().getEpoch() : "unset");
+                            break;
+                        case APPEND_PARTITION_REPLICAS:
+                            patches.append(':').append(p.getAppendPartitionReplicas().hasTopic() ? framed(p.getAppendPartitionReplicas().getTopic()) : "unset")
+                                    .append(':').append(p.getAppendPartitionReplicas().hasPartition() ? p.getAppendPartitionReplicas().getPartition() : "unset")
+                                    .append(':').append(p.getAppendPartitionReplicas().getReplicasList());
+                            break;
+                        case SET_OFFLINE_REPLICAS:
+                            patches.append(':').append(p.getSetOfflineReplicas().hasTopic() ? framed(p.getSetOfflineReplicas().getTopic()) : "unset")
+                                    .append(':').append(p.getSetOfflineReplicas().hasPartition() ? p.getSetOfflineReplicas().getPartition() : "unset")
+                                    .append(':').append(p.getSetOfflineReplicas().getReplicasList());
+                            break;
+                        case SET_LOG_START_OFFSET:
+                            patches.append(':').append(p.getSetLogStartOffset().hasTopic() ? framed(p.getSetLogStartOffset().getTopic()) : "unset")
+                                    .append(':').append(p.getSetLogStartOffset().hasPartition() ? p.getSetLogStartOffset().getPartition() : "unset")
+                                    .append(':').append(p.getSetLogStartOffset().hasOffset() ? p.getSetLogStartOffset().getOffset() : "unset");
+                            break;
+                        case STRIP_RECORDS:
+                            patches.append(':').append(p.getStripRecords().hasTopic() ? framed(p.getStripRecords().getTopic()) : "unset")
+                                    .append(':').append(p.getStripRecords().hasPartition() ? p.getStripRecords().getPartition() : "unset");
+                            break;
                         case SET_THROTTLE:
                             patches.append(':').append(p.getSetThrottle().hasMillis() ? p.getSetThrottle().getMillis() : "unset");
                             break;

@@ -469,7 +469,15 @@ public final class ObservingBackend implements ClusterBackend {
         /** The fault is recorded at the phase before the request is applied. */
         WRONG_PHASE,
         /** The response is recorded without the fault as its cause. */
-        RESPONSE_NOT_ATTRIBUTED
+        RESPONSE_NOT_ATTRIBUTED,
+        /** A Metadata rule that names a topic matches the requests that name another, or none. */
+        TOPIC_SELECTOR_MATCHES_EVERY_METADATA_REQUEST,
+        /** A patch changes the cluster, not only the answer: what a later answer reports stays patched (here, the throttle and the replicas). */
+        PATCH_CHANGES_THE_CLUSTER,
+        /** A persistent rule is spent by its first answer, as a rule that fires once is. */
+        PERSISTENT_RULE_FIRES_ONCE,
+        /** A disarmed persistent rule goes on patching. */
+        DISARMED_RULE_GOES_ON_PATCHING
     }
 
     /** What the double can patch in a response: its two brokers' metadata and the throttle of a produce. */
@@ -483,7 +491,22 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
             new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
             new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"),
-            new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"));
+            new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"),
+            new CapabilityId("fault.before-send.patch.api-3.set-topic-error"),
+            new CapabilityId("fault.before-send.patch.api-3.set-leader-epoch"),
+            new CapabilityId("fault.before-send.patch.api-3.append-partition-replicas"),
+            new CapabilityId("fault.before-send.patch.api-3.set-offline-replicas"),
+            new CapabilityId("fault.before-send.patch.api-3.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-1.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-1.set-log-start-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.strip-records"),
+            new CapabilityId("fault.before-send.patch.api-1.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-0.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-19.set-throttle"));
+
+    /** What a rule that selects a Metadata request by topic, or patches every answer, needs besides the patch cells. */
+    public static final Set<CapabilityId> PATCH_RULE_SELECTION = Set.of(
+            new CapabilityId("fault.match.api-3.topic"), new CapabilityId("fault.lifetime.persistent"));
 
     private volatile PatchFlaw patchFlaw = PatchFlaw.NONE;
 
@@ -641,6 +664,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public long[] fetchOffsets(ClusterSession session) {
                 return ((Session) session).fetchOffsets();
+            }
+
+            @Override
+            public java.util.Map<String, String> reported(ClusterSession session, int api, String topic) {
+                return ((Session) session).reported(api, topic);
             }
         };
     }
@@ -1467,12 +1495,16 @@ public final class ObservingBackend implements ClusterBackend {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
+                    if (rule.selector().api().value() == 3 && (rule.selector().partition().isPresent()
+                            || rule.selector().occurrence().scope() == studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.TOPIC_PARTITION)) {
+                        throw new BackendError.InvalidArgument("a Metadata request names no partition and is not counted per partition");
+                    }
                     boolean hold = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
                     boolean admin = Set.of(1, 19, 20, 37, 72).contains((int) rule.selector().api().value())
                             || rule.action() instanceof RuleAction.ReturnPartitionError;
                     if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold
-                            || admin) {
+                            || admin || rule.action() instanceof RuleAction.PatchResponse) {
                         // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
                         Set<CapabilityId> lacking = new java.util.HashSet<>(FaultCapabilities.required(rule));
                         lacking.removeAll(advertised);
@@ -1525,6 +1557,9 @@ public final class ObservingBackend implements ClusterBackend {
                                 connectionRules.remove(ruleId);
                             }
                             return;
+                        }
+                        if (patchFlaw == PatchFlaw.DISARMED_RULE_GOES_ON_PATCHING && armedRules.stream().anyMatch(x -> x.id().equals(ruleId))) {
+                            return; // the rule is reported disarmed and stays in force
                         }
                         if (!armedRules.removeIf(r -> r.id().equals(ruleId)) && flaw != Flaw.UNKNOWN_DISARM_SILENT) {
                             throw new BackendError.NotFound("no rule " + ruleId + " is armed");
@@ -3569,6 +3604,98 @@ public final class ObservingBackend implements ClusterBackend {
             return offsets;
         }
 
+        private int driftedThrottle;
+        private final java.util.List<Integer> driftedReplicas = new java.util.ArrayList<>();
+
+        /**
+         * What the answer to one hand-written request of {@code api} reports, as named fields (see
+         * {@link ResponsePatchContract.PatchTraffic#reported}): the cluster's own state, then the patches of the rule that selected
+         * the request, in order. The double's cluster is one broker's log end and leader; a patch never changes it.
+         */
+        java.util.Map<String, String> reported(int api, String topic) {
+            long end;
+            synchronized (lock) {
+                end = logEnd;
+                if (api == 0 && !frozen) {
+                    logEnd++;
+                }
+            }
+            java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+            int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
+            switch (api) {
+                case 3:
+                    m.put("topicError", "0");
+                    m.put("partitionCount", "1");
+                    m.put("leader", Integer.toString(leader));
+                    m.put("leaderEpoch", "5");
+                    m.put("replicas", Integer.toString(leader) + (patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER
+                            ? driftedReplicas.stream().map(r -> "," + r).collect(java.util.stream.Collectors.joining()) : ""));
+                    m.put("isr", Integer.toString(leader));
+                    m.put("offline", "");
+                    break;
+                case 1:
+                    m.put("partitionError", "0");
+                    m.put("hwm", Long.toString(end));
+                    m.put("lso", Long.toString(end));
+                    m.put("logStart", "0");
+                    m.put("recordBytes", end > 0 ? "70" : "0");
+                    m.put("preferred", "-1");
+                    break;
+                case 0:
+                    m.put("partitionError", "0");
+                    break;
+                case 19:
+                    m.put("topicError", "36");
+                    break;
+                default:
+                    throw new AssertionError("the double reports nothing of API " + api);
+            }
+            m.put("throttle", Integer.toString(patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER ? driftedThrottle : 0));
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) api), topic)) {
+                switch (patch.kind()) {
+                    case "set-topic-error" -> {
+                        var set = (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetTopicError) patch;
+                        if (api == 3 && set.topic().equals(topic)) {
+                            m.put("topicError", Integer.toString(set.error().value()));
+                            m.put("partitionCount", "0");
+                            for (String f : List.of("leader", "leaderEpoch", "replicas", "isr", "offline")) {
+                                m.put(f, "-");
+                            }
+                        }
+                    }
+                    case "set-leader-epoch" -> m.put("leaderEpoch", Integer.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch) patch).epoch()));
+                    case "append-partition-replicas" -> {
+                        var set = (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas) patch;
+                        m.put("replicas", m.get("replicas") + set.replicas().stream().map(r -> "," + r)
+                                .collect(java.util.stream.Collectors.joining()));
+                        if (patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER) {
+                            driftedReplicas.addAll(set.replicas());
+                        }
+                    }
+                    case "set-offline-replicas" -> m.put("offline", ((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas) patch)
+                            .replicas().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
+                    case "set-partition-error" -> {
+                        if (api != 3) {
+                            m.put("partitionError", Integer.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError) patch).error().value()));
+                        }
+                    }
+                    case "set-log-start-offset" -> m.put("logStart", Long.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLogStartOffset) patch).offset()));
+                    case "strip-records" -> m.put("recordBytes", "0");
+                    case "set-throttle" -> {
+                        int millis = ((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle) patch).millis();
+                        m.put("throttle", Integer.toString(millis));
+                        if (patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER) {
+                            driftedThrottle = millis;
+                        }
+                    }
+                    case "set-high-watermark" -> m.put("hwm", Long.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark) patch).offset()));
+                    case "set-last-stable-offset" -> m.put("lso", Long.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset) patch).offset()));
+                    default -> { }
+                }
+            }
+            return m;
+        }
+
         /** The throttle time of the answer to one Produce. */
         int produceThrottle() {
             synchronized (lock) {
@@ -3590,6 +3717,11 @@ public final class ObservingBackend implements ClusterBackend {
          * that apply to this one answer. A rule patches one answer and is then spent.
          */
         private List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> handlePatchable(KafkaApiKey api) {
+            return handlePatchable(api, null);
+        }
+
+        /** As above for a request that names {@code topic} (Metadata), which a rule that selects a topic is matched by. */
+        private List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> handlePatchable(KafkaApiKey api, String topic) {
             long requestNumber;
             long connection;
             FaultRule rule = null;
@@ -3601,7 +3733,11 @@ public final class ObservingBackend implements ClusterBackend {
                 connection = current;
                 for (FaultRule candidate : armedRules) {
                     if (candidate.action() instanceof RuleAction.PatchResponse && candidate.selector().api().equals(api)
-                            && (patchFlaw == PatchFlaw.PATCH_PERSISTS || !spentPatches.contains(candidate.id()))) {
+                            && (patchFlaw == PatchFlaw.PATCH_PERSISTS
+                                    || candidate.selector().occurrence().isPersistent() && patchFlaw != PatchFlaw.PERSISTENT_RULE_FIRES_ONCE
+                                    || !spentPatches.contains(candidate.id()))
+                            && (topic == null || patchFlaw == PatchFlaw.TOPIC_SELECTOR_MATCHES_EVERY_METADATA_REQUEST
+                                    || candidate.selector().topic().isEmpty() || candidate.selector().topic().get().equals(topic))) {
                         rule = candidate;
                         break;
                     }

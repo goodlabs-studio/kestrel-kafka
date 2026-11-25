@@ -1,6 +1,7 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Comparator;
 import java.util.List;
@@ -11,6 +12,8 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
@@ -78,6 +81,27 @@ public interface ResponsePatchContract extends ObservationFixture {
         default long[] fetchOffsets(ClusterSession session) {
             throw new AssertionError("the test class supplies no Fetch traffic to prove a watermark patch");
         }
+
+        /**
+         * What the answer to ONE request of {@code api}, written by hand and read exactly as encoded, reports, as named fields (a
+         * value that is absent from the answer is {@code "-"}; lists are comma separated):
+         *
+         * <ul>
+         *   <li>3 Metadata naming {@code topic}: {@code topicError}, {@code partitionCount}, {@code leader}, {@code leaderEpoch},
+         *       {@code replicas}, {@code isr}, {@code offline} (of partition 0) and {@code throttle};
+         *   <li>1 Fetch of {@link #TOPIC}-0 from offset 0: {@code partitionError}, {@code hwm}, {@code lso}, {@code logStart},
+         *       {@code recordBytes}, {@code preferred} and {@code throttle};
+         *   <li>0 Produce of one record to {@link #TOPIC}-0: {@code partitionError} and {@code throttle};
+         *   <li>19 CreateTopics of {@link #TOPIC}, which exists: {@code topicError} and {@code throttle}.
+         * </ul>
+         */
+        default java.util.Map<String, String> reported(ClusterSession session, int api, String topic) {
+            throw new AssertionError("the test class supplies no traffic to read the fields an answer of API " + api + " reports");
+        }
+
+        default java.util.Map<String, String> reported(ClusterSession session, int api) {
+            return reported(session, api, TOPIC);
+        }
     }
 
     String GROUP = "patch-group";
@@ -97,8 +121,59 @@ public interface ResponsePatchContract extends ObservationFixture {
                 "the backend advertises a response patch but its test class supplies no PatchTraffic to prove it"));
     }
 
-    private static ResponsePatch patchFor(String op, int dropped) {
+    /** The cells whose effect is read as the named fields of {@link PatchTraffic#reported}, beside the ones with a read of their own. */
+    private static boolean readAsFields(int api, String op) {
         switch (op) {
+            case "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-log-start-offset", "strip-records":
+                return true;
+            case "set-partition-error":
+                return api == 0 || api == 1;
+            case "set-throttle":
+                return api != 0;
+            default:
+                return false;
+        }
+    }
+
+    /** What the patch of {@code op} makes the answer report, beside everything it reports as the cluster answered. */
+    private static Map<String, String> changesOf(int api, String op, Map<String, String> genuine) {
+        switch (op) {
+            case "set-topic-error":
+                return Map.of("topicError", "3", "partitionCount", "0", "leader", "-", "leaderEpoch", "-", "replicas", "-", "isr", "-",
+                        "offline", "-");
+            case "set-leader-epoch":
+                return Map.of("leaderEpoch", "77");
+            case "append-partition-replicas":
+                return Map.of("replicas", genuine.get("replicas") + ",7");
+            case "set-offline-replicas":
+                return Map.of("offline", "7");
+            case "set-partition-error":
+                return Map.of("partitionError", api == 1 ? "1" : "19");
+            case "set-log-start-offset":
+                return Map.of("logStart", "3");
+            case "strip-records":
+                return Map.of("recordBytes", "0");
+            case "set-throttle":
+                return Map.of("throttle", "250");
+            default:
+                throw new AssertionError("the patch operation " + op + " is not read as fields");
+        }
+    }
+
+    private static ResponsePatch patchFor(int api, String op, int dropped) {
+        switch (op) {
+            case "set-topic-error":
+                return new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3));
+            case "set-leader-epoch":
+                return new ResponsePatch.SetLeaderEpoch(TOPIC, 0, 77);
+            case "append-partition-replicas":
+                return new ResponsePatch.AppendPartitionReplicas(TOPIC, 0, List.of(7));
+            case "set-offline-replicas":
+                return new ResponsePatch.SetOfflineReplicas(TOPIC, 0, List.of(7));
+            case "set-log-start-offset":
+                return new ResponsePatch.SetLogStartOffset(TOPIC, 0, 3);
+            case "strip-records":
+                return new ResponsePatch.StripRecords(TOPIC, 0);
             case "drop-broker":
                 return new ResponsePatch.DropBroker(dropped);
             case "rewrite-broker":
@@ -106,7 +181,7 @@ public interface ResponsePatchContract extends ObservationFixture {
             case "set-leader":
                 return new ResponsePatch.SetPartitionLeader(TOPIC, 0, -1);
             case "set-partition-error":
-                return new ResponsePatch.SetPartitionError(TOPIC, 0, KafkaErrorCode.of(5));
+                return new ResponsePatch.SetPartitionError(TOPIC, 0, KafkaErrorCode.of(api == 1 ? 1 : api == 0 ? 19 : 5));
             case "set-partition-replicas":
                 return new ResponsePatch.SetPartitionReplicas(TOPIC, 0, List.of(0, 1), List.of(0));
             case "set-throttle":
@@ -144,12 +219,20 @@ public interface ResponsePatchContract extends ObservationFixture {
             ClusterSpecification two = new ClusterSpecification(
                     2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
             try (ClusterSession session = createBackend().start(two)) {
-                MetadataAnswer genuine = api == 3 ? traffic.metadata(session, 0) : null;
+                boolean fields = readAsFields(api, op);
+                Map<String, String> genuineFields = null;
+                if (fields) {
+                    if (api == 1) {
+                        traffic.produceThrottleMillis(session); // the log has a record to hand out or to leave out
+                    }
+                    genuineFields = traffic.reported(session, api);
+                }
+                MetadataAnswer genuine = api == 3 && !fields ? traffic.metadata(session, 0) : null;
                 int genuineCoordinator = api == 10 ? traffic.findCoordinatorError(session) : -1;
                 long[] genuineOffsets = api == 1 ? traffic.fetchOffsets(session) : null;
                 int dropped = genuine == null ? -1 : genuine.brokers().keySet().stream().filter(b -> b != 0).findFirst().orElse(-1);
-                ResponsePatch patch = patchFor(op, dropped);
-                RequestSelector selector = api == 3 || api == 10
+                ResponsePatch patch = patchFor(api, op, dropped);
+                RequestSelector selector = api == 3 || api == 10 || api == 19
                         ? new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
                                 new Occurrence(1, OccurrenceScope.CLUSTER))
                         : RequestSelector.of(new KafkaApiKey((short) api), TOPIC, 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION));
@@ -159,7 +242,17 @@ public interface ResponsePatchContract extends ObservationFixture {
                 ArmedRule armed = session.faults().arm(rule);
                 ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
 
-                if (api == 3) {
+                if (fields) {
+                    Map<String, String> expected = new java.util.LinkedHashMap<>(genuineFields);
+                    expected.putAll(changesOf(api, op, genuineFields));
+                    assertThat(expected).as("%s: the patch changes something the cluster's own answer reports", id).isNotEqualTo(genuineFields);
+                    assertThat(traffic.reported(session, api))
+                            .as("%s: the answer reports what the patch says and everything else as the cluster answered", id)
+                            .isEqualTo(expected);
+                    assertThat(traffic.reported(session, api))
+                            .as("%s: the rule fired once and the cluster was never changed: the next answer is the genuine one", id)
+                            .isEqualTo(genuineFields);
+                } else if (api == 3) {
                     MetadataAnswer patched = traffic.metadata(session, 0);
                     switch (op) {
                         case "drop-broker":
@@ -228,6 +321,180 @@ public interface ResponsePatchContract extends ObservationFixture {
                         .as("%s: the response recorded for that request is attributed to the fault", id)
                         .isEqualTo(1);
                 ObservationAsserts.assertOrderAndCausality(probe.events());
+            }
+        }
+    }
+    private static ClusterSpecification twoTopics() {
+        return new ClusterSpecification(2, List.of(new TopicSpec(TOPIC, 1), new TopicSpec("other-topic", 1)), KafkaTarget.of(3, 7));
+    }
+
+    private static RequestSelector metadataOf(Optional<String> topic, Occurrence occurrence) {
+        return new RequestSelector(new KafkaApiKey((short) 3), topic, Optional.empty(), Optional.empty(), occurrence);
+    }
+
+    private static long count(List<ScenarioEvent> events, Class<? extends ScenarioEvent> type) {
+        return events.stream().filter(type::isInstance).count();
+    }
+
+    private static boolean advertises(ClusterBackend backend, String id) {
+        return backend.capabilities().supports(new CapabilityId(id));
+    }
+
+    /**
+     * Selecting a Metadata request by a topic (ADR-0005 amendment of #56, {@code fault.match.api-3.topic}): the request is what is
+     * matched and counted, never the topic, so a rule that names a topic is matched by the requests that name it, once however many
+     * topics a request names, and not by one that names another or none.
+     */
+    @Test
+    default void aMetadataRuleThatNamesATopicIsMatchedOnlyByTheRequestsThatNameIt() {
+        Assumptions.assumeTrue(advertises(createBackend(), "fault.match.api-3.topic")
+                && advertises(createBackend(), "fault.before-send.patch.api-3.set-topic-error"), "no Metadata topic selector is advertised");
+        requireObservation();
+        requireArming();
+        PatchTraffic traffic = requirePatchTraffic();
+        try (ClusterSession session = createBackend().start(twoTopics())) {
+            Map<String, String> genuine = traffic.reported(session, 3, TOPIC);
+            Map<String, String> genuineOther = traffic.reported(session, 3, "other-topic");
+            FaultRule rule = new FaultRule(new RuleId("named-topic"),
+                    metadataOf(Optional.of(TOPIC), new Occurrence(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3)))));
+            assertThat(FaultCapabilities.required(rule)).extracting(CapabilityId::value).contains("fault.match.api-3.topic");
+            ArmedRule armed = session.faults().arm(rule);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+
+            assertThat(traffic.reported(session, 3, "other-topic")).as("a request that names another topic is not matched")
+                    .isEqualTo(genuineOther);
+            Map<String, String> patched = traffic.reported(session, 3, TOPIC);
+            assertThat(patched.get("topicError")).as("the request that names the topic is matched and answered with the patch").isEqualTo("3");
+            assertThat(patched.get("partitionCount")).as("a topic that is answered with an error lists no partitions").isEqualTo("0");
+            assertThat(traffic.reported(session, 3, TOPIC)).as("the rule fired once and the cluster is unchanged").isEqualTo(genuine);
+
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+            assertThat(count(probe.events(), ScenarioEvent.RuleMatched.class))
+                    .as("exactly one request matched: the one that named the topic").isEqualTo(1);
+            assertThat(count(probe.events(), ScenarioEvent.FaultApplied.class)).isEqualTo(1);
+        }
+    }
+
+    /** A Metadata request names no partition and is never counted per entity, so a rule that says otherwise is refused, not ignored. */
+    @Test
+    default void aMetadataRuleThatNamesAPartitionOrCountsPerPartitionIsRefused() {
+        Assumptions.assumeTrue(advertises(createBackend(), "fault.match.api-3.topic")
+                && advertises(createBackend(), "fault.before-send.patch.api-3.set-topic-error"), "no Metadata topic selector is advertised");
+        requireArming();
+        ResponsePatch patch = new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3));
+        try (ClusterSession session = createBackend().start(twoTopics())) {
+            FaultRule withPartition = new FaultRule(new RuleId("meta-partition"),
+                    new RequestSelector(new KafkaApiKey((short) 3), Optional.of(TOPIC), Optional.of(0), Optional.empty(),
+                            new Occurrence(1, OccurrenceScope.CLUSTER)),
+                    RequestPhase.BEFORE_SEND, new RuleAction.PatchResponse(List.of(patch)));
+            assertThatThrownBy(() -> session.faults().arm(withPartition))
+                    .as("a Metadata request names no partition").isInstanceOf(BackendError.InvalidArgument.class);
+            FaultRule perPartition = new FaultRule(new RuleId("meta-per-partition"),
+                    metadataOf(Optional.of(TOPIC), new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)), RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(patch)));
+            assertThatThrownBy(() -> session.faults().arm(perPartition))
+                    .as("a request is never counted per entity").isInstanceOf(BackendError.InvalidArgument.class);
+        }
+    }
+
+    /**
+     * A patch on every answer (the lifetime {@code fault.lifetime.persistent} of ADR-0015) is bounded by its disarm: while it is armed
+     * every Metadata answer is patched and each is recorded, and once it is disarmed the next answer is the cluster's own and the
+     * rule records nothing more.
+     */
+    @Test
+    default void aPersistentPatchChangesEveryAnswerUntilItIsDisarmed() {
+        Assumptions.assumeTrue(advertises(createBackend(), "fault.lifetime.persistent")
+                && advertises(createBackend(), "fault.before-send.patch.api-3.set-topic-error"), "no persistent patch is advertised");
+        requireObservation();
+        requireArming();
+        PatchTraffic traffic = requirePatchTraffic();
+        try (ClusterSession session = createBackend().start(twoTopics())) {
+            Map<String, String> genuine = traffic.reported(session, 3, TOPIC);
+            FaultRule rule = new FaultRule(new RuleId("every-answer"),
+                    metadataOf(Optional.empty(), Occurrence.persistent(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(List.of(new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3)))));
+            assertThat(FaultCapabilities.required(rule)).extracting(CapabilityId::value).contains("fault.lifetime.persistent");
+            ArmedRule armed = session.faults().arm(rule);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+            for (int i = 0; i < 3; i++) {
+                assertThat(traffic.reported(session, 3, TOPIC).get("topicError")).as("answer %d while the rule is armed", i + 1).isEqualTo("3");
+            }
+            session.faults().disarm(rule.id());
+            assertThat(traffic.reported(session, 3, TOPIC)).as("once disarmed the answer is the cluster's own, which never changed")
+                    .isEqualTo(genuine);
+            assertThat(traffic.reported(session, 3, TOPIC)).isEqualTo(genuine);
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+            assertThat(count(probe.events(), ScenarioEvent.FaultApplied.class))
+                    .as("the rule was applied to the three answers it was armed for and to no other").isEqualTo(3);
+        }
+    }
+
+    /**
+     * A truncating election, as one answer (G13): the partition's error, its high watermark, its last stable offset, its log start
+     * offset and no records, in a single Fetch answer of a single rule, while the log is as it was and the next answer is the genuine one.
+     */
+    @Test
+    default void aTruncatingElectionIsOneFetchAnswer() {
+        List<String> cells = List.of("set-partition-error", "set-high-watermark", "set-last-stable-offset", "set-log-start-offset", "strip-records");
+        Assumptions.assumeTrue(cells.stream().allMatch(op -> advertises(createBackend(), "fault.before-send.patch.api-1." + op)),
+                "the cells of a truncating election are not all advertised");
+        requireObservation();
+        requireArming();
+        PatchTraffic traffic = requirePatchTraffic();
+        try (ClusterSession session = createBackend().start(twoTopics())) {
+            traffic.produceThrottleMillis(session);
+            traffic.produceThrottleMillis(session);
+            Map<String, String> genuine = traffic.reported(session, 1);
+            assertThat(genuine).containsEntry("hwm", "2").containsEntry("partitionError", "0");
+            assertThat(genuine.get("recordBytes")).isNotEqualTo("0");
+            FaultRule rule = new FaultRule(new RuleId("truncating-election"),
+                    RequestSelector.of(new KafkaApiKey((short) 1), TOPIC, 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
+                    RequestPhase.BEFORE_SEND, new RuleAction.PatchResponse(List.of(
+                            new ResponsePatch.SetPartitionError(TOPIC, 0, KafkaErrorCode.of(1)),
+                            new ResponsePatch.SetHighWatermark(TOPIC, 0, 1),
+                            new ResponsePatch.SetLastStableOffset(TOPIC, 0, 1),
+                            new ResponsePatch.SetLogStartOffset(TOPIC, 0, 0),
+                            new ResponsePatch.StripRecords(TOPIC, 0))));
+            ArmedRule armed = session.faults().arm(rule);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+            Map<String, String> patched = traffic.reported(session, 1);
+            assertThat(patched).as("one answer carries the error, both watermarks, the log start and no records")
+                    .containsEntry("partitionError", "1").containsEntry("hwm", "1").containsEntry("lso", "1")
+                    .containsEntry("logStart", "0").containsEntry("recordBytes", "0");
+            assertThat(traffic.reported(session, 1)).as("the log was not touched: the next answer is the genuine one").isEqualTo(genuine);
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+            assertThat(count(probe.events(), ScenarioEvent.FaultApplied.class)).as("one rule, one application").isEqualTo(1);
+        }
+    }
+
+    /** A patch for an API whose answer cannot carry the field is refused naming the capability it lacks, and nothing is armed. */
+    @Test
+    default void aPatchForAnApiThatCannotCarryTheFieldIsRefusedNamingTheCapability() {
+        requireArming();
+        record Case(int api, ResponsePatch patch, String id) { }
+        List<Case> cases = List.of(
+                new Case(3, new ResponsePatch.StripRecords(TOPIC, 0), "fault.before-send.patch.api-3.strip-records"),
+                new Case(1, new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3)), "fault.before-send.patch.api-1.set-topic-error"),
+                new Case(0, new ResponsePatch.SetOfflineReplicas(TOPIC, 0, List.of(7)), "fault.before-send.patch.api-0.set-offline-replicas"));
+        try (ClusterSession session = createBackend().start(twoTopics())) {
+            for (Case c : cases) {
+                if (advertises(createBackend(), c.id())) {
+                    continue;
+                }
+                RequestSelector selector = c.api() == 3
+                        ? metadataOf(Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER))
+                        : RequestSelector.of(new KafkaApiKey((short) c.api()), TOPIC, 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION));
+                FaultRule rule = new FaultRule(new RuleId("refused-" + c.api()), selector, RequestPhase.BEFORE_SEND,
+                        new RuleAction.PatchResponse(List.of(c.patch())));
+                assertThatThrownBy(() -> session.faults().arm(rule))
+                        .as("%s is refused, never armed and ignored", c.id())
+                        .isInstanceOfSatisfying(BackendError.CapabilityMissing.class,
+                                e -> assertThat(e.missing()).extracting(CapabilityId::value).contains(c.id()));
             }
         }
     }

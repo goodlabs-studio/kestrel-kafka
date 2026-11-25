@@ -238,6 +238,23 @@ final class KafkaTraffic
     }
 
     @Override
+    public java.util.Map<String, String> reported(ClusterSession session, int api, String topic) {
+        String address = session.bootstrapEndpoints().addresses().get(0);
+        switch (api) {
+            case 3:
+                return NativePatchProbe.metadataReported(address, topic);
+            case 1:
+                return NativePatchProbe.fetchReported(address, "contract-topic");
+            case 0:
+                return NativeProduceProbe.produceReported(address, "contract-topic", 0);
+            case 19:
+                return NativePatchProbe.createTopicsReported(address, "contract-topic");
+            default:
+                throw new AssertionError("no hand-written request for API " + api);
+        }
+    }
+
+    @Override
     public int produceThrottleMillis(ClusterSession session) {
         return NativeProduceProbe.produceThrottle(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
     }
