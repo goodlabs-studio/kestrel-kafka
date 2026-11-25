@@ -438,7 +438,8 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-0.set-throttle"),
             new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
             new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
-            new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"));
+            new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"));
 
     private volatile PatchFlaw patchFlaw = PatchFlaw.NONE;
 
@@ -3087,16 +3088,18 @@ public final class ObservingBackend implements ClusterBackend {
             synchronized (lock) {
                 end = logEnd;
             }
-            long[] offsets = {end, end};
+            long[] offsets = {end, end, -1};
             for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 1))) {
                 if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark set) {
                     offsets[0] = set.offset();
                 } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset set) {
                     offsets[1] = set.offset();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica set) {
+                    offsets[2] = set.replica();
                 } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
                     snapshots.put(capture.snapshot(), offsets.clone());
                     if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
-                        offsets = new long[] {0, 0};
+                        offsets = new long[] {0, 0, -1};
                     }
                 } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
                     if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {

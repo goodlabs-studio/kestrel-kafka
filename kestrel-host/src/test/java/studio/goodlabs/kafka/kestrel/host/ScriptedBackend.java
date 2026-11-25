@@ -70,6 +70,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
             new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
             new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"),
             new CapabilityId("fault.before-send.patch.api-1.capture-response"),
             new CapabilityId("fault.before-send.patch.api-1.replay-response"),
             new CapabilityId("fault.lifetime.counted"),

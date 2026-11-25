@@ -65,7 +65,7 @@ final class NativePatchProbe {
             if (t.topic().equals(topic)) {
                 for (FetchResponseData.PartitionData p : t.partitions()) {
                     if (p.partitionIndex() == 0) {
-                        return new long[] {p.highWatermark(), p.lastStableOffset()};
+                        return new long[] {p.highWatermark(), p.lastStableOffset(), p.preferredReadReplica()};
                     }
                 }
             }

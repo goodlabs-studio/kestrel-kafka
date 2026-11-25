@@ -116,6 +116,13 @@ final class RemoteFaults {
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset(p.getTopic(), p.getPartition(), p.getOffset());
             }
+            case SET_PREFERRED_READ_REPLICA: {
+                RemoteProto.SetPreferredReadReplicaPatch p = wire.getSetPreferredReadReplica();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasReplica()) {
+                    throw new IllegalArgumentException("a set-preferred-read-replica patch states its topic, partition and replica (0 is real)");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica(p.getTopic(), p.getPartition(), p.getReplica());
+            }
             case SET_THROTTLE:
                 if (!wire.getSetThrottle().hasMillis()) {
                     throw new IllegalArgumentException("a set-throttle patch states its time (0 is real)");

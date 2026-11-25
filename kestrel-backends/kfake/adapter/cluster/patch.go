@@ -27,6 +27,9 @@ const (
 	PatchSetCoordinatorError PatchKind = "set-coordinator-error"
 	PatchSetHighWatermark    PatchKind = "set-high-watermark"
 	PatchSetLastStableOffset PatchKind = "set-last-stable-offset"
+	// Fetch: the replica a client is told to read from for one partition (KIP-392), from version 11. The log and the leader are
+	// untouched, so it is a hint a consumer may follow, never a change of who leads.
+	PatchSetPreferredReadReplica PatchKind = "set-preferred-read-replica"
 
 	// The frame corruptions spoil the encoded frame and are the only operation of their rule (see corrupt.go).
 	PatchWrongCorrelationID PatchKind = "wrong-correlation-id"
@@ -58,6 +61,12 @@ type PatchOp struct {
 // operation that does not belong to the response (a broker patch of a Produce answer) is an error, never ignored: the caller
 // writes the genuine response and reports a defect.
 func patchResponse(api, version int16, p []byte, ops []PatchOp, resolve TopicResolver) ([]byte, error) {
+	for _, op := range ops {
+		if op.Kind == PatchSetPreferredReadReplica && version < 11 {
+			// The field does not exist before Fetch version 11: encoding would drop it silently and the answer would not carry the hint.
+			return nil, fmt.Errorf("transport: a preferred read replica cannot be reported in a Fetch answer of version %d (it exists from 11)", version)
+		}
+	}
 	return rewriteResponse(api, version, p, func(resp kmsg.Response) error {
 		for _, op := range ops {
 			if err := applyPatch(resp, op, resolve); err != nil {
@@ -82,7 +91,7 @@ func applyPatch(resp kmsg.Response, op PatchOp, resolve TopicResolver) error {
 		case PatchSetThrottle:
 			r.ThrottleMillis = op.Millis
 			return nil
-		case PatchSetHighWatermark, PatchSetLastStableOffset:
+		case PatchSetHighWatermark, PatchSetLastStableOffset, PatchSetPreferredReadReplica:
 			return patchFetchOffsets(r, op, resolve)
 		}
 	case *kmsg.FindCoordinatorResponse:
@@ -127,9 +136,12 @@ func patchFetchOffsets(r *kmsg.FetchResponse, op PatchOp, resolve TopicResolver)
 			if r.Topics[i].Partitions[j].Partition != op.Partition {
 				continue
 			}
-			if op.Kind == PatchSetHighWatermark {
+			switch op.Kind {
+			case PatchSetHighWatermark:
 				r.Topics[i].Partitions[j].HighWatermark = op.Offset
-			} else {
+			case PatchSetPreferredReadReplica:
+				r.Topics[i].Partitions[j].PreferredReadReplica = op.Leader
+			default:
 				r.Topics[i].Partitions[j].LastStableOffset = op.Offset
 			}
 			return nil

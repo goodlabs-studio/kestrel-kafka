@@ -569,6 +569,12 @@ message RuleAction {
       int32 partition = 2;
       int64 offset = 3;
     }
+    // Fetch (from version 11): the replica a client is told to read from for one partition. The log and the leader are untouched.
+    message SetPreferredReadReplica {
+      string topic = 1;
+      int32 partition = 2;
+      int32 replica = 3;
+    }
     message SetLastStableOffset {
       string topic = 1;
       int32 partition = 2;
@@ -607,6 +613,7 @@ message RuleAction {
         SetCoordinatorError set_coordinator_error = 7;
         SetHighWatermark set_high_watermark = 8;
         SetLastStableOffset set_last_stable_offset = 9;
+        SetPreferredReadReplica set_preferred_read_replica = 12;
       }
     }
     repeated Patch patches = 1;

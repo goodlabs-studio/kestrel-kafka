@@ -187,6 +187,24 @@ public sealed interface ResponsePatch {
         }
     }
 
+    /**
+     * Fetch (version 11 and later): the replica a client is told to read one partition from (KIP-392). The log and the leader are
+     * untouched; it is a hint a consumer may follow.
+     */
+    record SetPreferredReadReplica(String topic, int partition, int replica) implements ResponsePatch {
+        public SetPreferredReadReplica {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0 || replica < 0) {
+                throw new IllegalArgumentException("a patch names a topic, a non-negative partition and a broker");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-preferred-read-replica";
+        }
+    }
+
     /** Fetch: the last stable offset reported for one partition; the records, the log and the cluster are untouched. */
     record SetLastStableOffset(String topic, int partition, long offset) implements ResponsePatch {
         public SetLastStableOffset {

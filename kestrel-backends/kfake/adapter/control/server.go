@@ -1239,6 +1239,12 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a watermark patch names a topic and a non-negative partition")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetHighWatermark, Topic: w.GetTopic(), Partition: w.GetPartition(), Offset: w.GetOffset()}, nil
+	case p.GetSetPreferredReadReplica() != nil:
+		w := p.GetSetPreferredReadReplica()
+		if w.GetTopic() == "" || w.GetPartition() < 0 || w.GetReplica() < 0 {
+			return cluster.PatchOp{}, errors.New("a preferred read replica patch names a topic, a non-negative partition and a broker")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPreferredReadReplica, Topic: w.GetTopic(), Partition: w.GetPartition(), Leader: w.GetReplica()}, nil
 	case p.GetSetLastStableOffset() != nil:
 		w := p.GetSetLastStableOffset()
 		if w.GetTopic() == "" || w.GetPartition() < 0 {

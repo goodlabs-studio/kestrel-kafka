@@ -998,6 +998,9 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.SetLastStableOffset p) {
             out.setSetLastStableOffset(ControlProto.RuleAction.PatchResponse.SetLastStableOffset.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.SetPreferredReadReplica p) {
+            out.setSetPreferredReadReplica(ControlProto.RuleAction.PatchResponse.SetPreferredReadReplica.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setReplica(p.replica()));
         } else if (patch instanceof ResponsePatch.SetThrottle p) {
             out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
         } else if (patch instanceof ResponsePatch.CaptureResponse p) {
@@ -1061,6 +1064,9 @@ public final class WireMapper {
             case SET_LAST_STABLE_OFFSET:
                 return new ResponsePatch.SetLastStableOffset(patch.getSetLastStableOffset().getTopic(),
                         patch.getSetLastStableOffset().getPartition(), patch.getSetLastStableOffset().getOffset());
+            case SET_PREFERRED_READ_REPLICA:
+                return new ResponsePatch.SetPreferredReadReplica(patch.getSetPreferredReadReplica().getTopic(),
+                        patch.getSetPreferredReadReplica().getPartition(), patch.getSetPreferredReadReplica().getReplica());
             case SET_THROTTLE:
                 return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
             case CAPTURE_RESPONSE:

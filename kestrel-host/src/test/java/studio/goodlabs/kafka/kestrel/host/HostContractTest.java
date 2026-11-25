@@ -1820,6 +1820,20 @@ class HostContractTest {
         return RemoteProto.ResponsePatchSpec.newBuilder().setSetHighWatermark(p).build();
     }
 
+    private static RemoteProto.ResponsePatchSpec preferredReplica(String topic, Integer partition, Integer replica) {
+        RemoteProto.SetPreferredReadReplicaPatch.Builder p = RemoteProto.SetPreferredReadReplicaPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (replica != null) {
+            p.setReplica(replica);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetPreferredReadReplica(p).build();
+    }
+
     private static RemoteProto.ResponsePatchSpec lastStableOffset(String topic, Integer partition, Long offset) {
         RemoteProto.SetLastStableOffsetPatch.Builder p = RemoteProto.SetLastStableOffsetPatch.newBuilder();
         if (topic != null) {
@@ -1846,10 +1860,15 @@ class HostContractTest {
                 .as("an offset not stated (0 is a real offset)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(1, "p4", lastStableOffset(null, 0, 7L)))))
                 .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+        assertThat(refusedWith(() -> arm(id, "a4b", patchRuleOn(1, "p4b", preferredReplica("t", 0, null)))))
+                .as("a replica not stated (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4", "a4b"}) {
             assertNoRecord(id, key);
         }
 
+        assertThat(stateOf(arm(id, "a7", patchRuleOn(1, "p7", preferredReplica("t", 0, 0))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p7").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica("t", 0, 0))));
         assertThat(stateOf(arm(id, "a5", patchRuleOn(10, "p5", coordinatorError("g", 15))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
         assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
                 java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetCoordinatorError(

@@ -36,6 +36,37 @@ func lastStableOffsetPatch(topic *string, partition *int32, offset *int64) *remo
 		SetLastStableOffset: &remotev1.SetLastStableOffsetPatch{Topic: topic, Partition: partition, Offset: offset}}}
 }
 
+func preferredReplicaPatch(topic *string, partition, replica *int32) *remotev1.ResponsePatchSpec {
+	return &remotev1.ResponsePatchSpec{Patch: &remotev1.ResponsePatchSpec_SetPreferredReadReplica{
+		SetPreferredReadReplica: &remotev1.SetPreferredReadReplicaPatch{Topic: topic, Partition: partition, Replica: replica}}}
+}
+
+// preferredReplicaAt is the preferred read replica a Fetch of topic-0 (version 11) names, -1 when it names none.
+func preferredReplicaAt(t *testing.T, addr, topic string) int32 {
+	t.Helper()
+	req := kmsg.NewPtrFetchRequest()
+	req.SetVersion(11)
+	req.ReplicaID = -1
+	req.MaxWaitMillis = 100
+	req.MinBytes = 1
+	req.MaxBytes = 1 << 20
+	rt := kmsg.NewFetchRequestTopic()
+	rt.Topic = topic
+	rp := kmsg.NewFetchRequestTopicPartition()
+	rp.CurrentLeaderEpoch = -1
+	rp.LastFetchedEpoch = -1
+	rp.LogStartOffset = -1
+	rp.PartitionMaxBytes = 1 << 20
+	rt.Partitions = append(rt.Partitions, rp)
+	req.Topics = append(req.Topics, rt)
+	resp := kmsg.NewPtrFetchResponse()
+	resp.SetVersion(11)
+	if err := resp.ReadFrom(rawAnswer(t, addr, req, 11)); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Topics[0].Partitions[0].PreferredReadReplica
+}
+
 func findCoordinatorErrorAt(t *testing.T, addr, group string) int16 {
 	t.Helper()
 	req := kmsg.NewPtrFindCoordinatorRequest()
@@ -110,6 +141,18 @@ func TestC158_aCoordinatorErrorAndAFetchWatermarkChangeOnlyWhatOneAnswerReportsW
 		t.Fatalf("the refusal names the id the session lacks: %v", err)
 	}
 	f.assertNoRecord(t, id, "a5")
+	_, err = f.armRaw(id, "a8", patchRuleOn(1, "p8", preferredReplicaPatch(&topicName, &partition, nil)))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "a8")
+
+	replica := int32(0)
+	f.arm(t, id, "a9", patchRuleOn(1, "replica", preferredReplicaPatch(&topicName, &partition, &replica)))
+	if got := preferredReplicaAt(t, addr, topic); got != 0 {
+		t.Fatalf("the patched answer names the replica the rule states (0 is a real broker): %d", got)
+	}
+	if got := preferredReplicaAt(t, addr, topic); got != -1 {
+		t.Fatalf("the rule fired once and the cluster names no replica of its own: %d", got)
+	}
 
 	genuineHigh, genuineStable := fetchOffsetsAt(t, addr, topic)
 	f.arm(t, id, "a6", patchRuleOn(10, "coordinator", coordinatorErrorPatch(&key, &code)))
@@ -128,6 +171,7 @@ func TestC158_aCoordinatorErrorAndAFetchWatermarkChangeOnlyWhatOneAnswerReportsW
 		t.Fatalf("the rule fired once and the log was never changed: %d %d, not %d %d", high, stable, genuineHigh, genuineStable)
 	}
 
+	f.waitFault(t, id, "replica", waitFired, 20000)
 	fired := f.waitFault(t, id, "coordinator", waitFired, 20000)
 	f.waitFault(t, id, "watermarks", waitFired, 20000)
 	cleaned := f.disarmAll(t, id, "x1")
@@ -135,7 +179,7 @@ func TestC158_aCoordinatorErrorAndAFetchWatermarkChangeOnlyWhatOneAnswerReportsW
 	if fired.GetFired().GetFaultApplied().GetPhase() != remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND || fired.GetFired().GetFaultApplied().GetActionKind() != "patch-response" {
 		t.Fatalf("the wait returns the patch at the before-send phase: %v", fired)
 	}
-	for _, rule := range []string{"coordinator", "watermarks"} {
+	for _, rule := range []string{"coordinator", "watermarks", "replica"} {
 		life := lifeOf(eventsOf(finished), rule)
 		if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 			t.Fatalf("the trace shows %s armed, matched and applied once: %+v", rule, life)

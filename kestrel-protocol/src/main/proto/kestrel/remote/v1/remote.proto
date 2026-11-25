@@ -1178,6 +1178,8 @@ message ResponsePatchSpec {
     // Proposed (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
     SetHighWatermarkPatch set_high_watermark = 8;
     SetLastStableOffsetPatch set_last_stable_offset = 9;
+    // Proposed (per cell `fault.before-send.patch.api-1.set-preferred-read-replica`).
+    SetPreferredReadReplicaPatch set_preferred_read_replica = 12;
     // Proposed (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
     CaptureResponsePatch capture_response = 10;
     ReplayResponsePatch replay_response = 11;
@@ -1210,6 +1212,14 @@ message SetHighWatermarkPatch {
   optional string topic = 1;
   optional int32 partition = 2;
   optional int64 offset = 3;
+}
+
+// A Fetch answer (version 11 and later) that tells the client to read one partition from another replica (KIP-392). The log and the
+// leader are untouched: it is a hint a consumer may follow. All three fields are `optional`: 0 is a real partition and broker.
+message SetPreferredReadReplicaPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int32 replica = 3;
 }
 
 // A Fetch answer that reports another last stable offset for a partition; the records and the cluster are untouched.

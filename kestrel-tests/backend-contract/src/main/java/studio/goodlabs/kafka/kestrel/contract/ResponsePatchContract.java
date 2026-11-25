@@ -67,7 +67,10 @@ public interface ResponsePatchContract extends ObservationFixture {
             throw new AssertionError("the test class supplies no FindCoordinator traffic to prove a coordinator patch");
         }
 
-        /** The high watermark and the last stable offset a Fetch of {@code contract-topic}-0 from offset 0, written by hand, reports. */
+        /**
+         * The high watermark, the last stable offset and the preferred read replica (-1 when the answer names none) a Fetch of
+         * {@code contract-topic}-0 from offset 0, written by hand, reports.
+         */
         default long[] fetchOffsets(ClusterSession session) {
             throw new AssertionError("the test class supplies no Fetch traffic to prove a watermark patch");
         }
@@ -108,6 +111,8 @@ public interface ResponsePatchContract extends ObservationFixture {
                 return new ResponsePatch.SetHighWatermark(TOPIC, 0, 4242);
             case "set-last-stable-offset":
                 return new ResponsePatch.SetLastStableOffset(TOPIC, 0, 4141);
+            case "set-preferred-read-replica":
+                return new ResponsePatch.SetPreferredReadReplica(TOPIC, 0, 7);
             default:
                 throw new AssertionError("the patch operation " + op + " has no case in this contract, so it cannot be proven");
         }
@@ -175,9 +180,15 @@ public interface ResponsePatchContract extends ObservationFixture {
                             .isEqualTo(genuineCoordinator);
                 } else if (api == 1) {
                     long[] patched = traffic.fetchOffsets(session);
-                    if (op.equals("set-high-watermark")) {
+                    assertThat(genuineOffsets[2]).as("%s: the cluster names no preferred replica of its own", id).isEqualTo(-1);
+                    if (op.equals("set-preferred-read-replica")) {
+                        assertThat(patched[2]).as("%s: the replica the patch states", id).isEqualTo(7);
+                        assertThat(patched[0]).as("%s: the high watermark is the cluster's own", id).isEqualTo(genuineOffsets[0]);
+                        assertThat(patched[1]).as("%s: the last stable offset is the cluster's own", id).isEqualTo(genuineOffsets[1]);
+                    } else if (op.equals("set-high-watermark")) {
                         assertThat(patched[0]).as("%s: the high watermark the patch states", id).isEqualTo(4242);
                         assertThat(patched[1]).as("%s: the last stable offset is the cluster's own", id).isEqualTo(genuineOffsets[1]);
+                        assertThat(patched[2]).as("%s: no replica hint is added", id).isEqualTo(-1);
                     } else {
                         assertThat(patched[1]).as("%s: the last stable offset the patch states", id).isEqualTo(4141);
                         assertThat(patched[0]).as("%s: the high watermark is the cluster's own", id).isEqualTo(genuineOffsets[0]);
