@@ -1180,6 +1180,8 @@ message ResponsePatchSpec {
     SetLastStableOffsetPatch set_last_stable_offset = 9;
     // Proposed (per cell `fault.before-send.patch.api-1.set-preferred-read-replica`).
     SetPreferredReadReplicaPatch set_preferred_read_replica = 12;
+    // Proposed (per cell `fault.before-send.patch.api-3.set-partition-replicas`).
+    SetPartitionReplicasPatch set_partition_replicas = 13;
     // Proposed (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
     CaptureResponsePatch capture_response = 10;
     ReplayResponsePatch replay_response = 11;
@@ -1260,6 +1262,16 @@ message SetPartitionLeaderPatch {
   optional string topic = 1;
   optional int32 partition = 2;
   optional int32 leader = 3;
+}
+
+// A Metadata answer that reports other replicas and in-sync replicas for a partition (a follower that appears in the sets a client reads).
+// The leader, the log and the brokers are untouched. `topic` and `partition` are `optional`: 0 is a real partition; at least one replica
+// is stated, and an empty in-sync set is a statement (nobody is in sync).
+message SetPartitionReplicasPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  repeated int32 replicas = 3;
+  repeated int32 isr = 4;
 }
 
 // A Metadata answer that reports an error for a partition (for example LEADER_NOT_AVAILABLE).

@@ -1221,6 +1221,13 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a leader patch names a topic and a non-negative partition")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetPartitionLeader, Topic: l.GetTopic(), Partition: l.GetPartition(), Leader: l.GetLeader()}, nil
+	case p.GetSetPartitionReplicas() != nil:
+		e := p.GetSetPartitionReplicas()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {
+			return cluster.PatchOp{}, errors.New("a replicas patch names a topic, a non-negative partition and at least one replica")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPartitionReplicas, Topic: e.GetTopic(), Partition: e.GetPartition(),
+			Replicas: append([]int32(nil), e.GetReplicas()...), ISR: append([]int32(nil), e.GetIsr()...)}, nil
 	case p.GetSetPartitionError() != nil:
 		e := p.GetSetPartitionError()
 		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {

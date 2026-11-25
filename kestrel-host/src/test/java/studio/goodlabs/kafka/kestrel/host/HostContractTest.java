@@ -1820,6 +1820,23 @@ class HostContractTest {
         return RemoteProto.ResponsePatchSpec.newBuilder().setSetHighWatermark(p).build();
     }
 
+    private static RemoteProto.ResponsePatchSpec partitionReplicas(String topic, Integer partition, int[] replicas, int[] isr) {
+        RemoteProto.SetPartitionReplicasPatch.Builder p = RemoteProto.SetPartitionReplicasPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        for (int r : replicas) {
+            p.addReplicas(r);
+        }
+        for (int r : isr) {
+            p.addIsr(r);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetPartitionReplicas(p).build();
+    }
+
     private static RemoteProto.ResponsePatchSpec preferredReplica(String topic, Integer partition, Integer replica) {
         RemoteProto.SetPreferredReadReplicaPatch.Builder p = RemoteProto.SetPreferredReadReplicaPatch.newBuilder();
         if (topic != null) {
@@ -1866,6 +1883,13 @@ class HostContractTest {
             assertNoRecord(id, key);
         }
 
+        assertThat(refusedWith(() -> arm(id, "a4c", patchRuleOn(3, "p4c", partitionReplicas("t", 0, new int[0], new int[0])))))
+                .as("a replica set that states no replica").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a4c");
+        assertThat(stateOf(arm(id, "a7b", patchRuleOn(3, "p7b", partitionReplicas("t", 0, new int[] {0, 1}, new int[0])))))
+                .as("an empty in-sync set is a statement: nobody is in sync").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p7b").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionReplicas("t", 0, java.util.List.of(0, 1), java.util.List.of()))));
         assertThat(stateOf(arm(id, "a7", patchRuleOn(1, "p7", preferredReplica("t", 0, 0))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
         assertThat(backend.last().ruleOf("p7").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
                 java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica("t", 0, 0))));

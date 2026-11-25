@@ -20,7 +20,10 @@ const (
 	PatchRewriteBroker      PatchKind = "rewrite-broker"
 	PatchSetPartitionLeader PatchKind = "set-leader"
 	PatchSetPartitionError  PatchKind = "set-partition-error"
-	PatchSetThrottle        PatchKind = "set-throttle"
+	// Metadata: the replicas and the in-sync replicas reported for one partition (a follower that appears in the sets a client
+	// reads). The leader, the log and the brokers are untouched.
+	PatchSetPartitionReplicas PatchKind = "set-partition-replicas"
+	PatchSetThrottle          PatchKind = "set-throttle"
 
 	// FindCoordinator: the error reported for one key. Fetch: the high watermark and the last stable offset reported for one
 	// partition (what a truncating election makes a consumer see).
@@ -52,9 +55,11 @@ type PatchOp struct {
 	Leader    int32
 	Code      int16
 	Millis    int32
-	Key       string // the coordinator key of a FindCoordinator patch
-	Offset    int64  // the offset of a Fetch watermark patch
-	Snapshot  string // the name of the snapshot a capture keeps or a replay answers with
+	Key       string  // the coordinator key of a FindCoordinator patch
+	Offset    int64   // the offset of a Fetch watermark patch
+	Replicas  []int32 // the replicas a Metadata partition reports
+	ISR       []int32 // the in-sync replicas a Metadata partition reports
+	Snapshot  string  // the name of the snapshot a capture keeps or a replay answers with
 }
 
 // patchResponse applies ops to the response frame p of api at version and encodes it again under the original header. An
@@ -174,7 +179,7 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 			}
 		}
 		return fmt.Errorf("transport: the response lists no broker %d to rewrite", op.Broker)
-	case PatchSetPartitionLeader, PatchSetPartitionError:
+	case PatchSetPartitionLeader, PatchSetPartitionError, PatchSetPartitionReplicas:
 		for i := range r.Topics {
 			name := ""
 			if r.Topics[i].Topic != nil {
@@ -192,9 +197,13 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 				if r.Topics[i].Partitions[j].Partition != op.Partition {
 					continue
 				}
-				if op.Kind == PatchSetPartitionLeader {
+				switch op.Kind {
+				case PatchSetPartitionLeader:
 					r.Topics[i].Partitions[j].Leader = op.Leader
-				} else {
+				case PatchSetPartitionReplicas:
+					r.Topics[i].Partitions[j].Replicas = append([]int32(nil), op.Replicas...)
+					r.Topics[i].Partitions[j].ISR = append([]int32(nil), op.ISR...)
+				default:
 					r.Topics[i].Partitions[j].ErrorCode = op.Code
 				}
 				return nil

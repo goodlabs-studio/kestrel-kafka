@@ -291,10 +291,10 @@ const (
 // each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
-	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "wrong-correlation-id", "garbage-body", "truncate"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                       // Produce
-	10: {"set-coordinator-error"},                                                                                                  // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response"},      // Fetch
+	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate"}, // Metadata
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                                                 // Produce
+	10: {"set-coordinator-error"},                                                                                                                            // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response"},                                // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.

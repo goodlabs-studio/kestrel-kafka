@@ -998,6 +998,9 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.SetLastStableOffset p) {
             out.setSetLastStableOffset(ControlProto.RuleAction.PatchResponse.SetLastStableOffset.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.SetPartitionReplicas p) {
+            out.setSetPartitionReplicas(ControlProto.RuleAction.PatchResponse.SetPartitionReplicas.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()).addAllIsr(p.isr()));
         } else if (patch instanceof ResponsePatch.SetPreferredReadReplica p) {
             out.setSetPreferredReadReplica(ControlProto.RuleAction.PatchResponse.SetPreferredReadReplica.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setReplica(p.replica()));
@@ -1064,6 +1067,10 @@ public final class WireMapper {
             case SET_LAST_STABLE_OFFSET:
                 return new ResponsePatch.SetLastStableOffset(patch.getSetLastStableOffset().getTopic(),
                         patch.getSetLastStableOffset().getPartition(), patch.getSetLastStableOffset().getOffset());
+            case SET_PARTITION_REPLICAS:
+                return new ResponsePatch.SetPartitionReplicas(patch.getSetPartitionReplicas().getTopic(),
+                        patch.getSetPartitionReplicas().getPartition(), patch.getSetPartitionReplicas().getReplicasList(),
+                        patch.getSetPartitionReplicas().getIsrList());
             case SET_PREFERRED_READ_REPLICA:
                 return new ResponsePatch.SetPreferredReadReplica(patch.getSetPreferredReadReplica().getTopic(),
                         patch.getSetPreferredReadReplica().getPartition(), patch.getSetPreferredReadReplica().getReplica());

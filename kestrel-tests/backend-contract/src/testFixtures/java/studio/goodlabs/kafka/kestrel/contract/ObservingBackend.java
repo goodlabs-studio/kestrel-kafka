@@ -435,6 +435,7 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-3.rewrite-broker"),
             new CapabilityId("fault.before-send.patch.api-3.set-leader"),
             new CapabilityId("fault.before-send.patch.api-3.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-3.set-partition-replicas"),
             new CapabilityId("fault.before-send.patch.api-0.set-throttle"),
             new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
             new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
@@ -3027,7 +3028,13 @@ public final class ObservingBackend implements ClusterBackend {
             Map<Integer, String> brokers = reportedBrokers();
             int leader = 0;
             int error = 0;
+            java.util.List<Integer> replicas = java.util.List.of(0);
+            java.util.List<Integer> isr = java.util.List.of(0);
             for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.METADATA)) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionReplicas set) {
+                    replicas = set.replicas();
+                    isr = set.isr();
+                }
                 if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker drop) {
                     brokers.remove(drop.broker());
                 } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker rewrite) {
@@ -3038,7 +3045,7 @@ public final class ObservingBackend implements ClusterBackend {
                     error = set.error().value();
                 }
             }
-            return new ResponsePatchContract.MetadataAnswer(brokers, leader, error);
+            return new ResponsePatchContract.MetadataAnswer(brokers, leader, error, replicas, isr);
         }
 
         /** What a client reads back for one request of {@code api}: the frame, genuine or spoiled by the rule that selected it. */

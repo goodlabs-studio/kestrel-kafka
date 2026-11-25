@@ -89,17 +89,21 @@ final class NativeProduceProbe {
         data.brokers().forEach(b -> brokers.put(b.nodeId(), b.host() + ":" + b.port()));
         int leader = -1;
         int error = 0;
+        java.util.List<Integer> replicas = java.util.List.of();
+        java.util.List<Integer> isr = java.util.List.of();
         for (var t : data.topics()) {
             if (t.name().equals(topic)) {
                 for (var p : t.partitions()) {
                     if (p.partitionIndex() == 0) {
                         leader = p.leaderId();
                         error = p.errorCode();
+                        replicas = new java.util.ArrayList<>(p.replicaNodes());
+                        isr = new java.util.ArrayList<>(p.isrNodes());
                     }
                 }
             }
         }
-        return new studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnswer(brokers, leader, error);
+        return new studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnswer(brokers, leader, error, replicas, isr);
     }
 
     /** The error code of each partition in the answer to ONE OffsetCommit of {@code group} for partitions 0..n of {@code topic}. */

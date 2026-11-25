@@ -116,6 +116,13 @@ final class RemoteFaults {
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset(p.getTopic(), p.getPartition(), p.getOffset());
             }
+            case SET_PARTITION_REPLICAS: {
+                RemoteProto.SetPartitionReplicasPatch p = wire.getSetPartitionReplicas();
+                if (!p.hasTopic() || !p.hasPartition() || p.getReplicasCount() == 0) {
+                    throw new IllegalArgumentException("a set-partition-replicas patch states its topic, partition and at least one replica");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionReplicas(p.getTopic(), p.getPartition(), p.getReplicasList(), p.getIsrList());
+            }
             case SET_PREFERRED_READ_REPLICA: {
                 RemoteProto.SetPreferredReadReplicaPatch p = wire.getSetPreferredReadReplica();
                 if (!p.hasTopic() || !p.hasPartition() || !p.hasReplica()) {

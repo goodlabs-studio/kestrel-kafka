@@ -554,6 +554,13 @@ message RuleAction {
       int32 partition = 2;
       int32 error_code = 3;
     }
+    // Metadata: the replicas and in-sync replicas reported for one partition. The leader, the log and the brokers are untouched.
+    message SetPartitionReplicas {
+      string topic = 1;
+      int32 partition = 2;
+      repeated int32 replicas = 3;
+      repeated int32 isr = 4;
+    }
     message SetThrottle {
       int32 millis = 1;
     }
@@ -614,6 +621,7 @@ message RuleAction {
         SetHighWatermark set_high_watermark = 8;
         SetLastStableOffset set_last_stable_offset = 9;
         SetPreferredReadReplica set_preferred_read_replica = 12;
+        SetPartitionReplicas set_partition_replicas = 13;
       }
     }
     repeated Patch patches = 1;

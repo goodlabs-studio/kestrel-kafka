@@ -49,7 +49,11 @@ public interface ResponsePatchContract extends ObservationFixture {
     Pattern PATCH = Pattern.compile("fault\\.before-send\\.patch\\.api-(\\d+)\\.([a-z-]+)");
 
     /** What a broker answered to a Metadata request written by hand: its brokers, and the leader and error of partition 0. */
-    record MetadataAnswer(Map<Integer, String> brokers, int leader, int partitionError) {}
+    record MetadataAnswer(Map<Integer, String> brokers, int leader, int partitionError, List<Integer> replicas, List<Integer> isr) {
+        public MetadataAnswer(Map<Integer, String> brokers, int leader, int partitionError) {
+            this(brokers, leader, partitionError, List.of(leader), List.of(leader));
+        }
+    }
 
     /** How a backend's test class asks for metadata and produces by hand on the wire. */
     interface PatchTraffic {
@@ -103,6 +107,8 @@ public interface ResponsePatchContract extends ObservationFixture {
                 return new ResponsePatch.SetPartitionLeader(TOPIC, 0, 7);
             case "set-partition-error":
                 return new ResponsePatch.SetPartitionError(TOPIC, 0, KafkaErrorCode.of(5));
+            case "set-partition-replicas":
+                return new ResponsePatch.SetPartitionReplicas(TOPIC, 0, List.of(0, 1), List.of(0));
             case "set-throttle":
                 return new ResponsePatch.SetThrottle(250);
             case "set-coordinator-error":
@@ -166,6 +172,11 @@ public interface ResponsePatchContract extends ObservationFixture {
                             break;
                         case "set-leader":
                             assertThat(patched.leader()).as("%s: the leader is the one the patch states", id).isEqualTo(7);
+                            break;
+                        case "set-partition-replicas":
+                            assertThat(patched.replicas()).as("%s: the replicas the patch states, a follower among them", id).containsExactly(0, 1);
+                            assertThat(patched.isr()).as("%s: the in-sync replicas the patch states", id).containsExactly(0);
+                            assertThat(patched.leader()).as("%s: the leader is the cluster's own", id).isEqualTo(genuine.leader());
                             break;
                         default:
                             assertThat(patched.partitionError()).as("%s: the error the patch states", id).isEqualTo(5);

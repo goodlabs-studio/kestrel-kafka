@@ -57,6 +57,27 @@ public sealed interface ResponsePatch {
         }
     }
 
+    /**
+     * A Metadata answer that reports other replicas and in-sync replicas for a partition: a follower that appears in the sets a client
+     * reads. The leader, the log and the brokers are untouched; a replica the cluster does not have is a deliberate inconsistency.
+     */
+    record SetPartitionReplicas(String topic, int partition, java.util.List<Integer> replicas, java.util.List<Integer> isr)
+            implements ResponsePatch {
+        public SetPartitionReplicas {
+            Objects.requireNonNull(topic, "topic");
+            replicas = java.util.List.copyOf(replicas);
+            isr = java.util.List.copyOf(isr);
+            if (topic.isBlank() || partition < 0 || replicas.isEmpty()) {
+                throw new IllegalArgumentException("a patch names a topic, a non-negative partition and at least one replica");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-partition-replicas";
+        }
+    }
+
     /** A Metadata answer that reports an error for a partition (for example LEADER_NOT_AVAILABLE). */
     record SetPartitionError(String topic, int partition, KafkaErrorCode error) implements ResponsePatch {
         public SetPartitionError {

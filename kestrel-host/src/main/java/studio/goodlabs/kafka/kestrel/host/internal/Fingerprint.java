@@ -295,6 +295,12 @@ final class Fingerprint {
                                     .append(':').append(p.getSetLastStableOffset().hasPartition() ? p.getSetLastStableOffset().getPartition() : "unset")
                                     .append(':').append(p.getSetLastStableOffset().hasOffset() ? p.getSetLastStableOffset().getOffset() : "unset");
                             break;
+                        case SET_PARTITION_REPLICAS:
+                            patches.append(':').append(p.getSetPartitionReplicas().hasTopic() ? framed(p.getSetPartitionReplicas().getTopic()) : "unset")
+                                    .append(':').append(p.getSetPartitionReplicas().hasPartition() ? p.getSetPartitionReplicas().getPartition() : "unset")
+                                    .append(':').append(p.getSetPartitionReplicas().getReplicasList())
+                                    .append(':').append(p.getSetPartitionReplicas().getIsrList());
+                            break;
                         case SET_PREFERRED_READ_REPLICA:
                             patches.append(':').append(p.getSetPreferredReadReplica().hasTopic() ? framed(p.getSetPreferredReadReplica().getTopic()) : "unset")
                                     .append(':').append(p.getSetPreferredReadReplica().hasPartition() ? p.getSetPreferredReadReplica().getPartition() : "unset")
