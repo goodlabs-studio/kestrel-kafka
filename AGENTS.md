@@ -36,6 +36,7 @@ Use the wrapper from the repo root (Git Bash or CI; it is committed with the exe
 ./gradlew :kestrel-tests:remote-go:goTest                                          # the Go side, against a real host and the real sidecar (needs Go)
 ./gradlew :kestrel-tests:remote-go:generateRemoteBindings                          # regenerate the committed Go stubs after a remote.proto change
 ./gradlew :kestrel-dist:acceptPinnedRemote                                         # the Go suite against the host from the pin (part of verifyDistribution)
+./gradlew :kestrel-tests:kfake-backend:realKafkaConformance                            # opt-in, never part of `build` (needs Docker and the image apache/kafka:3.9.0; fails without them): the same hand-written requests to a real Apache Kafka broker and to kfake, answers compared, known divergences pinned (#26, first slice)
 ./gradlew :kestrel-tests:kfake-backend:dockerWitness                                  # CI job `docker-witness`, opt-in locally and never part of `build` (needs a Docker daemon, fails without one): Kafka and franz-go clients in a container network, #55
 cd kestrel-backends/kfake && go build ./... && go vet ./... && go test -race ./...    # Go module incl. spike tests
 ./gradlew -Pkestrel.spikes :kestrel-spikes:kfake-java-client:test              # opt-in: Java client spike (needs Go on PATH)

@@ -20,7 +20,7 @@ val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar"
 
 tasks.test {
     // The Docker-network witness needs a Docker daemon, so it is opt-in (see dockerWitness below).
-    useJUnitPlatform { excludeTags("docker") }
+    useJUnitPlatform { excludeTags("docker", "real-kafka") }
     dependsOn(buildSidecar)
     // Resolved when the task runs, so configuring the build never needs Go.
     jvmArgumentProviders.add(
@@ -92,4 +92,23 @@ val dockerWitness by tasks.registering(Test::class) {
     // never up to date: whether Docker answers is not an input Gradle can see
     outputs.upToDateWhen { false }
     testLogging { events("passed", "failed") }
+}
+
+// The differential witness against real Apache Kafka (#26, first slice) needs a Docker daemon and an Apache Kafka image, so it is
+// opt-in like the Docker witness: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance`. It fails, never skips, without them.
+val realKafkaConformance by tasks.registering(Test::class) {
+    description = "Puts the same hand-written requests to a real Apache Kafka broker in Docker and to kfake, and compares the answers."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform { includeTags("real-kafka") }
+    dependsOn(buildSidecar)
+    inputs.files(buildSidecar.get().outputs.files)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath)
+        },
+    )
+    outputs.upToDateWhen { false }
+    testLogging { events("passed", "failed"); showStandardStreams = false }
 }

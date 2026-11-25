@@ -96,7 +96,8 @@ val generateRemoteBindings by tasks.registering(Exec::class) {
     inputs.files(protoc)
     outputs.dir(bindingsDir)
     doFirst {
-        bindingsDir.asFile.deleteRecursively()
+        // The directory is also a Go module (go.mod, go.sum, README.md): only the generated sources are replaced.
+        bindingsDir.asFile.listFiles().orEmpty().filter { it.name.endsWith(".go") }.forEach { it.delete() }
         commandLine(protocCommand(goDir.asFile))
     }
 }
@@ -124,7 +125,7 @@ val checkRemoteBindings by tasks.registering {
                 problems += "${f.name} is not what remote.proto generates"
             }
         }
-        for (f in bindingsDir.asFile.listFiles().orEmpty()) {
+        for (f in bindingsDir.asFile.listFiles().orEmpty().filter { it.name.endsWith(".go") }) {
             if (!File(fresh, f.name).isFile) problems += "${f.name} is committed but not generated"
         }
         if (problems.isNotEmpty()) {
