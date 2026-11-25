@@ -500,12 +500,6 @@ final class KafkaTraffic
             config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
             config.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, "300");
             config.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, "30000");
-            // Two members of this contract read the same partition from the same position. The transport tells a request apart by its
-            // body, which holds no client id, so two first Fetches with identical parameters would be one ambiguous request and
-            // attribution would fail closed (a failure seen once in about thirty runs: two live connections, the same correlation id).
-            // The bystander therefore waits a different time for data, which is a parameter of the Fetch body, and nothing else changes.
-            config.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG,
-                    HeartbeatFaultContract.HEARTBEAT_OTHER_GROUP.equals(group) ? "450" : "500");
             config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
             config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
             consumer = new KafkaConsumer<>(config);

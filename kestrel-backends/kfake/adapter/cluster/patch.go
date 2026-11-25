@@ -220,9 +220,6 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 // natively, so the cluster is never touched. applied runs at that moment and returns the sequence of the FaultApplied it
 // recorded, so the fault is recorded only if there is a response.
 func (t *Transport) PatchResponse(requestID string, ops []PatchOp, applied func() uint64) {
-	if t.refuseAmbiguous(requestID, "patch its response") {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse {

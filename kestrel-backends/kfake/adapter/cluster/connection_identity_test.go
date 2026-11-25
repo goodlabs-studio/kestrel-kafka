@@ -78,24 +78,12 @@ func TestARequestHeldByExactlyOneConnectionIsBoundToIt(t *testing.T) {
 	a.collect(produceFrame(1, "from-a"))
 	b.collect(produceFrame(1, "from-b"))
 
-	tr.stage(produceRequest("from-b"))
+	stageOn(tr, b, produceRequest("from-b"))
 	id, ok := tr.CurrentRequestConnection()
 	tr.bind("req-1")
 
 	if !ok || id != b.id || id == a.id {
 		t.Fatalf("the request is bound to the connection that sent it, got %q ok=%v (a=%q b=%q)", id, ok, a.id, b.id)
-	}
-}
-
-func TestARequestSeveralConnectionsHeldIdenticallyHasNoBinding(t *testing.T) {
-	tr, _, _, _ := observedPair(t)
-
-	tr.stage(apiVersionsRequest())
-	id, ok := tr.CurrentRequestConnection()
-	tr.bind("req-1")
-
-	if ok || id != "" {
-		t.Fatalf("a tolerated ambiguity has no binding, got %q", id)
 	}
 }
 
@@ -106,7 +94,7 @@ func TestAConnectionOfAnUnobservedPeerHasNoReportedIdentity(t *testing.T) {
 	c.observed = false
 	c.collect(produceFrame(1, "probe"))
 
-	tr.stage(produceRequest("probe"))
+	stageAny(tr, produceRequest("probe"))
 	_, ok := tr.CurrentRequestConnection()
 	tr.bind("req-1")
 

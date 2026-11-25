@@ -230,7 +230,6 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID); protocols.note(r) })
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
-	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
 	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}

@@ -44,6 +44,7 @@ type (
 		controlMu      sync.Mutex
 		control        map[int16][]*controlCtx
 		currentBroker  *broker
+		currentReq     *clientReq // KESTREL patch 3: the request the running control function was given
 		currentControl *controlCtx
 		sleeping       map[*clientConn]*bsleep
 		controlSleep   chan sleepChs
@@ -977,6 +978,36 @@ func (c *Cluster) CurrentNode() int32 {
 	return -1
 }
 
+// RequestInfo is the identity kfake itself gave a request, at the point where it is handled. KESTREL patch 3.
+type RequestInfo struct {
+	// Conn is the connection the request was read from: the net.Conn the cluster's listener returned, so a listener that wraps its
+	// connections gets its own wrapper back.
+	Conn net.Conn
+	// Seq is the number of requests kfake had read from Conn before this one, from 0: the order the connection's requests arrived in.
+	Seq uint32
+	// CorrelationID and ClientID are the ones in the request's header, which a request's decoded body does not carry.
+	CorrelationID int32
+	ClientID      string
+	// Node is the broker that received the request.
+	Node int32
+}
+
+// CurrentRequest is solely valid from within a control function; it returns the identity of the request the control function
+// was given. If there's no request currently inflight, ok is false. KESTREL patch 3.
+func (c *Cluster) CurrentRequest() (info RequestInfo, ok bool) {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
+	creq := c.currentReq
+	if creq == nil || creq.cc == nil {
+		return RequestInfo{}, false
+	}
+	info = RequestInfo{Conn: creq.cc.conn, Seq: creq.seq, CorrelationID: creq.corr, ClientID: creq.cid, Node: -1}
+	if creq.cc.b != nil {
+		info.Node = creq.cc.b.node
+	}
+	return info, true
+}
+
 // tryControl returns asleep=true, with handled=true, if a control function
 // slept the request rather than returning.
 func (c *Cluster) tryControl(creq *clientReq) (kresp kmsg.Response, err error, handled, asleep bool) { //nolint:revive,staticcheck // control handler signature
@@ -1052,6 +1083,7 @@ func (c *Cluster) tryControlKey(key int16, creq *clientReq) (kmsg.Response, erro
 func (c *Cluster) runControl(cctx *controlCtx, creq *clientReq) chan controlResp {
 	res := make(chan controlResp, 1)
 	c.currentBroker = creq.cc.b
+	c.currentReq = creq
 	c.currentControl = cctx
 	// We unlock before entering a control function so that the control
 	// function can modify / add more control. The goroutine below must
@@ -1064,6 +1096,7 @@ func (c *Cluster) runControl(cctx *controlCtx, creq *clientReq) chan controlResp
 		c.controlMu.Lock()
 		c.currentControl = nil
 		c.currentBroker = nil
+		c.currentReq = nil
 		c.controlMu.Unlock()
 		res <- controlResp{kresp, err, handled}
 	}()
@@ -1087,6 +1120,7 @@ func (c *Cluster) beginSleptControl(s *slept) {
 	c.controlMu.Lock()
 	c.currentControl = nil
 	c.currentBroker = nil
+	c.currentReq = nil
 }
 
 func (c *Cluster) continueSleptControl(s *slept) {
@@ -1095,6 +1129,7 @@ func (c *Cluster) continueSleptControl(s *slept) {
 	// broker and current control before resuming.
 	c.controlMu.Lock()
 	c.currentBroker = s.creq.cc.b
+	c.currentReq = s.creq
 	c.currentControl = s.cctx
 	c.controlMu.Unlock()
 	s.sleepChs.clientCont <- struct{}{}
@@ -1106,6 +1141,7 @@ func (c *Cluster) finishSleptControl(s *slept, handled bool) {
 	c.controlMu.Lock()
 	c.currentControl = nil
 	c.currentBroker = nil
+	c.currentReq = nil
 	c.maybePopControl(handled, s.cctx)
 	c.controlMu.Unlock()
 	s.continueDequeue <- struct{}{}
@@ -1119,6 +1155,7 @@ func (c *Cluster) resleepSleptControl(s *slept, sleepChs sleepChs) {
 	// a non-nil clientWait.
 	c.controlMu.Lock()
 	c.currentBroker = nil
+	c.currentReq = nil
 	c.currentControl = nil
 	c.controlMu.Unlock()
 	s.sleepChs = sleepChs

@@ -141,7 +141,7 @@ func TestARemovedBrokerIsGoneForClientsAndItsConnectionsEnd(t *testing.T) {
 type closeRecorder func(CloseReason)
 
 func (closeRecorder) ResponseWritten(string, string, *int16, *ResponseErrors, int, uint64) {}
-func (f closeRecorder) ConnectionStalled(string, string, uint64) {}
+func (f closeRecorder) ConnectionStalled(string, string, uint64)                           {}
 func (f closeRecorder) ConnectionClosed(_, _ string, r CloseReason, _ uint64)              { f(r) }
 func (closeRecorder) Defect(error)                                                         {}
 

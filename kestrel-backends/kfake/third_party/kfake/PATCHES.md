@@ -4,7 +4,7 @@ This directory is `github.com/twmb/franz-go/pkg/kfake` at the pseudo-version
 `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3), without its tests, resolved by a `replace` in
 `kestrel-backends/kfake/go.mod`. The BSD-3-Clause licence of the upstream module is kept in `LICENSE`
 (Copyright 2020, Travis Bischel). ADR-0018 ("Fork discipline" and the amendment of 2026-11-24) governs it: the patch set is
-capped at **three patches** (two used), each says why it is not offered upstream, and it is rebased onto a newer upstream
+no longer capped (the owner removed the cap of three on 2026-11-25: small, generic, maintainable instrumentation is preferred to a transport workaround where it lowers the total complexity); each patch says why it is not offered upstream, is documented here and regression-tested, and the set is rebased onto a newer upstream
 commit or withdrawn.
 
 Every hunk is marked `KESTREL patch N` in the source.
@@ -37,3 +37,24 @@ that serves CreateTopics, DeleteTopics, CreatePartitions and AlterUserScramCrede
 unknown node is an error and nothing changes.
 
 **Upstream.** A natural small proposal (a public call beside `AddNode` and `RemoveNode`); not offered, nobody has been asked.
+
+## Patch 3: the identity kfake gave a request (`cluster.go`)
+
+**Why.** A control function is handed a decoded request, which holds neither the connection it was read from nor the correlation id
+and client id of its header. The transport therefore reconstructed which frame a request was from a digest of its body, which cannot
+tell two byte-identical requests of two connections apart: two consumers reading one partition from one position sent the same first
+Fetch, the transport failed closed, and ApiVersions and Metadata had to be tolerated as "ambiguous" and recorded as unattributed
+(#71, #94; the intermittent `HeartbeatFaultContract` failure of 2026-11-25 was exactly this). The identity existed natively and was
+discarded at the processing boundary.
+
+**What.** `Cluster.CurrentRequest() (RequestInfo, bool)`, valid like `CurrentNode` only inside a control function, returns the
+`net.Conn` the request was read from (the very value the cluster's listener returned, so a listener that wraps its connections gets
+its own wrapper back), `Seq` (the number of requests kfake had read from that connection before this one), the correlation id and the
+client id of the header, and the receiving node. It is set and cleared next to `currentBroker` at every place kfake sets that.
+
+**Used by.** `adapter/cluster/transport.go` `stage`: the frame of the connection at that position is the request, and a frame that
+does not agree (another API, version or correlation id) is a defect. Nothing is inferred from a body, nothing is tolerated as
+ambiguous, and byte-identical concurrent requests of separate connections are attributed exactly (`TestSimultaneousIdentical
+RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; its negative control, the old attribution, fails it).
+
+**Upstream.** A natural small proposal (a public accessor beside `CurrentNode`); not offered, nobody has been asked.

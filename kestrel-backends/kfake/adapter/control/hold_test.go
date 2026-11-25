@@ -629,7 +629,6 @@ func TestHoldsOnWhatIsNotProvenAreRefusedWithTheExactMissingIds(t *testing.T) {
 		want   string
 	}{
 		{"hold on ApiVersions", int32(kmsg.ApiVersions), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-18.signal"},
-		{"hold on Metadata", int32(kmsg.Metadata), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-3.signal"},
 		{"hold on CreatePartitions", int32(kmsg.CreatePartitions), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-37.signal"},
 		{"withhold on CreatePartitions", int32(kmsg.CreatePartitions), withholdResponseAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, "fault.before-send.withhold.api-37.signal"},
 	} {

@@ -1,13 +1,11 @@
 package cluster
 
 import (
-	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"sync"
 	"time"
 
@@ -130,9 +128,13 @@ type Transport struct {
 	conns     map[*tconn]struct{}
 	byRequest map[string]*frame
 	snapshots map[string]snapshot // captured responses by name (snapshot.go); guarded by mu
-	obs       TransportObserver
-	shutdown  bool
-	nextConn  uint64 // the last connection number minted (#120)
+	// identify returns the identity kfake gave the request its control function is handling (kfake.RequestInfo, KESTREL patch 3).
+	// It is set when the transport is installed on a cluster, and is the only way a request is attributed: a request is never
+	// told from another by its bytes, so byte-identical requests of two connections are two requests.
+	identify func() (kfake.RequestInfo, bool)
+	obs      TransportObserver
+	shutdown bool
+	nextConn uint64 // the last connection number minted (#120)
 
 	// tls, when set, is terminated on each accepted connection, so that the frame view reads plaintext (S7a).
 	tls *tls.Config
@@ -183,21 +185,6 @@ type Transport struct {
 	// refuse_ are the connection rules that close the next accepted connections at accept (D2-01), in arming order.
 	refuse_ []*refuseRule
 
-	// currentAmbiguous is set when the request the loop is handling was held by several connections
-	// at once and was tolerated (see tolerableAmbiguity), until it is bound.
-	currentAmbiguous bool
-	// currentCandidates are the frames the request being handled could be, when it was tolerated.
-	currentCandidates []*frame
-	// ambiguous maps the id of a request that was tolerated as ambiguous to the frames it could have
-	// been that are still live. No frame is bound to it, so nothing can be done to its connection: a
-	// fault for it fails closed. An entry lives exactly as long as one of its frames does. When they
-	// have all been answered or their connections closed, no transport action can take effect on the
-	// request at all (the same as for any request whose connection is gone), so nothing is forgotten
-	// that could still be acted on, and the map never outgrows the live frames. An unanswered frame keeps
-	// every ambiguous request that overlapped it tracked until it is answered or closed; kfake answers an
-	// ApiVersions at once, so a stalled one is the only way entries could pile up, and they all end with it.
-	ambiguous map[string][]*frame
-
 	// writing counts the responses between their first byte and the end of their recording. A response
 	// that reached the socket is visible to the client before its ResponseWritten is recorded, so
 	// Shutdown waits for the count to reach zero: the trace of a closed session must hold every response
@@ -213,7 +200,6 @@ func newTransport() *Transport {
 	t := &Transport{
 		conns:     make(map[*tconn]struct{}),
 		byRequest: make(map[string]*frame),
-		ambiguous: make(map[string][]*frame),
 		lostBound: make(map[string]*frame),
 		ports:     make(map[string]*portState),
 
@@ -269,40 +255,23 @@ func (t *Transport) drainWrites() int {
 	return t.writing
 }
 
-// tolerableAmbiguity says whether a request that several connections hold at once, byte for byte, may
-// go on without being attributed to one of them. Only ApiVersions and Metadata qualify: the broker answers
-// them itself from what it knows, no fault is ever armed against them (the transport can withhold and close
-// only for Produce), and which of two identical ones is called which changes nothing an observer can say
-// about either. Two clients of one cluster send identical ones all the time: every KIP-848 consumer
-// connection opens with ApiVersions (#71), and a producer and a consumer that refresh the metadata of the
-// same topics together send the same Metadata (#94). It is not ignored: the request is recorded as one
-// whose responses and closes could not be tied to it (RequestObserved.responseAttributionUnknown), so a
-// trace never reads the absence of a response as proof that there was none. Every other API keeps failing
-// closed until its ambiguity is deliberately supported.
-func tolerableAmbiguity(api int16) bool {
-	return api == int16(kmsg.ApiVersions) || api == int16(kmsg.Metadata)
-}
-
 // frame is one request frame the transport has read from a connection.
 type frame struct {
-	conn       *tconn
+	conn *tconn
+	// seq is the position of the request among the requests read from its connection, from 0: the number kfake gives the same
+	// request (kfake.RequestInfo.Seq), which is what ties the frame to the request kfake is handling.
+	seq        uint32
 	corr       int32
 	api        int16
 	version    int16
-	digest     [32]byte
 	noResponse bool
 	size       int // the frame without its 4-byte length prefix, which is its own size field
 	// saslMechanism is the mechanism a SaslHandshake asked for (S7b).
 	saslMechanism string
 
-	// ambiguous marks a frame that several connections held identically when its request was
-	// staged and that was deliberately not claimed. It is answered without being recorded.
-	ambiguous bool
-	// forgotten is set when the frame can no longer be acted on (answered, or its connection closed);
-	// ambiguousFor are the requests tolerated on this frame, so that forgetting it can end their entries.
-	// Both are guarded by the transport's lock.
-	forgotten    bool
-	ambiguousFor []string
+	// forgotten is set when the frame can no longer be acted on (answered, or its connection closed). It is guarded by the
+	// transport's lock.
+	forgotten bool
 	// orphanTaken is set (under the transport's lock) once the frame of a closed connection has been
 	// attributed to a request, so that it is attributed to one only.
 	orphanTaken bool
@@ -626,6 +595,9 @@ type tconn struct {
 	lost     chan struct{}
 	lostOnce sync.Once
 
+	// nextSeq is the sequence number the next request parsed from this connection gets; guarded by mu.
+	nextSeq uint32
+
 	// tlsCounted is set once the TLS handshake of this connection was decided and counted (countHandshake); guarded by mu.
 	tlsCounted bool
 
@@ -775,7 +747,8 @@ func (c *tconn) parse(raw []byte) *frame {
 	if err := req.ReadFrom(r.Src); err != nil {
 		return nil
 	}
-	f := &frame{conn: c, corr: corr, api: key, version: version, digest: digestOf(req), size: len(raw)}
+	f := &frame{conn: c, seq: c.nextSeq, corr: corr, api: key, version: version, size: len(raw)}
+	c.nextSeq++
 	if h, ok := req.(*kmsg.SASLHandshakeRequest); ok {
 		f.saslMechanism = h.Mechanism
 	}
@@ -784,8 +757,6 @@ func (c *tconn) parse(raw []byte) *frame {
 	}
 	return f
 }
-
-func digestOf(r kmsg.Request) [32]byte { return sha256.Sum256(r.AppendTo(nil)) }
 
 // dropAnswered removes the frames at the front that will never be answered. Call with c.mu held.
 func (c *tconn) dropAnswered() {
@@ -812,12 +783,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		defer c.t.endWrite()
 	}
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
-	f, unattributed := c.answered(corr)
-	if f != nil && unattributed {
-		// The response to a request that could not be attributed: written as it is, never recorded as
-		// the response of some request, and not a defect, since the request says so itself.
-		return c.writeThrough(p)
-	}
+	f := c.answered(corr)
 	if f == nil || f.requestID == "" {
 		// A response nothing can be attributed to. On an observed connection its ResponseWritten
 		// cannot be recorded, so the trace would silently be incomplete: the session fails instead.
@@ -949,23 +915,20 @@ func (c *tconn) Write(p []byte) (int, error) {
 }
 
 // answered pops the frame the response with corr answers, and the unanswerable frames before it.
-//
-// unattributed is true when the frame was tolerated as ambiguous and never claimed afterwards. It is
-// read here, under the connection's lock, because staging sets and clears it concurrently.
-func (c *tconn) answered(corr int32) (f *frame, unattributed bool) {
+func (c *tconn) answered(corr int32) *frame {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, f := range c.queue {
-		if f.corr != corr || !(f.claimed || f.ambiguous) {
+		if f.corr != corr || !f.claimed {
 			continue
 		}
 		for _, gone := range c.queue[:i+1] {
 			c.t.forget(gone)
 		}
 		c.queue = c.queue[i+1:]
-		return f, f.ambiguous && !f.claimed
+		return f
 	}
-	return nil, false
+	return nil
 }
 
 // Close records the close once, whoever causes it.
@@ -1078,126 +1041,101 @@ func (t *Transport) forgetLocked(f *frame, connectionClosed bool) {
 			t.keepLostBoundLocked(f)
 		}
 	}
-	for _, id := range f.ambiguousFor {
-		live := t.ambiguous[id][:0:0]
-		for _, other := range t.ambiguous[id] {
-			if other != f {
-				live = append(live, other)
-			}
-		}
-		if len(live) == 0 {
-			delete(t.ambiguous, id)
-		} else {
-			t.ambiguous[id] = live
-		}
-	}
-	f.ambiguousFor = nil
 }
 
-// stage runs in kfake's request loop, before the engine assigns the request an id: it finds the
-// connection whose oldest unanswered frame this request is and holds it until bind names it.
+// stage runs in kfake's request loop, before the engine assigns the request an id: it attributes the request to the frame of the
+// connection and the position kfake names (kfake.RequestInfo, KESTREL patch 3) and holds it until bind names it. A cluster that
+// gives no identity cannot be attributed, which is a defect: nothing is inferred from the bytes of a request.
 func (t *Transport) stage(r kmsg.Request) {
-	digest := digestOf(r)
-	t.mu.Lock()
-	conns := make([]*tconn, 0, len(t.conns))
-	for c := range t.conns {
-		conns = append(conns, c)
+	var info kfake.RequestInfo
+	ok := false
+	if t.identify != nil {
+		info, ok = t.identify()
 	}
-	t.mu.Unlock()
+	if !ok {
+		t.mu.Lock()
+		t.current = nil
+		t.currentInternal = false
+		obs := t.obs
+		t.mu.Unlock()
+		if obs != nil {
+			obs.Defect(errors.New("transport: the cluster gave no identity for the request it is handling, so its response and close cannot be attributed"))
+		}
+		return
+	}
+	t.stageExact(r, info)
+}
 
-	var candidates []*frame
-	for _, c := range conns {
-		c.mu.Lock()
-		c.dropAnswered()
-		// The frame this connection could be handling is its oldest one nobody has claimed yet. It is the first in
-		// the queue unless an earlier request of the connection is still being held: kfake, with SleepOutOfOrder,
-		// hands the next request of a connection to its loop while an earlier one sleeps, and requests of one
-		// connection reach the loop in the order they were read, so every frame before the first unclaimed one
-		// belongs to a request already handled. A frame tolerated as ambiguous stays unclaimed until it is
-		// answered, so it is passed over, never taken for the request of a later frame.
-		for _, f := range c.queue {
-			if f.claimed || (f.ambiguous && !(f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest)) {
-				continue
-			}
-			if f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
-				candidates = append(candidates, f)
-			}
-			break
-		}
-		c.mu.Unlock()
-	}
-	// The frames of closed connections are candidates too, never only a fallback: a live connection that
-	// holds the same bytes must not make the request look like its own when it may be one whose connection
-	// has closed. A frame that is both (its connection closed while this was running) counts once.
-	for _, f := range t.takeOrphanCandidates(r, digest) {
-		duplicate := false
-		for _, existing := range candidates {
-			duplicate = duplicate || existing == f
-		}
-		if !duplicate {
-			candidates = append(candidates, f)
-		}
-	}
-	// Exactly one connection holds this request, or attribution fails closed: with several
-	// byte-identical candidates, choosing one could pin the request, its response, or an after-apply
-	// fault on another client's connection, and every conclusion drawn from the events would be
-	// unsound. Nothing is claimed, so no fault is applied through the transport, and the observer is
-	// told so that the session fails instead of recording a trace that may be wrong.
+// stageExact attributes the request now being handled by the identity kfake gave it: the connection it was read from and its
+// position among that connection's requests. Two requests with the same bytes on two connections are two different frames, so
+// nothing is inferred, nothing is tolerated as ambiguous, and nothing is guessed. A frame that does not agree with the request
+// kfake is handling (another API, version or correlation id) is a defect, never a match.
+func (t *Transport) stageExact(r kmsg.Request, info kfake.RequestInfo) {
 	var best *frame
-	ambiguous := len(candidates) > 1
-	tolerated := ambiguous && tolerableAmbiguity(r.Key())
-	if len(candidates) == 1 {
-		best = candidates[0]
+	tc, _ := info.Conn.(*tconn)
+	if tc != nil {
+		tc.mu.Lock()
+		tc.dropAnswered()
+		for _, f := range tc.queue {
+			if f.seq == info.Seq {
+				if !f.claimed {
+					best = f
+				}
+				// A frame already attributed to a request is never attributed to a second one.
+				break
+			}
+		}
+		tc.mu.Unlock()
+	}
+	if best == nil && tc != nil {
+		if f, ok := t.takeOrphan(tc, info.Seq); ok {
+			f.conn.mu.Lock()
+			attributed := f.claimed // by its live-connection staging, before the connection closed
+			f.conn.mu.Unlock()
+			if !attributed {
+				best = f
+			}
+		}
+	}
+	mismatch := best != nil && (best.api != r.Key() || best.version != r.GetVersion() || best.corr != info.CorrelationID)
+	if mismatch {
+		best = nil
 	}
 	if best != nil {
 		best.conn.mu.Lock()
 		best.claimed = true
-		// A frame tolerated as ambiguous for an earlier request can be the only one left for a later
-		// one (the other connection's was answered meanwhile). It is then attributable after all.
-		best.ambiguous = false
 		best.conn.mu.Unlock()
-	}
-	if tolerated {
-		for _, f := range candidates {
-			f.conn.mu.Lock()
-			f.ambiguous = true
-			f.conn.mu.Unlock()
-		}
 	}
 	t.mu.Lock()
 	if best != nil {
+		// Attributed: the frame is no longer a closed connection's frame to be found by its position, whichever registry it was in.
 		best.orphanTaken = true
 	}
 	t.current = best
 	t.currentInternal = best != nil && best.conn.internal
-	t.currentAmbiguous = tolerated
-	t.currentCandidates = nil
-	if tolerated {
-		t.currentCandidates = candidates
-	}
 	obs := t.obs
 	t.mu.Unlock()
-	if obs != nil {
-		switch {
-		case tolerated:
-			// Nothing is claimed and nothing fails: the request will be recorded as unattributed.
-		case ambiguous:
-			var held []string
-			for _, f := range candidates {
-				state := "live"
-				f.conn.mu.Lock()
-				if f.conn.peerGone {
-					state = "closed"
-				}
-				f.conn.mu.Unlock()
-				held = append(held, fmt.Sprintf("%s(correlation %d, %s)", f.conn.id, f.corr, state))
-			}
-			obs.Defect(fmt.Errorf("transport: %d connections hold identical %s requests, so the request being handled cannot be attributed to one of them: %s",
-				len(candidates), kmsg.NameForKey(r.Key()), strings.Join(held, ", ")))
-		case best == nil:
-			obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
+	if obs == nil {
+		return
+	}
+	switch {
+	case mismatch:
+		obs.Defect(fmt.Errorf("transport: the request kfake is handling (%s, version %d, correlation %d) is not the frame its connection holds at position %d", kmsg.NameForKey(r.Key()), r.GetVersion(), info.CorrelationID, info.Seq))
+	case best == nil:
+		obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
+	}
+}
+
+// takeOrphan finds the frame of a closed connection that kfake had already read, by the connection and the position kfake names.
+func (t *Transport) takeOrphan(tc *tconn, seq uint32) (*frame, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, f := range t.orphans {
+		if f.conn == tc && f.seq == seq && !f.orphanTaken {
+			return f, true
 		}
 	}
+	return nil, false
 }
 
 // defaultOrphanLimit is the most frames of closed connections held at once. It is a capacity, not a
@@ -1240,48 +1178,12 @@ func (t *Transport) addOrphans(frames []*frame) {
 	}
 }
 
-// takeOrphanCandidates are the frames of closed connections that the request being handled could be, next to
-// those of live connections. A frame already attributed is no longer one.
-func (t *Transport) takeOrphanCandidates(r kmsg.Request, digest [32]byte) []*frame {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var matches []*frame
-	live := t.orphans[:0:0]
-	for _, f := range t.orphans {
-		if f.orphanTaken {
-			continue
-		}
-		live = append(live, f)
-		if f.api == r.Key() && f.version == r.GetVersion() && f.digest == digest {
-			matches = append(matches, f)
-		}
-	}
-	t.orphans = live
-	return matches
-}
-
 // bind names the frame staged for the request now being handled.
 func (t *Transport) bind(requestID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f := t.current
 	t.current = nil
-	if t.currentAmbiguous {
-		t.currentAmbiguous = false
-		// Track the request only through the frames that are still live: one answered or closed since
-		// staging can no longer be acted on, and registering it would leave an entry nothing removes.
-		var live []*frame
-		for _, f := range t.currentCandidates {
-			if !f.forgotten {
-				live = append(live, f)
-				f.ambiguousFor = append(f.ambiguousFor, requestID)
-			}
-		}
-		if len(live) > 0 {
-			t.ambiguous[requestID] = live
-		}
-		t.currentCandidates = nil
-	}
 	if f == nil {
 		return
 	}
@@ -1333,9 +1235,6 @@ type HoldTarget struct {
 func (t *Transport) HoldTarget(requestID string) (*HoldTarget, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.ambiguous[requestID]) > 0 {
-		return nil, fmt.Errorf("request %s: %w (its connection was tolerated as ambiguous)", requestID, ErrNotBound)
-	}
 	f := t.byRequest[requestID]
 	if f == nil {
 		f = t.lostBound[requestID]
@@ -1373,9 +1272,6 @@ func (h *HoldTarget) Retire() {
 // withheld: for an acks=0 Produce, or when the transport cannot attribute the request, nothing is retained and
 // hold never runs, so nothing is recorded as a fault that did not happen.
 func (t *Transport) HoldResponse(requestID string, hold func(lost <-chan struct{}, conn string) (release bool)) {
-	if t.refuseAmbiguous(requestID, "withhold its response") {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse && f.conn.observed {
@@ -1391,9 +1287,6 @@ func (t *Transport) HoldResponse(requestID string, hold func(lost <-chan struct{
 // first, or the response was withheld and discarded) leaves it unrun: the trigger stays unfired, which a wait for it reports as
 // a timeout and never as a fire.
 func (t *Transport) BeforeResponse(requestID string, fn func()) {
-	if t.refuseAmbiguous(requestID, "run an action before its response") {
-		return
-	}
 	t.mu.Lock()
 	f := t.byRequest[requestID]
 	if f != nil && !f.noResponse {
@@ -1431,9 +1324,6 @@ func (t *Transport) WithholdAndReset(requestID string, applied func() uint64) {
 }
 
 func (t *Transport) withhold(requestID string, applied func() uint64, reset bool) {
-	if t.refuseAmbiguous(requestID, "withhold its response") {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse {
@@ -1450,9 +1340,6 @@ func (t *Transport) CloseBecause(requestID string, seq uint64) { t.closeBecause(
 func (t *Transport) ResetBecause(requestID string, seq uint64) { t.closeBecause(requestID, seq, true) }
 
 func (t *Transport) closeBecause(requestID string, seq uint64, reset bool) {
-	if t.refuseAmbiguous(requestID, "close its connection") {
-		return
-	}
 	t.mu.Lock()
 	f := t.byRequest[requestID]
 	t.mu.Unlock()
@@ -1469,32 +1356,12 @@ func (t *Transport) closeBecause(requestID string, seq uint64, reset bool) {
 // AnsweredBy tags the response to requestID as produced by the FaultApplied with sequence seq,
 // carrying errorCode.
 func (t *Transport) AnsweredBy(requestID string, seq uint64, errorCode int16) {
-	if t.refuseAmbiguous(requestID, "answer it with an error") {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil {
 		f.responseCause = seq
 		f.responseError = &errorCode
 	}
-}
-
-// refuseAmbiguous reports a defect, and returns true, when a transport action is asked of a request
-// whose connection could not be attributed. Acting on either connection would pin the fault on a
-// client that may not be the one the rule selected, so it fails closed instead of doing nothing.
-func (t *Transport) refuseAmbiguous(requestID, action string) bool {
-	t.mu.Lock()
-	ambiguous := len(t.ambiguous[requestID]) > 0
-	obs := t.obs
-	t.mu.Unlock()
-	if !ambiguous {
-		return false
-	}
-	if obs != nil {
-		obs.Defect(fmt.Errorf("transport: asked to %s for request %s, whose connection could not be attributed", action, requestID))
-	}
-	return true
 }
 
 // CurrentRequestInternal reports whether the request the request loop is handling now is one of the backend's own
@@ -1504,15 +1371,6 @@ func (t *Transport) CurrentRequestInternal() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.currentInternal
-}
-
-// CurrentRequestAmbiguous reports whether the request the request loop is handling now was held by
-// several connections at once and tolerated, so that no frame, size or response can be tied to it.
-// Valid in the same place as CurrentRequestBytes.
-func (t *Transport) CurrentRequestAmbiguous() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.currentAmbiguous
 }
 
 // CurrentRequestBytes is the size, without its 4-byte length prefix, of the request frame the
@@ -1677,6 +1535,7 @@ func (t *Transport) Shutdown() {
 // installed: the staging control then runs first for every request, and a subscription made right
 // after the engine's install binds the request id before any observer records it.
 func (t *Transport) install(c *kfake.Cluster) {
+	t.identify = c.CurrentRequest
 	for key := int16(0); key <= 255; key++ {
 		if kmsg.RequestForKey(key) == nil {
 			continue

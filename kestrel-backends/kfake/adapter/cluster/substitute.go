@@ -20,9 +20,6 @@ type substitution struct {
 // request took effect and only if there is a response to substitute. A request with no response (an acks=0 Produce)
 // or one whose connection is already gone is never substituted and nothing is recorded as a fault.
 func (t *Transport) Substitute(requestID string, code int16, applied func() uint64) {
-	if t.refuseAmbiguous(requestID, "substitute its response") {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse {

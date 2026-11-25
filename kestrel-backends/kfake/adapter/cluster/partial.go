@@ -219,9 +219,6 @@ func (t *Transport) hasPartial(requestID string) bool {
 // the genuine response when it is written. applied runs at that moment and returns the sequence of the FaultApplied it
 // recorded, so the fault is recorded after the request took effect and only if there is a response.
 func (t *Transport) PartialAnswer(requestID string, removed []removedEntry, code int16, applied func() uint64) {
-	if t.refuseAmbiguous(requestID, "answer part of it with an error") {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if f := t.byRequest[requestID]; f != nil && !f.noResponse {
