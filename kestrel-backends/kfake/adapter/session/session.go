@@ -63,6 +63,13 @@ type MoveSpec struct {
 	Node      int32
 }
 
+// CoordinatorMove is a targeted coordinator move: Key is the group or the transactional id, To the destination broker or a
+// negative number for the next broker after the current coordinator.
+type CoordinatorMove struct {
+	Key string
+	To  int32
+}
+
 // Rule is a fault rule in backend vocabulary.
 type Rule struct {
 	ID        string
@@ -81,6 +88,9 @@ type Rule struct {
 	// Move its parameters when it is a leader move, the one kind the backend can trigger.
 	MutationKind string
 	Move         *MoveSpec
+	// Coordinator is the parameters of the coordinator move a trigger of kind move-group-coordinator or
+	// move-transaction-coordinator applies.
+	Coordinator *CoordinatorMove
 	// Patches are the operations of an ActionPatchResponse.
 	Patches []cluster.PatchOp
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
@@ -169,8 +179,9 @@ type pendingFault struct {
 	phase   string
 	action  ActionKind
 	code    int16
-	after   time.Duration // the release bound of a timed hold, 0 for none
-	move    *MoveSpec     // the leader move an ActionApplyMutation applies
+	after   time.Duration    // the release bound of a timed hold, 0 for none
+	move    *MoveSpec        // the leader move an ActionApplyMutation applies
+	coord   *CoordinatorMove // the coordinator move an ActionApplyMutation applies
 	patches []cluster.PatchOp
 	// replaceWith is the snapshot a withheld response is replaced by once released; appliedSeq is the sequence of the FaultApplied the
 	// withholding recorded, which is also the cause of the response that is then written.
@@ -477,7 +488,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -612,6 +623,14 @@ func (s *Session) runTrigger(p *pendingFault, move *MoveSpec) {
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
+		return
+	}
+	if p.coord != nil {
+		if _, _, err := s.cl.MoveCoordinator(p.coord.Key, p.coord.To); err != nil {
+			s.obs.Fail(fmt.Errorf("rule %s: the triggered coordinator move of %q failed: %w", p.rule, p.coord.Key, err))
+			return
+		}
+		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", p.matched, p.gen)
 		return
 	}
 	if move == nil {
@@ -822,6 +841,24 @@ func (s *Session) RehashCoordinators() error {
 	}
 	s.cl.RehashCoordinators()
 	return nil
+}
+
+// MoveGroupCoordinator makes another broker the coordinator of one group (see cluster.MoveCoordinator).
+func (s *Session) MoveGroupCoordinator(group string, to int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveGroupCoordinator}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	_, _, err := s.cl.MoveCoordinator(group, to)
+	return err
+}
+
+// MoveTransactionCoordinator makes another broker the coordinator of one transactional id (see cluster.MoveCoordinator).
+func (s *Session) MoveTransactionCoordinator(transactionalID string, to int32) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveTransactionCoordinator}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	_, _, err := s.cl.MoveCoordinator(transactionalID, to)
+	return err
 }
 
 // CreateTopic creates a topic while the session runs.

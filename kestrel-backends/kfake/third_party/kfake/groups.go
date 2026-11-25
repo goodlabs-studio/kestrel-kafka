@@ -175,6 +175,15 @@ var emptyConsumerAssignment = func() []byte {
 }()
 
 func (c *Cluster) coordinator(id string) *broker {
+	// KESTREL patch 4: a coordinator chosen by SetCoordinator, while its node is still a member.
+	if node, ok := c.coordinatorMoved[id]; ok {
+		for _, b := range c.bs {
+			if b.node == node {
+				return b
+			}
+		}
+		delete(c.coordinatorMoved, id) // its node left the cluster: the key falls back to the hash, and a node of that id that joins later does not inherit it
+	}
 	gen := c.coordinatorGen.Load()
 	n := hashString(fmt.Sprintf("%d", gen)+"\x00\x00"+id) % uint64(len(c.bs))
 	return c.bs[n]

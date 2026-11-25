@@ -613,6 +613,48 @@ func (c *Cluster) RehashCoordinators() {
 	c.c.RehashCoordinators()
 }
 
+// MoveCoordinator makes another broker the coordinator of the one group or transactional id key, natively, in kfake
+// (third_party/kfake/PATCHES.md, patch 4): the coordinator every answer names and every request is served by follows, the
+// coordinator of every other key and the state of the group stay where they were, and a request that reaches the old broker
+// is answered NOT_COORDINATOR. to is the destination, or negative for the next broker (in id order, wrapping) after the
+// current coordinator. A destination that is not a member of the cluster is ErrNotFound; one that already coordinates the key,
+// or a cluster of one broker, is ErrInvalid, because nothing would move. It returns the coordinator before and after.
+func (c *Cluster) MoveCoordinator(key string, to int32) (from, now int32, err error) {
+	if key == "" {
+		return 0, 0, fmt.Errorf("%w: a coordinator move names its group or transactional id", ErrInvalid)
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, 0, ErrClosed
+	}
+	ids := c.sortedIDs()
+	_, member := c.nodes[to]
+	c.mu.Unlock()
+	from = c.c.CoordinatorFor(key)
+	if to < 0 {
+		if len(ids) < 2 {
+			return 0, 0, fmt.Errorf("%w: a cluster of one broker has no other coordinator to move %q to", ErrInvalid, key)
+		}
+		to = ids[0]
+		for _, id := range ids {
+			if id > from {
+				to = id
+				break
+			}
+		}
+	} else if !member {
+		return 0, 0, fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, to)
+	}
+	if to == from {
+		return 0, 0, fmt.Errorf("%w: broker %d already coordinates %q, so nothing would move", ErrInvalid, to, key)
+	}
+	if err := c.c.SetCoordinator(key, to); err != nil {
+		return 0, 0, fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	return from, to, nil
+}
+
 // SetFollowers names the brokers, besides its leader, that serve Fetch for the partition; none restores the leader alone.
 // A partition or a broker the cluster does not have is not found, and nothing changes: kfake would ignore a partition it
 // does not know, which here is an error and never a no-op.

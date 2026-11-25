@@ -440,6 +440,20 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
 	case mut.GetRehashCoordinators() != nil:
 		err2 = sess.RehashCoordinators()
+	case mut.GetMoveGroupCoordinator() != nil:
+		move := mut.GetMoveGroupCoordinator()
+		to, err := coordinatorDestination(move.GetGroup(), "group", move.BrokerId)
+		if err != nil {
+			return nil, invalid(ctx, "%s", err.Error())
+		}
+		err2 = sess.MoveGroupCoordinator(move.GetGroup(), to)
+	case mut.GetMoveTransactionCoordinator() != nil:
+		move := mut.GetMoveTransactionCoordinator()
+		to, err := coordinatorDestination(move.GetTransactionalId(), "transactional id", move.BrokerId)
+		if err != nil {
+			return nil, invalid(ctx, "%s", err.Error())
+		}
+		err2 = sess.MoveTransactionCoordinator(move.GetTransactionalId(), to)
 	case mut.GetSetFollowers() != nil:
 		set := mut.GetSetFollowers()
 		p := set.GetPartition()
@@ -1218,11 +1232,11 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		rule.Action = session.ActionObserve
 	case *wire.RuleAction_ApplyMutation_:
 		rule.Action = session.ActionApplyMutation
-		kind, move, err := mutationOfRule(a.ApplyMutation.GetMutation())
+		kind, move, coord, err := mutationOfRule(a.ApplyMutation.GetMutation())
 		if err != nil {
 			return session.Rule{}, err
 		}
-		rule.MutationKind, rule.Move = kind, move
+		rule.MutationKind, rule.Move, rule.Coordinator = kind, move, coord
 	case *wire.RuleAction_HoldRequest_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY {
 			return session.Rule{}, errors.New("a request is held before it is applied: HoldRequest is valid only at the before-apply phase")
@@ -1417,7 +1431,41 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 // mutationOfRule names the kind of the mutation a rule applies (as the Java side's ClusterMutation.kind() does) and, for a
 // leader move, its parameters. A kind the backend cannot trigger is still named, so arming refuses it with the exact
 // capability id it lacks, never an invented one.
-func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, error) {
+func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, *session.CoordinatorMove, error) {
+	switch {
+	case m.GetMoveGroupCoordinator() != nil:
+		to, err := coordinatorDestination(m.GetMoveGroupCoordinator().GetGroup(), "group", m.GetMoveGroupCoordinator().BrokerId)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return "move-group-coordinator", nil, &session.CoordinatorMove{Key: m.GetMoveGroupCoordinator().GetGroup(), To: to}, nil
+	case m.GetMoveTransactionCoordinator() != nil:
+		to, err := coordinatorDestination(m.GetMoveTransactionCoordinator().GetTransactionalId(), "transactional id", m.GetMoveTransactionCoordinator().BrokerId)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return "move-transaction-coordinator", nil, &session.CoordinatorMove{Key: m.GetMoveTransactionCoordinator().GetTransactionalId(), To: to}, nil
+	}
+	kind, move, err := leaderMutationOfRule(m)
+	return kind, move, nil, err
+}
+
+// coordinatorDestination is the destination of a coordinator move: the broker named, or -1 for the next one. A move names its key.
+func coordinatorDestination(key, what string, broker *uint32) (int32, error) {
+	if key == "" {
+		return 0, fmt.Errorf("a coordinator move names its %s", what)
+	}
+	if broker == nil {
+		return -1, nil
+	}
+	if *broker > math.MaxInt32 {
+		return 0, errors.New("the broker id of a coordinator move is not a valid broker id")
+	}
+	return int32(*broker), nil
+}
+
+// leaderMutationOfRule is mutationOfRule for every kind but a coordinator move.
+func leaderMutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, error) {
 	switch {
 	case m.GetMoveLeader() != nil:
 		p := m.GetMoveLeader().GetPartition()

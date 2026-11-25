@@ -68,6 +68,9 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 		return req.Group, true
 	case *kmsg.HeartbeatRequest:
 		return req.Group, true
+	case *kmsg.TxnOffsetCommitRequest:
+		// The consumer group whose offsets the transaction commits (the transactional id is another key).
+		return req.Group, true
 	case *kmsg.OffsetFetchRequest:
 		// One group before version 8, a list from it; a request for several groups names no single one a rule could
 		// select by, so it is never matched by group.
@@ -99,7 +102,7 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 // hasGroup reports whether requests of this API can be selected by group.
 func hasGroup(api int16) bool {
 	return kmsg.Key(api) == kmsg.OffsetCommit || kmsg.Key(api) == kmsg.FindCoordinator || kmsg.Key(api) == kmsg.OffsetFetch || kmsg.Key(api) == kmsg.Heartbeat ||
-		kmsg.Key(api) == kmsg.JoinGroup || kmsg.Key(api) == kmsg.SyncGroup
+		kmsg.Key(api) == kmsg.JoinGroup || kmsg.Key(api) == kmsg.SyncGroup || kmsg.Key(api) == kmsg.TxnOffsetCommit
 }
 
 // zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an

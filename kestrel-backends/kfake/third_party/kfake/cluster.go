@@ -28,6 +28,9 @@ type (
 
 		coordinatorGen atomic.Uint64
 
+		// coordinatorMoved holds the coordinators SetCoordinator chose by key; the loop owns it. KESTREL patch 4.
+		coordinatorMoved map[string]int32
+
 		adminCh      chan func()
 		reqCh        chan *clientReq
 		wakeCh       chan *slept
@@ -1517,6 +1520,29 @@ func (c *Cluster) LeaderFor(topic string, partition int32) int32 {
 // reload coordinators.
 func (c *Cluster) RehashCoordinators() {
 	c.coordinatorGen.Add(1)
+	c.admin(func() { c.coordinatorMoved = nil }) // KESTREL patch 4: every key is rekeyed, so a chosen one is forgotten
+}
+
+// SetCoordinator makes the node the coordinator of the group or transactional id key, and of no other key: the destination is
+// chosen, the other keys keep the coordinator they had, and the group state itself is untouched (kfake keeps it in one place).
+// Requests for key that arrive at another node answer NOT_COORDINATOR, FindCoordinator names the node, and RehashCoordinators
+// forgets the choice. It returns an error if the node does not exist, and nothing changes. KESTREL patch 4 (see PATCHES.md):
+// kfake rekeys every coordinator at once and has no way to move one.
+func (c *Cluster) SetCoordinator(key string, nodeID int32) error {
+	var err error
+	c.admin(func() {
+		for _, b := range c.bs {
+			if b.node == nodeID {
+				if c.coordinatorMoved == nil {
+					c.coordinatorMoved = map[string]int32{}
+				}
+				c.coordinatorMoved[key] = nodeID
+				return
+			}
+		}
+		err = fmt.Errorf("node %d not found", nodeID)
+	})
+	return err
 }
 
 // AddNode adds a node to the cluster. If nodeID is -1, the next node ID is

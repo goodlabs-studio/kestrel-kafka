@@ -256,14 +256,65 @@ public sealed interface ClusterMutation {
     /**
      * Recomputes which broker coordinates every group and transactional id, <b>for all of them at once</b>
      * (DEC-D02, D1-07). It is the global redistribution and nothing narrower: a backend that can move the
-     * coordinator of one named group or transactional id offers that as a different capability, and this
-     * one is never substituted for it. The group state itself is not moved or lost; what changes is which
+     * coordinator of one named group or transactional id offers that as a different capability ({@link MoveGroupCoordinator},
+     * {@link MoveTransactionCoordinator}), and this one is never substituted for it. The group state itself is not moved or lost; what changes is which
      * broker a client is told to ask, so a client must rediscover its coordinator.
      */
     record RehashCoordinators() implements ClusterMutation {
         @Override
         public String kind() {
             return "rehash-coordinators";
+        }
+    }
+
+    /**
+     * Makes another broker the coordinator of <b>one</b> consumer group, natively: what FindCoordinator names for the group and the broker
+     * that serves its requests change together, and a request that reaches the old broker is answered {@code NOT_COORDINATOR}. The
+     * coordinator of every other group and transactional id, and the group's own state, are untouched; it is the targeted move that
+     * {@link RehashCoordinators} is not, and never the other's substitute. {@code destination} names the broker; empty chooses the next
+     * broker, by id and wrapping, after the current coordinator, so the coordinator provably changes. A destination that is not a member
+     * is an error, and so is one that already coordinates the group and a cluster of one broker: nothing would move, and that is never a
+     * no-op. Groups and transactional ids share one key space natively, so a group and a transactional id that are named alike are not moved
+     * independently.
+     */
+    record MoveGroupCoordinator(String group, java.util.Optional<BrokerId> destination) implements ClusterMutation {
+        public MoveGroupCoordinator {
+            Objects.requireNonNull(group, "group");
+            Objects.requireNonNull(destination, "destination");
+            if (group.isBlank()) {
+                throw new IllegalArgumentException("a group coordinator move names its group");
+            }
+        }
+
+        /** Moves the coordinator of {@code group} to the next broker. */
+        public static MoveGroupCoordinator of(String group) {
+            return new MoveGroupCoordinator(group, java.util.Optional.empty());
+        }
+
+        @Override
+        public String kind() {
+            return "move-group-coordinator";
+        }
+    }
+
+    /** {@link MoveGroupCoordinator} for the coordinator of one transactional id (the transaction coordinator). */
+    record MoveTransactionCoordinator(String transactionalId, java.util.Optional<BrokerId> destination) implements ClusterMutation {
+        public MoveTransactionCoordinator {
+            Objects.requireNonNull(transactionalId, "transactionalId");
+            Objects.requireNonNull(destination, "destination");
+            if (transactionalId.isBlank()) {
+                throw new IllegalArgumentException("a transaction coordinator move names its transactional id");
+            }
+        }
+
+        /** Moves the coordinator of {@code transactionalId} to the next broker. */
+        public static MoveTransactionCoordinator of(String transactionalId) {
+            return new MoveTransactionCoordinator(transactionalId, java.util.Optional.empty());
+        }
+
+        @Override
+        public String kind() {
+            return "move-transaction-coordinator";
         }
     }
 

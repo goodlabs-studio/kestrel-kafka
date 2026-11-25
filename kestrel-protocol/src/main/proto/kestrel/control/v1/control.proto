@@ -460,6 +460,19 @@ message ClusterMutation {
     TopicPartition partition = 1;
     repeated uint32 follower_ids = 2;
   }
+  // Makes another broker the coordinator of one group, natively, and of no other group or transactional id: broker_id, or when it is not
+  // set the next broker (by id, wrapping) after the current coordinator. The group's state is untouched; a request that reaches the old
+  // broker is answered NOT_COORDINATOR. A broker that is not a member is not found, and a broker that already coordinates the group, or a
+  // cluster of one, is invalid: nothing would move. Capability cluster.mutation.move-group-coordinator.
+  message MoveGroupCoordinator {
+    string group = 1;
+    optional uint32 broker_id = 2;
+  }
+  // The same for the coordinator of one transactional id. Capability cluster.mutation.move-transaction-coordinator.
+  message MoveTransactionCoordinator {
+    string transactional_id = 1;
+    optional uint32 broker_id = 2;
+  }
   // Global: compacts every compact topic once and applies retention to every topic, now.
   message CompactLogs {}
   // Replaces the password of a principal the cluster already authenticates with a SCRAM mechanism, in the cluster's own
@@ -506,6 +519,8 @@ message ClusterMutation {
     string private_key_pem = 2;
   }
   oneof mutation {
+    MoveGroupCoordinator move_group_coordinator = 20;
+    MoveTransactionCoordinator move_transaction_coordinator = 21;
     ReplaceTlsCertificate replace_tls_certificate = 16;
     AcquireResponseSnapshot acquire_response_snapshot = 17;
     SetControllerForwarding set_controller_forwarding = 18;

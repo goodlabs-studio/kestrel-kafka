@@ -761,6 +761,18 @@ public final class WireMapper {
                             .setBrokerId(close.brokerId().value()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.MoveGroupCoordinator move) {
+            ControlProto.ClusterMutation.MoveGroupCoordinator.Builder builder =
+                    ControlProto.ClusterMutation.MoveGroupCoordinator.newBuilder().setGroup(move.group());
+            move.destination().ifPresent(b -> builder.setBrokerId(b.value()));
+            return ControlProto.ClusterMutation.newBuilder().setMoveGroupCoordinator(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.MoveTransactionCoordinator move) {
+            ControlProto.ClusterMutation.MoveTransactionCoordinator.Builder builder =
+                    ControlProto.ClusterMutation.MoveTransactionCoordinator.newBuilder().setTransactionalId(move.transactionalId());
+            move.destination().ifPresent(b -> builder.setBrokerId(b.value()));
+            return ControlProto.ClusterMutation.newBuilder().setMoveTransactionCoordinator(builder).build();
+        }
         if (mutation instanceof ClusterMutation.RehashCoordinators) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setRehashCoordinators(ControlProto.ClusterMutation.RehashCoordinators.getDefaultInstance())
@@ -801,6 +813,16 @@ public final class WireMapper {
                             mutation.getAdvanceLogStart().getOffset());
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case MOVE_GROUP_COORDINATOR: {
+                    ControlProto.ClusterMutation.MoveGroupCoordinator move = mutation.getMoveGroupCoordinator();
+                    return new ClusterMutation.MoveGroupCoordinator(move.getGroup(),
+                            move.hasBrokerId() ? Optional.of(new BrokerId(move.getBrokerId())) : Optional.empty());
+                }
+                case MOVE_TRANSACTION_COORDINATOR: {
+                    ControlProto.ClusterMutation.MoveTransactionCoordinator move = mutation.getMoveTransactionCoordinator();
+                    return new ClusterMutation.MoveTransactionCoordinator(move.getTransactionalId(),
+                            move.hasBrokerId() ? Optional.of(new BrokerId(move.getBrokerId())) : Optional.empty());
+                }
                 case SET_FOLLOWERS: {
                     ControlProto.ClusterMutation.SetFollowers set = mutation.getSetFollowers();
                     if (!set.hasPartition()) {
