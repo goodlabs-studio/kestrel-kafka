@@ -110,6 +110,11 @@ public interface ResponsePatchContract extends ObservationFixture {
         return Optional.empty();
     }
 
+    /** Whether {@code capability} is the predicate that selects a Metadata request by a topic it names. */
+    static boolean isTopicMatchId(CapabilityId capability) {
+        return capability.value().equals("fault.match.api-3.topic");
+    }
+
     /** Whether {@code capability} is a response patch cell. */
     static boolean isPatchId(CapabilityId capability) {
         return PATCH.matcher(capability.value()).matches() && !FrameCorruptionContract.isCorruptionId(capability)
@@ -223,7 +228,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                 Map<String, String> genuineFields = null;
                 if (fields) {
                     if (api == 1) {
-                        traffic.produceThrottleMillis(session); // the log has a record to hand out or to leave out
+                        traffic.reported(session, 0); // the log has a record to hand out or to leave out
                     }
                     genuineFields = traffic.reported(session, api);
                 }
@@ -446,8 +451,8 @@ public interface ResponsePatchContract extends ObservationFixture {
         requireArming();
         PatchTraffic traffic = requirePatchTraffic();
         try (ClusterSession session = createBackend().start(twoTopics())) {
-            traffic.produceThrottleMillis(session);
-            traffic.produceThrottleMillis(session);
+            traffic.reported(session, 0);
+            traffic.reported(session, 0);
             Map<String, String> genuine = traffic.reported(session, 1);
             assertThat(genuine).containsEntry("hwm", "2").containsEntry("partitionError", "0");
             assertThat(genuine.get("recordBytes")).isNotEqualTo("0");
