@@ -114,16 +114,11 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 			}
 		}
 	}
-	// These APIs are held on signal only, and proven by the signal hold contract.
+	// These APIs are held on signal or by a bound, and proven by the read hold contract, the client being the witness.
 	for _, api := range SignalHoldAPIs {
-		for _, id := range []string{HoldID(api), WithholdID(api)} {
+		for _, id := range []string{HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api)} {
 			if !got[id] {
 				t.Errorf("%s is proven by the read hold contract and must be advertised", id)
-			}
-		}
-		for _, id := range []string{HoldBoundID(api), WithholdBoundID(api)} {
-			if got[id] {
-				t.Errorf("%s has no contract and must not be advertised", id)
 			}
 		}
 	}

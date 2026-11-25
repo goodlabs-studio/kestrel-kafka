@@ -1081,7 +1081,9 @@ public final class ObservingBackend implements ClusterBackend {
     public static final Set<CapabilityId> ALL_READ_HOLDS = ReadHoldContract.READ_APIS.stream()
             .flatMap(api -> java.util.stream.Stream.of(
                     new CapabilityId("fault.before-apply.hold.api-" + api + ".signal"),
-                    new CapabilityId("fault.before-send.withhold.api-" + api + ".signal")))
+                    new CapabilityId("fault.before-send.withhold.api-" + api + ".signal"),
+                    new CapabilityId("fault.before-apply.hold.api-" + api + ".bound"),
+                    new CapabilityId("fault.before-send.withhold.api-" + api + ".bound")))
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     /** What a backend's test class supplies so the double holds reads. */

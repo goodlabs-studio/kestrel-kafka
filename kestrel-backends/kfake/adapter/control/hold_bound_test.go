@@ -166,18 +166,18 @@ func TestATimedWithholdDelaysTheResponseByAtLeastItsBound(t *testing.T) {
 func TestATimedHoldOnWhatIsNotProvenIsRefusedAndABadBoundIsInvalid(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	h.start("s1", spec(1, nil))
-	rule := produceRule("fetch", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, boundedHold(100))
-	rule.Selector.ApiKey, rule.Selector.Topic, rule.Selector.Partition = 1, nil, nil
+	rule := produceRule("createpartitions", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, boundedHold(100))
+	rule.Selector.ApiKey, rule.Selector.Topic, rule.Selector.Partition = 37, nil, nil
 	rule.Selector.OccurrenceScope = wire.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER
 	var trailer metadata.MD
 	_, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1", Rule: rule}, grpc.Trailer(&trailer))
 	if err == nil {
-		t.Fatal("a timed hold on Fetch is armed, but nothing proves it")
+		t.Fatal("a timed hold on CreatePartitions is armed, but nothing proves it")
 	}
 	detail := typed(t, err, trailer)
 	if detail.Kind != wire.ControlError_KIND_CAPABILITY_MISSING || len(detail.MissingCapabilityIds) != 1 ||
-		detail.MissingCapabilityIds[0] != "fault.before-apply.hold.api-1.bound" {
-		t.Fatalf("want the single missing id fault.before-apply.hold.api-1.bound, got %v", detail)
+		detail.MissingCapabilityIds[0] != "fault.before-apply.hold.api-37.bound" {
+		t.Fatalf("want the single missing id fault.before-apply.hold.api-37.bound, got %v", detail)
 	}
 	for name, millis := range map[string]uint32{"zero": 0, "over ten minutes": 10*60*1000 + 1} {
 		_, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",

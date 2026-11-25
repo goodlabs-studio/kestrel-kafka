@@ -172,12 +172,13 @@ const (
 var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
 // SignalHoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld, released on
-// signal only, and proven by the client alone: the read-only ListOffsets, OffsetFetch and FindCoordinator, and Fetch, JoinGroup,
+// signal or by a bound, and proven by the client alone: the read-only ListOffsets, OffsetFetch and FindCoordinator, and Fetch, JoinGroup,
 // Heartbeat, CreateTopics, DeleteTopics, InitProducerId, AddPartitionsToTxn and TxnOffsetCommit. The hold contract proves
 // that the client that waits for the answer is not answered while the hold is in force and is answered, once, after the
 // release, with the genuine answer, and that the trace shows the hold and its resolution. The mechanism that sleeps a request
 // before kfake handles it is the same for every API (the effect of holding is witnessed on Produce, OffsetCommit and EndTxn,
-// HoldAPIs); these cells claim the hold and its release, and no bound. Their connection is attributable like any other
+// HoldAPIs); these cells claim the hold and its release, on signal and by a bound (the client is not answered before the bound and
+// is answered, once, after it, and the trace records BOUND_EXPIRED). Their connection is attributable like any other
 // request's, which Metadata's and ApiVersions' is not.
 var SignalHoldAPIs = []int16{
 	ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI,
@@ -292,9 +293,9 @@ const (
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
 	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "capture-response", "replay-response"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                                                 // Produce
-	10: {"set-coordinator-error"},                                                                                                                            // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response"},                                // Fetch
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                                                                                        // Produce
+	10: {"set-coordinator-error"},                                                                                                                                                                   // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response"},                                                                       // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.
@@ -453,7 +454,7 @@ func Advertised() []string {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
 	for _, api := range SignalHoldAPIs {
-		ids = append(ids, HoldID(api), WithholdID(api))
+		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))

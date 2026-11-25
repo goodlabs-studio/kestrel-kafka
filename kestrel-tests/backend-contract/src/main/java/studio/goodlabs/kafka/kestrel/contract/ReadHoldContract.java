@@ -61,6 +61,13 @@ public interface ReadHoldContract extends ObservationFixture {
     Pattern READ_REQUEST_HOLD = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\.signal");
     Pattern READ_RESPONSE_HOLD = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\.signal");
 
+    /** A hold on a read released by itself after a bound, besides on signal. */
+    Pattern READ_REQUEST_HOLD_BOUND = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\.bound");
+    Pattern READ_RESPONSE_HOLD_BOUND = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|9|10|11|12|19|20|22|24|28)\\.bound");
+
+    /** The release bound of the timed tests: longer than {@link #QUIET}, so a client is shown not to be answered before it. */
+    Duration READ_BOUND = Duration.ofMillis(1500);
+
     /** Long enough that a client that was going to be answered would have been, short enough to be cheap. */
     Duration QUIET = Duration.ofMillis(700);
 
@@ -100,7 +107,9 @@ public interface ReadHoldContract extends ObservationFixture {
     /** Whether {@code capability} is a hold cell of a read-only API. */
     static boolean isReadHoldId(CapabilityId capability) {
         return READ_REQUEST_HOLD.matcher(capability.value()).matches()
-                || READ_RESPONSE_HOLD.matcher(capability.value()).matches();
+                || READ_RESPONSE_HOLD.matcher(capability.value()).matches()
+                || READ_REQUEST_HOLD_BOUND.matcher(capability.value()).matches()
+                || READ_RESPONSE_HOLD_BOUND.matcher(capability.value()).matches();
     }
 
     private ReadHoldTraffic requireReadHoldTraffic() {
@@ -259,6 +268,76 @@ public interface ReadHoldContract extends ObservationFixture {
         }
     }
 
+    /**
+     * A bound release on a read: nobody releases the hold, the bound does. The client is not answered before the bound and is
+     * answered once after it, with its own answer, and the trace records the resolution as {@code BOUND_EXPIRED}. A clock, so only
+     * bounds are asserted, never an exact interleaving.
+     */
+    @Test
+    default void aHeldReadReleasesItselfAfterItsBoundAndIsAnsweredOnce() {
+        Set<Integer> apis = apisOf(READ_REQUEST_HOLD_BOUND);
+        Assumptions.assumeFalse(apis.isEmpty(), "no bound hold on a read is advertised");
+        requireEvidence(false);
+        ReadHoldTraffic traffic = requireReadHoldTraffic();
+        for (int api : apis) {
+            FaultRule rule = new FaultRule(new RuleId("timed-read-" + api), selector(api), RequestPhase.BEFORE_APPLY,
+                    RuleAction.HoldRequest.after(READ_BOUND));
+            assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                    .contains("fault.before-apply.hold.api-" + api + ".bound");
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+                session.faults().arm(rule);
+
+                PendingRead pending = traffic.start(session, api);
+                ScenarioEvent.FaultApplied held = await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
+                assertThat(pending.awaitAnswered(QUIET)).as("%d: not answered before the bound", api).isFalse();
+                assertThat(pending.awaitAnswered(observationTimeout().plus(READ_BOUND)))
+                        .as("%d: answered once the bound has passed, though nobody released it", api).isTrue();
+                assertThat(pending.answeredCorrelation()).as("%d: with the answer to its own request", api).contains(pending.correlation());
+
+                ScenarioEvent.RequestHoldResolved resolved = await(probe, ScenarioEvent.RequestHoldResolved.class,
+                        api + ": the resolution of the hold");
+                assertThat(resolved.state()).isEqualTo(HoldState.RELEASED);
+                assertThat(resolved.cause()).as("%d: the bound released it, not a signal", api).isEqualTo(HoldCause.BOUND_EXPIRED);
+                assertThat(resolved.requestId()).isEqualTo(held.requestId());
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
+                        .as("%d: exactly one resolution", api).hasSize(1);
+                ObservationAsserts.assertOrderAndCausality(probe.events());
+            }
+        }
+    }
+
+    @Test
+    default void aWithheldReadAnswerIsWrittenByItselfAfterItsBound() {
+        Set<Integer> apis = apisOf(READ_RESPONSE_HOLD_BOUND);
+        Assumptions.assumeFalse(apis.isEmpty(), "no bound withholding on a read is advertised");
+        requireEvidence(true);
+        ReadHoldTraffic traffic = requireReadHoldTraffic();
+        for (int api : apis) {
+            FaultRule rule = new FaultRule(new RuleId("timed-withhold-" + api), selector(api), RequestPhase.BEFORE_SEND,
+                    RuleAction.WithholdResponse.after(READ_BOUND));
+            assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                    .contains("fault.before-send.withhold.api-" + api + ".bound");
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+                session.faults().arm(rule);
+
+                PendingRead pending = traffic.start(session, api);
+                ScenarioEvent.ResponseWithheld withheld = await(probe, ScenarioEvent.ResponseWithheld.class, api + ": the withholding");
+                assertThat(pending.awaitAnswered(QUIET)).as("%d: nothing is written before the bound", api).isFalse();
+                assertThat(pending.awaitAnswered(observationTimeout().plus(READ_BOUND)))
+                        .as("%d: the answer is written once the bound has passed, though nobody released it", api).isTrue();
+                assertThat(pending.answeredCorrelation()).as("%d: with the answer to its own request", api).contains(pending.correlation());
+
+                ScenarioEvent.ResponseReleased released = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the release");
+                assertThat(released.state()).isEqualTo(HoldState.RELEASED);
+                assertThat(released.cause()).as("%d: the bound released it, not a signal", api).isEqualTo(HoldCause.BOUND_EXPIRED);
+                assertThat(released.requestId()).isEqualTo(withheld.requestId());
+                ObservationAsserts.assertOrderAndCausality(probe.events());
+            }
+        }
+    }
+
     @Test
     default void theReadHoldCellsAreEverySignalReleasedCellOfTheReadOnlyApis() {
         List<String> ids = createBackend().capabilities().supported().stream()
@@ -267,7 +346,7 @@ public interface ReadHoldContract extends ObservationFixture {
                 .sorted(Comparator.naturalOrder())
                 .toList();
         Assumptions.assumeFalse(ids.isEmpty(), "no hold on a read is advertised");
-        assertThat(ids).as("a hold on a read is released on signal only: no bound is proven for it")
-                .allMatch(v -> v.endsWith(".signal"));
+        assertThat(ids).as("a hold on a read is released on signal or by its bound, the two cells this contract proves")
+                .allMatch(v -> v.endsWith(".signal") || v.endsWith(".bound"));
     }
 }
