@@ -255,10 +255,30 @@ final class NativeProduceProbe {
         return response.responses().get(0).partitions().get(0).errorCode();
     }
 
+    /** The error code of the answer to one JoinGroup (version 5: not flexible) of {@code group} with an empty member id. */
+    static int joinGroupError(String address, String group) {
+        org.apache.kafka.common.message.JoinGroupRequestData data = new org.apache.kafka.common.message.JoinGroupRequestData()
+                .setGroupId(group)
+                .setSessionTimeoutMs(10_000)
+                .setRebalanceTimeoutMs(10_000)
+                .setMemberId("")
+                .setProtocolType("consumer")
+                .setProtocols(new org.apache.kafka.common.message.JoinGroupRequestData.JoinGroupRequestProtocolCollection(java.util.List.of(
+                        new org.apache.kafka.common.message.JoinGroupRequestData.JoinGroupRequestProtocol().setName("range").setMetadata(new byte[0])).iterator()));
+        short version = 5;
+        org.apache.kafka.common.requests.JoinGroupRequest request = new org.apache.kafka.common.requests.JoinGroupRequest.Builder(data).build(version);
+        ByteBuffer answer = exchange(address, ApiKeys.JOIN_GROUP, request, version);
+        return new org.apache.kafka.common.message.JoinGroupResponseData(new ByteBufferAccessor(answer), version).errorCode();
+    }
+
     /** Sends one request on a connection of its own and returns the body of the answer, past its header. */
     private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request) {
+        return exchange(address, api, request, VERSION);
+    }
+
+    private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request, short version) {
         int colon = address.lastIndexOf(':');
-        RequestHeader header = new RequestHeader(api, VERSION, "kestrel-native-probe", 1);
+        RequestHeader header = new RequestHeader(api, version, "kestrel-native-probe", 1);
         ByteBuffer frame = request.serializeWithHeader(header);
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))), 10_000);

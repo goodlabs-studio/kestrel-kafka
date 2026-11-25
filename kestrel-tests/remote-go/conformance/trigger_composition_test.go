@@ -268,3 +268,77 @@ func TestC204_aTypedErrorBeforeApplyAndAThrottlePatchBeforeSendComposeOnOneReque
 		}
 	}
 }
+
+// C205 (#56, Proposed): the broker predicate of a selector over the remote protocol, against the real sidecar.
+func TestC205_aSelectorMayNameTheBrokerThatReceivedARequestARuleOnTheLeaderActsOnTheLeadersFetchAndTheFollowersAnswerIsUntouchedAndNeverMatched(t *testing.T) {
+	f := newFixture(t)
+	opened := f.createBrokers(t, "k1", 3)
+	id := opened.GetSessionId()
+	api, code := int32(1), int32(29)
+	mk := func(rule string, broker *int32) *remotev1.FaultRuleSpec {
+		return &remotev1.FaultRuleSpec{
+			RuleId:   rule,
+			Selector: &remotev1.FaultSelector{ApiKey: &api, BrokerId: broker, Occurrence: 1, Scope: remotev1.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER},
+			Phase:    remotev1.RequestPhase_REQUEST_PHASE_BEFORE_APPLY,
+			Action:   &remotev1.FaultAction{Kind: &remotev1.FaultAction_ReturnError{ReturnError: &remotev1.ReturnErrorAction{ErrorCode: &code}}},
+		}
+	}
+	negative := int32(-1)
+	_, err := f.armRaw(id, "a1", mk("n1", &negative))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "a1")
+	meta := api3 // Metadata has no broker cell
+	_, err = f.armRaw(id, "a2", &remotev1.FaultRuleSpec{RuleId: "n2", Phase: remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND,
+		Selector: &remotev1.FaultSelector{ApiKey: &meta, BrokerId: int32Ptr(1), Occurrence: 1, Scope: remotev1.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER},
+		Action:   &remotev1.FaultAction{Kind: &remotev1.FaultAction_PatchResponse{PatchResponse: &remotev1.PatchResponseAction{Patches: []*remotev1.ResponsePatchSpec{throttlePatch(int32Ptr(1))}}}}})
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
+	if d := errorDetail(err); d == nil || !contains(d.GetMissingCapabilityIds(), "fault.match.api-3.broker") {
+		t.Fatalf("the refusal names the id the session lacks: %v", err)
+	}
+	f.assertNoRecord(t, id, "a2")
+
+	leader := f.leaderOf(t, id)
+	follower := (leader + 1) % 3
+	f.mutate(t, id, "m1", &remotev1.MutateStep{Mutation: &remotev1.MutateStep_SetFollowers{SetFollowers: &remotev1.SetFollowersMutation{
+		Partition: &remotev1.TopicPartitionRef{Topic: "t", Partition: 0}, FollowerIds: []int32{follower}}}})
+	f.arm(t, id, "b1", mk("leader-only", &leader))
+
+	cl, err := kgo.NewClient(kgo.SeedBrokers(opened.GetBootstrapServers()...), kgo.RequestRetries(0), kgo.MaxVersions(kversion.V3_0_0()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	fetch := func(node int32) int16 {
+		req := kmsg.NewPtrFetchRequest()
+		req.SetVersion(11)
+		req.ReplicaID, req.SessionEpoch, req.MaxBytes = -1, -1, 1<<20
+		topic := kmsg.NewFetchRequestTopic()
+		topic.Topic = "t"
+		part := kmsg.NewFetchRequestTopicPartition()
+		part.PartitionMaxBytes, part.CurrentLeaderEpoch, part.LastFetchedEpoch = 1<<20, -1, -1
+		topic.Partitions = append(topic.Partitions, part)
+		req.Topics = append(req.Topics, topic)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		resp, err := cl.Broker(int(node)).RetriableRequest(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.(*kmsg.FetchResponse).Topics[0].Partitions[0].ErrorCode
+	}
+	if got := fetch(follower); got != 0 {
+		t.Fatalf("the follower's answer is untouched: %d", got)
+	}
+	if got := fetch(leader); got != 29 {
+		t.Fatalf("the leader's answer is the error: %d", got)
+	}
+	f.waitFault(t, id, "leader-only", waitFired, 20000)
+	f.disarmAll(t, id, "x1")
+	finished := f.finish(t, id, "f")
+	life := lifeOf(eventsOf(finished), "leader-only")
+	if len(life.matched) != 1 || len(life.applied) != 1 {
+		t.Fatalf("only the leader's Fetch was matched, and applied: %+v", life)
+	}
+}
+
+var api3 = int32(3)

@@ -1235,6 +1235,10 @@ message FaultSelector {
   // RequestSelector's group, now on the remote API). Not set is any group; set and empty is refused invalid-argument. A backend that does not
   // advertise the cell for the API refuses the rule unsupported naming its id; a selector is never narrowed or ignored.
   optional string group = 7;
+  // Proposed (feature `fault.selector.broker.v1`, per cell `fault.match.api-N.broker`; #56): only the requests the broker with this id received,
+  // so a rule can act on the leader's answers and leave a follower's untouched. Not set is any broker; a negative id is refused invalid-argument.
+  // A backend that does not advertise the cell for the API refuses the rule unsupported naming its id.
+  optional int32 broker_id = 8;
 }
 
 // TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.

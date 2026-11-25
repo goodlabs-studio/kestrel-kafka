@@ -13,6 +13,7 @@ none, and publishes this section as the release notes.
 
 ### Added
 
+- A broker predicate on the request selector (`fault.match.api-N.broker`) and the error cells JoinGroup 30, Fetch -1 and OffsetCommit -1, proven from the bytes written (#56, ADR-0015 amendment).
 - Mutation triggers on the remote API (`FaultAction.apply_mutation`), targeted group and transaction coordinator moves (`ClusterMutation.MoveGroupCoordinator`, `MoveTransactionCoordinator`, kfake patch 4), the group selector on the remote `FaultSelector`, the composition of a before-apply error answer with a before-send response patch, and a FindCoordinator error entry that names no broker (#56, ADR-0015 amendment).
 
 Nothing has been released. The artifacts of ADR-0008 can be built and verified locally

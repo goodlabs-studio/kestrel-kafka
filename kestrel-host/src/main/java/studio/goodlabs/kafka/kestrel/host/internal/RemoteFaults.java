@@ -63,7 +63,8 @@ final class RemoteFaults {
         Optional<String> group = wire.hasGroup() ? Optional.of(wire.getGroup()) : Optional.empty();
         return new RequestSelector(
                 KafkaApiKey.of(wire.getApiKey()), topic, partition, group,
-                new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue()), times(wire)));
+                new Occurrence(wire.getOccurrence(), scope(wire.getScope(), wire.getScopeValue()), times(wire)),
+                wire.hasBrokerId() ? Optional.of(wire.getBrokerId()) : Optional.empty());
     }
 
     private static studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch(RemoteProto.ResponsePatchSpec wire) {

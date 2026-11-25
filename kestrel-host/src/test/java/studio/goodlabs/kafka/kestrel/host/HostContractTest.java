@@ -7144,4 +7144,37 @@ class HostContractTest {
         assertThat(backend.last().ruleOf("e").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
         assertThat(backend.last().ruleOf("p").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND);
     }
+
+    // ---- C205 (#56): the broker predicate of a selector.
+
+    private static RemoteProto.FaultRuleSpec errorOnBroker(int api, String ruleId, Integer broker) {
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        if (broker != null) {
+            selector.setBrokerId(broker);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector)
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(10)))
+                .build();
+    }
+
+    @Test
+    void c205_aSelectorMayNameTheBrokerThatReceivedARequestANegativeIdIsRefusedAndAnApiWithoutItsCellIsRefusedNamingTheId() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", errorOnBroker(0, "p1", -1))))
+                .as("a negative broker id").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", errorOnBroker(0, "q1", 2)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").selector().broker()).contains(2);
+        assertThat(stateOf(arm(id, "b2", errorOnBroker(0, "q2", 0)))).as("0 is a real broker").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").selector().broker()).contains(0);
+        assertThat(stateOf(arm(id, "b3", errorOnBroker(0, "q3", null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q3").selector().broker()).isEmpty();
+        // The Fetch cell is not advertised by this session: refused naming its id.
+        assertThat(refusedWith(() -> arm(id, "c1", errorOnBroker(1, "r1", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
 }
+

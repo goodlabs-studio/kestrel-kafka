@@ -105,7 +105,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
         List<Integer> codes = new ArrayList<>();
         for (CapabilityId id : advertisedOffsetCommitIds()) {
             Matcher m = ERROR.matcher(id.value());
-            if (m.matches() && m.group(1).equals("before-apply")) {
+            if (m.matches() && m.group(1).equals("before-apply") && !RawErrorCodeContract.isRawErrorId(id)) {
                 codes.add((m.group(2) == null ? 1 : -1) * Integer.parseInt(m.group(3)));
             }
         }

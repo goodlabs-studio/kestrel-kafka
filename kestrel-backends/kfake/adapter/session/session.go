@@ -77,6 +77,7 @@ type Rule struct {
 	Topic     string // "" for any
 	Partition *int32 // nil for any
 	Group     string // "" for any; only requests that carry a consumer group id
+	Broker    *int32 // nil for any; only requests the broker with this id received
 	Nth       int
 	// Times is how many matching requests the rule fires for from the Nth on: 0 and 1 once, N > 1 the next N, negative every one.
 	Times     int
@@ -111,6 +112,9 @@ func (r Rule) Required() ([]string, error) {
 	}
 	if r.Group != "" {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchGroup))
+	}
+	if r.Broker != nil {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchBroker))
 	}
 	if r.Topic != "" && r.API == capability.MetadataAPI {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchTopic))
@@ -307,7 +311,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,
-		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group},
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group, Broker: r.Broker},
 		Nth:      r.Nth,
 		Times:    r.Times,
 		Scope:    r.Scope,

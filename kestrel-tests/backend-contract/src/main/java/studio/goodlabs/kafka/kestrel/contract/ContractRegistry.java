@@ -109,6 +109,12 @@ public final class ContractRegistry {
      * rule from or cannot drive.
      */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (BrokerPredicateContract.isBrokerMatchId(capability)) {
+            return Optional.of(BrokerPredicateContract.class);
+        }
+        if (RawErrorCodeContract.isRawErrorId(capability)) {
+            return Optional.of(RawErrorCodeContract.class);
+        }
         if (ApiCeilingContract.HANDSHAKE_FAULT.matcher(capability.value()).matches()) {
             return Optional.of(ApiCeilingContract.class);
         }

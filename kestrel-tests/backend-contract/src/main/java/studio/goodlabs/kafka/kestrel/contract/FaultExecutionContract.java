@@ -134,6 +134,10 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !AdminFaultContract.isAdminId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
+                // A code a client does not report as what it is is proven by the raw error code contract, from the bytes written.
+                .filter(id -> !RawErrorCodeContract.isRawErrorId(id))
+                // The predicate that selects the broker a request arrived at is proven by its own contract, which drives two brokers.
+                .filter(id -> !BrokerPredicateContract.isBrokerMatchId(id))
                 // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.
                 .filter(id -> !MutationTriggerContract.isTriggerContractId(id))
                 // A rule that fails only the selected partitions is proven by the partial error contract.

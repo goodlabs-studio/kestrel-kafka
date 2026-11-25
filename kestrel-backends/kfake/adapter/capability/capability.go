@@ -269,6 +269,13 @@ const (
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
 const MatchGroup = "group"
 
+// MatchBroker is the predicate that selects the requests one broker received (ADR-0005 amendment of #56): the serving broker is a property of
+// the connection, so the predicate is API-independent in the engine; a cell is advertised only for the APIs a contract drives.
+const MatchBroker = "broker"
+
+// MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
+var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI}
+
 // MatchTopic is the predicate that selects a Metadata request by a topic it names (ADR-0005 amendment of #56): the request is the
 // unit that is matched and counted, never the topic, and a request for every topic names none.
 const MatchTopic = "topic"
@@ -372,6 +379,7 @@ var AfterApplyErrorCodes = map[int16][]int16{
 // proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
 // concern a member of a group, which no contract drives yet.
 var OffsetCommitErrorCodes = []int16{
+	-1, // UNKNOWN_SERVER_ERROR (proven by the raw error code contract: a client's reading of it is not the code)
 	14, // COORDINATOR_LOAD_IN_PROGRESS (retriable)
 	22, // ILLEGAL_GENERATION
 	12, // OFFSET_METADATA_TOO_LARGE
@@ -425,7 +433,7 @@ var HeartbeatErrorCodes = []int16{22, 25, 27}
 // member must still end up assigned. 15 COORDINATOR_NOT_AVAILABLE, 16 NOT_COORDINATOR, 22 ILLEGAL_GENERATION,
 // 25 UNKNOWN_MEMBER_ID, 27 REBALANCE_IN_PROGRESS.
 var (
-	JoinGroupErrorCodes = []int16{15, 16, 25, 27}
+	JoinGroupErrorCodes = []int16{15, 16, 25, 27, 30} // 30 GROUP_AUTHORIZATION_FAILED: proven by the raw error code contract, no consumer is assigned
 	SyncGroupErrorCodes = []int16{22, 25, 27}
 )
 
@@ -454,7 +462,7 @@ var (
 //
 // 70 (FETCH_SESSION_ID_NOT_FOUND) and 71 (INVALID_FETCH_SESSION_EPOCH) are the session errors, which a Fetch answer carries
 // as its own error code (version 7 and later) and not per partition: the client drops its session and fetches again.
-var FetchErrorCodes = []int16{1, 3, 5, 6, 29, 70, 71, 74, 100, 103, 106}
+var FetchErrorCodes = []int16{-1, 1, 3, 5, 6, 29, 70, 71, 74, 100, 103, 106}
 
 // AdminErrorCodes are, per topic administration API, the Kafka error codes a request can be answered with before it is
 // applied, each driven through an unmodified admin client by the admin contract: 41 (NOT_CONTROLLER) is retried by the
@@ -535,6 +543,9 @@ func Advertised() []string {
 	}
 	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
 	ids = append(ids, MatchID(MetadataAPI, MatchTopic))
+	for _, api := range MatchBrokerAPIs {
+		ids = append(ids, MatchID(api, MatchBroker))
+	}
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
 	for _, code := range FindCoordinatorErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, FindCoordinatorAPI, code))

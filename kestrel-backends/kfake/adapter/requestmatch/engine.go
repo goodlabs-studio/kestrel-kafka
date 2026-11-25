@@ -356,6 +356,9 @@ func (a *armed) keysFor(req Request) []string {
 	if sel.Group != "" && req.GroupID != sel.Group {
 		return nil
 	}
+	if sel.Broker != nil && req.Node != *sel.Broker {
+		return nil
+	}
 	if sel.Topic != "" && namesTopics(req.API) {
 		// The request must name the topic: a Metadata request for every topic names none, and a rule that selects a topic is not
 		// matched by it (what is selected is the request, and it asked for no topic in particular).

@@ -88,6 +88,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-apply.mutation.api-0.move-leader"),
             new CapabilityId("fault.before-apply.mutation.api-12.move-group-coordinator"),
             new CapabilityId("fault.match.api-12.group"),
+            new CapabilityId("fault.match.api-0.broker"),
             new CapabilityId("fault.lifetime.counted"),
             new CapabilityId("fault.lifetime.persistent"),
             new CapabilityId("fault.before-apply.error.api-18.code-35"),

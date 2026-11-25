@@ -5,8 +5,8 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Selects which request a rule applies to: an API, optionally narrowed to a topic and partition and to the
- * consumer group the request carries, and which occurrence of it.
+ * Selects which request a rule applies to: an API, optionally narrowed to a topic and partition, to the
+ * consumer group the request carries and to the broker that received it, and which occurrence of it.
  *
  * <p>A group selects only requests that carry one (OffsetCommit today) and compares the id exactly. It is a
  * predicate of its own, so a rule that uses it needs {@code fault.match.<api>.group} (ADR-0015 section 9) and a
@@ -17,7 +17,8 @@ public record RequestSelector(
         Optional<String> topic,
         Optional<Integer> partition,
         Optional<String> group,
-        Occurrence occurrence) {
+        Occurrence occurrence,
+        Optional<Integer> broker) {
 
     public RequestSelector {
         Objects.requireNonNull(api, "api");
@@ -25,6 +26,10 @@ public record RequestSelector(
         Objects.requireNonNull(partition, "partition");
         Objects.requireNonNull(group, "group");
         Objects.requireNonNull(occurrence, "occurrence");
+        Objects.requireNonNull(broker, "broker");
+        if (broker.isPresent() && broker.get() < 0) {
+            throw new IllegalArgumentException("a broker selector names a broker id, which is not negative: " + broker.get());
+        }
         if (partition.isPresent() && topic.isEmpty()) {
             throw new IllegalArgumentException("a partition can only be selected together with a topic");
         }
@@ -34,6 +39,17 @@ public record RequestSelector(
         if (group.isPresent() && group.get().isBlank()) {
             throw new IllegalArgumentException("a group selector must name a group");
         }
+    }
+
+    /** A selector of any broker: the selector as it was before the broker predicate existed. */
+    public RequestSelector(
+            KafkaApiKey api, Optional<String> topic, Optional<Integer> partition, Optional<String> group, Occurrence occurrence) {
+        this(api, topic, partition, group, occurrence, Optional.empty());
+    }
+
+    /** The same requests, only those the broker {@code id} received (capability {@code fault.match.api-N.broker}). */
+    public RequestSelector onBroker(int id) {
+        return new RequestSelector(api, topic, partition, group, occurrence, Optional.of(id));
     }
 
     /** A selector of any group: the selector as it was before the group predicate existed. */

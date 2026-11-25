@@ -287,6 +287,9 @@ final class Fingerprint {
         if (selector.hasGroup()) {
             field(canonical, "group", framed(selector.getGroup())); // only when stated, so an arm without one keeps its identity
         }
+        if (selector.hasBrokerId()) {
+            field(canonical, "broker", Integer.toString(selector.getBrokerId()));
+        }
         field(canonical, "scope", Integer.toString(selector.getScopeValue()));
         field(canonical, "times", selector.hasOccurrenceTimes() ? Integer.toString(selector.getOccurrenceTimes()) : "once");
     }

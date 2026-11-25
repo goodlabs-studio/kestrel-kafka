@@ -1182,6 +1182,13 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		}
 		rule.Group = sel.GetGroup()
 	}
+	if sel.BrokerId != nil {
+		if sel.GetBrokerId() > math.MaxInt32 {
+			return session.Rule{}, errors.New("the broker id of a selector is not a valid broker id")
+		}
+		b := int32(sel.GetBrokerId())
+		rule.Broker = &b
+	}
 	switch sel.GetOccurrenceScope() {
 	case wire.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER:
 		rule.Scope = requestmatch.ScopeCluster

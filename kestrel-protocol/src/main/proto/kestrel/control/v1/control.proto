@@ -568,6 +568,9 @@ message RequestSelector {
   // fault.lifetime.counted); -1 is every matching request until the rule is disarmed (fault.lifetime.persistent). Additive within
   // version 2 (#56): a backend that does not advertise the capability is refused at arming and can never fire the rule once instead.
   optional int32 occurrence_times = 7;
+  // Selects only the requests the broker with this id received (any API; additive within version 2, #56). A rule that sets it requires the
+  // capability fault.match.api-N.broker, so a backend that predates the field is refused at preflight and never matches every broker.
+  optional uint32 broker_id = 8;
 }
 
 message RuleAction {

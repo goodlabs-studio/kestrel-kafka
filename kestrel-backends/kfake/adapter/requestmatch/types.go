@@ -44,6 +44,9 @@ type Selector struct {
 	// Group, if set, selects only requests that carry this consumer group id (OffsetCommit and the other
 	// group requests). It is an exact match on the id, never a prefix.
 	Group string
+	// Broker, if set, selects only requests that the broker with this id received (a leader's Fetch and a follower's are two requests of
+	// two brokers). Any API: it is a property of the connection a request arrived on, not of its content.
+	Broker *int32
 }
 
 // Entity is one topic-partition a request addresses.
