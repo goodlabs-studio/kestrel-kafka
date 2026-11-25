@@ -1693,6 +1693,106 @@ class HostContractTest {
         }
     }
 
+    private static RemoteProto.MutateStep scramStep(String user, String password, boolean withMechanism) {
+        RemoteProto.ChangeScramCredentialMutation.Builder change = RemoteProto.ChangeScramCredentialMutation.newBuilder();
+        if (withMechanism) {
+            change.setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_SCRAM_SHA_256);
+        }
+        if (user != null) {
+            change.setUser(user);
+        }
+        if (password != null) {
+            change.setPassword(password);
+        }
+        return RemoteProto.MutateStep.newBuilder().setChangeScramCredential(change).build();
+    }
+
+    private static RemoteProto.MutateStep certificateStep(String chain, String key) {
+        RemoteProto.ReplaceTlsCertificateMutation.Builder swap = RemoteProto.ReplaceTlsCertificateMutation.newBuilder();
+        if (chain != null) {
+            swap.setCertificateChainPem(chain);
+        }
+        if (key != null) {
+            swap.setPrivateKeyPem(key);
+        }
+        return RemoteProto.MutateStep.newBuilder().setReplaceTlsCertificate(swap).build();
+    }
+
+    @Test
+    void c164_aCredentialAndACertificateAreChangedThroughExecuteMutationWithWriteOnlySecretsTheBackendReceivesThemAndNothingTheHostSaysCarriesThem() {
+        String id = openWithMutations("k1");
+        List<String> everythingTheHostSaid = new ArrayList<>();
+
+        RemoteProto.Operation first = mutate(id, "m1", scramStep("alice", PASSWORD_SECRET, true));
+        RemoteProto.Operation cert = mutate(id, "m2", certificateStep("-----BEGIN CERTIFICATE-----\nCHAIN\n-----END CERTIFICATE-----\n", PRIVATE_KEY_SECRET));
+        everythingTheHostSaid.add(first.toString());
+        everythingTheHostSaid.add(cert.toString());
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("change-scram-credential");
+        assertThat(cert.getExecuteMutation().getKind()).isEqualTo("replace-tls-certificate");
+        assertThat(mutate(id, "m1", scramStep("alice", PASSWORD_SECRET, true))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(2);
+        assertThat(backend.mutationsApplied.get(0)).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ChangeScramCredential(
+                studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_256, "alice", PASSWORD_SECRET));
+        assertThat(backend.mutationsApplied.get(1)).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ReplaceTlsCertificate.class);
+
+        StatusRuntimeException reused = null;
+        try {
+            mutate(id, "m1", scramStep("alice", PASSWORD_SECRET + "x", true));
+        } catch (StatusRuntimeException e) {
+            reused = e;
+        }
+        assertThat(reused).isNotNull();
+        assertThat(RemoteClient.kindOf(reused)).as("a different secret is a different request")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        everythingTheHostSaid.add(reused.getMessage() + RemoteClient.detailOf(reused));
+
+        for (RemoteProto.MutateStep incomplete : List.of(
+                scramStep(null, PASSWORD_SECRET, true), scramStep("alice", null, true), scramStep("alice", PASSWORD_SECRET, false),
+                certificateStep(null, PRIVATE_KEY_SECRET), certificateStep("chain", null))) {
+            StatusRuntimeException refused = null;
+            try {
+                mutate(id, "bad", incomplete);
+            } catch (StatusRuntimeException e) {
+                refused = e;
+            }
+            assertThat(refused).as("not set is not stated").isNotNull();
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            everythingTheHostSaid.add(refused.getMessage() + RemoteClient.detailOf(refused));
+        }
+        assertNoRecord(id, "bad");
+        for (String said : everythingTheHostSaid) {
+            assertThat(said).doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+        }
+        assertThat(everythingTheHostSaid.toString()).as("neither does the host's retained record of the operation")
+                .doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+        assertThat(session.operations.get(RemoteProto.GetOperationRequest.newBuilder().setSessionId(id).setIdempotencyKey("m1").build()).toString())
+                .doesNotContain(PASSWORD_SECRET);
+    }
+
+    @Test
+    void c165_aPortableScenarioDefinitionThatCarriesACredentialOrCertificateChangeIsRefusedInvalidAndTheRefusalNamesNoSecret() {
+        for (RemoteProto.MutateStep secretStep : List.of(
+                scramStep("alice", PASSWORD_SECRET, true), certificateStep("chain", PRIVATE_KEY_SECRET))) {
+            RemoteProto.ScenarioDefinition d = definition("c165").addSteps(mutation(secretStep.toBuilder())).build();
+            StatusRuntimeException refused = null;
+            try {
+                principal.scenarios.validateScenario(validating(d));
+            } catch (StatusRuntimeException e) {
+                refused = e;
+            }
+            assertThat(refused).isNotNull();
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(String.valueOf(refused.getMessage()) + RemoteClient.detailOf(refused))
+                    .doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+            assertThat(refusedWith(() -> createRun("k-secret", d))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey("k-secret").build())))
+                .as("no run record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
     @Test
     void c163_controllerForwardingIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedSwitchIsRefused() {
         String id = openWithMutations("k1");

@@ -214,6 +214,14 @@ final class Fingerprint {
             } else if (acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf co) {
                 field(canonical, "coordinator", co.group());
             }
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ChangeScramCredential change) {
+            // The password is write-only: only a keyed digest of it is part of the request identity.
+            field(canonical, "mechanism", change.mechanism().name());
+            field(canonical, "user", change.user());
+            field(canonical, "password", secretDigest(change.password()));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ReplaceTlsCertificate swap) {
+            field(canonical, "chain", swap.certificateChainPem());
+            field(canonical, "key", secretDigest(swap.privateKeyPem()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding forwarding) {
             field(canonical, "enabled", Boolean.toString(forwarding.enabled()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetController set) {

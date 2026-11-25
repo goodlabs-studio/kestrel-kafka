@@ -241,6 +241,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("cluster.mutation.acquire-response-snapshot"));
             all.add(new CapabilityId("observation.event.response-snapshot-acquired"));
             all.add(new CapabilityId("cluster.mutation.set-controller-forwarding"));
+            all.add(new CapabilityId("cluster.mutation.change-scram-credential"));
+            all.add(new CapabilityId("cluster.mutation.replace-tls-certificate"));
+            all.add(studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_256.capability());
+            all.add(CoreCapabilities.CLUSTER_TLS);
             all.add(new CapabilityId("observation.event.controller-request-delegated"));
             all.add(new CapabilityId("state.read.connection-stats"));
             all.add(new CapabilityId("state.read.transaction-state"));

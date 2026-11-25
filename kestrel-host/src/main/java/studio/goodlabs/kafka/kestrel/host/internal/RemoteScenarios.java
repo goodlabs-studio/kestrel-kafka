@@ -767,6 +767,15 @@ final class RemoteScenarios {
     // ---- mutations ----------------------------------------------------------------------------------------------------
 
     static ClusterMutation mutation(String label, RemoteProto.MutateStep wire) {
+        return mutation(label, wire, false);
+    }
+
+    /**
+     * The mutation a step states. A step that carries a secret (a SCRAM password, a TLS private key) is decoded only when {@code secrets}
+     * is true, which is the direct {@code ExecuteMutation} call: a portable scenario definition never carries one (#205), and the text of
+     * the refusal names neither the user nor the value.
+     */
+    static ClusterMutation mutation(String label, RemoteProto.MutateStep wire, boolean secrets) {
         try {
             switch (wire.getMutationCase()) {
                 case CREATE_TOPIC: {
@@ -839,6 +848,29 @@ final class RemoteScenarios {
                         default:
                             throw new IllegalArgumentException("a snapshot names the answer it keeps: a Metadata answer or a FindCoordinator answer");
                     }
+                }
+                case CHANGE_SCRAM_CREDENTIAL: {
+                    if (!secrets) {
+                        throw new IllegalArgumentException(
+                                "a scenario definition carries no secret: a credential change is made through ExecuteMutation, not in a definition");
+                    }
+                    RemoteProto.ChangeScramCredentialMutation change = wire.getChangeScramCredential();
+                    if (!change.hasMechanism() || !change.hasUser() || !change.hasPassword()) {
+                        throw new IllegalArgumentException("mechanism, user and password must be stated");
+                    }
+                    return new ClusterMutation.ChangeScramCredential(
+                            RemoteSecurity.mechanism(change.getMechanism()), change.getUser(), change.getPassword());
+                }
+                case REPLACE_TLS_CERTIFICATE: {
+                    if (!secrets) {
+                        throw new IllegalArgumentException(
+                                "a scenario definition carries no secret: a certificate is replaced through ExecuteMutation, not in a definition");
+                    }
+                    RemoteProto.ReplaceTlsCertificateMutation swap = wire.getReplaceTlsCertificate();
+                    if (!swap.hasCertificateChainPem() || !swap.hasPrivateKeyPem()) {
+                        throw new IllegalArgumentException("the certificate chain and the private key must be stated");
+                    }
+                    return new ClusterMutation.ReplaceTlsCertificate(swap.getCertificateChainPem(), swap.getPrivateKeyPem());
                 }
                 case SET_CONTROLLER_FORWARDING: {
                     if (!wire.getSetControllerForwarding().hasEnabled()) {

@@ -2079,6 +2079,10 @@ message MutateStep {
     AcquireResponseSnapshotMutation acquire_response_snapshot = 15;
     // Proposed (feature `cluster.mutation.set-controller-forwarding.v1`).
     SetControllerForwardingMutation set_controller_forwarding = 16;
+    // Proposed (feature `cluster.mutation.change-scram-credential.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
+    ChangeScramCredentialMutation change_scram_credential = 17;
+    // Proposed (feature `cluster.mutation.replace-tls-certificate.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
+    ReplaceTlsCertificateMutation replace_tls_certificate = 18;
   }
 }
 
@@ -2121,6 +2125,27 @@ message SetControllerMutation {
 // the backend's own, and answers with the controller's answer; each delegation is an observed event `controller-request-delegated`. Off,
 // it answers NOT_CONTROLLER. A backend-local delegation, not Kafka's broker-to-broker forwarding protocol. `enabled` is `optional`:
 // not set is not stated and is refused, never read as off.
+// Proposed. Replaces the password of a SCRAM principal the cluster already authenticates (a rotation: an authenticated connection stays so, the
+// next authentication needs the new password; a user the cluster does not have is an error, never a created principal). `password` is
+// WRITE-ONLY: it is never returned, logged or echoed, not in an Operation, GetOperation, error, capability id, event or trace, and the request
+// identity keeps only a keyed digest of it. A portable scenario definition carrying this step is refused INVALID_ARGUMENT (a secret belongs to
+// the run's execution target, #205). Every field is `optional`: not set is not stated and is refused. PLAIN has no runtime change.
+message ChangeScramCredentialMutation {
+  optional SaslMechanismSpec mechanism = 1;
+  optional string user = 2;
+  // WRITE-ONLY.
+  optional string password = 3;
+}
+
+// Proposed. Makes the cluster's TLS endpoints present another certificate to every connection accepted from then on (an accepted connection
+// keeps the one it handshook with). `private_key_pem` is WRITE-ONLY, with the same guarantees as a password; the chain is public material the
+// caller supplied. Refused INVALID_ARGUMENT inside a scenario definition (#205). The cluster must terminate TLS.
+message ReplaceTlsCertificateMutation {
+  optional string certificate_chain_pem = 1;
+  // WRITE-ONLY.
+  optional string private_key_pem = 2;
+}
+
 message SetControllerForwardingMutation {
   optional bool enabled = 1;
 }

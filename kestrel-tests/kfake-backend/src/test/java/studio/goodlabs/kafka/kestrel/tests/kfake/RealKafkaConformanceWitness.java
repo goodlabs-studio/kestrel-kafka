@@ -17,6 +17,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.concurrent.TimeUnit;
+import java.util.Properties;
+import java.util.Set;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -30,9 +43,10 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 
 /**
  * A differential witness against real Apache Kafka (#26, first slice): the same requests, written by hand and read exactly as
- * encoded, are put to a real broker in a container and to the kfake sidecar, and what each answers is compared. It does not run a
- * scenario and it is not a verdict on any scenario's outcome: it shows, answer by answer, where the simulator and the broker agree
- * and where they are known not to.
+ * encoded, are put to a real broker in a container and to the kfake sidecar, and what each answers is compared; and, second slice, the
+ * same scenarios of an unmodified Apache Kafka client (produce, consume, commit and resume; a committed and an aborted transaction;
+ * topic administration) are run on both and what the client observed is compared. It is not a verdict on any KESTREL scenario's
+ * outcome: it shows, answer by answer and scenario by scenario, where the simulator and the broker agree and where they are known not to.
  *
  * <p>Opt-in, like the Docker reachability witness: {@code ./gradlew :kestrel-tests:kfake-backend:realKafkaConformance} needs a Docker
  * daemon and the image {@value #IMAGE}, and fails, never skips, without them.
@@ -207,5 +221,195 @@ class RealKafkaConformanceWitness {
                 return OptionalInt.empty();
             }
         }
+    }
+
+    // ------------------------------------------------------------------------------------------------------
+    // scenarios (#26, second slice): the same scenario of an unmodified Apache Kafka client, on the broker and on kfake, and what the
+    // client observed, compared. A scenario's outcome here is what its client saw, never a verdict of KESTREL's.
+
+    private static Properties clientProps(String address) {
+        Properties props = new Properties();
+        props.put("bootstrap.servers", address);
+        return props;
+    }
+
+    private static KafkaProducer<String, String> producer(String address, String transactionalId) {
+        Properties props = clientProps(address);
+        props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        props.put(ProducerConfig.ACKS_CONFIG, "all");
+        props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "30000");
+        if (transactionalId != null) {
+            props.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, transactionalId);
+        }
+        return new KafkaProducer<>(props);
+    }
+
+    private static KafkaConsumer<String, String> consumer(String address, String group, String isolation) {
+        Properties props = clientProps(address);
+        props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        props.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, isolation);
+        if (group != null) {
+            props.put(ConsumerConfig.GROUP_ID_CONFIG, group);
+        }
+        return new KafkaConsumer<>(props);
+    }
+
+    /**
+     * The topic, made the way each side is made to have one: by the Java AdminClient on the broker, and by the session on kfake. The
+     * AdminClient cannot create a topic on kfake (see {@link #theJavaAdminClientCannotCreateATopicOnKfake}), so the scenarios do not ask it to.
+     */
+    private static void createTopic(String address, String topic, int partitions) throws Exception {
+        if (address.equals(realAddress)) {
+            try (Admin admin = Admin.create(clientProps(address))) {
+                admin.createTopics(List.of(new NewTopic(topic, partitions, (short) 1))).all().get(60, TimeUnit.SECONDS);
+            }
+        } else {
+            kfake.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CreateTopic(
+                    new TopicSpec(topic, partitions)));
+        }
+    }
+
+    /** Everything a consumer reads until it has seen {@code want} records or the time is up, as key=value in the order read. */
+    private static List<String> read(KafkaConsumer<String, String> consumer, int want, Duration within) {
+        List<String> seen = new ArrayList<>();
+        long deadline = System.nanoTime() + within.toNanos();
+        while (seen.size() < want && System.nanoTime() < deadline) {
+            for (ConsumerRecord<String, String> r : consumer.poll(Duration.ofMillis(500))) {
+                seen.add(r.offset() + ":" + r.key() + "=" + r.value());
+            }
+        }
+        return seen;
+    }
+
+    /** Produce, consume, commit and resume: what the client saw of one consumer group's life on one topic. */
+    private static Map<String, Object> produceConsumeCommitResume(String address) throws Exception {
+        String topic = "scenario-a";
+        createTopic(address, topic, 1);
+        Map<String, Object> seen = new LinkedHashMap<>();
+        List<Long> offsets = new ArrayList<>();
+        try (KafkaProducer<String, String> producer = producer(address, null)) {
+            for (int i = 0; i < 10; i++) {
+                offsets.add(producer.send(new ProducerRecord<>(topic, "k" + i, "v" + i)).get(30, TimeUnit.SECONDS).offset());
+            }
+        }
+        seen.put("the offsets the producer was acknowledged with", offsets);
+        try (KafkaConsumer<String, String> first = consumer(address, "group-a", "read_uncommitted")) {
+            first.subscribe(List.of(topic));
+            seen.put("the records the first consumer read, in order", read(first, 10, Duration.ofSeconds(60)));
+            first.commitSync();
+            seen.put("the offset the group committed", first.committed(Set.of(new TopicPartition(topic, 0)))
+                    .get(new TopicPartition(topic, 0)).offset());
+        }
+        try (KafkaProducer<String, String> producer = producer(address, null)) {
+            producer.send(new ProducerRecord<>(topic, "k10", "v10")).get(30, TimeUnit.SECONDS);
+            producer.send(new ProducerRecord<>(topic, "k11", "v11")).get(30, TimeUnit.SECONDS);
+        }
+        try (KafkaConsumer<String, String> second = consumer(address, "group-a", "read_uncommitted")) {
+            second.subscribe(List.of(topic));
+            seen.put("the records the same group read after it resumed", read(second, 2, Duration.ofSeconds(60)));
+        }
+        return seen;
+    }
+
+    /** A transaction that commits and one that aborts: what a read-committed and a read-uncommitted consumer saw. */
+    private static Map<String, Object> transactionVisibility(String address) throws Exception {
+        String topic = "scenario-b";
+        createTopic(address, topic, 1);
+        Map<String, Object> seen = new LinkedHashMap<>();
+        try (KafkaProducer<String, String> producer = producer(address, "scenario-b-txn")) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            for (int i = 0; i < 3; i++) {
+                producer.send(new ProducerRecord<>(topic, "c" + i, "committed-" + i)).get(30, TimeUnit.SECONDS);
+            }
+            producer.commitTransaction();
+            producer.beginTransaction();
+            for (int i = 0; i < 2; i++) {
+                producer.send(new ProducerRecord<>(topic, "a" + i, "aborted-" + i)).get(30, TimeUnit.SECONDS);
+            }
+            producer.abortTransaction();
+        }
+        try (KafkaConsumer<String, String> committed = consumer(address, null, "read_committed")) {
+            committed.assign(List.of(new TopicPartition(topic, 0)));
+            seen.put("what a read-committed consumer read", read(committed, 3, Duration.ofSeconds(60)));
+            seen.put("and nothing more of it", read(committed, 1, Duration.ofSeconds(3)));
+        }
+        try (KafkaConsumer<String, String> uncommitted = consumer(address, null, "read_uncommitted")) {
+            uncommitted.assign(List.of(new TopicPartition(topic, 0)));
+            seen.put("how many records a read-uncommitted consumer read", read(uncommitted, 5, Duration.ofSeconds(60)).size());
+        }
+        return seen;
+    }
+
+    /** Topic administration: what an admin client saw of creating a topic twice, describing it and deleting it. */
+    private static Map<String, Object> topicAdministration(String address) throws Exception {
+        String topic = "scenario-c";
+        Map<String, Object> seen = new LinkedHashMap<>();
+        createTopic(address, topic, 2);
+        try (Admin admin = Admin.create(clientProps(address))) {
+            int partitions = -1;
+            long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (partitions < 0 && System.nanoTime() < deadline) {
+                try { // a broker's metadata catches up with a topic it just created
+                    partitions = admin.describeTopics(List.of(topic)).allTopicNames().get(60, TimeUnit.SECONDS).get(topic).partitions().size();
+                } catch (java.util.concurrent.ExecutionException notYet) {
+                    Thread.sleep(250);
+                }
+            }
+            seen.put("the partitions of the topic", partitions);
+            admin.deleteTopics(List.of(topic)).all().get(60, TimeUnit.SECONDS);
+            try {
+                admin.describeTopics(List.of(topic)).allTopicNames().get(60, TimeUnit.SECONDS);
+                seen.put("describing the topic after it was deleted", "described");
+            } catch (java.util.concurrent.ExecutionException e) {
+                seen.put("describing the topic after it was deleted", e.getCause().getClass().getSimpleName());
+            }
+        }
+        return seen;
+    }
+
+    /**
+     * A known divergence, pinned so that it is noticed when it ends: the Apache Kafka AdminClient reads the topic configurations of a
+     * CreateTopics answer from version 5 and fails with a NullPointerException on kfake's, which carries none. The broker answers them.
+     * A scenario whose client creates its topics with the Java AdminClient cannot run on kfake; one that opens its cluster with the
+     * topics it needs, or whose client is franz-go, can.
+     */
+    @Test
+    void theJavaAdminClientCannotCreateATopicOnKfake() throws Exception {
+        try (Admin admin = Admin.create(clientProps(realAddress))) {
+            admin.createTopics(List.of(new NewTopic("divergence-real", 1, (short) 1))).all().get(60, TimeUnit.SECONDS);
+        }
+        try (Admin admin = Admin.create(clientProps(kfake.bootstrapEndpoints().addresses().get(0)))) {
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                    () -> admin.createTopics(List.of(new NewTopic("divergence-kfake", 1, (short) 1))).all().get(60, TimeUnit.SECONDS)))
+                    .as("kfake: a divergence, recorded until its CreateTopics answer carries the configurations")
+                    .hasRootCauseInstanceOf(NullPointerException.class);
+        }
+    }
+
+    @Test
+    void aProduceConsumeCommitAndResumeScenarioHasTheSameOutcomeOnTheBrokerAndOnKfake() throws Exception {
+        Map<String, Object> real = produceConsumeCommitResume(realAddress);
+        Map<String, Object> simulated = produceConsumeCommitResume(kfake.bootstrapEndpoints().addresses().get(0));
+        assertThat(simulated).as("what the client saw on kfake and on Apache Kafka %s (real: %s)", IMAGE, real).isEqualTo(real);
+    }
+
+    @Test
+    void aTransactionThatCommitsAndOneThatAbortsAreSeenTheSameOnTheBrokerAndOnKfake() throws Exception {
+        Map<String, Object> real = transactionVisibility(realAddress);
+        Map<String, Object> simulated = transactionVisibility(kfake.bootstrapEndpoints().addresses().get(0));
+        assertThat(simulated).as("what the consumers saw on kfake and on Apache Kafka %s (real: %s)", IMAGE, real).isEqualTo(real);
+    }
+
+    @Test
+    void creatingDescribingAndDeletingATopicHasTheSameOutcomeOnTheBrokerAndOnKfake() throws Exception {
+        Map<String, Object> real = topicAdministration(realAddress);
+        Map<String, Object> simulated = topicAdministration(kfake.bootstrapEndpoints().addresses().get(0));
+        assertThat(simulated).as("what the admin client saw on kfake and on Apache Kafka %s (real: %s)", IMAGE, real).isEqualTo(real);
     }
 }
