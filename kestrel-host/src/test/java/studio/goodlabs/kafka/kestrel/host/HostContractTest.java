@@ -6745,4 +6745,203 @@ class HostContractTest {
         assertThatThrownBy(() -> RemoteProto.getDescriptor().findMessageTypeByName("NoSuchRequest").getFields())
                 .isInstanceOf(NullPointerException.class);
     }
+    // ---- C200 and C201 (#56, G12 and G13): the Metadata, Fetch, Produce and administrative response patches. These two rows are the
+    // slice's own range, apart from the rows another change adds in the C16x range.
+
+
+    private static RemoteProto.FaultRuleSpec patchRuleOnTopic(int api, String ruleId, String topic, Integer times,
+            RemoteProto.ResponsePatchSpec... patches) {
+        RemoteProto.FaultRuleSpec base = patchRuleOn(api, ruleId, patches);
+        RemoteProto.FaultSelector.Builder selector = base.getSelector().toBuilder();
+        if (topic != null) {
+            selector.setTopic(topic);
+        }
+        if (times != null) {
+            selector.setOccurrenceTimes(times);
+        }
+        return base.toBuilder().setSelector(selector).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec topicError(String topic, Integer code) {
+        RemoteProto.SetTopicErrorPatch.Builder p = RemoteProto.SetTopicErrorPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (code != null) {
+            p.setErrorCode(code);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetTopicError(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec leaderEpoch(String topic, Integer partition, Integer epoch) {
+        RemoteProto.SetLeaderEpochPatch.Builder p = RemoteProto.SetLeaderEpochPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (epoch != null) {
+            p.setEpoch(epoch);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetLeaderEpoch(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec appendReplicas(String topic, Integer partition, int... replicas) {
+        RemoteProto.AppendPartitionReplicasPatch.Builder p = RemoteProto.AppendPartitionReplicasPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        for (int r : replicas) {
+            p.addReplicas(r);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setAppendPartitionReplicas(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec offlineReplicas(String topic, Integer partition, int... replicas) {
+        RemoteProto.SetOfflineReplicasPatch.Builder p = RemoteProto.SetOfflineReplicasPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        for (int r : replicas) {
+            p.addReplicas(r);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetOfflineReplicas(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec logStartOffset(String topic, Integer partition, Long offset) {
+        RemoteProto.SetLogStartOffsetPatch.Builder p = RemoteProto.SetLogStartOffsetPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (offset != null) {
+            p.setOffset(offset);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetLogStartOffset(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec stripRecords(String topic, Integer partition) {
+        RemoteProto.StripRecordsPatch.Builder p = RemoteProto.StripRecordsPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setStripRecords(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec partitionError(String topic, Integer partition, Integer code) {
+        RemoteProto.SetPartitionErrorPatch.Builder p = RemoteProto.SetPartitionErrorPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (code != null) {
+            p.setErrorCode(code);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetPartitionError(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec throttle(Integer millis) {
+        RemoteProto.SetThrottlePatch.Builder p = RemoteProto.SetThrottlePatch.newBuilder();
+        if (millis != null) {
+            p.setMillis(millis);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetThrottle(p).build();
+    }
+
+    @Test
+    void c200_theMetadataPatchesAreArmedWithEveryFieldStatedASelectedTopicAndAPersistentLifetimeReachTheBackendAsStatedAndAnUnadvertisedCellIsRefusedNamingItsId() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(3, "p1", topicError(null, 3)))))
+                .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(3, "p2", topicError("t", null)))))
+                .as("an error code not stated (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(3, "p3", leaderEpoch("t", 0, null)))))
+                .as("an epoch not stated (0 is a real epoch)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(3, "p4", appendReplicas("t", 0)))))
+                .as("replicas to append that name none").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a5", patchRuleOn(3, "p5", offlineReplicas(null, 0, 7)))))
+                .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4", "a5"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(3, "q1", topicError("t", 3), leaderEpoch("t", 0, 77),
+                appendReplicas("t", 0, 7), offlineReplicas("t", 0, 7), throttle(250)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetTopicError("t",
+                                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(3)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch("t", 0, 77),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas("t", 0, java.util.List.of(7)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas("t", 0, java.util.List.of(7)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(250))));
+
+        // A Metadata rule that names a topic (and no partition), and fires for every answer until it is disarmed.
+        assertThat(stateOf(arm(id, "b2", patchRuleOnTopic(3, "q2", "t", -1, topicError("t", 3)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector selector = backend.last().ruleOf("q2").selector();
+        assertThat(selector.topic()).contains("t");
+        assertThat(selector.partition()).isEmpty();
+        assertThat(selector.occurrence().isPersistent()).isTrue();
+
+        // A cell the session does not advertise is refused naming its id, and nothing is armed.
+        assertThat(refusedWith(() -> arm(id, "c1", patchRuleOn(3, "r1", stripRecords("t", 0)))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    @Test
+    void c201_theFetchProduceAndAdminPatchesAreArmedWithEveryFieldStatedAndATruncatingElectionIsOneRuleReachingTheBackendAsStated() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(1, "p1", partitionError("t", 0, null)))))
+                .as("an error code not stated (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(1, "p2", logStartOffset("t", 0, null)))))
+                .as("an offset not stated (0 is a real offset)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(1, "p3", stripRecords("t", null)))))
+                .as("a partition not stated (0 is a real partition)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(19, "p4", throttle(null)))))
+                .as("a throttle time not stated (0 is a real time)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(1, "q1", partitionError("t", 0, 1), highWatermark("t", 0, 1L),
+                lastStableOffset("t", 0, 1L), logStartOffset("t", 0, 0L), stripRecords("t", 0), throttle(40)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError("t", 0,
+                                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(1)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark("t", 0, 1L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset("t", 0, 1L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLogStartOffset("t", 0, 0L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.StripRecords("t", 0),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(40))));
+        assertThat(stateOf(arm(id, "b2", patchRuleOn(0, "q2", partitionError("t2", 0, 19)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "b3", patchRuleOn(19, "q3", throttle(90)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q3").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(90))));
+        assertThat(refusedWith(() -> arm(id, "c1", patchRuleOn(1, "r1", topicError("t", 3)))))
+                .as("a topic error is a Metadata patch: Fetch has none").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
 }
