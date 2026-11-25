@@ -452,6 +452,38 @@ public final class ObservingBackend implements ClusterBackend {
 
     private volatile SnapshotFlaw snapshotFlaw = SnapshotFlaw.NONE;
 
+    /** One deliberate departure from the mutation trigger contract: each must be caught by {@link MutationTriggerContract}. */
+    public enum TriggerFlaw {
+        NONE,
+        /** The trigger is claimed and recorded, but the leader is never moved. */
+        NEVER_MOVES,
+        /** The trigger is not spent: every later request claims it again. */
+        CLAIMED_MORE_THAN_ONCE,
+        /** The completion is recorded after the response that concluded the request, so it is no barrier. */
+        BARRIER_AFTER_THE_RESPONSE,
+        /** The move happens, but the trigger's completion is never recorded. */
+        NO_BARRIER,
+        /** The request after the claim loses its connection instead of being answered. */
+        CONNECTION_LOST_AFTER_THE_MOVE
+    }
+
+    /** What the double can trigger: a leader move on a Produce, before it is applied. */
+    public static final Set<CapabilityId> ALL_TRIGGERS = Set.of(
+            new CapabilityId("fault.before-apply.mutation.api-0.move-leader"));
+
+    private volatile TriggerFlaw triggerFlaw = TriggerFlaw.NONE;
+
+    /** This double, with this deliberate departure from the mutation trigger contract. */
+    public ObservingBackend withTriggerFlaw(TriggerFlaw triggerFlaw) {
+        this.triggerFlaw = triggerFlaw;
+        return this;
+    }
+
+    /** How a client asks the double who leads a partition: broker 0 until a leader move says otherwise. */
+    public ClusterMutationContract.LeaderView leaderView() {
+        return (session, partition) -> ((Session) session).leaderOf(partition);
+    }
+
     /** This double, with this deliberate departure from the response snapshot contract. */
     public ObservingBackend withSnapshotFlaw(SnapshotFlaw snapshotFlaw) {
         this.snapshotFlaw = snapshotFlaw;
@@ -3008,6 +3040,14 @@ public final class ObservingBackend implements ClusterBackend {
             return error;
         }
 
+        private final Map<TopicPartition, Integer> leaders = new java.util.HashMap<>();
+
+        int leaderOf(TopicPartition partition) {
+            synchronized (lock) {
+                return leaders.getOrDefault(partition, 0);
+            }
+        }
+
         private long logEnd;
         private final Map<String, long[]> snapshots = new java.util.HashMap<>();
         private boolean frozen;
@@ -3407,6 +3447,9 @@ public final class ObservingBackend implements ClusterBackend {
             if (lifetimeFlaw == LifetimeFlaw.PERSISTENT_STOPS_AFTER_ONE && o.isPersistent()) {
                 times = 1;
             }
+            if (triggerFlaw == TriggerFlaw.CLAIMED_MORE_THAN_ONCE && rule.action() instanceof RuleAction.ApplyMutation) {
+                times = studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT;
+            }
             return n >= nth && (times == studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT || n < nth + times);
         }
 
@@ -3454,6 +3497,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             EventId last = observed;
             FaultRule applied = null;
+            Runnable afterResponse = null;
             if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
                 for (FaultRule rule : rules) {
                     if (!fires(rule)) {
@@ -3473,6 +3517,28 @@ public final class ObservingBackend implements ClusterBackend {
                         last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
                                 rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id()))));
+                    } else if (rule.action() instanceof RuleAction.ApplyMutation trigger
+                            && trigger.mutation() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move
+                            && has(ObservationCapabilities.FAULT_APPLIED)) {
+                        // A trigger: the request is handled natively, the move completes, and its completion is the barrier.
+                        if (triggerFlaw != TriggerFlaw.NEVER_MOVES) {
+                            synchronized (lock) {
+                                leaders.put(move.partition(), move.newLeader().value());
+                            }
+                        }
+                        if (triggerFlaw == TriggerFlaw.CONNECTION_LOST_AFTER_THE_MOVE) {
+                            synchronized (lock) {
+                                lastProduce = ObservationTraffic.ProduceResult.disconnected();
+                            }
+                        }
+                        Runnable barrier = () -> record(seq -> new ScenarioEvent.FaultApplied(
+                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
+                                rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id())));
+                        if (triggerFlaw == TriggerFlaw.BARRIER_AFTER_THE_RESPONSE) {
+                            afterResponse = barrier;
+                        } else if (triggerFlaw != TriggerFlaw.NO_BARRIER) {
+                            barrier.run();
+                        }
                     }
                 }
             }
@@ -3504,6 +3570,9 @@ public final class ObservingBackend implements ClusterBackend {
                         named(ObservationCapabilities.RESPONSE_CONNECTION,
                                 flaw == Flaw.RESPONSE_ON_OTHER_CONNECTION ? connection + 1000 : connection),
                         Optional.of(cause)));
+            }
+            if (afterResponse != null) {
+                afterResponse.run();
             }
         }
 
