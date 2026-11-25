@@ -102,7 +102,7 @@ stays pending and waivable.
 | --- | --- |
 | Version | `0.1.0-pin.11` |
 | Source revision | `2d35b658fd8fd5b6786f31ebaed72e1162ac1ed8` (`source.dirty=false`) |
-| Archive | `kestrel-pinned-0.1.0-pin.11.tar.gz`, SHA-256 `5B7B49E28720E0DACEE6A24E5D7576EA161D614908FC4FB46E7A81200CD27138` |
+| Archive (the one that exists) | `kestrel-pinned-0.1.0-pin.11.tar.gz`, SHA-256 `AABF10F9F5BA86854C2701FB6870470AE57DB6D2F65CE63870DC3B7BDE382B5F`, rebuilt from the revision above in a clean checkout (`source.dirty=false`, `verifyDistribution` and the pinned-remote acceptance passed). The first build of this pin, SHA-256 `5B7B49E28720E0DACEE6A24E5D7576EA161D614908FC4FB46E7A81200CD27138`, was deleted by a later build of the same directory and no longer exists; **the two checksums differ, so the pin archive is not byte-identical across builds** (the cause was not investigated: a path or a timestamp in the archive are the candidates). A consumer pins the checksum of the archive it was given |
 | Verified | `./gradlew build --no-build-cache :kestrel-dist:verifyDistribution :kestrel-dist:pinnedArchive -Pkestrel.version=0.1.0-pin.11 -Pkestrel.pin.bash=<bash>`, exit 0, at that revision |
 | Local, unsigned, not hosted | rebuilt from that revision with the same command (delete `build/pinned` and `kestrel-dist/build/pinned` first) |
 
