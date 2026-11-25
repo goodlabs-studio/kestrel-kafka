@@ -327,6 +327,39 @@ public sealed interface ClusterMutation {
     }
 
     /**
+     * Makes the TLS endpoints of the cluster present another certificate to every connection accepted from then on. A connection
+     * already accepted keeps the certificate it handshook with, and nothing else of the cluster changes. The cluster must terminate
+     * TLS. The private key is write-only: it is never part of {@link #toString()}, an event, an error, a capability id or a witness.
+     */
+    record ReplaceTlsCertificate(String certificateChainPem, String privateKeyPem) implements ClusterMutation {
+        public ReplaceTlsCertificate {
+            Objects.requireNonNull(certificateChainPem, "certificateChainPem");
+            Objects.requireNonNull(privateKeyPem, "privateKeyPem");
+            if (certificateChainPem.isBlank() || privateKeyPem.isBlank()) {
+                throw new IllegalArgumentException("a certificate replacement names a certificate chain and a private key");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "replace-tls-certificate";
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            Set<CapabilityId> required = new java.util.LinkedHashSet<>(ClusterMutation.super.requiredCapabilities());
+            required.add(CoreCapabilities.CLUSTER_TLS);
+            return Set.copyOf(required);
+        }
+
+        /** Never the key, and not the certificate either: nothing to tell one from another but that it was replaced. */
+        @Override
+        public String toString() {
+            return "ReplaceTlsCertificate[certificate=" + certificateChainPem.length() + " chars, privateKey=redacted]";
+        }
+    }
+
+    /**
      * Compacts every topic whose {@code cleanup.policy} is {@code compact}, once, and applies retention (retention.ms and
      * retention.bytes) to every topic, now. Compaction keeps the latest record of each key and the last batch of a
      * partition (the active segment), so a partition of one batch is left as it is; offsets of the records that remain do not

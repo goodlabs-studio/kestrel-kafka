@@ -99,6 +99,10 @@ const (
 	// StateConnectionStats is the connection accounting of a broker (accepted, rejected, open), read from the transport.
 	StateConnectionStats = "state.read.connection-stats"
 
+	// ReplaceTLSCertificate makes the cluster's TLS endpoints present another certificate to every connection accepted from then on.
+	// The private key is write-only: it is in no event, error, capability or witness. A connection already accepted keeps its own.
+	ReplaceTLSCertificate = "cluster.mutation.replace-tls-certificate"
+
 	// StateTLSHandshakes is the TLS handshake accounting of a broker's connections (completed, failed), as fields of the connection
 	// stats. A handshake is counted once, when the first read of the connection returns: it completed or it did not.
 	StateTLSHandshakes = "state.field.connection-stats.tls-handshakes"
@@ -419,7 +423,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

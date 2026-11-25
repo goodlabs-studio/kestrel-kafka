@@ -664,6 +664,23 @@ func (c *tconn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// ErrNoTLS is the refusal of a certificate swap on a cluster that does not terminate TLS.
+var ErrNoTLS = errors.New("transport: the cluster does not terminate TLS, so it has no certificate to replace")
+
+// ReplaceCertificate makes every connection accepted from now on present pair. A connection already accepted keeps the one it
+// handshook with, and the keys of the cluster, its listeners and its principals are untouched: only the next handshake differs.
+func (t *Transport) ReplaceCertificate(pair tls.Certificate) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.tls == nil {
+		return ErrNoTLS
+	}
+	next := t.tls.Clone()
+	next.Certificates = []tls.Certificate{pair}
+	t.tls = next
+	return nil
+}
+
 // countHandshake decides the TLS handshake of an admitted connection when its first read has returned, once.
 func (c *tconn) countHandshake() {
 	conn, ok := c.Conn.(*tls.Conn)

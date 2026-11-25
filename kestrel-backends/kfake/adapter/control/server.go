@@ -472,6 +472,15 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetSetController().GetBrokerId())
 		}
 		err2 = sess.SetController(int32(mut.GetSetController().GetBrokerId()))
+	case mut.GetReplaceTlsCertificate() != nil:
+		swap := mut.GetReplaceTlsCertificate()
+		if swap.GetCertificateChainPem() == "" || swap.GetPrivateKeyPem() == "" {
+			return nil, invalid(ctx, "a certificate replacement names a certificate chain and a private key")
+		}
+		err2 = sess.ReplaceTLSCertificate(swap.GetCertificateChainPem(), swap.GetPrivateKeyPem())
+		if errors.Is(err2, cluster.ErrNoTLS) {
+			return nil, invalid(ctx, "the cluster does not terminate TLS, so it has no certificate to replace")
+		}
 	case mut.GetChangeScramCredential() != nil:
 		change := mut.GetChangeScramCredential()
 		var mechanism cluster.ScramMechanism

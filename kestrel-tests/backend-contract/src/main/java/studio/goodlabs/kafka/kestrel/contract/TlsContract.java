@@ -28,6 +28,10 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  */
 public interface TlsContract extends ObservationFixture {
 
+    /** Replacing the certificate the TLS endpoints present, at runtime (ask 11). */
+    studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId REPLACE_TLS_CERTIFICATE =
+            new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("cluster.mutation.replace-tls-certificate");
+
     /** The TLS handshake counters of the connection stats witness (ask 11). */
     studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId TLS_HANDSHAKES =
             new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("state.field.connection-stats.tls-handshakes");
@@ -251,6 +255,45 @@ public interface TlsContract extends ObservationFixture {
             long[] plaintext = handshakesWhen(session, c -> c[1] > distrusted[1]);
             assertThat(plaintext[1]).as("plaintext on a TLS endpoint is a failed handshake").isGreaterThan(distrusted[1]);
             assertThat(plaintext[0]).as("and never a completed one").isEqualTo(served[0]);
+        }
+    }
+
+    /**
+     * A runtime certificate replacement (ask 11): the endpoints present the new certificate to every connection accepted from then
+     * on, so a client that trusted the old one is refused at the handshake and one that trusts the new one is served, with the cluster
+     * otherwise untouched (the same topic is produced to). The private key is write-only: the mutation's text holds neither key nor
+     * certificate. On a cluster that does not terminate TLS there is no certificate to replace, and that is an error, never a no-op.
+     */
+    @Test
+    default void aReplacedCertificateIsPresentedToNewConnectionsAndAClusterWithoutTlsHasNoneToReplace() {
+        assumeTlsAdvertised();
+        Assumptions.assumeTrue(createBackend().capabilities().supports(REPLACE_TLS_CERTIFICATE), REPLACE_TLS_CERTIFICATE + " is not advertised");
+        TlsClient client = requireClient();
+        studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings other = TlsFixtures.settings("other");
+        var swap = new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ReplaceTlsCertificate(
+                other.certificateChainPem(), other.privateKeyPem());
+        assertThat(swap.toString()).as("the key is write-only").doesNotContain("PRIVATE KEY").doesNotContain(other.privateKeyPem());
+        assertThat(swap.requiredCapabilities()).contains(REPLACE_TLS_CERTIFICATE, CoreCapabilities.CLUSTER_TLS);
+
+        try (ClusterSession session = createBackend().start(tlsSpec("good"))) {
+            assertThat(client.produce(session, TlsFixtures.certificate("good"), true).succeeded())
+                    .as("before the replacement the endpoint presents the certificate it started with").isTrue();
+            assertThat(client.produce(session, TlsFixtures.certificate("other"), true).handshakeFailure()).isTrue();
+
+            session.mutations().execute(swap);
+
+            TlsAttempt trustsNew = client.produce(session, TlsFixtures.certificate("other"), true);
+            assertThat(trustsNew.succeeded())
+                    .as("a client that trusts the new certificate is served by a connection accepted after the replacement: %s", trustsNew.detail())
+                    .isTrue();
+            TlsAttempt trustsOld = client.produce(session, TlsFixtures.certificate("good"), true);
+            assertThat(trustsOld.succeeded()).as("the old certificate is no longer presented").isFalse();
+            assertThat(trustsOld.handshakeFailure()).as(trustsOld.detail()).isTrue();
+        }
+        try (ClusterSession plain = createBackend().start(sampleSpec())) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> plain.mutations().execute(swap))
+                    .as("a cluster that does not terminate TLS has no certificate to replace")
+                    .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.class);
         }
     }
 

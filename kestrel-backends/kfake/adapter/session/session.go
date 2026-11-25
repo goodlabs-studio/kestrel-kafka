@@ -9,6 +9,7 @@ package session
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"strings"
@@ -704,6 +705,19 @@ func (s *Session) ChangeScramCredential(ctx context.Context, mechanism cluster.S
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.ChangeScramCredential(ctx, mechanism, user, password)
+}
+
+// ReplaceTLSCertificate makes the TLS endpoints present the certificate chain and private key given, to every connection accepted
+// from now on. The key is parsed and never kept; an unusable pair is refused with a reason that holds no key material.
+func (s *Session) ReplaceTLSCertificate(chainPEM, keyPEM string) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.ReplaceTLSCertificate, capability.TLS}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	pair, err := tls.X509KeyPair([]byte(chainPEM), []byte(keyPEM))
+	if err != nil {
+		return fmt.Errorf("%w: the certificate chain and private key do not make a certificate", requestmatch.ErrInvalidRule)
+	}
+	return s.cl.Transport().ReplaceCertificate(pair)
 }
 
 // SetController chooses broker id as the controller.

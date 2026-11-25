@@ -706,6 +706,13 @@ public final class WireMapper {
                     .setSetController(ControlProto.ClusterMutation.SetController.newBuilder().setBrokerId(set.broker().value()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.ReplaceTlsCertificate swap) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setReplaceTlsCertificate(ControlProto.ClusterMutation.ReplaceTlsCertificate.newBuilder()
+                            .setCertificateChainPem(swap.certificateChainPem())
+                            .setPrivateKeyPem(swap.privateKeyPem()))
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.ChangeScramCredential change) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setChangeScramCredential(ControlProto.ClusterMutation.ChangeScramCredential.newBuilder()
@@ -786,6 +793,10 @@ public final class WireMapper {
                 }
                 case SET_CONTROLLER:
                     return new ClusterMutation.SetController(new BrokerId(mutation.getSetController().getBrokerId()));
+                case REPLACE_TLS_CERTIFICATE: {
+                    ControlProto.ClusterMutation.ReplaceTlsCertificate swap = mutation.getReplaceTlsCertificate();
+                    return new ClusterMutation.ReplaceTlsCertificate(swap.getCertificateChainPem(), swap.getPrivateKeyPem());
+                }
                 case CHANGE_SCRAM_CREDENTIAL: {
                     ControlProto.ClusterMutation.ChangeScramCredential change = mutation.getChangeScramCredential();
                     return new ClusterMutation.ChangeScramCredential(fromWire(change.getMechanism()), change.getUser(), change.getPassword());
