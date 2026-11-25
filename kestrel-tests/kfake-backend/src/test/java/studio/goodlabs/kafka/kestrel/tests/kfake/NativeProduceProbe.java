@@ -294,7 +294,7 @@ final class NativeProduceProbe {
             byte[] answer = new byte[in.readInt()];
             in.readFully(answer);
             ByteBuffer buffer = ByteBuffer.wrap(answer);
-            ResponseHeader responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(VERSION));
+            ResponseHeader responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(version));
             if (responseHeader.correlationId() != 1) {
                 throw new AssertionError("the response answers another request: correlation id " + responseHeader.correlationId());
             }
