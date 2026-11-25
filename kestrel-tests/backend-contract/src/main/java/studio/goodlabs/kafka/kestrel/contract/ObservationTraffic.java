@@ -1,6 +1,7 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 
 /**
@@ -142,6 +143,53 @@ public interface ObservationTraffic {
      */
     default void fetchBeyondTheEndOfTheLog(ClusterSession session) {
         throw new UnsupportedOperationException("this traffic driver cannot fetch beyond the end of the log");
+    }
+
+    /**
+     * The requests a test writes by hand, byte for byte, because an unmodified client library either hides the code the answer
+     * carries (it retries, interprets or closes) or cannot be made to send the request at all. Each is answered by the
+     * backend with the errors its {@link #askByHand} witness reads off the wire.
+     */
+    enum HandRequest {
+        /** A SaslHandshake (api 17, version 1) for a mechanism no broker offers: answered UNSUPPORTED_SASL_MECHANISM (33). */
+        SASL_HANDSHAKE_UNSUPPORTED_MECHANISM(17, false),
+        /** A SaslHandshake (api 17, version 1) for PLAIN, a mechanism the cluster accepts: answered without an error. */
+        SASL_HANDSHAKE_SUPPORTED_MECHANISM(17, false),
+        /** A PushTelemetry (api 72, version 0) under a subscription the cluster never assigned: UNKNOWN_SUBSCRIPTION_ID (117). */
+        PUSH_TELEMETRY_UNKNOWN_SUBSCRIPTION(72, true),
+        /** A DescribeConfigs (api 32, version 4) for the topic {@code contract-topic} and a topic that does not exist, in that order. */
+        DESCRIBE_CONFIGS_PRESENT_AND_MISSING_TOPIC(32, false),
+        /** An OffsetForLeaderEpoch (api 23, version 4) for partition 0 of {@code contract-topic} and of a topic that does not exist, in that order. */
+        OFFSET_FOR_LEADER_EPOCH_PRESENT_AND_MISSING_TOPIC(23, false);
+
+        private final int api;
+        private final boolean needsKafka40;
+
+        HandRequest(int api, boolean needsKafka40) {
+            this.api = api;
+            this.needsKafka40 = needsKafka40;
+        }
+
+        /** The Kafka API key of the request. */
+        public int api() {
+            return api;
+        }
+
+        /** Whether the cluster must present Kafka 4.0 or later for the API to be served (PushTelemetry, KIP-714). */
+        public boolean needsKafka40() {
+            return needsKafka40;
+        }
+    }
+
+    /**
+     * Writes {@code request} by hand on a connection of its own and returns the errors its answer carried, as an independent
+     * reader of the frame (not the backend's own decoding) reports them: the top-level code where the API has one, and one entry
+     * per resource or partition in the order the answer lists them (resources as {@link ResponseErrors.Entity.ConfigResource},
+     * partitions as {@link ResponseErrors.Entity.Partition}). Returns once the answer was read; the backend may still be
+     * recording it. Needed only by a backend that advertises {@code observation.field.response-written.errors}.
+     */
+    default ResponseErrors askByHand(ClusterSession session, HandRequest request) {
+        throw new UnsupportedOperationException("this traffic driver cannot write " + request + " by hand");
     }
 
     /**

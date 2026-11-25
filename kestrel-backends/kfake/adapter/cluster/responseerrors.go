@@ -20,6 +20,8 @@ const (
 	EntityGroup
 	// EntityKey is a coordinator lookup key (Key is the group or transactional id asked about).
 	EntityKey
+	// EntityResource is a configuration resource (ResourceType and Key, the resource's name).
+	EntityResource
 )
 
 // EntityError is the outcome one entity of a batched response reports.
@@ -31,7 +33,9 @@ type EntityError struct {
 	Key               string
 	// Group is the group an OffsetFetch v8+ entity belongs to, "" when it belongs to none.
 	Group string
-	Code  int16
+	// ResourceType is the kind of configuration resource (2 topic, 4 broker, ...) of an EntityResource.
+	ResourceType int8
+	Code         int16
 }
 
 // MaxEntitiesKept bounds how many per-entity errors are retained from one response. The whole
@@ -259,6 +263,23 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 		}
 	case *kmsg.ApiVersionsResponse:
 		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.SASLHandshakeResponse:
+		// The code of the frame as written: the answer the transport substitutes for a mechanism the broker does not
+		// offer is decoded here like any other, so it reports UNSUPPORTED_SASL_MECHANISM.
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.PushTelemetryResponse:
+		out.TopLevel = top(r.ErrorCode)
+	case *kmsg.DescribeConfigsResponse:
+		// One code per resource asked about, named by its type and name: the response has no top-level code.
+		for _, res := range r.Resources {
+			out.add(EntityError{Kind: EntityResource, ResourceType: int8(res.ResourceType), Key: res.ResourceName, Code: res.ErrorCode})
+		}
+	case *kmsg.OffsetForLeaderEpochResponse:
+		for _, t := range r.Topics {
+			for _, p := range t.Partitions {
+				out.add(partitionError(t.Topic, "", p.Partition, p.ErrorCode))
+			}
+		}
 	default:
 		return nil
 	}

@@ -834,6 +834,9 @@ func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
 			ent.Entity = &wire.ResponseErrors_EntityError_Topic{Topic: topic(e.Topic)}
 		case recorder.EntityGroup:
 			ent.Entity = &wire.ResponseErrors_EntityError_GroupId{GroupId: e.Key}
+		case recorder.EntityResource:
+			ent.Entity = &wire.ResponseErrors_EntityError_ConfigResource{ConfigResource: &wire.ResponseErrors_ConfigResource{
+				ResourceType: int32(e.ResourceType), Name: e.Key}}
 		default:
 			ent.Entity = &wire.ResponseErrors_EntityError_CoordinatorKey{CoordinatorKey: e.Key}
 		}

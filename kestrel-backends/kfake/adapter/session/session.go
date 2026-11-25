@@ -638,7 +638,7 @@ func responseErrorsRef(errs *cluster.ResponseErrors) *recorder.ResponseErrorsRef
 	for _, e := range errs.Entities {
 		ref := recorder.EntityErrorRef{
 			Topic:     recorder.TopicRef{Name: e.Topic, UnresolvedID: e.UnresolvedTopicID},
-			Partition: e.Partition, Key: e.Key, Group: e.Group, Code: e.Code,
+			Partition: e.Partition, Key: e.Key, Group: e.Group, ResourceType: e.ResourceType, Code: e.Code,
 		}
 		switch e.Kind {
 		case cluster.EntityPartition:
@@ -647,6 +647,8 @@ func responseErrorsRef(errs *cluster.ResponseErrors) *recorder.ResponseErrorsRef
 			ref.Kind = recorder.EntityTopic
 		case cluster.EntityGroup:
 			ref.Kind = recorder.EntityGroup
+		case cluster.EntityResource:
+			ref.Kind = recorder.EntityResource
 		default:
 			ref.Kind = recorder.EntityKey
 		}

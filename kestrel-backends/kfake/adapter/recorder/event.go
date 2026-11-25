@@ -165,6 +165,7 @@ const (
 	EntityTopic
 	EntityGroup
 	EntityKey
+	EntityResource
 )
 
 // EntityErrorRef is the outcome one entity of a batched response reports.
@@ -172,7 +173,9 @@ type EntityErrorRef struct {
 	Kind      EntityKind
 	Topic     TopicRef // EntityPartition and EntityTopic
 	Partition int32    // EntityPartition
-	Key       string   // EntityGroup and EntityKey
+	Key       string   // EntityGroup, EntityKey and EntityResource (the resource's name)
+	// ResourceType is the configuration resource type of an EntityResource (2 topic, 4 broker, ...).
+	ResourceType int8
 	// Group is the group an entity of an OffsetFetch v8+ response belongs to, "" when it belongs to
 	// none (a group id is never empty there). Without it a partition's error could not be told from the
 	// same partition's error for another group in the same response.

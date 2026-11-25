@@ -255,6 +255,9 @@ final class RemoteEvents {
                 out.setGroupId(g.groupId());
             } else if (entity.entity() instanceof ResponseErrors.Entity.CoordinatorKey k) {
                 out.setCoordinatorKey(k.key());
+            } else if (entity.entity() instanceof ResponseErrors.Entity.ConfigResource r) {
+                out.setConfigResource(RemoteProto.ResponseErrors.ConfigResource.newBuilder()
+                        .setResourceType(r.resourceType()).setName(r.name()));
             } else {
                 throw new IllegalStateException("unmapped response entity " + entity.entity());
             }
