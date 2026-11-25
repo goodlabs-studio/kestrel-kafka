@@ -99,6 +99,11 @@ const (
 	// StateConnectionStats is the connection accounting of a broker (accepted, rejected, open), read from the transport.
 	StateConnectionStats = "state.read.connection-stats"
 
+	// SetControllerForwarding makes a broker that is not the controller execute a controller request (CreateTopics, DeleteTopics,
+	// CreatePartitions, AlterUserScramCredentials) by delegating it to the controller and answering with the controller's answer, as
+	// a real broker forwards it; off, it answers NOT_CONTROLLER as kfake does. A backend-local delegation (ADR-0015 amendment 8).
+	SetControllerForwarding = "cluster.mutation.set-controller-forwarding"
+
 	// AcquireResponseSnapshot keeps the cluster's answer to a Metadata or FindCoordinator request right now, by a request of the
 	// backend's own, so that it can be replayed later (ADR-0015 amendment 7). The acquisition is recorded as an event of its own.
 	AcquireResponseSnapshot = "cluster.mutation.acquire-response-snapshot"
@@ -138,6 +143,9 @@ const (
 	ConnectionClosed = "observation.event.connection-closed"
 	// ConnectionStalled is the effect of a stall rule on an accepted connection (accept-then-silence), caused by the RuleArmed.
 	ConnectionStalled = "observation.event.connection-stalled"
+	// ControllerRequestDelegated is the record of a delegation that ran: the broker that received a controller request, the controller
+	// that executed it and the request, caused by that request's RequestObserved.
+	ControllerRequestDelegated = "observation.event.controller-request-delegated"
 	// ResponseSnapshotAcquired is the record of an explicit capture: the snapshot, and what it answers.
 	ResponseSnapshotAcquired = "observation.event.response-snapshot-acquired"
 
@@ -434,8 +442,8 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,

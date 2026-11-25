@@ -706,6 +706,11 @@ public final class WireMapper {
                     .setSetController(ControlProto.ClusterMutation.SetController.newBuilder().setBrokerId(set.broker().value()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.SetControllerForwarding forwarding) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setSetControllerForwarding(ControlProto.ClusterMutation.SetControllerForwarding.newBuilder().setEnabled(forwarding.enabled()))
+                    .build();
+        }
         if (mutation instanceof ClusterMutation.AcquireResponseSnapshot acquire) {
             ControlProto.ClusterMutation.AcquireResponseSnapshot.Builder out =
                     ControlProto.ClusterMutation.AcquireResponseSnapshot.newBuilder().setSnapshot(acquire.snapshot());
@@ -803,6 +808,8 @@ public final class WireMapper {
                 }
                 case SET_CONTROLLER:
                     return new ClusterMutation.SetController(new BrokerId(mutation.getSetController().getBrokerId()));
+                case SET_CONTROLLER_FORWARDING:
+                    return new ClusterMutation.SetControllerForwarding(mutation.getSetControllerForwarding().getEnabled());
                 case ACQUIRE_RESPONSE_SNAPSHOT: {
                     ControlProto.ClusterMutation.AcquireResponseSnapshot acquire = mutation.getAcquireResponseSnapshot();
                     switch (acquire.getSourceCase()) {
@@ -1272,6 +1279,9 @@ public final class WireMapper {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ControllerRequestDelegated e) {
+            builder.setControllerRequestDelegated(ControlProto.ScenarioEvent.ControllerRequestDelegated.newBuilder()
+                    .setRequestId(e.requestId().value()).setApiKey(e.apiKey()).setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
         } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
             builder.setResponseSnapshotAcquired(ControlProto.ScenarioEvent.ResponseSnapshotAcquired.newBuilder()
                     .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));
@@ -1562,6 +1572,11 @@ public final class WireMapper {
                             e.hasResponseBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getResponseBytes())) : java.util.OptionalInt.empty(),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
+                }
+                case CONTROLLER_REQUEST_DELEGATED: {
+                    ControlProto.ScenarioEvent.ControllerRequestDelegated e = event.getControllerRequestDelegated();
+                    return new ScenarioEvent.ControllerRequestDelegated(
+                            id, sequence, timestamp, new RequestId(e.getRequestId()), e.getApiKey(), e.getFromBroker(), e.getToBroker(), causedBy);
                 }
                 case RESPONSE_SNAPSHOT_ACQUIRED: {
                     ControlProto.ScenarioEvent.ResponseSnapshotAcquired e = event.getResponseSnapshotAcquired();

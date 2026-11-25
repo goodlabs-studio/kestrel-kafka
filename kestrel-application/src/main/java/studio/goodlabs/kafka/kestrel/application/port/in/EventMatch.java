@@ -38,7 +38,8 @@ public record EventMatch(
         RESPONSE_WRITTEN,
         CONNECTION_CLOSED,
         CONNECTION_STALLED,
-        RESPONSE_SNAPSHOT_ACQUIRED
+        RESPONSE_SNAPSHOT_ACQUIRED,
+        CONTROLLER_REQUEST_DELEGATED
     }
 
     public EventMatch {
@@ -105,6 +106,9 @@ public record EventMatch(
         }
         if (event instanceof ScenarioEvent.ConnectionStalled) {
             return Type.CONNECTION_STALLED;
+        }
+        if (event instanceof ScenarioEvent.ControllerRequestDelegated) {
+            return Type.CONTROLLER_REQUEST_DELEGATED;
         }
         if (event instanceof ScenarioEvent.ResponseSnapshotAcquired) {
             return Type.RESPONSE_SNAPSHOT_ACQUIRED;

@@ -104,7 +104,7 @@ public interface ResponsePatchContract extends ObservationFixture {
             case "rewrite-broker":
                 return new ResponsePatch.RewriteBroker(0, "patched.example", 4242);
             case "set-leader":
-                return new ResponsePatch.SetPartitionLeader(TOPIC, 0, 7);
+                return new ResponsePatch.SetPartitionLeader(TOPIC, 0, -1);
             case "set-partition-error":
                 return new ResponsePatch.SetPartitionError(TOPIC, 0, KafkaErrorCode.of(5));
             case "set-partition-replicas":
@@ -171,7 +171,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                                     .containsEntry(0, "patched.example:4242");
                             break;
                         case "set-leader":
-                            assertThat(patched.leader()).as("%s: the leader is the one the patch states", id).isEqualTo(7);
+                            assertThat(patched.leader()).as("%s: the leader is the one the patch states: none, as in an election window (the cluster's own leader is untouched, the next answer shows it)", id).isEqualTo(-1);
                             break;
                         case "set-partition-replicas":
                             assertThat(patched.replicas()).as("%s: the replicas the patch states, a follower among them", id).containsExactly(0, 1);

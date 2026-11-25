@@ -37,6 +37,8 @@ final class RemoteEvents {
             return "connection-closed";
         } else if (event instanceof ScenarioEvent.ConnectionStalled) {
             return "connection-stalled";
+        } else if (event instanceof ScenarioEvent.ControllerRequestDelegated) {
+            return "controller-request-delegated";
         } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired) {
             return "response-snapshot-acquired";
         } else if (event instanceof ScenarioEvent.RequestHoldResolved) {
@@ -144,6 +146,9 @@ final class RemoteEvents {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ControllerRequestDelegated e) {
+            builder.setControllerRequestDelegated(RemoteProto.ObservedEvent.ControllerRequestDelegated.newBuilder()
+                    .setRequestId(e.requestId().value()).setApiKey(e.apiKey()).setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
         } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
             builder.setResponseSnapshotAcquired(RemoteProto.ObservedEvent.ResponseSnapshotAcquired.newBuilder()
                     .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));

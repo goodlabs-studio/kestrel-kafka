@@ -154,6 +154,7 @@ type Cluster struct {
 	maxMessageBytes map[string]int
 	nodes           map[int32]node // the brokers there are now
 	controller      int32          // kfake picks it at start and never elects another
+	deleg           delegation     // controller delegation (delegation.go): the switch, and the controller as the request loop reads it
 	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
 	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
 	probeTLS *tls.Config
@@ -233,6 +234,7 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
 	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	cl.deleg.controller.Store(int32(spec.Brokers - 1))
 	for _, t := range spec.Topics {
 		cl.noteTopicConfig(t.Name, t.Configs) // created on kfake directly above, so the wrapper learns the limit here
 	}
@@ -395,6 +397,7 @@ func (c *Cluster) SetController(id int32) error {
 		return fmt.Errorf("%w: %v", ErrNotFound, err)
 	}
 	c.controller = id
+	c.deleg.controller.Store(id)
 	return nil
 }
 

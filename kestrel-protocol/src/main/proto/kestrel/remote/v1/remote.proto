@@ -567,6 +567,16 @@ message ObservedEvent {
     ConnectionStalled connection_stalled = 19;
     // Proposed: a response snapshot was acquired on purpose (an explicit capture by a request of the backend's own).
     ResponseSnapshotAcquired response_snapshot_acquired = 20;
+    // Proposed: a broker that was not the controller executed a controller request by delegating it to the controller.
+    ControllerRequestDelegated controller_request_delegated = 21;
+  }
+
+  message ControllerRequestDelegated {
+    // The request the client made, to the broker `from_broker`; the event is caused by that request's `request-observed`.
+    string request_id = 1;
+    int32 api_key = 2;
+    int32 from_broker = 3;
+    int32 to_broker = 4;
   }
 
   message ResponseSnapshotAcquired {
@@ -2067,6 +2077,8 @@ message MutateStep {
     SetControllerMutation set_controller = 14;
     // Proposed (feature `cluster.mutation.acquire-response-snapshot.v1`).
     AcquireResponseSnapshotMutation acquire_response_snapshot = 15;
+    // Proposed (feature `cluster.mutation.set-controller-forwarding.v1`).
+    SetControllerForwardingMutation set_controller_forwarding = 16;
   }
 }
 
@@ -2102,6 +2114,15 @@ message SetFollowersMutation {
 // broker id, so `broker_id` is `optional` and not set is refused. A broker the cluster does not have is refused by the backend.
 message SetControllerMutation {
   optional int32 broker_id = 1;
+}
+
+// Proposed. Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions and the SCRAM credential
+// changes): with it on, a broker that is not the controller executes such a request by delegating it to the controller, as a request of
+// the backend's own, and answers with the controller's answer; each delegation is an observed event `controller-request-delegated`. Off,
+// it answers NOT_CONTROLLER. A backend-local delegation, not Kafka's broker-to-broker forwarding protocol. `enabled` is `optional`:
+// not set is not stated and is refused, never read as off.
+message SetControllerForwardingMutation {
+  optional bool enabled = 1;
 }
 
 // Compacts every compact topic once and applies retention to every topic, now. Global: nothing narrower is offered.

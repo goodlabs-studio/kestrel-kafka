@@ -486,6 +486,52 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-10.capture-response"),
             new CapabilityId("fault.before-send.patch.api-10.replay-response"));
 
+    /** One deliberate departure from the controller delegation contract: each must be caught by {@link ControllerContract}. */
+    public enum DelegationFlaw {
+        NONE,
+        /** A delegation is not recorded: nothing says the controller executed it. */
+        NOT_RECORDED,
+        /** The controller's own requests are recorded as delegations too. */
+        RECORDED_FOR_THE_CONTROLLER_TOO,
+        /** The switch is ignored: a broker that is not the controller still answers NOT_CONTROLLER. */
+        FORWARDING_IGNORED,
+        /** The switch cannot be turned off again. */
+        CANNOT_BE_TURNED_OFF,
+        /** The event names the wrong brokers. */
+        NAMES_THE_WRONG_BROKERS,
+        /** The delegation is recorded twice. */
+        RECORDED_TWICE,
+        /** The controller answers but nothing is created: the topic does not exist afterwards. */
+        THE_CONTROLLER_DOES_NOT_EXECUTE_IT
+    }
+
+    /** What the double can delegate: the switch and the event that records a delegation. */
+    public static final Set<CapabilityId> ALL_CONTROLLER_DELEGATION = Set.of(
+            ControllerContract.SET_FORWARDING, ObservationCapabilities.CONTROLLER_REQUEST_DELEGATED);
+
+    private volatile DelegationFlaw delegationFlaw = DelegationFlaw.NONE;
+
+    /** This double, with this deliberate departure from the controller delegation contract. */
+    public ObservingBackend withDelegationFlaw(DelegationFlaw delegationFlaw) {
+        this.delegationFlaw = delegationFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double has brokers, a controller and topic creation to delegate. */
+    public ControllerContract.ControllerTraffic controllerTraffic() {
+        return new ControllerContract.ControllerTraffic() {
+            @Override
+            public int controllerReportedBy(ClusterSession session, int broker) {
+                return ((Session) session).controllerNode();
+            }
+
+            @Override
+            public int createTopicError(ClusterSession session, int broker, String topic) {
+                return ((Session) session).createTopicAt(broker, topic);
+            }
+        };
+    }
+
     private volatile SnapshotFlaw snapshotFlaw = SnapshotFlaw.NONE;
 
     /** One deliberate departure from the mutation trigger contract: each must be caught by {@link MutationTriggerContract}. */
@@ -1404,6 +1450,13 @@ public final class ObservingBackend implements ClusterBackend {
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
                         && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
                     setAvailability(set);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding set
+                        && advertised.contains(ControllerContract.SET_FORWARDING)) {
+                    synchronized (lock) {
+                        forwarding = set.enabled() || delegationFlaw == DelegationFlaw.CANNOT_BE_TURNED_OFF && forwarding;
+                    }
                     return;
                 }
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot acquire
@@ -3232,6 +3285,59 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
         private int coordinatorEpoch;
+
+        private boolean forwarding;
+        private final java.util.Set<String> createdTopics = new java.util.HashSet<>();
+
+        /** The controller of the double's three brokers: the last, as a cluster picks it at start. */
+        int controllerNode() {
+            return 2;
+        }
+
+        /**
+         * One CreateTopics a client sent to {@code broker}: the controller serves it; another broker answers NOT_CONTROLLER, or, while
+         * delegation is on, has the controller execute it and records that it did, caused by the request.
+         */
+        int createTopicAt(int broker, String topic) {
+            long requestNumber;
+            long connection;
+            boolean delegate;
+            synchronized (lock) {
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                delegate = broker != controllerNode() && forwarding && delegationFlaw != DelegationFlaw.FORWARDING_IGNORED;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 19), (short) 5, broker, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            boolean served = broker == controllerNode();
+            if (!served && !delegate) {
+                return ControllerContract.NOT_CONTROLLER;
+            }
+            if (delegate || delegationFlaw == DelegationFlaw.RECORDED_FOR_THE_CONTROLLER_TOO) {
+                boolean wrong = delegationFlaw == DelegationFlaw.NAMES_THE_WRONG_BROKERS;
+                if (delegationFlaw != DelegationFlaw.NOT_RECORDED) {
+                    int times = delegationFlaw == DelegationFlaw.RECORDED_TWICE ? 2 : 1;
+                    for (int i = 0; i < times; i++) {
+                        record(seq -> new ScenarioEvent.ControllerRequestDelegated(
+                                eventId(seq), seq, Instant.now(), request, 19, wrong ? controllerNode() : broker,
+                                wrong ? broker : controllerNode(), Optional.of(observed)));
+                    }
+                }
+            }
+            synchronized (lock) {
+                if (delegationFlaw == DelegationFlaw.THE_CONTROLLER_DOES_NOT_EXECUTE_IT) {
+                    return 0;
+                }
+                return createdTopics.add(topic) ? 0 : 36; // TOPIC_ALREADY_EXISTS
+            }
+        }
 
         /** The coordinator of a group as a client learns it from one FindCoordinator, as captured or replayed by a patch. */
         int coordinatorOf(String group) {

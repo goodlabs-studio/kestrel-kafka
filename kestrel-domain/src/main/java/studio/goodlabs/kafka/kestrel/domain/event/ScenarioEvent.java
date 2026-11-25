@@ -393,6 +393,29 @@ public sealed interface ScenarioEvent {
     }
 
     /**
+     * A broker that was not the controller executed a controller request by delegating it to the controller. {@code requestId} is the
+     * request the client made, to the broker {@code fromBroker}; {@code toBroker} is the controller that executed it. The event is
+     * caused by that request's {@code RequestObserved}, and recorded only for a delegation that ran: it says nothing of a broker-to-broker
+     * protocol exchange, and the backend's own copy of the request is never a request of the system under test.
+     */
+    record ControllerRequestDelegated(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            RequestId requestId,
+            int apiKey,
+            int fromBroker,
+            int toBroker,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ControllerRequestDelegated {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ControllerRequestDelegated", "RequestObserved");
+            Objects.requireNonNull(requestId, "requestId");
+        }
+    }
+
+    /**
      * A response snapshot was acquired on purpose: the backend put the request to its own cluster at the moment a caller chose and kept
      * the answer under {@code snapshot}, to be replayed later by a rule. It is the explicit form of a capture, so it is an event of
      * its own and never a side effect of arming. {@code apiKey} and {@code apiVersion} say what the snapshot answers.

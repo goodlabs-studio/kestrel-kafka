@@ -1694,6 +1694,28 @@ class HostContractTest {
     }
 
     @Test
+    void c163_controllerForwardingIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedSwitchIsRefused() {
+        String id = openWithMutations("k1");
+
+        RemoteProto.Operation first = mutate(id, "m1", RemoteProto.MutateStep.newBuilder()
+                .setSetControllerForwarding(RemoteProto.SetControllerForwardingMutation.newBuilder().setEnabled(true)).build());
+        RemoteProto.Operation off = mutate(id, "m2", RemoteProto.MutateStep.newBuilder()
+                .setSetControllerForwarding(RemoteProto.SetControllerForwardingMutation.newBuilder().setEnabled(false)).build());
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-controller-forwarding");
+        assertThat(stateOf(off)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.mutationsApplied).hasSize(2);
+        assertThat(backend.mutationsApplied.get(0)).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding(true));
+        assertThat(backend.mutationsApplied.get(1)).as("off is a state of its own, not the absence of one")
+                .isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding(false));
+        assertThat(refusedWith(() -> mutate(id, "m3", RemoteProto.MutateStep.newBuilder()
+                .setSetControllerForwarding(RemoteProto.SetControllerForwardingMutation.getDefaultInstance()).build())))
+                .as("not set is not off").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m3");
+    }
+
+    @Test
     void c154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend() {
         String id = openWithMutations("k1");
         RemoteProto.MutateStep step = RemoteProto.MutateStep.newBuilder()

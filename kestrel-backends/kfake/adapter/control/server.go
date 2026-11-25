@@ -472,6 +472,8 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetSetController().GetBrokerId())
 		}
 		err2 = sess.SetController(int32(mut.GetSetController().GetBrokerId()))
+	case mut.GetSetControllerForwarding() != nil:
+		err2 = sess.SetControllerForwarding(mut.GetSetControllerForwarding().GetEnabled())
 	case mut.GetAcquireResponseSnapshot() != nil:
 		acq := mut.GetAcquireResponseSnapshot()
 		if acq.GetSnapshot() == "" {
@@ -904,6 +906,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindResponseReleased:
 		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
 			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+	case recorder.KindControllerRequestDelegated:
+		out.Body = &wire.ScenarioEvent_ControllerRequestDelegated_{ControllerRequestDelegated: &wire.ScenarioEvent_ControllerRequestDelegated{
+			RequestId: e.RequestID, ApiKey: int32(e.API), FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
 	case recorder.KindResponseSnapshotAcquired:
 		out.Body = &wire.ScenarioEvent_ResponseSnapshotAcquired_{ResponseSnapshotAcquired: &wire.ScenarioEvent_ResponseSnapshotAcquired{
 			Snapshot: e.Snapshot, ApiKey: int32(e.API), ApiVersion: int32(e.Version)}}

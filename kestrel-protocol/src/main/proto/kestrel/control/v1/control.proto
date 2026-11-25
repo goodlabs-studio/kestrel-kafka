@@ -469,6 +469,12 @@ message ClusterMutation {
   message SetController {
     uint32 broker_id = 1;
   }
+  // Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions, AlterUserScramCredentials): a
+  // broker that is not the controller executes one by delegating it to the controller. Off, it answers NOT_CONTROLLER (kfake's own
+  // behaviour). Capability cluster.mutation.set-controller-forwarding.
+  message SetControllerForwarding {
+    bool enabled = 1;
+  }
   // Makes the TLS endpoints present another certificate to every connection accepted from then on (a connection already accepted
   // keeps the one it handshook with). The private key is write-only: it is in no event, error, capability or witness. Its capability
   // is cluster.mutation.replace-tls-certificate.
@@ -496,6 +502,7 @@ message ClusterMutation {
   oneof mutation {
     ReplaceTlsCertificate replace_tls_certificate = 16;
     AcquireResponseSnapshot acquire_response_snapshot = 17;
+    SetControllerForwarding set_controller_forwarding = 18;
     SetController set_controller = 15;
     ChangeScramCredential change_scram_credential = 14;
     SetFollowers set_followers = 12;
@@ -1010,6 +1017,14 @@ message ScenarioEvent {
     string rule_id = 1;
     optional string connection_id = 2;
   }
+  // A broker that was not the controller executed a controller request by delegating it to the controller. The request is the one
+  // the client made (request_id), and the event is caused by its RequestObserved. Capability observation.event.controller-request-delegated.
+  message ControllerRequestDelegated {
+    string request_id = 1;
+    int32 api_key = 2;
+    uint32 from_broker = 3;
+    uint32 to_broker = 4;
+  }
   // A response snapshot was acquired on purpose. Capability observation.event.response-snapshot-acquired.
   message ResponseSnapshotAcquired {
     string snapshot = 1;
@@ -1065,6 +1080,7 @@ message ScenarioEvent {
     ResponseReleased response_released = 18;
     ConnectionStalled connection_stalled = 19;
     ResponseSnapshotAcquired response_snapshot_acquired = 20;
+    ControllerRequestDelegated controller_request_delegated = 21;
   }
 }
 

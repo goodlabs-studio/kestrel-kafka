@@ -9,7 +9,10 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
@@ -35,6 +38,9 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 public interface ControllerContract extends ObservationFixture {
 
     CapabilityId SET_CONTROLLER = new CapabilityId("cluster.mutation.set-controller");
+
+    /** Delegation of controller requests (a backend-local delegation, never Kafka's broker-to-broker forwarding). */
+    CapabilityId SET_FORWARDING = new CapabilityId("cluster.mutation.set-controller-forwarding");
 
     /** Requests written by hand to the broker at an index of the bootstrap addresses. */
     interface ControllerTraffic {
@@ -116,6 +122,65 @@ public interface ControllerContract extends ObservationFixture {
                     .as("the controller leaves no cluster without one").isInstanceOf(BackendError.class);
             session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(before)));
             assertThat(traffic.controllerReportedBy(session, target)).as("the cluster is still led by the chosen controller").isEqualTo(target);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------
+    // delegation of controller requests
+
+    private void assumeDelegation() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(SET_FORWARDING), "no controller delegation is advertised");
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ObservationCapabilities.CONTROLLER_REQUEST_DELEGATED),
+                "no delegation event is advertised");
+        requireObservation();
+    }
+
+    /**
+     * With delegation on, a controller request sent to a broker that is not the controller is executed by the controller and
+     * answered with its answer (the topic exists afterwards, seen from the controller), and the delegation is one event, caused by
+     * the client's request, naming the broker that received it and the controller. A request the controller serves itself is not a
+     * delegation, and with delegation off the other broker answers NOT_CONTROLLER again.
+     */
+    @Test
+    default void aControllerRequestToAnotherBrokerIsDelegatedAndRecordedOnceCausedByTheClientsRequest() {
+        assumeDelegation();
+        ControllerTraffic traffic = requireControllerTraffic();
+        try (ClusterSession session = createBackend().start(three())) {
+            int controller = traffic.controllerReportedBy(session, 0);
+            int other = (controller + 1) % 3;
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+
+            assertThat(traffic.createTopicError(session, other, "before-forwarding"))
+                    .as("with delegation off a broker that is not the controller answers NOT_CONTROLLER").isEqualTo(NOT_CONTROLLER);
+            session.mutations().execute(new ClusterMutation.SetControllerForwarding(true));
+            assertThat(traffic.createTopicError(session, other, "delegated"))
+                    .as("the controller's answer reaches the client of the other broker").isZero();
+            assertThat(traffic.createTopicError(session, controller, "delegated"))
+                    .as("the controller executed it: the topic exists, seen from the controller (TOPIC_ALREADY_EXISTS)").isEqualTo(36);
+            assertThat(traffic.createTopicError(session, controller, "served-natively"))
+                    .as("the controller serves its own request").isZero();
+
+            long boundary = requireTraffic().lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout()))
+                    .as("the trace is delivered; subscription error %s", probe.error()).isTrue();
+            List<ScenarioEvent.ControllerRequestDelegated> delegations = probe.events().stream()
+                    .filter(e -> e instanceof ScenarioEvent.ControllerRequestDelegated)
+                    .map(e -> (ScenarioEvent.ControllerRequestDelegated) e).toList();
+            assertThat(delegations).as("one delegation ran and one is recorded; nothing the controller served itself is one").hasSize(1);
+            ScenarioEvent.ControllerRequestDelegated delegated = delegations.get(0);
+            assertThat(delegated.apiKey()).as("it names the API").isEqualTo(19);
+            assertThat(delegated.fromBroker()).as("it names the broker that received the request").isEqualTo(other);
+            assertThat(delegated.toBroker()).as("it names the controller that executed it").isEqualTo(controller);
+            ScenarioEvent observed = probe.events().stream()
+                    .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.requestId().equals(delegated.requestId()))
+                    .findFirst().orElseThrow(() -> new AssertionError("the request the delegation names was observed"));
+            assertThat(delegated.causedBy()).as("it is caused by the RequestObserved of the client's request")
+                    .contains(observed.eventId());
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+
+            session.mutations().execute(new ClusterMutation.SetControllerForwarding(false));
+            assertThat(traffic.createTopicError(session, other, "after-forwarding"))
+                    .as("with delegation off again the other broker answers NOT_CONTROLLER").isEqualTo(NOT_CONTROLLER);
         }
     }
 }

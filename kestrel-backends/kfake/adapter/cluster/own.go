@@ -133,6 +133,15 @@ func tagOwn(req kmsg.Request, nonce []byte) bool {
 	case *kmsg.FindCoordinatorRequest:
 		r.UnknownTags.Set(ownTagKey, nonce)
 		return true
+	case *kmsg.CreateTopicsRequest:
+		r.UnknownTags.Set(ownTagKey, nonce)
+		return true
+	case *kmsg.DeleteTopicsRequest:
+		r.UnknownTags.Set(ownTagKey, nonce)
+		return true
+	case *kmsg.CreatePartitionsRequest:
+		r.UnknownTags.Set(ownTagKey, nonce)
+		return true
 	case *kmsg.DescribeUserSCRAMCredentialsRequest:
 		r.UnknownTags.Set(ownTagKey, nonce)
 		return true

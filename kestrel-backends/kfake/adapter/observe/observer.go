@@ -30,6 +30,8 @@ type Observer struct {
 	mu       sync.Mutex
 	observed map[string]uint64 // request ID -> the sequence of its RequestObserved event
 	order    []string          // request IDs, oldest first, to bound observed
+	// lastRequest is the id of the last request the engine reported: inside the request loop, the one being handled.
+	lastRequest string
 }
 
 // New attaches an observer to an engine. Create it before any traffic, so no request is
@@ -141,6 +143,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		seq = ev.Seq
 	}
 	o.mu.Lock()
+	o.lastRequest = req.ID
 	o.observed[req.ID] = seq
 	o.order = append(o.order, req.ID)
 	if len(o.order) > recentRequests {
@@ -219,6 +222,25 @@ func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode
 // RecordSnapshotAcquired records that a response snapshot was acquired on purpose: its name, and the API and version it answers.
 func (o *Observer) RecordSnapshotAcquired(name string, api, version int16) {
 	o.record(recorder.Event{Kind: recorder.KindResponseSnapshotAcquired, Snapshot: name, API: api, Version: version})
+}
+
+// CurrentRequestID is the id of the last request the engine reported, which inside the request loop is the request being handled.
+func (o *Observer) CurrentRequestID() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.lastRequest
+}
+
+// RecordControllerRequestDelegated records that the broker from, which was not the controller, executed request requestID (api) by
+// delegating it to the controller to. It is caused by the request's RequestObserved and recorded only for a delegation that ran.
+func (o *Observer) RecordControllerRequestDelegated(requestID string, api int16, from, to int32) {
+	o.mu.Lock()
+	cause := o.observed[requestID]
+	o.mu.Unlock()
+	if cause == 0 {
+		return // its RequestObserved could not be recorded (the session is ending)
+	}
+	o.record(recorder.Event{Kind: recorder.KindControllerRequestDelegated, RequestID: requestID, API: api, Broker: from, DelegatedTo: to, CausedBy: cause})
 }
 
 // RecordConnectionStalled records that a connection rule held a connection back: it was accepted and is now silent. cause is the

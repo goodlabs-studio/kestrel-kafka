@@ -327,6 +327,27 @@ public sealed interface ClusterMutation {
     }
 
     /**
+     * Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions and the SCRAM credential
+     * changes): with it on, a broker that is not the controller executes such a request by delegating it to the controller, as a
+     * request of the backend's own, and answers the client with the controller's answer; each delegation is recorded as an event
+     * ({@code observation.event.controller-request-delegated}). Off, the broker answers NOT_CONTROLLER. It is a backend-local
+     * delegation and says nothing of Kafka's broker-to-broker forwarding protocol.
+     */
+    record SetControllerForwarding(boolean enabled) implements ClusterMutation {
+        @Override
+        public String kind() {
+            return "set-controller-forwarding";
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            Set<CapabilityId> required = new java.util.LinkedHashSet<>(ClusterMutation.super.requiredCapabilities());
+            required.add(new CapabilityId("observation.event.controller-request-delegated"));
+            return Set.copyOf(required);
+        }
+    }
+
+    /**
      * Keeps the cluster's answer to a Metadata or a FindCoordinator request, right now, under {@code snapshot}, so that a rule can
      * replay it later. The backend puts the request to its own cluster, so nothing a client sent is involved, and the acquisition is
      * recorded as an event of its own ({@code observation.event.response-snapshot-acquired}). It is the explicit form of a capture:

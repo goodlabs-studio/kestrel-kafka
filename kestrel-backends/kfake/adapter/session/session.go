@@ -226,6 +226,10 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.DeleteTopicsAPI, s.decide)
 	cl.Execute(capability.CreatePartitionsAPI, s.decide)
 	cl.Execute(capability.PushTelemetryAPI, s.decide)
+	// A controller request a broker that is not the controller delegates, when delegation is on (delegation.go).
+	cl.InstallControllerDelegation(s.obs.CurrentRequestID, func(d cluster.DelegationReport) {
+		s.obs.RecordControllerRequestDelegated(d.Request, d.API, d.From, d.To)
+	})
 	return s, nil
 }
 
@@ -760,6 +764,15 @@ func (s *Session) SetController(id int32) error {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.SetController(id)
+}
+
+// SetControllerForwarding turns the delegation of controller requests to the controller on or off.
+func (s *Session) SetControllerForwarding(on bool) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.SetControllerForwarding, capability.ControllerRequestDelegated}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	s.cl.SetControllerForwarding(on)
+	return nil
 }
 
 // SetAdvertisedHost changes (or, with a nil host, restores) the host the cluster advertises for broker id.

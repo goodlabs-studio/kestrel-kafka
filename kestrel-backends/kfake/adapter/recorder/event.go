@@ -27,6 +27,8 @@ const (
 	// A response snapshot was acquired on purpose (an explicit capture, at the moment the caller chose, by a request of the
 	// backend's own to its own cluster).
 	KindResponseSnapshotAcquired
+	// A broker that is not the controller delegated a controller request to the controller (the answer it gave is the controller's).
+	KindControllerRequestDelegated
 )
 
 func (k Kind) String() string {
@@ -53,6 +55,8 @@ func (k Kind) String() string {
 		return "connection-stalled"
 	case KindResponseSnapshotAcquired:
 		return "response-snapshot-acquired"
+	case KindControllerRequestDelegated:
+		return "controller-request-delegated"
 	}
 	return "unknown"
 }
@@ -263,6 +267,10 @@ type Event struct {
 
 	// ResponseSnapshotAcquired: the name of the snapshot; API and Version say what it answers.
 	Snapshot string
+
+	// ControllerRequestDelegated: Broker is the broker that received the request, DelegatedTo the controller that executed it; API
+	// says which request. The request is RequestID's.
+	DelegatedTo int32
 
 	// Truncated marks an event that was cut to fit the size bound: a field was shortened or
 	// partitions were omitted. A truncated event is recorded, never dropped, and the marker is
