@@ -5927,6 +5927,49 @@ class HostContractTest {
                 .setKind(RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED).setTimeoutMillis((int) millis).build());
     }
 
+    private RemoteProto.WaitConnectionRuleResponse waitConnectionStalled(String sessionId, String ruleId, long millis) {
+        return session.faults.waitConnectionRule(RemoteProto.WaitConnectionRuleRequest.newBuilder().setSessionId(sessionId).setRuleId(ruleId)
+                .setKind(RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_STALLED).setTimeoutMillis((int) millis).build());
+    }
+
+    @Test
+    void c161_aWaitOnAStallRuleFindsTheStalledConnectionAndAWaitForTheOtherKindIsRefusedAndAReaderTakesNoOtherEventForAStall() {
+        String id = openWithConnectionFaults("k1");
+        armConnection(id, "a1", refusing("c1", 1));
+        armConnection(id, "a2", connection("c2", 1, stopReading(1000)));
+
+        assertThat(waitConnectionStalled(id, "c2", 100).getResultCase()).as("nothing was stalled yet: a timeout, not an absence")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.TIMED_OUT);
+
+        backend.last().stalled("c2");
+        RemoteProto.WaitConnectionRuleResponse found = waitConnectionStalled(id, "c2", 5000);
+        assertThat(found.getResultCase()).isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.STALLED);
+        assertThat(found.getStalled().getConnectionStalled().getRuleId()).isEqualTo("c2");
+        assertThat(found.getStalled().getConnectionStalled().getConnectionId()).isNotBlank();
+        assertThat(waitConnectionStalled(id, "c2", 100).getResultCase()).as("an event that preceded the call is found again")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.STALLED);
+
+        assertThat(refusedWith(() -> waitConnection(id, "c2", 100))).as("a stall is not waited on as a refusal")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitConnectionStalled(id, "c1", 100))).as("a refuse rule is not waited on as a stall")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        armConnection(id, "a3", connection("c3", 1, stopReading(1000)));
+        backend.last().stalled("c3");
+        armConnection(id, "a4", connection("c4", 1, stopReading(1000)));
+        assertThat(waitConnectionStalled(id, "c4", 100).getResultCase()).as("another rule's stall is not evidence for this one")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.TIMED_OUT);
+
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ObservedEvent stalledEvent = RemoteProto.ObservedEvent.newBuilder().setConnectionStalled(
+                RemoteProto.ObservedEvent.ConnectionStalled.newBuilder().setRuleId("c2")).build();
+        assertThat(reader.connectionWait(RemoteProto.WaitConnectionRuleResponse.newBuilder().setStalled(stalledEvent).build()))
+                .isEqualTo(RemoteReader.ConnectionWaitReading.STALLED);
+        assertThat(reader.connectionWait(RemoteProto.WaitConnectionRuleResponse.newBuilder()
+                .setStalled(RemoteProto.ObservedEvent.getDefaultInstance()).build()))
+                .as("a stalled result that is no stall").isEqualTo(RemoteReader.ConnectionWaitReading.UNRECOGNISED);
+    }
+
     private String openWithConnectionFaults(String key) {
         backend.faultsAdvertised = true;
         backend.connectionFaultsAdvertised = true;

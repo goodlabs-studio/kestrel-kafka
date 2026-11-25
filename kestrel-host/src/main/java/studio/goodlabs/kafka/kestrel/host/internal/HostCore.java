@@ -1218,18 +1218,21 @@ public final class HostCore {
         requireConnectionFaults();
         requireOpen(session);
         HostSession.ConnectionEntry entry = connectionEntry(session, request.getRuleId(), false);
-        if (request.getKind() != RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED) {
+        boolean stalled = request.getKind() == RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_STALLED;
+        if (!stalled && request.getKind() != RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                    "a wait states what it waits for (refused), got " + request.getKind());
+                    "a wait states what it waits for (refused or stalled), got " + request.getKind());
         }
         if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "timeout_millis must be between 1 and " + limits.maxAwaitMillis() + " (the host's limit)");
         }
-        if (!(entry.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
+        boolean refuses = entry.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse;
+        if (stalled == refuses) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                    "rule '" + request.getRuleId() + "' is not a refuse rule: nothing is recorded when a stall or a blackhole acts, so there "
-                            + "is no event to wait for and silence would read as absence");
+                    "rule '" + request.getRuleId() + "' is " + (refuses ? "a refuse rule, whose evidence is a refused connection"
+                            : "not a refuse rule, whose evidence is a stalled connection") + ": wait for "
+                            + (refuses ? "refused" : "stalled") + ", never for the other, since silence would read as absence");
         }
         if (entry.cursor().isEmpty()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
@@ -1247,6 +1250,19 @@ public final class HostCore {
                     new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.RULE_ARMED).withRule(rule)), remaining(deadline));
             if (!(armed instanceof Awaited.Matched armedEvent)) {
                 return connectionWaitEnded(response, armed);
+            }
+            if (stalled) {
+                Awaited held = session.handle().events().await(
+                        new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.CONNECTION_STALLED).withCausedBy(armedEvent.event().eventId())),
+                        remaining(deadline));
+                if (held instanceof Awaited.Matched matched) {
+                    if (!(matched.event() instanceof ScenarioEvent.ConnectionStalled)) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                                "an event caused by the arming of rule '" + request.getRuleId() + "' is not a stalled connection; nothing is passed on");
+                    }
+                    return response.setStalled(RemoteEvents.toWire(matched.event())).build();
+                }
+                return connectionWaitEnded(response, held);
             }
             Awaited closed = session.handle().events().await(
                     new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.CONNECTION_CLOSED).withCausedBy(armedEvent.event().eventId())),

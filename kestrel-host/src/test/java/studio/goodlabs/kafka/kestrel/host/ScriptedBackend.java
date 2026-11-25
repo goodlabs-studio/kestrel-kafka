@@ -454,6 +454,19 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
+        /** The backend stalls one connection for the rule: a ConnectionStalled caused by the arming. */
+        void stalled(String rule) {
+            synchronized (lock) {
+                EventId armedEvent = connectionArmedEvents.get(new RuleId(rule));
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ConnectionStalled(
+                        new EventId("e" + seq), seq, Instant.now(), new RuleId(rule),
+                        Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("stalled-" + seq)),
+                        Optional.of(armedEvent)));
+                lock.notifyAll();
+            }
+        }
+
         /** The rule as the backend received it, or null. */
         FaultRule ruleOf(String rule) {
             synchronized (lock) {

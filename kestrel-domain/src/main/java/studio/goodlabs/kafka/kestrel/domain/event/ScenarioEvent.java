@@ -393,6 +393,26 @@ public sealed interface ScenarioEvent {
     }
 
     /**
+     * A connection rule held an accepted connection back: it is accepted and then silent (accept-then-silence). It is the effect of
+     * the rule, so it is caused by the rule's {@code RuleArmed}; {@code connection} is the connection that was stalled, from a backend
+     * that advertises {@code observation.field.connection-closed.connection}.
+     */
+    record ConnectionStalled(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            RuleId ruleId,
+            Optional<ConnectionId> connection,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ConnectionStalled {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(connection, "connection");
+        }
+    }
+
+    /**
      * A connection closed. {@code requestId} is present when the close is tied to a specific request.
      *
      * <p>{@code connection} is the connection that closed, from a backend that advertises

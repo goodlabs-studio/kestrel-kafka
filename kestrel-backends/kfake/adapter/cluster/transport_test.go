@@ -23,6 +23,7 @@ type defects struct {
 }
 
 func (d *defects) ResponseWritten(string, string, *int16, *ResponseErrors, int, uint64) {}
+func (d *defects) ConnectionStalled(string, string, uint64) {}
 func (d *defects) ConnectionClosed(string, string, CloseReason, uint64)                 {}
 func (d *defects) Defect(err error) {
 	d.mu.Lock()

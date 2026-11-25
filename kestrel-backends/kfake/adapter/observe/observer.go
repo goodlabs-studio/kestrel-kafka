@@ -216,6 +216,12 @@ func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode
 	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, Errors: errs, Bytes: &bytes, ConnectionID: connection, CausedBy: cause})
 }
 
+// RecordConnectionStalled records that a connection rule held a connection back: it was accepted and is now silent. cause is the
+// sequence of the RuleArmed of that rule, which is what the stall is the effect of.
+func (o *Observer) RecordConnectionStalled(ruleID, connection string, cause uint64) {
+	o.record(recorder.Event{Kind: recorder.KindConnectionStalled, RuleID: ruleID, ConnectionID: connection, CausedBy: cause})
+}
+
 // RecordConnectionClosed records a closed connection. requestID and cause are set for a close a
 // fault caused, and then name that request and its FaultApplied.
 func (o *Observer) RecordConnectionClosed(requestID, connection, reason string, cause uint64) {

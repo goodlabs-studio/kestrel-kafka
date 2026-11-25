@@ -81,6 +81,11 @@ func (f *fixture) waitConnRaw(id, rule string, millis uint32) (*remotev1.WaitCon
 		SessionId: id, RuleId: rule, Kind: remotev1.ConnectionRuleWaitKind_CONNECTION_RULE_WAIT_KIND_REFUSED, TimeoutMillis: millis})
 }
 
+func (f *fixture) waitConnStalled(id, rule string, millis uint32) (*remotev1.WaitConnectionRuleResponse, error) {
+	return f.connClient().WaitConnectionRule(as(f.sess), &remotev1.WaitConnectionRuleRequest{
+		SessionId: id, RuleId: rule, Kind: remotev1.ConnectionRuleWaitKind_CONNECTION_RULE_WAIT_KIND_STALLED, TimeoutMillis: millis})
+}
+
 func kindOf(t *testing.T, err error) remotev1.ErrorKind {
 	t.Helper()
 	kind, ok := errorKind(err)
@@ -96,6 +101,11 @@ func readConnectionWait(r *remotev1.WaitConnectionRuleResponse) string {
 	case *remotev1.WaitConnectionRuleResponse_Refused:
 		if cc := res.Refused.GetConnectionClosed(); cc != nil && cc.GetReason() == remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED {
 			return "refused"
+		}
+		return "unrecognised"
+	case *remotev1.WaitConnectionRuleResponse_Stalled:
+		if res.Stalled.GetConnectionStalled() != nil {
+			return "stalled"
 		}
 		return "unrecognised"
 	case *remotev1.WaitConnectionRuleResponse_TimedOut:

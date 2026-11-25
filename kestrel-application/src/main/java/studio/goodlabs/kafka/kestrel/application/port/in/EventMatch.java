@@ -36,7 +36,8 @@ public record EventMatch(
         RULE_MATCHED,
         FAULT_APPLIED,
         RESPONSE_WRITTEN,
-        CONNECTION_CLOSED
+        CONNECTION_CLOSED,
+        CONNECTION_STALLED
     }
 
     public EventMatch {
@@ -101,6 +102,9 @@ public record EventMatch(
         if (event instanceof ScenarioEvent.ConnectionClosed) {
             return Type.CONNECTION_CLOSED;
         }
+        if (event instanceof ScenarioEvent.ConnectionStalled) {
+            return Type.CONNECTION_STALLED;
+        }
         throw new IllegalArgumentException("an event type EventMatch does not know: " + event.getClass().getName());
     }
 
@@ -151,6 +155,9 @@ public record EventMatch(
             return Optional.of(e.ruleId());
         }
         if (event instanceof ScenarioEvent.FaultApplied e) {
+            return Optional.of(e.ruleId());
+        }
+        if (event instanceof ScenarioEvent.ConnectionStalled e) {
             return Optional.of(e.ruleId());
         }
         return Optional.empty();

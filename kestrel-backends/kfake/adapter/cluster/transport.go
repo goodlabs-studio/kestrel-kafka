@@ -117,6 +117,9 @@ type TransportObserver interface {
 	// ConnectionClosed reports a closed connection. requestID is set when the close is tied to a
 	// request (a fault); cause is the FaultApplied that closed it, or 0.
 	ConnectionClosed(requestID, connection string, reason CloseReason, cause uint64)
+	// ConnectionStalled reports that a connection rule stalled an accepted connection: the rule, the connection, and the sequence of
+	// the RuleArmed that caused it.
+	ConnectionStalled(ruleID, connection string, cause uint64)
 	// Defect reports that the transport could not attribute something it must have been able to.
 	Defect(err error)
 }
@@ -479,7 +482,7 @@ func (l *listener) admit(c net.Conn) (net.Conn, bool) {
 			_ = c.Close()
 			return nil, false
 		}
-		armed, spec, ok := l.t.takeRefuseLocked()
+		armed, spec, stallRule, ok := l.t.takeRefuseLocked()
 		if ok && spec == nil {
 			obs := l.t.obs
 			l.t.mu.Unlock()
@@ -505,6 +508,11 @@ func (l *listener) admit(c net.Conn) (net.Conn, bool) {
 			ps.stats.Open++
 		}
 		l.t.mu.Unlock()
+		if spec != nil && tc.observed {
+			if obs := l.t.observer(); obs != nil {
+				obs.ConnectionStalled(stallRule, id, armed)
+			}
+		}
 		return tc, true
 	}
 }
@@ -568,14 +576,14 @@ func (t *Transport) DisarmRefuse(id string) bool {
 }
 
 // takeRefuseLocked consumes one refusal from the first rule that has one left. Call with t.mu held.
-func (t *Transport) takeRefuseLocked() (armed uint64, spec *StallSpec, ok bool) {
+func (t *Transport) takeRefuseLocked() (armed uint64, spec *StallSpec, rule string, ok bool) {
 	for _, r := range t.refuse_ {
 		if r.remaining > 0 {
 			r.remaining--
-			return r.armed, r.stall, true
+			return r.armed, r.stall, r.id, true
 		}
 	}
-	return 0, nil, false
+	return 0, nil, "", false
 }
 
 // refuse closes c with a reset and reports it. If the socket cannot be reset the close would be an orderly one,

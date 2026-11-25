@@ -653,6 +653,10 @@ func (t transportObserver) ConnectionClosed(requestID, connection string, reason
 	t.obs.RecordConnectionClosed(requestID, connection, name, cause)
 }
 
+func (t transportObserver) ConnectionStalled(ruleID, connection string, cause uint64) {
+	t.obs.RecordConnectionStalled(ruleID, connection, cause)
+}
+
 func (t transportObserver) Defect(err error) { t.obs.Fail(err) }
 
 // MoveLeader executes the standalone leader-move mutation.

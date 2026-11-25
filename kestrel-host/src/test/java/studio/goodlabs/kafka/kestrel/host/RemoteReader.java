@@ -213,6 +213,7 @@ final class RemoteReader {
     /** What a consumer concludes from a wait on a connection rule: only a refused connection recorded is a refusal. */
     enum ConnectionWaitReading {
         REFUSED,
+        STALLED,
         TIMED_OUT,
         RELEASED,
         OBSERVATION_FAILED,
@@ -230,6 +231,10 @@ final class RemoteReader {
                 return event.getBodyCase() == RemoteProto.ObservedEvent.BodyCase.CONNECTION_CLOSED
                                 && event.getConnectionClosed().getReason() == RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED
                         ? ConnectionWaitReading.REFUSED
+                        : ConnectionWaitReading.UNRECOGNISED;
+            case STALLED:
+                return response.getStalled().getBodyCase() == RemoteProto.ObservedEvent.BodyCase.CONNECTION_STALLED
+                        ? ConnectionWaitReading.STALLED
                         : ConnectionWaitReading.UNRECOGNISED;
             case TIMED_OUT:
                 return ConnectionWaitReading.TIMED_OUT;

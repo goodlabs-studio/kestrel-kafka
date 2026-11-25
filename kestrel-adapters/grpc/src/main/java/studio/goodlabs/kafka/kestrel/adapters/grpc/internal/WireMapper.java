@@ -1246,6 +1246,11 @@ public final class WireMapper {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ConnectionStalled e) {
+            ControlProto.ScenarioEvent.ConnectionStalled.Builder stalled =
+                    ControlProto.ScenarioEvent.ConnectionStalled.newBuilder().setRuleId(e.ruleId().value());
+            e.connection().ifPresent(connection -> stalled.setConnectionId(connection.value()));
+            builder.setConnectionStalled(stalled);
         } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
             ControlProto.ScenarioEvent.ConnectionClosed.Builder closed =
                     ControlProto.ScenarioEvent.ConnectionClosed.newBuilder().setReason(toWire(e.reason()));
@@ -1526,6 +1531,16 @@ public final class WireMapper {
                             e.hasErrorCode() ? Optional.of(KafkaErrorCode.of(e.getErrorCode())) : Optional.empty(),
                             e.hasErrors() ? Optional.of(responseErrorsFromWire(e.getErrors())) : Optional.empty(),
                             e.hasResponseBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getResponseBytes())) : java.util.OptionalInt.empty(),
+                            e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
+                            causedBy);
+                }
+                case CONNECTION_STALLED: {
+                    ControlProto.ScenarioEvent.ConnectionStalled e = event.getConnectionStalled();
+                    return new ScenarioEvent.ConnectionStalled(
+                            id,
+                            sequence,
+                            timestamp,
+                            new RuleId(e.getRuleId()),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }

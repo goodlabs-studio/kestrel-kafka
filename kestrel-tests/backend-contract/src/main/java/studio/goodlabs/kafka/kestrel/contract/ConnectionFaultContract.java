@@ -310,6 +310,50 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 .isGreaterThanOrEqualTo(STALL_BOUND);
     }
 
+    /**
+     * Accept-then-silence leaves evidence: a connection a stall rule held back is recorded as {@code ConnectionStalled}, naming the
+     * rule and the connection, caused by the rule's {@code RuleArmed}, once for the connection the rule stalled; the connection after it
+     * is served and has no such record. Silence is therefore never the only trace of a stall.
+     */
+    @Test
+    default void aStalledConnectionIsRecordedAsStalledCausedByTheArmingOfItsRule() {
+        assumeStall(STOP_READING);
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ObservationCapabilities.CONNECTION_STALLED),
+                "the stall of a connection is not advertised as an event");
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ConnectionRule rule = stall("stalled-evidence", new ConnectionAction.StopReading(STALL_BOUND));
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(rule);
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                connection.send();
+                assertThat(probe.awaitMatching(events -> stalledOf(probe).size() >= 1, observationTimeout()))
+                        .as("the stall is recorded while the connection is held").isTrue();
+                connection.awaitReply(Duration.ofSeconds(10));
+            }
+            try (ConnectionTraffic.Connection spent = traffic.connect(session)) {
+                assertThat(spent.answered()).as("the rule acted once and is spent: the next connection is served").isTrue();
+            }
+            List<ScenarioEvent.ConnectionStalled> stalled = stalledOf(probe);
+            assertThat(stalled).as("exactly the connection the rule stalled").hasSize(1);
+            ScenarioEvent.ConnectionStalled event = stalled.get(0);
+            assertThat(event.ruleId()).as("it names its rule").isEqualTo(rule.id());
+            assertThat(event.connection()).as("it names the connection it held").isPresent();
+            ScenarioEvent.RuleArmed armedEvent = probe.first(ScenarioEvent.RuleArmed.class, e -> e.ruleId().equals(rule.id()))
+                    .orElseThrow(() -> new AssertionError("the arming of the rule was never recorded"));
+            assertThat(event.causedBy()).as("it is caused by the arming of its rule").contains(armedEvent.eventId());
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    private static List<ScenarioEvent.ConnectionStalled> stalledOf(ObservationProbe probe) {
+        return probe.events().stream()
+                .filter(e -> e instanceof ScenarioEvent.ConnectionStalled)
+                .map(e -> (ScenarioEvent.ConnectionStalled) e)
+                .toList();
+    }
+
     @Test
     default void stopReadingHoldsTheRequestUntilTheBoundAndKeepsTheConnectionOpen() {
         assumeStall(STOP_READING);

@@ -275,6 +275,12 @@ public final class ObservingBackend implements ClusterBackend {
     /** One deliberate departure from the connection fault contract (D2-01): each must be caught by {@link ConnectionFaultContract}. */
     public enum ConnectionFlaw {
         NONE,
+        /** A stalled connection leaves no record: silence is the only trace. */
+        STALL_NOT_RECORDED,
+        /** The stall is recorded without the arming of its rule as its cause. */
+        STALL_WITHOUT_CAUSE,
+        /** The stall is recorded under another rule's id. */
+        STALL_NAMES_ANOTHER_RULE,
         /** The connection is served although a refusal was recorded. */
         SERVES_THE_REFUSED_CONNECTION,
         /** The rule never runs out: every later connection is refused too. */
@@ -862,7 +868,8 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.connection.stall-output"),
             new CapabilityId("fault.connection.blackhole"),
             new CapabilityId("fault.connection.fragment-output"),
-            new CapabilityId("fault.connection.throttle-output"));
+            new CapabilityId("fault.connection.throttle-output"),
+            ObservationCapabilities.CONNECTION_STALLED);
 
     private volatile ConnectionFlaw connectionFlaw = ConnectionFlaw.NONE;
 
@@ -2603,6 +2610,17 @@ public final class ObservingBackend implements ClusterBackend {
                 if (!(acting.rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
                     StallClient stalled = new StallClient(++connections, acting.rule.action());
                     stallClients.add(stalled);
+                    if (advertised.contains(ObservationCapabilities.CONNECTION_STALLED)
+                            && connectionFlaw != ConnectionFlaw.STALL_NOT_RECORDED) {
+                        Refusal held = acting;
+                        long stalledConnection = connections;
+                        record(seq -> new ScenarioEvent.ConnectionStalled(
+                                eventId(seq), seq, Instant.now(),
+                                connectionFlaw == ConnectionFlaw.STALL_NAMES_ANOTHER_RULE ? new RuleId("another-rule") : held.rule.id(),
+                                Optional.of(new ConnectionId("conn-stalled-" + stalledConnection)),
+                                connectionFlaw == ConnectionFlaw.STALL_WITHOUT_CAUSE
+                                        ? Optional.empty() : Optional.ofNullable(held.armedEvent)));
+                    }
                     return stalled;
                 }
                 String id = connectionFlaw == ConnectionFlaw.REFUSAL_REUSES_THE_CONNECTION_ID && lastRefusedConnection != null

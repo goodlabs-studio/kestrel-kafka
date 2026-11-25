@@ -563,6 +563,13 @@ message ObservedEvent {
     RequestHoldResolved request_hold_resolved = 16;
     ResponseWithheld response_withheld = 17;
     ResponseReleased response_released = 18;
+    // Proposed: a connection rule held an accepted connection back (accept-then-silence). Caused by the RuleArmed of the rule.
+    ConnectionStalled connection_stalled = 19;
+  }
+
+  message ConnectionStalled {
+    string rule_id = 1;
+    optional string connection_id = 2;
   }
 
   message RuleArmed {
@@ -1624,6 +1631,9 @@ enum ConnectionRuleWaitKind {
   CONNECTION_RULE_WAIT_KIND_UNSPECIFIED = 0;  // never valid
   // Until a connection the rule refused is recorded (ConnectionClosed REFUSED caused by the rule's arming). Refuse rules only.
   CONNECTION_RULE_WAIT_KIND_REFUSED = 1;
+  // Until the rule held a connection back (ConnectionStalled caused by the rule's arming). Rules that stall or pace only: the
+  // evidence of accept-then-silence, which is the effect of the rule and not a close.
+  CONNECTION_RULE_WAIT_KIND_STALLED = 2;
 }
 
 message WaitConnectionRuleRequest {
@@ -1646,6 +1656,8 @@ message WaitConnectionRuleResponse {
     FaultObservationFailed observation_failed = 3;
     // The wait stopped listening (the session ended). It does NOT say nothing was refused.
     FaultWaitReleased released = 4;
+    // The ConnectionStalled event of a connection the rule held back.
+    ObservedEvent stalled = 5;
   }
 }
 

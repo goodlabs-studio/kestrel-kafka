@@ -29,6 +29,7 @@ func (o *connObserver) ResponseWritten(requestID, conn string, _ *int16, _ *Resp
 	o.responses = append(o.responses, connRecord{conn: conn, req: requestID})
 }
 
+func (o *connObserver) ConnectionStalled(string, string, uint64) {}
 func (o *connObserver) ConnectionClosed(requestID, conn string, reason CloseReason, _ uint64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

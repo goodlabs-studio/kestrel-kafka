@@ -19,6 +19,8 @@ public final class ObservationCapabilities {
     public static final CapabilityId FAULT_APPLIED = event("fault-applied");
     public static final CapabilityId RESPONSE_WRITTEN = event("response-written");
     public static final CapabilityId CONNECTION_CLOSED = event("connection-closed");
+    /** A connection rule stalled an accepted connection: it is accepted and then silent. */
+    public static final CapabilityId CONNECTION_STALLED = event("connection-stalled");
     /** A request held before apply reached its single terminal resolution (ADR-0015 section 3a). */
     public static final CapabilityId REQUEST_HOLD_RESOLVED = event("request-hold-resolved");
     /** A genuine response is retained and will not be written yet. */

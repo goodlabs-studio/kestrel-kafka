@@ -982,6 +982,12 @@ message ScenarioEvent {
     // backend that sets it sends exactly one close per connection, with the reason, whatever the cause.
     optional string connection_id = 3;
   }
+  // A connection rule held an accepted connection back: it is accepted and then silent (a stall). Caused by the RuleArmed of the
+  // rule. Capability observation.event.connection-stalled.
+  message ConnectionStalled {
+    string rule_id = 1;
+    optional string connection_id = 2;
+  }
   string event_id = 1;
   int64 sequence = 2;
   google.protobuf.Timestamp timestamp = 3;
@@ -1029,6 +1035,7 @@ message ScenarioEvent {
     RequestHoldResolved request_hold_resolved = 16;
     ResponseWithheld response_withheld = 17;
     ResponseReleased response_released = 18;
+    ConnectionStalled connection_stalled = 19;
   }
 }
 

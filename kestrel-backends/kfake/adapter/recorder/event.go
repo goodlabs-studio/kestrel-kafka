@@ -22,6 +22,8 @@ const (
 	KindRequestHoldResolved
 	KindResponseWithheld
 	KindResponseReleased
+	// A connection rule held a connection back: accepted, and then silent (a stall, ADR-0015 connection rules).
+	KindConnectionStalled
 )
 
 func (k Kind) String() string {
@@ -44,6 +46,8 @@ func (k Kind) String() string {
 		return "response-withheld"
 	case KindResponseReleased:
 		return "response-released"
+	case KindConnectionStalled:
+		return "connection-stalled"
 	}
 	return "unknown"
 }

@@ -889,6 +889,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindResponseReleased:
 		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
 			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+	case recorder.KindConnectionStalled:
+		out.Body = &wire.ScenarioEvent_ConnectionStalled_{ConnectionStalled: &wire.ScenarioEvent_ConnectionStalled{
+			RuleId: e.RuleID, ConnectionId: &e.ConnectionID}}
 	case recorder.KindConnectionClosed:
 		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}
 		if e.RequestID != "" {

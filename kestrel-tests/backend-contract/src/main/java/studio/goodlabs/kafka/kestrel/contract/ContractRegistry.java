@@ -69,6 +69,7 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.FAULT_APPLIED, FaultAppliedEventContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class);
         contracts.put(ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
+        contracts.put(ObservationCapabilities.CONNECTION_STALLED, ConnectionFaultContract.class);
         contracts.put(ObservationCapabilities.REQUEST_HOLD_RESOLVED, HoldContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_WITHHELD, HoldContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_RELEASED, HoldContract.class);
