@@ -86,7 +86,8 @@ public final class HostCore {
             "cluster.mutation.set-advertised-host.v1", "cluster.mutation.set-followers.v1", "cluster.mutation.compact-logs.v1", "cluster.mutation.set-controller.v1",
             "cluster.mutation.acquire-response-snapshot.v1", "cluster.mutation.set-controller-forwarding.v1",
             "cluster.mutation.change-scram-credential.v1", "cluster.mutation.replace-tls-certificate.v1",
-            "cluster.mutation.close-broker-connections.v1");
+            "cluster.mutation.close-broker-connections.v1", "cluster.mutation.move-group-coordinator.v1",
+            "cluster.mutation.move-transaction-coordinator.v1");
     /**
      * The one conflict boundary of every cluster mutation of a session. It starts with a control character, which no rule id a
      * caller can name is made of, so it never collides with the boundary of a rule.
@@ -96,7 +97,8 @@ public final class HostCore {
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
             "fault.action.reset-connection.v1", "fault.action.return-partition-error.v1",
-            "fault.lifetime.counted.v1", "fault.lifetime.persistent.v1", "fault.action.patch-response.v1");
+            "fault.lifetime.counted.v1", "fault.lifetime.persistent.v1", "fault.action.patch-response.v1",
+            "fault.action.apply-mutation.v1", "fault.selector.group.v1");
     /** What a host that serves the fault API adds for connection rules (ADR-0017, Proposed): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
             java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();

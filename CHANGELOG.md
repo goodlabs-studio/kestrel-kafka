@@ -11,6 +11,10 @@ none, and publishes this section as the release notes.
 
 ## [Unreleased]
 
+### Added
+
+- Mutation triggers on the remote API (`FaultAction.apply_mutation`), targeted group and transaction coordinator moves (`ClusterMutation.MoveGroupCoordinator`, `MoveTransactionCoordinator`, kfake patch 4), the group selector on the remote `FaultSelector`, the composition of a before-apply error answer with a before-send response patch, and a FindCoordinator error entry that names no broker (#56, ADR-0015 amendment).
+
 Nothing has been released. The artifacts of ADR-0008 can be built and verified locally
 (`./gradlew :kestrel-dist:verifyDistribution`), and none has been published.
 

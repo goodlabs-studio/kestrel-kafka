@@ -1231,6 +1231,10 @@ message FaultSelector {
   // disarmed. 0 and anything below -1 are refused, never read as once. A hold or a mutation trigger fires once and is refused if it
   // repeats. The counting unit is still the request.
   optional int32 occurrence_times = 6;
+  // Proposed (feature `fault.selector.group.v1`, per cell `fault.match.api-N.group`; #56): only the requests that carry this consumer group (the Java
+  // RequestSelector's group, now on the remote API). Not set is any group; set and empty is refused invalid-argument. A backend that does not
+  // advertise the cell for the API refuses the rule unsupported naming its id; a selector is never narrowed or ignored.
+  optional string group = 7;
 }
 
 // TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.
