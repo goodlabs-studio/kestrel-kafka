@@ -835,7 +835,7 @@ public interface HoldContract extends ObservationFixture {
         requireArming();
         Set<CapabilityId> have = createBackend().capabilities().supported();
         List<FaultRule> cells = new ArrayList<>();
-        for (int api : new int[] {18, 37}) { // ApiVersions, CreatePartitions
+        for (int api : new int[] {37, 60}) { // CreatePartitions, DescribeCluster
             RequestSelector any = new RequestSelector(
                     new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
             cells.add(new FaultRule(new RuleId("hold-api-" + api), any, RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest()));
@@ -847,8 +847,8 @@ public interface HoldContract extends ObservationFixture {
                 Set<CapabilityId> missing = new HashSet<>(FaultCapabilities.required(rule));
                 missing.removeAll(have);
                 if (missing.isEmpty()) {
-                    throw new AssertionError(rule.id() + " is advertised for an API this contract cannot prove (a hold on "
-                            + "ApiVersions is never offered: every connection opens with one, the backend's own probes included)");
+                    throw new AssertionError(rule.id() + " is advertised for an API this contract cannot prove (no hold on "
+                            + "an API outside the proven set is offered)");
                 }
                 assertThatThrownBy(() -> session.faults().arm(rule))
                         .as("%s is refused, never armed and ignored", rule.id())

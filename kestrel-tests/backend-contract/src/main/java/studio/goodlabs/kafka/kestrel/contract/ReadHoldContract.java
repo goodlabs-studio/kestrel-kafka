@@ -56,14 +56,14 @@ public interface ReadHoldContract extends ObservationFixture {
      * ListOffsets (2), OffsetFetch (9) and FindCoordinator (10), and Fetch (1), JoinGroup (11), Heartbeat (12), CreateTopics (19),
      * DeleteTopics (20), InitProducerId (22), AddPartitionsToTxn (24) and TxnOffsetCommit (28).
      */
-    Set<Integer> READ_APIS = Set.of(1, 2, 3, 9, 10, 11, 12, 19, 20, 22, 24, 28);
+    Set<Integer> READ_APIS = Set.of(1, 2, 3, 9, 10, 11, 12, 18, 19, 20, 22, 24, 28);
 
-    Pattern READ_REQUEST_HOLD = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|3|9|10|11|12|19|20|22|24|28)\\.signal");
-    Pattern READ_RESPONSE_HOLD = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|3|9|10|11|12|19|20|22|24|28)\\.signal");
+    Pattern READ_REQUEST_HOLD = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|3|9|10|11|12|18|19|20|22|24|28)\\.signal");
+    Pattern READ_RESPONSE_HOLD = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|3|9|10|11|12|18|19|20|22|24|28)\\.signal");
 
     /** A hold on a read released by itself after a bound, besides on signal. */
-    Pattern READ_REQUEST_HOLD_BOUND = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|3|9|10|11|12|19|20|22|24|28)\\.bound");
-    Pattern READ_RESPONSE_HOLD_BOUND = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|3|9|10|11|12|19|20|22|24|28)\\.bound");
+    Pattern READ_REQUEST_HOLD_BOUND = Pattern.compile("fault\\.before-apply\\.hold\\.api-(1|2|3|9|10|11|12|18|19|20|22|24|28)\\.bound");
+    Pattern READ_RESPONSE_HOLD_BOUND = Pattern.compile("fault\\.before-send\\.withhold\\.api-(1|2|3|9|10|11|12|18|19|20|22|24|28)\\.bound");
 
     /** The release bound of the timed tests: longer than {@link #QUIET}, so a client is shown not to be answered before it. */
     Duration READ_BOUND = Duration.ofMillis(1500);
@@ -342,7 +342,7 @@ public interface ReadHoldContract extends ObservationFixture {
     default void theReadHoldCellsAreEverySignalReleasedCellOfTheReadOnlyApis() {
         List<String> ids = createBackend().capabilities().supported().stream()
                 .map(CapabilityId::value)
-                .filter(v -> v.matches("fault\\.(before-apply\\.hold|before-send\\.withhold)\\.api-(1|2|3|9|10|11|12|19|20|22|24|28)\\..*"))
+                .filter(v -> v.matches("fault\\.(before-apply\\.hold|before-send\\.withhold)\\.api-(1|2|3|9|10|11|12|18|19|20|22|24|28)\\..*"))
                 .sorted(Comparator.naturalOrder())
                 .toList();
         Assumptions.assumeFalse(ids.isEmpty(), "no hold on a read is advertised");

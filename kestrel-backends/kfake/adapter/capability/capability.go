@@ -187,10 +187,11 @@ var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 // before kfake handles it is the same for every API (the effect of holding is witnessed on Produce, OffsetCommit and EndTxn,
 // HoldAPIs); these cells claim the hold and its release, on signal and by a bound (the client is not answered before the bound and
 // is answered, once, after it, and the trace records BOUND_EXPIRED). Their connection is attributable like any other
-// request's, which ApiVersions' is not and Metadata's is only while no other connection holds the same bytes: a hold on a request
-// that cannot be bound to one connection is refused and fails the session (ErrNotBound), never applied to a guess.
+// request's, which is exact, by the identity kfake gives the request (connection, sequence, correlation, client id), so even a byte-identical
+// ApiVersions or Metadata on several connections is held on its own; a request that cannot be bound to one connection is refused
+// and fails the session (ErrNotBound), never applied to a guess.
 var SignalHoldAPIs = []int16{
-	MetadataAPI, ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI,
+	MetadataAPI, ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI, ApiVersionsAPI,
 	FetchAPI, JoinGroupAPI, HeartbeatAPI, CreateTopicsAPI, DeleteTopicsAPI, InitProducerIdAPI, AddPartitionsToTxnAPI, TxnOffsetCommitAPI,
 }
 

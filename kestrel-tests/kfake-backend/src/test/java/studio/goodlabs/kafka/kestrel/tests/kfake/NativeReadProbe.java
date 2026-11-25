@@ -119,6 +119,13 @@ final class NativeReadProbe implements ReadHoldContract.PendingRead {
                 version = 4;
                 data = new HeartbeatRequestData().setGroupId("signal-hold-heartbeat").setGenerationId(1).setMemberId("unknown-member");
                 break;
+            case 18:
+                key = ApiKeys.API_VERSIONS;
+                version = 3;
+                data = new org.apache.kafka.common.message.ApiVersionsRequestData()
+                        .setClientSoftwareName("kestrel-read-hold")
+                        .setClientSoftwareVersion("1");
+                break;
             case 19:
                 key = ApiKeys.CREATE_TOPICS;
                 version = 5;

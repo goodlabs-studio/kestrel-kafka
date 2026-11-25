@@ -615,8 +615,7 @@ func TestAReleaseOfAnUnknownRuleOrSessionIsNotFound(t *testing.T) {
 	}
 }
 
-// What the backend cannot prove is refused naming exactly the missing ids: a hold on ApiVersions or Metadata
-// (their connection is unknown by design, so they are never held) and a hold on an API no contract proves
+// What the backend cannot prove is refused naming exactly the missing ids: a hold on an API no contract proves
 // (scenario 7); and a hold at the wrong phase is invalid, not another phase.
 func TestHoldsOnWhatIsNotProvenAreRefusedWithTheExactMissingIds(t *testing.T) {
 	h := newHarness(t, control.Options{})
@@ -628,7 +627,6 @@ func TestHoldsOnWhatIsNotProvenAreRefusedWithTheExactMissingIds(t *testing.T) {
 		phase  wire.RequestPhase
 		want   string
 	}{
-		{"hold on ApiVersions", int32(kmsg.ApiVersions), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-18.signal"},
 		{"hold on CreatePartitions", int32(kmsg.CreatePartitions), holdRequestAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, "fault.before-apply.hold.api-37.signal"},
 		{"withhold on CreatePartitions", int32(kmsg.CreatePartitions), withholdResponseAction(), wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, "fault.before-send.withhold.api-37.signal"},
 	} {
