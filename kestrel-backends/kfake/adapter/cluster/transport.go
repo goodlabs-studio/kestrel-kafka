@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -1173,7 +1174,18 @@ func (t *Transport) stage(r kmsg.Request) {
 		case tolerated:
 			// Nothing is claimed and nothing fails: the request will be recorded as unattributed.
 		case ambiguous:
-			obs.Defect(fmt.Errorf("transport: %d connections hold identical %s requests, so the request being handled cannot be attributed to one of them", len(candidates), kmsg.NameForKey(r.Key())))
+			var held []string
+			for _, f := range candidates {
+				state := "live"
+				f.conn.mu.Lock()
+				if f.conn.peerGone {
+					state = "closed"
+				}
+				f.conn.mu.Unlock()
+				held = append(held, fmt.Sprintf("%s(correlation %d, %s)", f.conn.id, f.corr, state))
+			}
+			obs.Defect(fmt.Errorf("transport: %d connections hold identical %s requests, so the request being handled cannot be attributed to one of them: %s",
+				len(candidates), kmsg.NameForKey(r.Key()), strings.Join(held, ", ")))
 		case best == nil:
 			obs.Defect(errors.New("transport: no connection holds the request the broker is handling, so its response and close cannot be attributed"))
 		}
