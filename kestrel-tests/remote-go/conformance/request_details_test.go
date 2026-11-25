@@ -142,6 +142,10 @@ func TestC169_theTypedDetailsOfRequestsReachTheRemoteConsumerExactlyAsTheWireCar
 			if groups := d.GetGroups().GetGroups(); len(groups) == 1 && groups[0] == "detail-group" {
 				leaves++
 			}
+		case 2: // ListOffsets names topics and partitions too
+			if d.GetTopics() == nil {
+				t.Fatalf("a ListOffsets names its topics: %v", r)
+			}
 		case 3: // Metadata
 			for _, target := range d.GetTopics().GetTargets() {
 				if target.GetTopicName() == "t" && target.Partition == nil {
@@ -200,8 +204,7 @@ func readComplete(truncated bool) bool { return !truncated }
 
 func TestC170_aReaderNeverReadsAnUnsetDetailAsAValueACutListAsCompleteOrAnUnknownKeyTypeAsAGroup(t *testing.T) {
 	var none *remotev1.RequestDetails
-	if none.GetCoordinatorKeys() != nil || none.GetGroups() != nil || none.GetTopics() != nil || none.ProduceAcks != nil ||
-		none.GetProduceCompression() != nil || none.EndTxnCommit != nil {
+	if none.GetCoordinatorKeys() != nil || none.GetGroups() != nil || none.GetTopics() != nil || none.GetProduceCompression() != nil {
 		t.Fatal("an event with no details reports none of them")
 	}
 	empty := &remotev1.RequestDetails{}

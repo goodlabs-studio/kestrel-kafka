@@ -181,7 +181,7 @@ class AsynchronousObservingBackendContractTest implements CoreBackendContract, H
         ConnectionIdentityContract,
         StateWitnessContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 16;
 
     private final ObservingBackend backend = new ObservingBackend(
             ObservingBackend.ALL_OBSERVATION_AND_STATE, RETENTION, ObservingBackend.Flaw.NONE, true);

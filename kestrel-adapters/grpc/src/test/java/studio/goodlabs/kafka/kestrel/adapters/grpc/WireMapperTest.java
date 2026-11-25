@@ -405,6 +405,37 @@ class WireMapperTest {
     }
 
     @Test
+    void requestDetailsRoundTripAndAnAbsentMemberStaysAbsent() {
+        var d = studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofCoordinatorKeys(
+                        new studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys(OptionalInt.empty(), List.of("b", "a"), true))
+                .withGroups(new studio.goodlabs.kafka.kestrel.domain.event.RequestGroups(List.of("g"), false))
+                .withTopics(new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
+                        studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("t", 0),
+                        new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target(
+                                new TopicReference.Unresolved("ab"), OptionalInt.empty())), false));
+        var full = new studio.goodlabs.kafka.kestrel.domain.event.RequestDetails(
+                d.coordinatorKeys(), d.groups(), d.topics(), OptionalInt.of(0),
+                Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression(List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec(
+                                new PartitionReference(new TopicReference.Resolved("t"), 1), 1)), false)),
+                Optional.of(false));
+        ScenarioEvent event = new ScenarioEvent.RequestObserved(
+                new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, Optional.empty(), full,
+                Optional.empty());
+        assertThat(WireMapper.fromWire(WireMapper.toWire(event))).isEqualTo(event);
+        ControlProto.RequestDetails wire = WireMapper.toWire(event).getRequestObserved().getDetails();
+        assertThat(wire.hasProduceAcks()).isTrue();
+        assertThat(wire.getCoordinatorKeys().hasKeyType()).isFalse();
+
+        ScenarioEvent none = new ScenarioEvent.RequestObserved(
+                new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                Optional.empty());
+        assertThat(WireMapper.toWire(none).getRequestObserved().hasDetails()).isFalse();
+        assertThat(((ScenarioEvent.RequestObserved) WireMapper.fromWire(WireMapper.toWire(none))).details().isEmpty()).isTrue();
+    }
+
+    @Test
     void aBlankConnectionIdOnTheWireIsAProtocolViolationNotAnAbsentOne() {
         ControlProto.ScenarioEvent.Builder base = WireMapper.toWire(new ScenarioEvent.ConnectionClosed(
                         new EventId("c"), 2, WHEN, ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()))

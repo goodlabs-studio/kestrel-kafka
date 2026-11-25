@@ -152,7 +152,7 @@ class AsynchronousGrpcAdapterContractTest implements CoreBackendContract, Honest
         FrameBytesContract,
         ConnectionIdentityContract {
 
-    private static final int RETENTION = 8;
+    private static final int RETENTION = 16;
 
     private final ObservingBackend double_ =
             new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, ObservingBackend.Flaw.NONE, true);
