@@ -58,6 +58,57 @@ the pinned-consumption run (#122) reports it.
 Per-test attribution is the ORKA matrix's (each blocked test names the asks it needs). A test is unblocked only when
 every ask it names is `contract-verified`, and is done only when it is `ORKA-verified`.
 
+## Disposition of every requirement of `kestrel-needs.md` (implementation milestone of 2026-11-25)
+
+The 14 asks are the rows of "Capabilities" above (each with its implemented, contract-verified and ORKA-verified state). The rest of the
+needs document ("Things to confirm" and "Housekeeping asks") is disposed here. A disposition is one of **implemented and
+contract-verified**, **satisfied by an equivalent mechanism**, or a **concrete residual limitation**; none is `ORKA-verified`, which only
+the ORKA repository can say.
+
+| Requirement (needs document) | Disposition | Evidence or limitation |
+| --- | --- | --- |
+| Events carry the fields the ORKA recorder reads: node, version | implemented and contract-verified | `RequestObserved.broker` and the API version (`ObservationContract`) |
+| ... response error code | implemented and contract-verified | `observation.field.response-written.errors` (`ResponseErrors`, top-level and per partition) |
+| ... producer id, epoch, base sequence | implemented and contract-verified | `ProducerIdentity` (id, epoch, transactional id, a base sequence per batch), `ProducerIdentityContract` |
+| ... fetch session id, epoch, forgotten partitions | implemented and contract-verified | `FetchSession`, `FetchSessionContract` |
+| ... group member id, instance id, generation or member epoch | implemented and contract-verified | `GroupMember`, `GroupMemberContract` |
+| ... `acks`, compression, the EndTxn commit flag, routing keys | **concrete residual limitation** | `RequestObserved` carries none of them: the trace has no request bodies (ADR-0006), and none was shown to be needed by an ORKA test that is not already served by a state witness (the log witness, the transaction-state witness) or by the client's own report. A field is added behind its own contract when an ORKA failure names it |
+| Native handling of CreateTopics and DeleteTopics (multi-resource, per-topic result), CreatePartitions, IncrementalAlterConfigs, DescribeConfigs, DeleteRecords, ListGroups, DescribeCluster, KIP-714 telemetry | satisfied by an equivalent mechanism, **not separately contract-verified here** | kfake handles each natively (`third_party/kfake`: `19_create_topics.go`, `20_delete_topics.go`, `37_create_partitions.go`, `44_incremental_alter_configs.go`, `32_describe_configs.go`, `21_delete_records.go`, `16_list_groups.go`, `60_describe_cluster.go`, `71_get_telemetry_subscriptions.go`, `72_push_telemetry.go`); KESTREL contracts exercise topic create and delete, partition and config state, log start (`advance-log-start` is DeleteRecords), DescribeCluster (the controller and advertised-host contracts) and the KIP-714 error answers, and no contract claims the rest. An ORKA test that depends on one is verified by ORKA's run, not by a KESTREL contract |
+| UNKNOWN and FENCED_LEADER_EPOCH | implemented and contract-verified | typed Fetch errors 74 and 100 (`FetchFaultContract`), and the leader epoch witness (`state.field.topology.leader-epoch`, `TopologyContract`) |
+| `move_leader` onto the current leader bumps the leader epoch | **concrete residual limitation** | kfake's `MoveTopicPartition` behaviour on the current leader is native and was not pinned by a contract here |
+| Disconnect on the next matching Produce; drop an unapplied Produce then disconnect; drop the response after apply then close | implemented and contract-verified | before-apply and after-apply disconnects (`FaultExecutionContract`, `AfterApplyFaultContract`); a hold then a discard on a lost connection (`HoldContract`); the lost acknowledgment of an applied Produce. `TestIdempotentProducerRetryAfterAmbiguousFailureDoesNotDuplicate` stays on after-apply typed errors, never hold-and-disconnect |
+| Publish the `remotev1` Go bindings as a module | **prepared, not published** | `kestrel-tests/remote-go/remotev1` is a module of its own (`go.mod`, `go.sum`, `README.md`), its stubs are checked current by `:kestrel-tests:remote-go:checkRemoteBindings`, and the pin carries it; publication needs authorisation |
+| Decide archive hosting for the pin (#122) | **residual limitation (a decision)** | a pin is built reproducibly and locally (`:kestrel-dist:pinnedArchive`, revision and checksum below); permanent hosting is not decided and nothing is published |
+| Close the real-Kafka conformance gate (#26) | **partially implemented, see below** | |
+| Reconcile `atomic-at-frontier` with AGENTS.md | implemented | the sidecar never advertised it (see "Facts established"); `HonestyCheck` forbids it until a contract exists |
+
+## #26 (real-Kafka conformance): partially implemented
+
+Verified coverage, in the opt-in `:kestrel-tests:kfake-backend:realKafkaConformance` witness (Apache Kafka 3.9 in a container; a CI job
+`real-kafka-conformance` runs it): nine hand-written answers compared with kfake and equal; three unmodified-client scenarios with equal
+outcomes (produce, consume, commit and resume; a committed and an aborted transaction seen by a read-committed and a read-uncommitted
+consumer; topic describe and delete). Three divergences are pinned so that they are noticed when they end: a fresh broker answers its first
+FindCoordinator 15 (kfake 0), a future-version ApiVersions is answered 35 (kfake closes the connection), and the Java AdminClient cannot
+create a topic on kfake (its CreateTopics answer carries no configurations).
+
+**Not covered, and not claimed:** no KESTREL scenario outcome is compared (there is no scenario catalog and no real-Kafka backend to run a
+KESTREL scenario on); the simulated stimuli (typed errors, patches, holds, delegation) have no real-Kafka counterpart and are proven
+against kfake with an unmodified client; no second real simulator. The `real-kafka-conformance` gate in `kestrel-dist/pending-gates.properties`
+stays pending and waivable.
+
+## The development pin for downstream consumption (pin 11)
+
+| | |
+| --- | --- |
+| Version | `0.1.0-pin.11` |
+| Source revision | `2d35b658fd8fd5b6786f31ebaed72e1162ac1ed8` (`source.dirty=false`) |
+| Archive | `kestrel-pinned-0.1.0-pin.11.tar.gz`, SHA-256 `5B7B49E28720E0DACEE6A24E5D7576EA161D614908FC4FB46E7A81200CD27138` |
+| Verified | `./gradlew build --no-build-cache :kestrel-dist:verifyDistribution :kestrel-dist:pinnedArchive -Pkestrel.version=0.1.0-pin.11 -Pkestrel.pin.bash=<bash>`, exit 0, at that revision |
+| Local, unsigned, not hosted | rebuilt from that revision with the same command (delete `build/pinned` and `kestrel-dist/build/pinned` first) |
+
+Later commits on the branch change documentation and CI only (`079213b` adds the CI job of the real-Kafka witness); no code differs from the
+revision of the pin.
+
 ## Residual blockers and refusals (what is not built, and why)
 
 Each is either refused because no faithful, verified implementation exists inside the transport view (owner correction 3: backend-local extensions are fine when they implement the behavioural contract faithfully; they are refused, never simulated, when they would invent evidence), or waits on a decision that is not the agent's. None is hidden as a pass.

@@ -58,3 +58,35 @@ ambiguous, and byte-identical concurrent requests of separate connections are at
 RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; its negative control, the old attribution, fails it).
 
 **Upstream.** A natural small proposal (a public accessor beside `CurrentNode`); not offered, nobody has been asked.
+
+## Provenance, licence and maintenance
+
+**Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),
+copied without its `_test.go` files. Nothing else was changed except the hunks marked `KESTREL patch N` (grep for it: the patch is only
+what the marks enclose). The patches are not offered upstream (each says why), and nobody has been asked.
+
+**Licence.** The upstream licence is BSD-3-Clause, Copyright 2020 Travis Bischel, kept unmodified in `LICENSE` in this directory. It must
+stay with the copied files, and any redistribution of the sidecar (`kestrel-backend-kfake-sidecar`) carries it. The patches are KESTREL's own
+and are under the licence of this repository; they do not change the upstream terms.
+
+**Who may change this directory.** Only to add, change or withdraw a patch, or to re-vendor, and each of those updates this file, ADR-0018 and
+the regression test of the patch in the same change. Never edit an unmarked line.
+
+**Re-vendoring onto a newer upstream commit.**
+1. Fetch the upstream module at the new commit (`go mod download github.com/twmb/franz-go/pkg/kfake@<commit>`) and copy its non-test `.go` files and
+   `LICENSE` over this directory, in a branch of its own.
+2. Reapply each patch: for every `KESTREL patch N` mark of the previous copy, find the same place and restore the hunk (`git diff` against the
+   previous copy, filtered to the marked hunks, is the patch). A hunk that no longer applies is rewritten, never dropped silently; a patch the
+   new upstream has made unnecessary is withdrawn here and in ADR-0018, and its users move to the upstream call.
+3. Update the pseudo-version above and in `kestrel-backends/kfake/go.mod`'s `require` if it changed, and run `go mod tidy`.
+4. Run, in this order: `./gradlew :kestrel-backends:kfake:generateGoWire`, then in `kestrel-backends/kfake` `go build ./... && go vet ./... && go test -race ./...`
+   (the spike tests are the canary for kfake behaviour), then `./gradlew :kestrel-tests:kfake-backend:test` and `:kestrel-tests:remote-go:goTest`,
+   and the opt-in `:kestrel-tests:kfake-backend:realKafkaConformance`: a divergence it pins that has ended, or a new one, is recorded, not hidden.
+5. Update `docs/spikes/kfake-feasibility.md` where a verdict changed, and `docs/development/protocol-test-traceability.md` where a capability's
+   basis did.
+
+**What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
+tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,
+`adapter/control/transport_test.go` (`TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly`, with its negative control)
+and `adapter/cluster/connection_identity_test.go`.
+
