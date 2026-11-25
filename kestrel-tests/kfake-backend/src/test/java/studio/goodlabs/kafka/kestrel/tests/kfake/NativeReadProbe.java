@@ -66,6 +66,13 @@ final class NativeReadProbe implements ReadHoldContract.PendingRead {
                                         .setCurrentLeaderEpoch(-1)
                                         .setTimestamp(-1L)))));
                 break;
+            case 3:
+                key = ApiKeys.METADATA;
+                version = 5;
+                data = new org.apache.kafka.common.message.MetadataRequestData()
+                        .setTopics(List.of(new org.apache.kafka.common.message.MetadataRequestData.MetadataRequestTopic().setName("contract-topic")))
+                        .setAllowAutoTopicCreation(false);
+                break;
             case 9:
                 key = ApiKeys.OFFSET_FETCH;
                 version = 7;
