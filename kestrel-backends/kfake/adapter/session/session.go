@@ -170,7 +170,9 @@ type Session struct {
 	armMu   sync.Mutex // serialises the arming of rules, so a rule id is armed once across both kinds
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
-	closed  bool
+	// companion is the one rule whose response patch composes with pending's typed error answer on the same request (see composes).
+	companion *pendingFault
+	closed    bool
 }
 
 type pendingFault struct {
@@ -485,20 +487,40 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pending != nil {
-		return
+	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	switch {
+	case s.pending == nil:
+		s.pending = p
+	case s.companion == nil && composes(s.pending, p):
+		s.companion = p
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+}
+
+// composes reports whether two rules matched by one request both act: a typed error answered before the request is applied and a response
+// patch at before-send. The patch changes what the answer reports (its throttle, say) and not what the error says, so the answer is the
+// error and the patch is applied to it as to any response; every other pair is the earliest armed rule alone, the other only matched
+// (ADR-0015 section 8 and the amendment "an error answer and a response patch").
+func composes(a, b *pendingFault) bool {
+	isError := func(p *pendingFault) bool {
+		return p.action == ActionReturnError && p.phase == capability.PhaseBeforeApply
+	}
+	isPatch := func(p *pendingFault) bool {
+		return p.action == ActionPatchResponse && p.phase == capability.PhaseBeforeSend
+	}
+	return (isError(a) && isPatch(b)) || (isPatch(a) && isError(b))
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
 func (s *Session) decide(req cluster.Request) cluster.Decision {
 	s.mu.Lock()
-	p := s.pending
-	s.pending = nil
+	p, companion := s.pending, s.companion
+	s.pending, s.companion = nil, nil
 	s.mu.Unlock()
 	if p == nil {
 		return cluster.Decision{Kind: cluster.Proceed}
+	}
+	if companion != nil && p.action == ActionPatchResponse {
+		p, companion = companion, p // the typed error answer acts, the patch changes what that answer reports
 	}
 	tr := s.cl.Transport()
 	switch p.action {
@@ -523,6 +545,13 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		}
 		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
+		if companion != nil {
+			// The synthetic answer is patched as a genuine one is, when it is written, where the patch's FaultApplied is recorded.
+			c := companion
+			tr.PatchResponse(c.request, c.patches, func() uint64 {
+				return s.obs.RecordFaultApplied(c.rule, c.request, c.phase, "patch-response", c.matched, c.gen)
+			})
+		}
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
 	case ActionPatchResponse:
 		if req.NoResponse {
