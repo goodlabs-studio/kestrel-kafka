@@ -565,6 +565,14 @@ message ObservedEvent {
     ResponseReleased response_released = 18;
     // Proposed: a connection rule held an accepted connection back (accept-then-silence). Caused by the RuleArmed of the rule.
     ConnectionStalled connection_stalled = 19;
+    // Proposed: a response snapshot was acquired on purpose (an explicit capture by a request of the backend's own).
+    ResponseSnapshotAcquired response_snapshot_acquired = 20;
+  }
+
+  message ResponseSnapshotAcquired {
+    string snapshot = 1;
+    int32 api_key = 2;
+    int32 api_version = 3;
   }
 
   message ConnectionStalled {
@@ -1312,6 +1320,9 @@ message HoldRequestAction {
 }
 message WithholdResponseAction {
   optional uint32 release_after_millis = 1;
+  // Proposed: the response written when the hold is released is the snapshot of this name (acquired or captured earlier), not the
+  // genuine one. Needs `fault.before-send.patch.api-N.replay-response` as well as the withhold cell.
+  optional string replace_with_snapshot = 2;
 }
 
 message FaultRuleSpec {
@@ -2054,6 +2065,27 @@ message MutateStep {
     CompactLogsMutation compact_logs = 13;
     // Proposed (feature `cluster.mutation.set-controller.v1`).
     SetControllerMutation set_controller = 14;
+    // Proposed (feature `cluster.mutation.acquire-response-snapshot.v1`).
+    AcquireResponseSnapshotMutation acquire_response_snapshot = 15;
+  }
+}
+
+// Keeps the cluster's answer to a Metadata or a FindCoordinator request, right now, under a name, by a request of the backend's own
+// to its own cluster (nothing a client sent is involved). It is the explicit form of a capture: the caller chooses the moment, and the
+// acquisition is recorded as the event `response-snapshot-acquired`. A rule then replays the snapshot (`ResponsePatchSpec`
+// capture/replay cells) or releases a withheld response as it (`WithholdResponseAction.replace_with_snapshot`). Both fields are
+// `optional`/stated: an unstated snapshot name, an unstated topic or group, and no source at all are refused invalid-argument.
+message AcquireResponseSnapshotMutation {
+  optional string snapshot = 1;
+  oneof source {
+    MetadataSource metadata = 2;
+    CoordinatorSource coordinator = 3;
+  }
+  message MetadataSource {
+    optional string topic = 1;
+  }
+  message CoordinatorSource {
+    optional string group = 1;
   }
 }
 

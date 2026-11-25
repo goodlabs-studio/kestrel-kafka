@@ -37,6 +37,8 @@ final class RemoteEvents {
             return "connection-closed";
         } else if (event instanceof ScenarioEvent.ConnectionStalled) {
             return "connection-stalled";
+        } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired) {
+            return "response-snapshot-acquired";
         } else if (event instanceof ScenarioEvent.RequestHoldResolved) {
             return "request-hold-resolved";
         } else if (event instanceof ScenarioEvent.ResponseWithheld) {
@@ -142,6 +144,9 @@ final class RemoteEvents {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
+            builder.setResponseSnapshotAcquired(RemoteProto.ObservedEvent.ResponseSnapshotAcquired.newBuilder()
+                    .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));
         } else if (event instanceof ScenarioEvent.ConnectionStalled e) {
             RemoteProto.ObservedEvent.ConnectionStalled.Builder stalled =
                     RemoteProto.ObservedEvent.ConnectionStalled.newBuilder().setRuleId(e.ruleId().value());

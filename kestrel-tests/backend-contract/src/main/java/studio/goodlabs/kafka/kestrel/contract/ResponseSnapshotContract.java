@@ -1,6 +1,7 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Optional;
@@ -48,6 +49,9 @@ public interface ResponseSnapshotContract extends ObservationFixture {
 
     CapabilityId CAPTURE_METADATA = new CapabilityId("fault.before-send.patch.api-3.capture-response");
     CapabilityId REPLAY_METADATA = new CapabilityId("fault.before-send.patch.api-3.replay-response");
+
+    /** The explicit capture: the backend asks its own cluster now, and records that it did. */
+    CapabilityId ACQUIRE = new CapabilityId("cluster.mutation.acquire-response-snapshot");
 
     CapabilityId CAPTURE_COORDINATOR = new CapabilityId("fault.before-send.patch.api-10.capture-response");
     CapabilityId REPLAY_COORDINATOR = new CapabilityId("fault.before-send.patch.api-10.replay-response");
@@ -276,6 +280,66 @@ public interface ResponseSnapshotContract extends ObservationFixture {
                         .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
                 assertThat(applied.phase()).as("%s is recorded at before-send", id).isEqualTo(RequestPhase.BEFORE_SEND);
             }
+        }
+    }
+
+    /**
+     * The premise of a stale-answer race: a request is in flight (held, not answered) while the leader moves twice, and the answer it
+     * finally gets is the one the cluster gave before the moves. The snapshot is acquired when the caller chooses, by a request of the
+     * backend's own, not captured from a client's, and the acquisition is an event of its own; the response of the held request is
+     * withheld, and the response written once it is released is the snapshot. The held requester is not answered until the release; a
+     * request nobody selected is answered at once and with the cluster as it is now.
+     */
+    @Test
+    default void aRequestHeldInFlightIsAnsweredWithTheSnapshotAcquiredBeforeTheLeaderMovedTwice() throws Exception {
+        CapabilityId withhold = new CapabilityId("fault.before-send.withhold.api-3.signal");
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ACQUIRE), ACQUIRE + " is not advertised");
+        Assumptions.assumeTrue(createBackend().capabilities().supports(CAPTURE_METADATA), "Metadata replay is not advertised");
+        Assumptions.assumeTrue(createBackend().capabilities().supports(withhold), withhold + " is not advertised");
+        assertThat(createBackend().capabilities().supports(studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities
+                .RESPONSE_SNAPSHOT_ACQUIRED)).as("an acquisition is advertised only with the event that records it").isTrue();
+        requireObservation();
+        requireArming();
+        ResponsePatchContract.PatchTraffic traffic = requireSnapshotTraffic();
+        ClusterSpecification spec = new ClusterSpecification(3, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
+        try (ClusterSession session = createBackend().start(spec)) {
+            int old = traffic.metadata(session, 0).leader();
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot(
+                    "frozen", new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf(TOPIC)));
+            ScenarioEvent.ResponseSnapshotAcquired acquired = probe.awaitFirst(ScenarioEvent.ResponseSnapshotAcquired.class, observationTimeout())
+                    .orElseThrow(() -> new AssertionError("the acquisition was never recorded"));
+            assertThat(acquired.snapshot()).isEqualTo("frozen");
+            assertThat(acquired.apiKey()).as("it says what it answers: Metadata").isEqualTo(3);
+
+            RequestSelector selector = new RequestSelector(new KafkaApiKey((short) 3), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
+            FaultRule held = new FaultRule(new RuleId("held-metadata"), selector, RequestPhase.BEFORE_SEND,
+                    new RuleAction.WithholdResponse().replacingWith("frozen"));
+            assertThat(FaultCapabilities.required(held)).contains(withhold, REPLAY_METADATA);
+            session.faults().arm(held);
+
+            java.util.concurrent.CompletableFuture<ResponsePatchContract.MetadataAnswer> inFlight =
+                    java.util.concurrent.CompletableFuture.supplyAsync(() -> traffic.metadata(session, 0));
+            assertThatThrownBy(() -> inFlight.get(ReadHoldContract.QUIET.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS))
+                    .as("the requester is not answered while its response is withheld")
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+
+            int first = (old + 1) % 3;
+            int second = (old + 2) % 3;
+            for (int to : new int[] {first, second}) {
+                session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0),
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(to)));
+            }
+            assertThat(traffic.metadata(session, 0).leader())
+                    .as("a request nobody selected is answered at once with the cluster as it is now").isEqualTo(second);
+
+            session.faults().release(held.id());
+            ResponsePatchContract.MetadataAnswer answer = inFlight.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(answer.leader()).as("the released response is the snapshot: the leader before both moves").isEqualTo(old);
+            assertThat(answer.leader()).as("and not the answer of the request's own handling").isNotEqualTo(second);
         }
     }
 }

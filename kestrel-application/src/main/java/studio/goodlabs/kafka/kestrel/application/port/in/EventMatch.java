@@ -37,7 +37,8 @@ public record EventMatch(
         FAULT_APPLIED,
         RESPONSE_WRITTEN,
         CONNECTION_CLOSED,
-        CONNECTION_STALLED
+        CONNECTION_STALLED,
+        RESPONSE_SNAPSHOT_ACQUIRED
     }
 
     public EventMatch {
@@ -104,6 +105,9 @@ public record EventMatch(
         }
         if (event instanceof ScenarioEvent.ConnectionStalled) {
             return Type.CONNECTION_STALLED;
+        }
+        if (event instanceof ScenarioEvent.ResponseSnapshotAcquired) {
+            return Type.RESPONSE_SNAPSHOT_ACQUIRED;
         }
         throw new IllegalArgumentException("an event type EventMatch does not know: " + event.getClass().getName());
     }

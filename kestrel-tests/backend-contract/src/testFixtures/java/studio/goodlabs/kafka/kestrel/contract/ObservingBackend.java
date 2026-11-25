@@ -460,7 +460,13 @@ public final class ObservingBackend implements ClusterBackend {
         /** A capture does not deliver the genuine answer: the client is told the log is empty. */
         CAPTURE_SWALLOWS_THE_ANSWER,
         /** A replay holds the cluster still: the log stops growing, so the next answer is stale too. */
-        REPLAY_FREEZES_THE_CLUSTER
+        REPLAY_FREEZES_THE_CLUSTER,
+        /** An acquisition is not recorded: nothing says a snapshot was taken, or when. */
+        ACQUISITION_NOT_RECORDED,
+        /** The acquired snapshot is taken when it is used, not when it was acquired: it is never stale. */
+        ACQUISITION_TAKES_THE_LATER_ANSWER,
+        /** A request whose response is withheld is answered at once: the requester is not held in flight. */
+        HELD_REQUEST_ANSWERED_AT_ONCE
     }
 
     /** How a client asks the double who coordinates a group: through FindCoordinator, which a patch can capture and replay. */
@@ -474,6 +480,9 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-1.replay-response"),
             new CapabilityId("fault.before-send.patch.api-3.capture-response"),
             new CapabilityId("fault.before-send.patch.api-3.replay-response"),
+            new CapabilityId("cluster.mutation.acquire-response-snapshot"),
+            ObservationCapabilities.RESPONSE_SNAPSHOT_ACQUIRED,
+            new CapabilityId("fault.before-send.withhold.api-3.signal"),
             new CapabilityId("fault.before-send.patch.api-10.capture-response"),
             new CapabilityId("fault.before-send.patch.api-10.replay-response"));
 
@@ -1395,6 +1404,11 @@ public final class ObservingBackend implements ClusterBackend {
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
                         && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
                     setAvailability(set);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot acquire
+                        && advertised.contains(ResponseSnapshotContract.ACQUIRE)) {
+                    acquireSnapshot(acquire);
                     return;
                 }
                 if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RehashCoordinators
@@ -3047,6 +3061,11 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private List<HoldOutcome> releaseHolds(RuleId rule) {
+            java.util.concurrent.CountDownLatch inFlight = heldMetadata.remove(rule);
+            if (inFlight != null) {
+                inFlight.countDown();
+                return List.of();
+            }
             synchronized (lock) {
                 List<Held> mine = holds.stream()
                         .filter(h -> h.rule.id().equals(rule))
@@ -3072,6 +3091,22 @@ public final class ObservingBackend implements ClusterBackend {
 
         /** What the genuine Metadata answer reports: two brokers, partition 0 led by broker 0 with no error. */
         ResponsePatchContract.MetadataAnswer metadata() {
+            FaultRule held = heldMetadataRule();
+            if (held != null) {
+                String name = ((RuleAction.WithholdResponse) held.action()).replaceWithSnapshot().orElseThrow();
+                if (snapshotFlaw != SnapshotFlaw.HELD_REQUEST_ANSWERED_AT_ONCE) {
+                    java.util.concurrent.CountDownLatch released = new java.util.concurrent.CountDownLatch(1);
+                    heldMetadata.put(held.id(), released);
+                    try {
+                        released.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                ResponsePatchContract.MetadataAnswer snapshot = lazySnapshots.contains(name) || snapshotFlaw == SnapshotFlaw.REPLAY_ANSWERS_FRESH
+                        ? currentMetadata() : metadataSnapshots.get(name);
+                return snapshot;
+            }
             Map<Integer, String> brokers = reportedBrokers();
             int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
             int error = 0;
@@ -3153,6 +3188,49 @@ public final class ObservingBackend implements ClusterBackend {
         private final Map<TopicPartition, Integer> leaders = new java.util.HashMap<>();
         private final Map<String, ResponsePatchContract.MetadataAnswer> metadataSnapshots = new java.util.HashMap<>();
         private final Map<String, Integer> coordinatorSnapshots = new java.util.HashMap<>();
+        private final java.util.Set<String> lazySnapshots = new java.util.HashSet<>(); // acquisitions the flaw defers to the use
+        private final Map<RuleId, java.util.concurrent.CountDownLatch> heldMetadata = new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.Set<RuleId> spentWithholds = new java.util.HashSet<>();
+
+        /** The Metadata answer as the cluster gives it now, with no rule applied: what an acquisition keeps. */
+        private ResponsePatchContract.MetadataAnswer currentMetadata() {
+            int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
+            return new ResponsePatchContract.MetadataAnswer(reportedBrokers(), leader, 0, java.util.List.of(leader), java.util.List.of(leader));
+        }
+
+        /** An explicit capture: the backend asks its own cluster now and keeps the answer, and says that it did. */
+        void acquireSnapshot(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot acquire) {
+            if (acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf) {
+                if (snapshotFlaw == SnapshotFlaw.ACQUISITION_TAKES_THE_LATER_ANSWER) {
+                    lazySnapshots.add(acquire.snapshot());
+                } else {
+                    metadataSnapshots.put(acquire.snapshot(), currentMetadata());
+                }
+            } else {
+                coordinatorSnapshots.put(acquire.snapshot(), Math.floorMod(((studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation
+                        .AcquireResponseSnapshot.Source.CoordinatorOf) acquire.source()).group().hashCode() + coordinatorEpoch, 3));
+            }
+            if (snapshotFlaw != SnapshotFlaw.ACQUISITION_NOT_RECORDED) {
+                record(seq -> new ScenarioEvent.ResponseSnapshotAcquired(
+                        eventId(seq), seq, Instant.now(), acquire.snapshot(),
+                        acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf
+                                ? 3 : 10,
+                        12, Optional.empty()));
+            }
+        }
+
+        /** The armed rule that withholds the next Metadata answer and replaces it with a snapshot, or null. */
+        private FaultRule heldMetadataRule() {
+            synchronized (lock) {
+                for (FaultRule candidate : armedRules) {
+                    if (candidate.action() instanceof RuleAction.WithholdResponse w && w.replaceWithSnapshot().isPresent()
+                            && candidate.selector().api().equals(KnownKafkaIds.METADATA) && spentWithholds.add(candidate.id())) {
+                        return candidate;
+                    }
+                }
+                return null;
+            }
+        }
         private int coordinatorEpoch;
 
         /** The coordinator of a group as a client learns it from one FindCoordinator, as captured or replayed by a patch. */

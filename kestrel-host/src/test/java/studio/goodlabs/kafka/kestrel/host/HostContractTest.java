@@ -1649,6 +1649,50 @@ class HostContractTest {
         assertNoRecord(id, "m2");
     }
 
+    private static RemoteProto.MutateStep acquireStep(String snapshot, String topic, String group, boolean noSource) {
+        RemoteProto.AcquireResponseSnapshotMutation.Builder acquire = RemoteProto.AcquireResponseSnapshotMutation.newBuilder();
+        if (snapshot != null) {
+            acquire.setSnapshot(snapshot);
+        }
+        if (!noSource) {
+            if (group != null) {
+                acquire.setCoordinator(RemoteProto.AcquireResponseSnapshotMutation.CoordinatorSource.newBuilder().setGroup(group));
+            } else {
+                RemoteProto.AcquireResponseSnapshotMutation.MetadataSource.Builder md =
+                        RemoteProto.AcquireResponseSnapshotMutation.MetadataSource.newBuilder();
+                if (topic != null) {
+                    md.setTopic(topic);
+                }
+                acquire.setMetadata(md);
+            }
+        }
+        return RemoteProto.MutateStep.newBuilder().setAcquireResponseSnapshot(acquire).build();
+    }
+
+    @Test
+    void c162_aSnapshotIsAcquiredOncePerKeyReachesTheBackendExactlyAsSentAndEveryFieldIsRequired() {
+        String id = openWithMutations("k1");
+
+        RemoteProto.Operation first = mutate(id, "m1", acquireStep("frozen", "t", null, false));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("acquire-response-snapshot");
+        assertThat(mutate(id, "m1", acquireStep("frozen", "t", null, false))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(1);
+        assertThat(backend.mutationsApplied.get(0)).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot(
+                "frozen", new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf("t")));
+        assertThat(stateOf(mutate(id, "m2", acquireStep("coord", null, "g", false)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(refusedWith(() -> mutate(id, "m3", acquireStep(null, "t", null, false)))).as("no name")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m4", acquireStep("x", null, null, true)))).as("no source")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m5", acquireStep("x", null, null, false)))).as("no topic")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"m3", "m4", "m5"}) {
+            assertNoRecord(id, key);
+        }
+    }
+
     @Test
     void c154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend() {
         String id = openWithMutations("k1");

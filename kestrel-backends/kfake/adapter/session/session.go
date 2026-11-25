@@ -86,6 +86,9 @@ type Rule struct {
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
 	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
 	ReleaseAfter time.Duration
+	// ReplaceWith, for an ActionWithholdResponse, names the snapshot the withheld response is replaced by when it is released: a
+	// request held in flight that is then answered with what the cluster said earlier (a snapshot acquired or captured before).
+	ReplaceWith string
 }
 
 // Required is the capability ids a rule needs: exactly the Java side's FaultCapabilities.required.
@@ -130,6 +133,9 @@ func (r Rule) Required() ([]string, error) {
 		} else {
 			ids = append(ids, capability.WithholdID(r.API))
 		}
+		if r.ReplaceWith != "" {
+			ids = append(ids, capability.PatchID(r.Phase, r.API, "replay-response"))
+		}
 	default:
 		return nil, fmt.Errorf("unknown action %d", r.Action)
 	}
@@ -163,10 +169,14 @@ type pendingFault struct {
 	after   time.Duration // the release bound of a timed hold, 0 for none
 	move    *MoveSpec     // the leader move an ActionApplyMutation applies
 	patches []cluster.PatchOp
-	topic   string // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
-	part    int32
-	matched uint64 // sequence of the RuleMatched event
-	gen     uint64 // the arming of the rule that matched (a hold belongs to it)
+	// replaceWith is the snapshot a withheld response is replaced by once released; appliedSeq is the sequence of the FaultApplied the
+	// withholding recorded, which is also the cause of the response that is then written.
+	replaceWith string
+	appliedSeq  uint64
+	topic       string // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
+	part        int32
+	matched     uint64 // sequence of the RuleMatched event
+	gen         uint64 // the arming of the rule that matched (a hold belongs to it)
 }
 
 // New starts a session on a fresh cluster. retention is the recorder's event capacity (0 for the default).
@@ -460,7 +470,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	if s.pending != nil {
 		return
 	}
-	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, patches: r.Patches, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	s.pending = &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
 }
 
 // decide is the executor: it turns what the engine just matched into what happens to the request.
@@ -549,6 +559,13 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		// The request proceeds and is processed. Its response is retained when it is about to be written, which is
 		// where the fault is recorded, only if there is a response to retain.
 		tr.HoldResponse(p.request, func(lost <-chan struct{}, conn string) bool { return s.withholdResponse(p, lost, conn) })
+		if p.replaceWith != "" {
+			// Once released, the response that is written is the snapshot, not the answer the cluster gave when the request was
+			// handled: a request held in flight while the cluster changed gets what the cluster said before. The write is the one
+			// the withholding recorded, so its cause is that FaultApplied.
+			ops := []cluster.PatchOp{{Kind: cluster.PatchReplayResponse, Snapshot: p.replaceWith}}
+			tr.PatchResponse(p.request, ops, func() uint64 { return p.appliedSeq })
+		}
 		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionDisconnect:
 		if p.phase == capability.PhaseAfterApply {
@@ -709,6 +726,19 @@ func (s *Session) ChangeScramCredential(ctx context.Context, mechanism cluster.S
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
 	return s.cl.ChangeScramCredential(ctx, mechanism, user, password)
+}
+
+// AcquireResponseSnapshot keeps the cluster's answer to the request req describes, now, under name, and records that it did.
+func (s *Session) AcquireResponseSnapshot(ctx context.Context, name string, req cluster.SnapshotRequest) error {
+	if missing := capability.Missing([]string{capability.ClusterMutation, capability.AcquireResponseSnapshot, capability.ResponseSnapshotAcquired}); len(missing) > 0 {
+		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
+	}
+	api, version, err := s.cl.AcquireSnapshot(ctx, name, req)
+	if err != nil {
+		return err
+	}
+	s.obs.RecordSnapshotAcquired(name, api, version)
+	return nil
 }
 
 // ReplaceTLSCertificate makes the TLS endpoints present the certificate chain and private key given, to every connection accepted

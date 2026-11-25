@@ -107,20 +107,39 @@ public sealed interface RuleAction {
      * if nothing else resolved the hold first (cause {@code BOUND_EXPIRED}): a bounded latency of the response
      * (D2-09, D2-10). Capability {@code fault.before-send.withhold.<api>.bound}.
      */
-    record WithholdResponse(Optional<Duration> releaseAfter) implements RuleAction {
+    record WithholdResponse(Optional<Duration> releaseAfter, Optional<String> replaceWithSnapshot) implements RuleAction {
         public WithholdResponse {
             Objects.requireNonNull(releaseAfter, "releaseAfter");
+            Objects.requireNonNull(replaceWithSnapshot, "replaceWithSnapshot");
             releaseAfter.ifPresent(RuleAction::checkBound);
+            replaceWithSnapshot.ifPresent(name -> {
+                if (name.isBlank()) {
+                    throw new IllegalArgumentException("a snapshot has a name");
+                }
+            });
         }
 
         /** A response released only on signal. */
         public WithholdResponse() {
-            this(Optional.empty());
+            this(Optional.empty(), Optional.empty());
+        }
+
+        public WithholdResponse(Optional<Duration> releaseAfter) {
+            this(releaseAfter, Optional.empty());
         }
 
         /** A response released on signal or when {@code bound} has passed. */
         public static WithholdResponse after(Duration bound) {
-            return new WithholdResponse(Optional.of(bound));
+            return new WithholdResponse(Optional.of(bound), Optional.empty());
+        }
+
+        /**
+         * This withholding, whose released response is the snapshot {@code name} (acquired or captured earlier) instead of the genuine
+         * one: a request held in flight while the cluster changed is answered with what the cluster said before. It needs the replay
+         * capability of the API as well as the withhold cell.
+         */
+        public WithholdResponse replacingWith(String name) {
+            return new WithholdResponse(releaseAfter, Optional.of(name));
         }
     }
 

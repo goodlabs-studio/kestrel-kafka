@@ -66,6 +66,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn string) bool {
 	h := s.holds.BeginLost(p.rule, p.gen, p.request, conn, hold.KindResponse, lost)
 	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
+	p.appliedSeq = applied
 	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
 	h.Establish(withheld)
 	startBound(h, p.after)

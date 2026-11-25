@@ -24,6 +24,9 @@ const (
 	KindResponseReleased
 	// A connection rule held a connection back: accepted, and then silent (a stall, ADR-0015 connection rules).
 	KindConnectionStalled
+	// A response snapshot was acquired on purpose (an explicit capture, at the moment the caller chose, by a request of the
+	// backend's own to its own cluster).
+	KindResponseSnapshotAcquired
 )
 
 func (k Kind) String() string {
@@ -48,6 +51,8 @@ func (k Kind) String() string {
 		return "response-released"
 	case KindConnectionStalled:
 		return "connection-stalled"
+	case KindResponseSnapshotAcquired:
+		return "response-snapshot-acquired"
 	}
 	return "unknown"
 }
@@ -256,6 +261,9 @@ type Event struct {
 	HoldState string
 	HoldCause string
 
+	// ResponseSnapshotAcquired: the name of the snapshot; API and Version say what it answers.
+	Snapshot string
+
 	// Truncated marks an event that was cut to fit the size bound: a field was shortened or
 	// partitions were omitted. A truncated event is recorded, never dropped, and the marker is
 	// explicit rather than leaving a consumer to guess.
@@ -309,7 +317,7 @@ func checkStructural(e *Event) error {
 	}{
 		{"RuleID", e.RuleID}, {"RequestID", e.RequestID}, {"ScopeKey", e.ScopeKey},
 		{"Phase", e.Phase}, {"ActionKind", e.ActionKind}, {"CloseReason", e.CloseReason},
-		{"ConnectionID", e.ConnectionID}, {"HoldID", e.HoldID}, {"HoldState", e.HoldState}, {"HoldCause", e.HoldCause},
+		{"Snapshot", e.Snapshot}, {"ConnectionID", e.ConnectionID}, {"HoldID", e.HoldID}, {"HoldState", e.HoldState}, {"HoldCause", e.HoldCause},
 	} {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))

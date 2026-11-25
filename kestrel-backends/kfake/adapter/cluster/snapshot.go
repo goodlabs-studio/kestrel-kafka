@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 
@@ -125,4 +126,51 @@ func normalizeFindCoordinator(r *kmsg.FindCoordinatorResponse, to int16) error {
 		r.NodeID, r.Host, r.Port, r.ErrorCode, r.ErrorMessage = c.NodeID, c.Host, c.Port, c.ErrorCode, c.ErrorMessage
 	}
 	return nil
+}
+
+// SnapshotRequest is what an explicit acquisition asks the cluster: a closed set, each a read the backend puts to its own cluster.
+type SnapshotRequest struct {
+	// Topic is the topic a Metadata answer is for, or empty.
+	Topic string
+	// Group is the group a FindCoordinator answer is for, or empty. Exactly one of Topic and Group is set.
+	Group string
+}
+
+// AcquireSnapshot keeps the cluster's answer to req, right now, under name, as if a client had asked and a capture rule had kept it:
+// the backend puts the request to its own cluster on a connection of its own (own.go), which no rule matches, no recorder observes
+// and no request of the system under test is mistaken for. It returns the API and version of the answer it kept. A later capture
+// under the same name replaces it, as before.
+func (c *Cluster) AcquireSnapshot(ctx context.Context, name string, req SnapshotRequest) (api, version int16, err error) {
+	var request kmsg.Request
+	switch {
+	case req.Topic != "" && req.Group == "":
+		md := kmsg.NewPtrMetadataRequest()
+		md.SetVersion(12)
+		topic := kmsg.NewMetadataRequestTopic()
+		t := req.Topic
+		topic.Topic = &t
+		md.Topics = append(md.Topics, topic)
+		request = md
+	case req.Group != "" && req.Topic == "":
+		fc := kmsg.NewPtrFindCoordinatorRequest()
+		fc.SetVersion(4)
+		fc.CoordinatorKeys = []string{req.Group}
+		request = fc
+	default:
+		return 0, 0, fmt.Errorf("a snapshot is acquired for one topic or one group")
+	}
+	resp, err := c.ownRequest(ctx, 0, request)
+	if err != nil {
+		return 0, 0, err
+	}
+	version = request.GetVersion()
+	body := binary.BigEndian.AppendUint32(nil, 0) // the correlation id is the replaying request's own
+	if resp.IsFlexible() {
+		body = append(body, 0) // no tagged fields in the header
+	}
+	body = resp.AppendTo(body)
+	frame := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
+	frame = append(frame, body...)
+	c.tr.capture(name, request.Key(), version, frame)
+	return request.Key(), version, nil
 }

@@ -99,6 +99,10 @@ const (
 	// StateConnectionStats is the connection accounting of a broker (accepted, rejected, open), read from the transport.
 	StateConnectionStats = "state.read.connection-stats"
 
+	// AcquireResponseSnapshot keeps the cluster's answer to a Metadata or FindCoordinator request right now, by a request of the
+	// backend's own, so that it can be replayed later (ADR-0015 amendment 7). The acquisition is recorded as an event of its own.
+	AcquireResponseSnapshot = "cluster.mutation.acquire-response-snapshot"
+
 	// ReplaceTLSCertificate makes the cluster's TLS endpoints present another certificate to every connection accepted from then on.
 	// The private key is write-only: it is in no event, error, capability or witness. A connection already accepted keeps its own.
 	ReplaceTLSCertificate = "cluster.mutation.replace-tls-certificate"
@@ -134,6 +138,8 @@ const (
 	ConnectionClosed = "observation.event.connection-closed"
 	// ConnectionStalled is the effect of a stall rule on an accepted connection (accept-then-silence), caused by the RuleArmed.
 	ConnectionStalled = "observation.event.connection-stalled"
+	// ResponseSnapshotAcquired is the record of an explicit capture: the snapshot, and what it answers.
+	ResponseSnapshotAcquired = "observation.event.response-snapshot-acquired"
 
 	// The hold events (#125, #58): a request held before apply reached its terminal resolution; a genuine response
 	// is withheld; a withheld response was released or dropped. Each is advertised with the hold capability that
@@ -427,8 +433,8 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,

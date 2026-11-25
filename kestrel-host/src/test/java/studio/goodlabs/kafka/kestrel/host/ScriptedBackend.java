@@ -238,6 +238,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("cluster.mutation.set-followers"));
             all.add(new CapabilityId("cluster.mutation.compact-logs"));
             all.add(new CapabilityId("cluster.mutation.set-controller"));
+            all.add(new CapabilityId("cluster.mutation.acquire-response-snapshot"));
+            all.add(new CapabilityId("observation.event.response-snapshot-acquired"));
             all.add(new CapabilityId("state.read.connection-stats"));
             all.add(new CapabilityId("state.read.transaction-state"));
         }

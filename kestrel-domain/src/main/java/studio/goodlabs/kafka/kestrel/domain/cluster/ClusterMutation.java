@@ -327,6 +327,57 @@ public sealed interface ClusterMutation {
     }
 
     /**
+     * Keeps the cluster's answer to a Metadata or a FindCoordinator request, right now, under {@code snapshot}, so that a rule can
+     * replay it later. The backend puts the request to its own cluster, so nothing a client sent is involved, and the acquisition is
+     * recorded as an event of its own ({@code observation.event.response-snapshot-acquired}). It is the explicit form of a capture:
+     * the caller chooses the moment, and arming a rule never issues a request.
+     */
+    record AcquireResponseSnapshot(String snapshot, Source source) implements ClusterMutation {
+        /** What the snapshot is the answer to. */
+        public sealed interface Source {
+            /** The Metadata answer for one topic. */
+            record MetadataOf(String topic) implements Source {
+                public MetadataOf {
+                    Objects.requireNonNull(topic, "topic");
+                    if (topic.isBlank()) {
+                        throw new IllegalArgumentException("a snapshot names its topic");
+                    }
+                }
+            }
+
+            /** The FindCoordinator answer for one group. */
+            record CoordinatorOf(String group) implements Source {
+                public CoordinatorOf {
+                    Objects.requireNonNull(group, "group");
+                    if (group.isBlank()) {
+                        throw new IllegalArgumentException("a snapshot names its group");
+                    }
+                }
+            }
+        }
+
+        public AcquireResponseSnapshot {
+            Objects.requireNonNull(snapshot, "snapshot");
+            Objects.requireNonNull(source, "source");
+            if (snapshot.isBlank()) {
+                throw new IllegalArgumentException("a snapshot has a name");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "acquire-response-snapshot";
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            Set<CapabilityId> required = new java.util.LinkedHashSet<>(ClusterMutation.super.requiredCapabilities());
+            required.add(new CapabilityId("observation.event.response-snapshot-acquired"));
+            return Set.copyOf(required);
+        }
+    }
+
+    /**
      * Makes the TLS endpoints of the cluster present another certificate to every connection accepted from then on. A connection
      * already accepted keeps the certificate it handshook with, and nothing else of the cluster changes. The cluster must terminate
      * TLS. The private key is write-only: it is never part of {@link #toString()}, an event, an error, a capability id or a witness.

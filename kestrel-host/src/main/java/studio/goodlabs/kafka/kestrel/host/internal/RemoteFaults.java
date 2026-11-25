@@ -281,7 +281,8 @@ final class RemoteFaults {
     }
 
     private static RuleAction withholdResponse(RemoteProto.WithholdResponseAction wire) {
-        return new RuleAction.WithholdResponse(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()));
+        return new RuleAction.WithholdResponse(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()),
+                wire.hasReplaceWithSnapshot() ? java.util.Optional.of(wire.getReplaceWithSnapshot()) : java.util.Optional.empty());
     }
 
     static RemoteProto.HoldState toWire(studio.goodlabs.kafka.kestrel.domain.event.HoldState state) {

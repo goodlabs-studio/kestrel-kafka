@@ -393,6 +393,26 @@ public sealed interface ScenarioEvent {
     }
 
     /**
+     * A response snapshot was acquired on purpose: the backend put the request to its own cluster at the moment a caller chose and kept
+     * the answer under {@code snapshot}, to be replayed later by a rule. It is the explicit form of a capture, so it is an event of
+     * its own and never a side effect of arming. {@code apiKey} and {@code apiVersion} say what the snapshot answers.
+     */
+    record ResponseSnapshotAcquired(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            String snapshot,
+            int apiKey,
+            int apiVersion,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ResponseSnapshotAcquired {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            Objects.requireNonNull(snapshot, "snapshot");
+        }
+    }
+
+    /**
      * A connection rule held an accepted connection back: it is accepted and then silent (accept-then-silence). It is the effect of
      * the rule, so it is caused by the rule's {@code RuleArmed}; {@code connection} is the connection that was stalled, from a backend
      * that advertises {@code observation.field.connection-closed.connection}.

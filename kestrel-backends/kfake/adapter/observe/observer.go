@@ -216,6 +216,11 @@ func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode
 	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, Errors: errs, Bytes: &bytes, ConnectionID: connection, CausedBy: cause})
 }
 
+// RecordSnapshotAcquired records that a response snapshot was acquired on purpose: its name, and the API and version it answers.
+func (o *Observer) RecordSnapshotAcquired(name string, api, version int16) {
+	o.record(recorder.Event{Kind: recorder.KindResponseSnapshotAcquired, Snapshot: name, API: api, Version: version})
+}
+
 // RecordConnectionStalled records that a connection rule held a connection back: it was accepted and is now silent. cause is the
 // sequence of the RuleArmed of that rule, which is what the stall is the effect of.
 func (o *Observer) RecordConnectionStalled(ruleID, connection string, cause uint64) {

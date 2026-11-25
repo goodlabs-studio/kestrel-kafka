@@ -21,6 +21,8 @@ public final class ObservationCapabilities {
     public static final CapabilityId CONNECTION_CLOSED = event("connection-closed");
     /** A connection rule stalled an accepted connection: it is accepted and then silent. */
     public static final CapabilityId CONNECTION_STALLED = event("connection-stalled");
+    /** A response snapshot was acquired on purpose, by an explicit capture. */
+    public static final CapabilityId RESPONSE_SNAPSHOT_ACQUIRED = event("response-snapshot-acquired");
     /** A request held before apply reached its single terminal resolution (ADR-0015 section 3a). */
     public static final CapabilityId REQUEST_HOLD_RESOLVED = event("request-hold-resolved");
     /** A genuine response is retained and will not be written yet. */

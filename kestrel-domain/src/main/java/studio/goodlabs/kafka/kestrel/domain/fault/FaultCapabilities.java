@@ -85,6 +85,7 @@ public final class FaultCapabilities {
             required.add(id(prefix + "hold." + api + (hold.releaseAfter().isPresent() ? ".bound" : ".signal")));
         } else if (action instanceof RuleAction.WithholdResponse withhold) {
             required.add(id(prefix + "withhold." + api + (withhold.releaseAfter().isPresent() ? ".bound" : ".signal")));
+            withhold.replaceWithSnapshot().ifPresent(name -> required.add(id(prefix + "patch." + api + ".replay-response")));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
             required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
         } else {

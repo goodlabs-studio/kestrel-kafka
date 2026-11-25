@@ -706,6 +706,16 @@ public final class WireMapper {
                     .setSetController(ControlProto.ClusterMutation.SetController.newBuilder().setBrokerId(set.broker().value()))
                     .build();
         }
+        if (mutation instanceof ClusterMutation.AcquireResponseSnapshot acquire) {
+            ControlProto.ClusterMutation.AcquireResponseSnapshot.Builder out =
+                    ControlProto.ClusterMutation.AcquireResponseSnapshot.newBuilder().setSnapshot(acquire.snapshot());
+            if (acquire.source() instanceof ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf md) {
+                out.setMetadata(ControlProto.ClusterMutation.AcquireResponseSnapshot.MetadataOf.newBuilder().setTopic(md.topic()));
+            } else if (acquire.source() instanceof ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf co) {
+                out.setCoordinator(ControlProto.ClusterMutation.AcquireResponseSnapshot.CoordinatorOf.newBuilder().setGroup(co.group()));
+            }
+            return ControlProto.ClusterMutation.newBuilder().setAcquireResponseSnapshot(out).build();
+        }
         if (mutation instanceof ClusterMutation.ReplaceTlsCertificate swap) {
             return ControlProto.ClusterMutation.newBuilder()
                     .setReplaceTlsCertificate(ControlProto.ClusterMutation.ReplaceTlsCertificate.newBuilder()
@@ -793,6 +803,19 @@ public final class WireMapper {
                 }
                 case SET_CONTROLLER:
                     return new ClusterMutation.SetController(new BrokerId(mutation.getSetController().getBrokerId()));
+                case ACQUIRE_RESPONSE_SNAPSHOT: {
+                    ControlProto.ClusterMutation.AcquireResponseSnapshot acquire = mutation.getAcquireResponseSnapshot();
+                    switch (acquire.getSourceCase()) {
+                        case METADATA:
+                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
+                                    new ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf(acquire.getMetadata().getTopic()));
+                        case COORDINATOR:
+                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
+                                    new ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf(acquire.getCoordinator().getGroup()));
+                        default:
+                            throw new IllegalArgumentException("an acquisition names no source, or one not known to this version");
+                    }
+                }
                 case REPLACE_TLS_CERTIFICATE: {
                     ControlProto.ClusterMutation.ReplaceTlsCertificate swap = mutation.getReplaceTlsCertificate();
                     return new ClusterMutation.ReplaceTlsCertificate(swap.getCertificateChainPem(), swap.getPrivateKeyPem());
@@ -968,6 +991,7 @@ public final class WireMapper {
         } else if (action instanceof RuleAction.WithholdResponse) {
             ControlProto.RuleAction.WithholdResponse.Builder withhold = ControlProto.RuleAction.WithholdResponse.newBuilder();
             ((RuleAction.WithholdResponse) action).releaseAfter().ifPresent(d -> withhold.setReleaseAfterMillis((int) d.toMillis()));
+            ((RuleAction.WithholdResponse) action).replaceWithSnapshot().ifPresent(withhold::setReplaceWithSnapshot);
             builder.setWithholdResponse(withhold);
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
@@ -1135,9 +1159,11 @@ public final class WireMapper {
                         ? RuleAction.HoldRequest.after(bound(action.getHoldRequest().getReleaseAfterMillis()))
                         : new RuleAction.HoldRequest();
             case WITHHOLD_RESPONSE:
-                return action.getWithholdResponse().hasReleaseAfterMillis()
-                        ? RuleAction.WithholdResponse.after(bound(action.getWithholdResponse().getReleaseAfterMillis()))
-                        : new RuleAction.WithholdResponse();
+                return new RuleAction.WithholdResponse(
+                        action.getWithholdResponse().hasReleaseAfterMillis()
+                                ? Optional.of(bound(action.getWithholdResponse().getReleaseAfterMillis())) : Optional.empty(),
+                        action.getWithholdResponse().hasReplaceWithSnapshot()
+                                ? Optional.of(action.getWithholdResponse().getReplaceWithSnapshot()) : Optional.empty());
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -1246,6 +1272,9 @@ public final class WireMapper {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
+            builder.setResponseSnapshotAcquired(ControlProto.ScenarioEvent.ResponseSnapshotAcquired.newBuilder()
+                    .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));
         } else if (event instanceof ScenarioEvent.ConnectionStalled e) {
             ControlProto.ScenarioEvent.ConnectionStalled.Builder stalled =
                     ControlProto.ScenarioEvent.ConnectionStalled.newBuilder().setRuleId(e.ruleId().value());
@@ -1533,6 +1562,11 @@ public final class WireMapper {
                             e.hasResponseBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getResponseBytes())) : java.util.OptionalInt.empty(),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
+                }
+                case RESPONSE_SNAPSHOT_ACQUIRED: {
+                    ControlProto.ScenarioEvent.ResponseSnapshotAcquired e = event.getResponseSnapshotAcquired();
+                    return new ScenarioEvent.ResponseSnapshotAcquired(
+                            id, sequence, timestamp, e.getSnapshot(), e.getApiKey(), e.getApiVersion(), causedBy);
                 }
                 case CONNECTION_STALLED: {
                     ControlProto.ScenarioEvent.ConnectionStalled e = event.getConnectionStalled();

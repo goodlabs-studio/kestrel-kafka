@@ -818,6 +818,28 @@ final class RemoteScenarios {
                 }
                 case COMPACT_LOGS:
                     return new ClusterMutation.CompactLogs();
+                case ACQUIRE_RESPONSE_SNAPSHOT: {
+                    RemoteProto.AcquireResponseSnapshotMutation acquire = wire.getAcquireResponseSnapshot();
+                    if (!acquire.hasSnapshot() || acquire.getSnapshot().isBlank()) {
+                        throw new IllegalArgumentException("a snapshot must be named");
+                    }
+                    switch (acquire.getSourceCase()) {
+                        case METADATA:
+                            if (!acquire.getMetadata().hasTopic() || acquire.getMetadata().getTopic().isBlank()) {
+                                throw new IllegalArgumentException("the topic of a Metadata snapshot must be stated");
+                            }
+                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
+                                    new ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf(acquire.getMetadata().getTopic()));
+                        case COORDINATOR:
+                            if (!acquire.getCoordinator().hasGroup() || acquire.getCoordinator().getGroup().isBlank()) {
+                                throw new IllegalArgumentException("the group of a FindCoordinator snapshot must be stated");
+                            }
+                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
+                                    new ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf(acquire.getCoordinator().getGroup()));
+                        default:
+                            throw new IllegalArgumentException("a snapshot names the answer it keeps: a Metadata answer or a FindCoordinator answer");
+                    }
+                }
                 case SET_CONTROLLER: {
                     if (!wire.getSetController().hasBrokerId()) {
                         throw new IllegalArgumentException("broker_id must be stated (0 is a real broker, so not set is not 0)");

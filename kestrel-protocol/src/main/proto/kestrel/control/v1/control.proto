@@ -472,12 +472,30 @@ message ClusterMutation {
   // Makes the TLS endpoints present another certificate to every connection accepted from then on (a connection already accepted
   // keeps the one it handshook with). The private key is write-only: it is in no event, error, capability or witness. Its capability
   // is cluster.mutation.replace-tls-certificate.
+  // Keeps the cluster's answer to a Metadata or FindCoordinator request, right now, under a name, by a request of the backend's own to
+  // its own cluster (no rule matches it, no recorder observes it). It is the explicit form of a capture: the caller chooses the
+  // moment, and the acquisition is recorded as an event of its own (observation.event.response-snapshot-acquired). The snapshot is
+  // replayed by a rule, as any other. Capability cluster.mutation.acquire-response-snapshot.
+  message AcquireResponseSnapshot {
+    message MetadataOf {
+      string topic = 1;
+    }
+    message CoordinatorOf {
+      string group = 1;
+    }
+    string snapshot = 1;
+    oneof source {
+      MetadataOf metadata = 2;
+      CoordinatorOf coordinator = 3;
+    }
+  }
   message ReplaceTlsCertificate {
     string certificate_chain_pem = 1;
     string private_key_pem = 2;
   }
   oneof mutation {
     ReplaceTlsCertificate replace_tls_certificate = 16;
+    AcquireResponseSnapshot acquire_response_snapshot = 17;
     SetController set_controller = 15;
     ChangeScramCredential change_scram_credential = 14;
     SetFollowers set_followers = 12;
@@ -648,6 +666,10 @@ message RuleAction {
   // was withheld (cause HOLD_CAUSE_BOUND_EXPIRED); capability fault.before-send.withhold.api-N.bound.
   message WithholdResponse {
     optional uint32 release_after_millis = 1;
+    // When released, the response written is the snapshot of this name instead of the genuine one: a request held in flight while
+    // the cluster changed is answered with what the cluster said before (a snapshot acquired or captured earlier). Needs the replay
+    // capability of the API as well as the withhold cell. Not set is the genuine response.
+    optional string replace_with_snapshot = 2;
   }
   // Close the connection of the matched request with a TCP reset (RST) instead of an orderly close, so the peer
   // sees "connection reset" and never a clean end of stream (D2-03). Same phases as Disconnect; additive within
@@ -988,6 +1010,12 @@ message ScenarioEvent {
     string rule_id = 1;
     optional string connection_id = 2;
   }
+  // A response snapshot was acquired on purpose. Capability observation.event.response-snapshot-acquired.
+  message ResponseSnapshotAcquired {
+    string snapshot = 1;
+    int32 api_key = 2;
+    int32 api_version = 3;
+  }
   string event_id = 1;
   int64 sequence = 2;
   google.protobuf.Timestamp timestamp = 3;
@@ -1036,6 +1064,7 @@ message ScenarioEvent {
     ResponseWithheld response_withheld = 17;
     ResponseReleased response_released = 18;
     ConnectionStalled connection_stalled = 19;
+    ResponseSnapshotAcquired response_snapshot_acquired = 20;
   }
 }
 

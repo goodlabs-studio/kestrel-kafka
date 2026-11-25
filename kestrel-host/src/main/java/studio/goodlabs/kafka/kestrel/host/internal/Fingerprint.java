@@ -207,6 +207,13 @@ final class Fingerprint {
             // A set of brokers: the order a caller named them in is not part of the request.
             field(canonical, "followers", set.followers().stream().map(f -> f.value()).sorted().map(String::valueOf)
                     .collect(java.util.stream.Collectors.joining(",")));
+        } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot acquire) {
+            field(canonical, "snapshot", acquire.snapshot());
+            if (acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf md) {
+                field(canonical, "metadata", md.topic());
+            } else if (acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf co) {
+                field(canonical, "coordinator", co.group());
+            }
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetController set) {
             field(canonical, "broker", Integer.toString(set.broker().value()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost set) {
@@ -336,7 +343,9 @@ final class Fingerprint {
                         ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal");
             case WITHHOLD_RESPONSE:
                 return "withhold-response:" + (action.getWithholdResponse().hasReleaseAfterMillis()
-                        ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal");
+                        ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal")
+                        + (action.getWithholdResponse().hasReplaceWithSnapshot()
+                                ? ":replace:" + framed(action.getWithholdResponse().getReplaceWithSnapshot()) : "");
             case RESET_CONNECTION:
                 return "reset-connection";
             default:

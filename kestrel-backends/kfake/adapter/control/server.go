@@ -472,6 +472,21 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetSetController().GetBrokerId())
 		}
 		err2 = sess.SetController(int32(mut.GetSetController().GetBrokerId()))
+	case mut.GetAcquireResponseSnapshot() != nil:
+		acq := mut.GetAcquireResponseSnapshot()
+		if acq.GetSnapshot() == "" {
+			return nil, invalid(ctx, "an acquisition names its snapshot")
+		}
+		var request cluster.SnapshotRequest
+		switch {
+		case acq.GetMetadata() != nil && acq.GetMetadata().GetTopic() != "":
+			request.Topic = acq.GetMetadata().GetTopic()
+		case acq.GetCoordinator() != nil && acq.GetCoordinator().GetGroup() != "":
+			request.Group = acq.GetCoordinator().GetGroup()
+		default:
+			return nil, invalid(ctx, "an acquisition names the topic of a Metadata answer or the group of a FindCoordinator answer")
+		}
+		err2 = sess.AcquireResponseSnapshot(ctx, acq.GetSnapshot(), request)
 	case mut.GetReplaceTlsCertificate() != nil:
 		swap := mut.GetReplaceTlsCertificate()
 		if swap.GetCertificateChainPem() == "" || swap.GetPrivateKeyPem() == "" {
@@ -889,6 +904,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindResponseReleased:
 		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
 			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+	case recorder.KindResponseSnapshotAcquired:
+		out.Body = &wire.ScenarioEvent_ResponseSnapshotAcquired_{ResponseSnapshotAcquired: &wire.ScenarioEvent_ResponseSnapshotAcquired{
+			Snapshot: e.Snapshot, ApiKey: int32(e.API), ApiVersion: int32(e.Version)}}
 	case recorder.KindConnectionStalled:
 		out.Body = &wire.ScenarioEvent_ConnectionStalled_{ConnectionStalled: &wire.ScenarioEvent_ConnectionStalled{
 			RuleId: e.RuleID, ConnectionId: &e.ConnectionID}}
@@ -1161,6 +1179,7 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, err
 		}
 		rule.ReleaseAfter = bound
+		rule.ReplaceWith = a.WithholdResponse.GetReplaceWithSnapshot()
 	default:
 		return session.Rule{}, errors.New("the rule names no action")
 	}
