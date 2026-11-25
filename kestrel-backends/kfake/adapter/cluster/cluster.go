@@ -427,6 +427,19 @@ func (c *Cluster) SetBrokerAvailability(id int32, a Availability) error {
 	return c.tr.SetAvailability(port, a)
 }
 
+// CloseBrokerConnections closes, in order, the connections a member broker had admitted. Unlike SetBrokerAvailability it
+// leaves the broker available (a connection dialled right after is served), and unlike RemoveBroker it leaves it a member.
+// Membership, endpoint, logs, leadership and what Metadata advertises are untouched, and so are the connections of every
+// other broker. It returns once the connections are closed locally (see Transport.CloseConnections). An unknown broker is
+// ErrNotFound, never a no-op.
+func (c *Cluster) CloseBrokerConnections(id int32) error {
+	port, err := c.portOf(id)
+	if err != nil {
+		return err
+	}
+	return c.tr.CloseConnections(port)
+}
+
 // SetApiVersionCeiling lowers the maximum version of api that broker (every broker when nil) advertises to max, or restores the
 // native maximum when max is nil. See ceiling.go.
 func (c *Cluster) SetApiVersionCeiling(broker *int32, api int16, max *int16) error {

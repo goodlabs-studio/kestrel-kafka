@@ -71,6 +71,7 @@ class KfakeBackendContractTest
                 MutationCapabilityContract,
                 BrokerLifecycleContract,
                 studio.goodlabs.kafka.kestrel.contract.BrokerAvailabilityContract,
+                studio.goodlabs.kafka.kestrel.contract.CloseBrokerConnectionsContract,
                 studio.goodlabs.kafka.kestrel.contract.MutationTriggerContract,
                 studio.goodlabs.kafka.kestrel.contract.PartialErrorContract,
                 studio.goodlabs.kafka.kestrel.contract.ApiCeilingContract,
@@ -409,6 +410,16 @@ class KfakeBackendContractTest
 
     @Override
     public Optional<MembershipView> availabilityMembershipView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ConnectionTraffic> closeConnectionsTraffic() {
+        return Optional.of(new RawConnectionTraffic());
+    }
+
+    @Override
+    public Optional<MembershipView> closeConnectionsMembershipView() {
         return Optional.of(traffic());
     }
 

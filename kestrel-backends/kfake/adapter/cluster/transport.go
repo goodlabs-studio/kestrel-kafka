@@ -65,6 +65,9 @@ const (
 	CloseBrokerUnavailable
 	// CloseBrokerCrashed is a reset because of an explicit simulated crash of the broker.
 	CloseBrokerCrashed
+	// CloseConnectionsClosed is a close, in order, because an explicit mutation closed the connections the broker had
+	// admitted; the broker stayed a member of the cluster and stayed available.
+	CloseConnectionsClosed
 )
 
 // Availability is whether a broker admits connections. It is independent of the broker's membership: an unavailable
@@ -1492,14 +1495,55 @@ func (t *Transport) SetAvailability(port string, a Availability) error {
 	if a == Available {
 		return nil
 	}
+	return t.awaitGone(port, nil)
+}
+
+// CloseConnections closes, in order, every connection the broker listening on port had admitted when the call took its
+// snapshot, without touching the availability gate: the broker stays available, so a connection dialled afterwards is admitted
+// and served. The snapshot is taken under the lock that admission takes, so a connection is either in it or was admitted after
+// it; none that was admitted before escapes. Each connection reports one close with the reason CloseConnectionsClosed, except one
+// that something else was already closing, which keeps that cause. It returns once every connection of the snapshot is closed
+// locally (a connection admitted after the snapshot is not waited for), which says nothing of whether remote clients noticed.
+func (t *Transport) CloseConnections(port string) error {
+	t.mu.Lock()
+	if t.shutdown {
+		t.mu.Unlock()
+		return errors.New("transport: the cluster is being released")
+	}
+	var conns []*tconn
+	for c := range t.conns {
+		if c.port == port {
+			conns = append(conns, c)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.closeBecause(&closeCause{reason: CloseConnectionsClosed})
+	}
+	return t.awaitGone(port, conns)
+}
+
+// awaitGone waits until the connections of port are out of the live set: every one of them when only is nil (the gate is
+// closed, so none can arrive), else exactly those of only. It is bounded: a connection that something else was closing is
+// waited for, but not forever.
+func (t *Transport) awaitGone(port string, only []*tconn) error {
 	deadline := time.Now().Add(availabilityBarrier)
 	for {
 		t.mu.Lock()
 		left := false
-		for c := range t.conns {
-			if c.port == port {
-				left = true
-				break
+		if only == nil {
+			for c := range t.conns {
+				if c.port == port {
+					left = true
+					break
+				}
+			}
+		} else {
+			for _, c := range only {
+				if _, live := t.conns[c]; live {
+					left = true
+					break
+				}
 			}
 		}
 		t.mu.Unlock()

@@ -927,6 +927,11 @@ final class RemoteScenarios {
                     }
                     return new ClusterMutation.SetBrokerAvailability(new BrokerId(set.getBrokerId()), availability);
                 }
+                case CLOSE_BROKER_CONNECTIONS:
+                    if (!wire.getCloseBrokerConnections().hasBrokerId()) {
+                        throw new IllegalArgumentException("broker_id must be stated");
+                    }
+                    return new ClusterMutation.CloseBrokerConnections(new BrokerId(wire.getCloseBrokerConnections().getBrokerId()));
                 default:
                     throw new IllegalArgumentException("it states no mutation kind");
             }

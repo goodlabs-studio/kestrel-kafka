@@ -37,6 +37,10 @@ const (
 	SetBrokerAvailability        = "cluster.mutation.set-broker-availability"
 	SetBrokerAvailabilityCrashed = "cluster.mutation.set-broker-availability.crashed"
 
+	// CloseBrokerConnections closes, in order, the connections a member broker had admitted and leaves it available and a member:
+	// the wrapper over the listener does it, so a connection dialled right after is served and nothing else changes.
+	CloseBrokerConnections = "cluster.mutation.close-broker-connections"
+
 	// SetApiVersionCeiling lowers the maximum version of an API that a broker (or every broker) advertises, and restores it.
 	// It lowers only, closes nothing and enforces nothing (ADR-0015 amendment, "advertised ceilings").
 	SetApiVersionCeiling = "cluster.mutation.set-api-version-ceiling"
@@ -446,7 +450,7 @@ func Advertised() []string {
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
-		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
+		AdvanceLogStart, RehashCoordinators, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, ResponseErrors, RequestBytes, ResponseBytes,

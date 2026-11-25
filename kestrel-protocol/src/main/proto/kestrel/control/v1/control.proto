@@ -436,6 +436,12 @@ message ClusterMutation {
     uint32 broker_id = 1;
     BrokerAvailability availability = 2;
   }
+  // Closes, in order, every connection the broker has already admitted; the broker stays a member and available (a connection
+  // dialled afterwards is admitted and served). Each closed connection reports one close with CONNECTIONS_CLOSED. The call
+  // returns once they are closed locally.
+  message CloseBrokerConnections {
+    uint32 broker_id = 1;
+  }
   // Lowers the maximum version of an API that a broker (every broker when broker_id is not set) ADVERTISES in ApiVersions, or
   // restores the native maximum when max_version is not set. It never raises, closes nothing and enforces nothing.
   message SetApiVersionCeiling {
@@ -503,6 +509,7 @@ message ClusterMutation {
     ReplaceTlsCertificate replace_tls_certificate = 16;
     AcquireResponseSnapshot acquire_response_snapshot = 17;
     SetControllerForwarding set_controller_forwarding = 18;
+    CloseBrokerConnections close_broker_connections = 19;
     SetController set_controller = 15;
     ChangeScramCredential change_scram_credential = 14;
     SetFollowers set_followers = 12;
@@ -851,6 +858,8 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE = 6;
   // An explicit simulated crash reset the connection (RST). A reset the backend did not cause is never this.
   CONNECTION_CLOSE_REASON_BROKER_CRASHED = 7;
+  // An explicit mutation closed the broker's connections in order; the broker stayed a member and available. Not an outage.
+  CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED = 8;
 }
 
 message PartitionReference {

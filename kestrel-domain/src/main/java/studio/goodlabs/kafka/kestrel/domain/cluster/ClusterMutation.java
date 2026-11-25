@@ -155,6 +155,25 @@ public sealed interface ClusterMutation {
     }
 
     /**
+     * Closes, in order, every connection the broker has already admitted, without touching its availability or its
+     * membership. Completion means those connections are closed locally, each reporting one close with the reason
+     * {@code CONNECTIONS_CLOSED}; it does not mean a remote client has noticed. The broker stays a member and
+     * available: a connection dialled afterwards is admitted at the same endpoint and served, and its endpoint, logs,
+     * leadership and advertised metadata are not touched. Other brokers' connections are untouched. An unknown broker
+     * is an error, never a no-op.
+     */
+    record CloseBrokerConnections(BrokerId brokerId) implements ClusterMutation {
+        public CloseBrokerConnections {
+            Objects.requireNonNull(brokerId, "brokerId");
+        }
+
+        @Override
+        public String kind() {
+            return "close-broker-connections";
+        }
+    }
+
+    /**
      * Lowers the maximum version of {@code api} that a broker (every broker when none is named) <em>advertises</em> in its
      * ApiVersions answer, or restores the native maximum when {@code maxVersion} is empty. It never raises a maximum, closes no
      * connection and enforces nothing: a request above the advertised ceiling that the backend natively supports is still
