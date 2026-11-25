@@ -124,6 +124,9 @@ final class RemoteEvents {
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
+            if (!e.details().isEmpty()) {
+                observed.setDetails(toWire(e.details()));
+            }
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             RemoteProto.ObservedEvent.RuleMatched.Builder matched = RemoteProto.ObservedEvent.RuleMatched.newBuilder()
@@ -194,6 +197,49 @@ final class RemoteEvents {
                     + ": add it to the remote schema and to RemoteEvents");
         }
         return builder.build();
+    }
+
+    /** The remote form of the details of a request: a member is set exactly when the session reported it, never defaulted. */
+    private static RemoteProto.RequestDetails toWire(studio.goodlabs.kafka.kestrel.domain.event.RequestDetails details) {
+        RemoteProto.RequestDetails.Builder wire = RemoteProto.RequestDetails.newBuilder();
+        details.coordinatorKeys().ifPresent(keys -> {
+            RemoteProto.CoordinatorKeys.Builder out =
+                    RemoteProto.CoordinatorKeys.newBuilder().addAllKeys(keys.keys()).setTruncated(keys.truncated());
+            keys.keyType().ifPresent(out::setKeyType);
+            wire.setCoordinatorKeys(out);
+        });
+        details.groups().ifPresent(groups -> wire.setGroups(
+                RemoteProto.RequestGroups.newBuilder().addAllGroups(groups.groups()).setTruncated(groups.truncated())));
+        details.topics().ifPresent(topics -> {
+            RemoteProto.RequestTopics.Builder out =
+                    RemoteProto.RequestTopics.newBuilder().setAllTopics(topics.allTopics()).setTruncated(topics.truncated());
+            for (studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target target : topics.targets()) {
+                RemoteProto.RequestTopics.Target.Builder t = RemoteProto.RequestTopics.Target.newBuilder();
+                if (target.topic() instanceof TopicReference.Resolved resolved) {
+                    t.setTopicName(resolved.name());
+                } else if (target.topic() instanceof TopicReference.Unresolved unresolved) {
+                    t.setTopicId(unresolved.id());
+                } else {
+                    throw new IllegalStateException("unmapped topic reference " + target.topic());
+                }
+                target.partition().ifPresent(t::setPartition);
+                out.addTargets(t);
+            }
+            wire.setTopics(out);
+        });
+        details.produceAcks().ifPresent(wire::setProduceAcks);
+        details.produceCompression().ifPresent(compression -> {
+            RemoteProto.ProduceCompression.Builder out =
+                    RemoteProto.ProduceCompression.newBuilder().setTruncated(compression.truncated());
+            for (studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec batch : compression.batches()) {
+                out.addBatches(RemoteProto.ProduceCompression.BatchCodec.newBuilder()
+                        .setPartition(toWire(batch.partition()))
+                        .setCodec(batch.codec()));
+            }
+            wire.setProduceCompression(out);
+        });
+        details.endTxnCommit().ifPresent(wire::setEndTxnCommit);
+        return wire.build();
     }
 
     private static RemoteProto.PartitionReference toWire(PartitionReference partition) {

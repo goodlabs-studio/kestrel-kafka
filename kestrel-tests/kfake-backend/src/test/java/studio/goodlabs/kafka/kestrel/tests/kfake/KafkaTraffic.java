@@ -36,6 +36,7 @@ import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.TransactionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.DetailRequest;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
@@ -308,6 +309,13 @@ final class KafkaTraffic
                 NativeAnswerProbe.ask(session.bootstrapEndpoints().addresses().get(0), request);
         waitForRecordedEvents(session);
         return answered;
+    }
+
+    /** A request written by hand for its details, on a connection of its own. */
+    @Override
+    public void sendByHand(ClusterSession session, DetailRequest request) {
+        NativeDetailTraffic.send(session.bootstrapEndpoints().addresses().get(0), request);
+        waitForRecordedEvents(session);
     }
 
     /** A consumer that asks for an offset far beyond the end of the log, so the Fetch reports the partition out of range. */

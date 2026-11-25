@@ -20,6 +20,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
+import studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
@@ -28,8 +29,12 @@ import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestDetails;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestGroups;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
@@ -165,7 +170,39 @@ public final class ObservingBackend implements ClusterBackend {
         /** A closed connection is reported closed twice. */
         CLOSE_REPORTED_TWICE,
         /** A connection is named whether or not the capability is advertised (a default). */
-        CONNECTION_NAMED_WITHOUT_CAPABILITY
+        CONNECTION_NAMED_WITHOUT_CAPABILITY,
+        /** A FindCoordinator reports key type 0 whether or not the wire carried one, and for a transaction lookup too. */
+        DETAILS_KEY_TYPE_DEFAULTED,
+        /** Only the first key of a batched FindCoordinator is reported. */
+        DETAILS_KEYS_FIRST_ONLY,
+        /** The keys of a FindCoordinator are reported sorted, not in the order the wire named them. */
+        DETAILS_KEYS_SORTED,
+        /** A list that is cut to the bound is reported as complete. */
+        DETAILS_CUT_UNMARKED,
+        /** A list is never cut: a request naming thousands of entries produces an event with all of them. */
+        DETAILS_UNBOUNDED,
+        /** Every request is reported with a group, and a Produce with a commit flag. */
+        DETAILS_ON_EVERY_REQUEST,
+        /** A LeaveGroup from version 3 reports no group. */
+        DETAILS_LEAVE_GROUP_V3_NO_GROUP,
+        /** An OffsetFetch of several groups reports only the first. */
+        DETAILS_GROUPS_FIRST_ONLY,
+        /** A Metadata for every topic is reported as one for no topic. */
+        DETAILS_ALL_TOPICS_AS_NONE,
+        /** The partitions of a ListOffsets are dropped, leaving the topics only. */
+        DETAILS_PARTITIONS_DROPPED,
+        /** The acks of every Produce are reported as -1. */
+        DETAILS_ACKS_DEFAULTED,
+        /** Acks 0 is reported as not carried. */
+        DETAILS_ACKS_ZERO_ABSENT,
+        /** Only the first batch of a Produce is reported for its codec. */
+        DETAILS_COMPRESSION_FIRST_BATCH_ONLY,
+        /** Every batch is reported as uncompressed. */
+        DETAILS_COMPRESSION_ALWAYS_NONE,
+        /** An EndTxn is always reported as a commit. */
+        DETAILS_END_TXN_ALWAYS_COMMIT,
+        /** An abort is reported as no commit flag at all. */
+        DETAILS_END_TXN_ABORT_ABSENT
     }
 
     /** One deliberate departure from the state witness contract (#62): each must be caught by {@link StateWitnessContract}. */
@@ -1076,6 +1113,12 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_ERRORS,
             ObservationCapabilities.REQUEST_BYTES,
             ObservationCapabilities.RESPONSE_BYTES,
+            ObservationCapabilities.COORDINATOR_KEYS,
+            ObservationCapabilities.GROUPS,
+            ObservationCapabilities.TOPICS,
+            ObservationCapabilities.PRODUCE_ACKS,
+            ObservationCapabilities.PRODUCE_COMPRESSION,
+            ObservationCapabilities.END_TXN_COMMIT,
             ObservationCapabilities.REQUEST_CONNECTION,
             ObservationCapabilities.RESPONSE_CONNECTION,
             ObservationCapabilities.CONNECTION_CLOSED_CONNECTION);
@@ -1389,6 +1432,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public ResponseErrors askByHand(ClusterSession session, HandRequest request) {
                 return ((Session) session).handleHandRequest(request);
+            }
+
+            @Override
+            public void sendByHand(ClusterSession session, DetailRequest request) {
+                ((Session) session).handleDetailRequest(request);
             }
 
             @Override
@@ -3976,6 +4024,7 @@ public final class ObservingBackend implements ClusterBackend {
                                 : java.util.OptionalInt.empty(),
                         false,
                         named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        ordinaryProduceDetails(),
                         Optional.empty())));
             }
             EventId last = observed;
@@ -4166,8 +4215,29 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        /** What the ordinary Produce of this double carries: acks all and one uncompressed batch, behind each capability. */
+        private RequestDetails ordinaryProduceDetails() {
+            return new RequestDetails(
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    has(ObservationCapabilities.PRODUCE_ACKS) ? java.util.OptionalInt.of(-1) : java.util.OptionalInt.empty(),
+                    has(ObservationCapabilities.PRODUCE_COMPRESSION)
+                            ? Optional.of(new ProduceCompression(
+                                    List.of(new ProduceCompression.BatchCodec(
+                                            ObservationTraffic.DETAIL_PARTITION, ProduceCompression.NONE)), false))
+                            : Optional.empty(),
+                    Optional.empty());
+        }
+
         /** A static member's JoinGroup without an id, the JoinGroup that carries the assigned id, then Sync and Heartbeat. */
         void handleGroupMember(String group, String instance) {
+            // The member looks its coordinator up first, as a consumer does, and asks for its committed offsets.
+            observeWithDetails(KafkaApiKey.of(10), (short) 4, !has(ObservationCapabilities.COORDINATOR_KEYS)
+                    ? RequestDetails.NONE
+                    : RequestDetails.ofCoordinatorKeys(new CoordinatorKeys(
+                            java.util.OptionalInt.of(CoordinatorKeys.GROUP), List.of(group), false)));
+            observeWithDetails(KafkaApiKey.of(9), (short) 8, has(ObservationCapabilities.GROUPS)
+                    ? RequestDetails.ofGroups(new RequestGroups(List.of(group), false))
+                    : RequestDetails.NONE);
             Optional<String> instanceId = flaw == Flaw.GROUP_INSTANCE_DROPPED ? Optional.empty() : Optional.of(instance);
             Optional<String> assigned = Optional.of(flaw == Flaw.GROUP_MEMBER_ID_EMPTY ? "" : "member-1");
             java.util.OptionalInt joinGeneration =
@@ -4199,7 +4269,10 @@ public final class ObservingBackend implements ClusterBackend {
                                     new ResponseErrors.EntityError(
                                             new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(0), Optional.of(group))),
                     false);
-            answered(KafkaApiKey.of(9), (short) 9, committed);
+            answered(KafkaApiKey.of(9), (short) 9, committed,
+                    has(ObservationCapabilities.GROUPS)
+                            ? RequestDetails.ofGroups(new RequestGroups(List.of(group), false))
+                            : RequestDetails.NONE);
         }
 
         /**
@@ -4263,17 +4336,23 @@ public final class ObservingBackend implements ClusterBackend {
             }
             boolean wrongRequest = flaw == Flaw.ERRORS_SASL_WRONG_REQUEST
                     && hand == ObservationTraffic.HandRequest.SASL_HANDSHAKE_UNSUPPORTED_MECHANISM;
-            answered(KafkaApiKey.of(hand.api()), version, new ResponseErrors(top, entities, false), wrongRequest);
+            answered(KafkaApiKey.of(hand.api()), version, new ResponseErrors(top, entities, false), wrongRequest, RequestDetails.NONE);
             return truth;
         }
 
         /** A request of some other API and the response written for it, with the errors that response reported. */
         private void answered(KafkaApiKey api, short version, ResponseErrors errors) {
-            answered(api, version, errors, false);
+            answered(api, version, errors, false, RequestDetails.NONE);
+        }
+
+        /** As above, for a request that carried {@code details}. */
+        private void answered(KafkaApiKey api, short version, ResponseErrors errors, RequestDetails details) {
+            answered(api, version, errors, false, details);
         }
 
         /** As above; {@code responseToAnother} writes the response against a request that is not the one that was asked. */
-        private void answered(KafkaApiKey api, short version, ResponseErrors errors, boolean responseToAnother) {
+        private void answered(
+                KafkaApiKey api, short version, ResponseErrors errors, boolean responseToAnother, RequestDetails details) {
             long requestNumber;
             synchronized (lock) {
                 requestNumber = ++requests;
@@ -4284,13 +4363,116 @@ public final class ObservingBackend implements ClusterBackend {
                 return;
             }
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty())));
+                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                    Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(), details,
+                    Optional.empty())));
             if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
                         eventId(seq), seq, Instant.now(), respondedTo, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         Optional.of(observed)));
             }
+        }
+
+        /**
+         * A request written by hand for its details. What the double reports is what the request carried
+         * ({@link ObservationTraffic.DetailRequest#carries()}), bounded as the contract says, behind the capability of each
+         * detail and with the deliberate flaw of the double, if it has one.
+         */
+        void handleDetailRequest(ObservationTraffic.DetailRequest request) {
+            observeWithDetails(KafkaApiKey.of(request.api()), (short) request.version(), reportedDetails(request));
+        }
+
+        private void observeWithDetails(KafkaApiKey api, short version, RequestDetails details) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                        Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(), details,
+                        Optional.empty()));
+            }
+        }
+
+        /** The details this double reports for {@code request}: the truth, bounded and gated, then the flaw. */
+        private RequestDetails reportedDetails(ObservationTraffic.DetailRequest request) {
+            RequestDetails truth = request.carries();
+            int bound = flaw == Flaw.DETAILS_UNBOUNDED ? Integer.MAX_VALUE : RequestDetails.MAX_LIST_ENTRIES;
+            boolean marks = flaw != Flaw.DETAILS_CUT_UNMARKED;
+            RequestDetails out = RequestDetails.NONE;
+            if (has(ObservationCapabilities.COORDINATOR_KEYS) && truth.coordinatorKeys().isPresent()) {
+                CoordinatorKeys keys = truth.coordinatorKeys().get();
+                List<String> kept = keys.keys();
+                if (flaw == Flaw.DETAILS_KEYS_FIRST_ONLY) {
+                    kept = kept.subList(0, 1);
+                }
+                if (flaw == Flaw.DETAILS_KEYS_SORTED) {
+                    kept = kept.stream().sorted().toList();
+                }
+                boolean cut = kept.size() > bound;
+                kept = cut ? kept.subList(0, bound) : kept;
+                java.util.OptionalInt type = flaw == Flaw.DETAILS_KEY_TYPE_DEFAULTED
+                        ? java.util.OptionalInt.of(CoordinatorKeys.GROUP)
+                        : keys.keyType();
+                out = out.withCoordinatorKeys(new CoordinatorKeys(type, kept, cut && marks));
+            }
+            if (has(ObservationCapabilities.GROUPS) && truth.groups().isPresent()
+                    && !(flaw == Flaw.DETAILS_LEAVE_GROUP_V3_NO_GROUP && request == ObservationTraffic.DetailRequest.LEAVE_GROUP_V3)) {
+                List<String> groups = truth.groups().get().groups();
+                if (flaw == Flaw.DETAILS_GROUPS_FIRST_ONLY) {
+                    groups = groups.subList(0, 1);
+                }
+                boolean cut = groups.size() > bound;
+                out = out.withGroups(new RequestGroups(cut ? groups.subList(0, bound) : groups, cut && marks));
+            }
+            if (has(ObservationCapabilities.TOPICS) && truth.topics().isPresent()) {
+                RequestTopics topics = truth.topics().get();
+                List<RequestTopics.Target> targets = topics.targets();
+                if (flaw == Flaw.DETAILS_PARTITIONS_DROPPED) {
+                    targets = targets.stream().map(t -> new RequestTopics.Target(t.topic(), java.util.OptionalInt.empty())).toList();
+                }
+                boolean cut = targets.size() > bound;
+                out = out.withTopics(new RequestTopics(
+                        topics.allTopics() && flaw != Flaw.DETAILS_ALL_TOPICS_AS_NONE,
+                        cut ? targets.subList(0, bound) : targets, cut && marks));
+            }
+            if (has(ObservationCapabilities.PRODUCE_ACKS) && truth.produceAcks().isPresent()
+                    && !(flaw == Flaw.DETAILS_ACKS_ZERO_ABSENT && truth.produceAcks().getAsInt() == 0)) {
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
+                        java.util.OptionalInt.of(flaw == Flaw.DETAILS_ACKS_DEFAULTED ? -1 : truth.produceAcks().getAsInt()),
+                        out.produceCompression(), out.endTxnCommit());
+            }
+            if (has(ObservationCapabilities.PRODUCE_COMPRESSION) && truth.produceCompression().isPresent()) {
+                List<ProduceCompression.BatchCodec> batches = truth.produceCompression().get().batches();
+                if (flaw == Flaw.DETAILS_COMPRESSION_FIRST_BATCH_ONLY) {
+                    batches = batches.subList(0, 1);
+                }
+                if (flaw == Flaw.DETAILS_COMPRESSION_ALWAYS_NONE) {
+                    batches = batches.stream()
+                            .map(b -> new ProduceCompression.BatchCodec(b.partition(), ProduceCompression.NONE)).toList();
+                }
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(), out.produceAcks(),
+                        Optional.of(new ProduceCompression(batches, false)), out.endTxnCommit());
+            }
+            if (has(ObservationCapabilities.END_TXN_COMMIT) && truth.endTxnCommit().isPresent()
+                    && !(flaw == Flaw.DETAILS_END_TXN_ABORT_ABSENT && !truth.endTxnCommit().get())) {
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(), out.produceAcks(),
+                        out.produceCompression(),
+                        Optional.of(flaw == Flaw.DETAILS_END_TXN_ALWAYS_COMMIT || truth.endTxnCommit().get()));
+            }
+            if (flaw == Flaw.DETAILS_ON_EVERY_REQUEST) {
+                if (has(ObservationCapabilities.GROUPS) && out.groups().isEmpty()) {
+                    out = out.withGroups(new RequestGroups(List.of("detail-group-a"), false));
+                }
+                if (has(ObservationCapabilities.END_TXN_COMMIT) && out.endTxnCommit().isEmpty()) {
+                    out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(), out.produceAcks(),
+                            out.produceCompression(), Optional.of(false));
+                }
+            }
+            return out;
         }
 
         /** Heartbeats of a consumer-protocol member: epoch 0 to join, then 1 once it is assigned. */

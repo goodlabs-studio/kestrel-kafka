@@ -36,6 +36,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
@@ -43,7 +44,11 @@ import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestDetails;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestGroups;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
@@ -1268,6 +1273,9 @@ public final class WireMapper {
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
+            if (!e.details().isEmpty()) {
+                observed.setDetails(toWire(e.details()));
+            }
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             ControlProto.ScenarioEvent.RuleMatched.Builder matched = ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -1365,6 +1373,106 @@ public final class WireMapper {
                     .setBaseSequence(batch.baseSequence()));
         }
         return wire.build();
+    }
+
+    /** The wire form of the details of a request: a member is set exactly when the domain reports it. */
+    private static ControlProto.RequestDetails toWire(RequestDetails details) {
+        ControlProto.RequestDetails.Builder wire = ControlProto.RequestDetails.newBuilder();
+        details.coordinatorKeys().ifPresent(keys -> {
+            ControlProto.CoordinatorKeys.Builder out =
+                    ControlProto.CoordinatorKeys.newBuilder().addAllKeys(keys.keys()).setTruncated(keys.truncated());
+            keys.keyType().ifPresent(out::setKeyType);
+            wire.setCoordinatorKeys(out);
+        });
+        details.groups().ifPresent(groups -> wire.setGroups(
+                ControlProto.RequestGroups.newBuilder().addAllGroups(groups.groups()).setTruncated(groups.truncated())));
+        details.topics().ifPresent(topics -> {
+            ControlProto.RequestTopics.Builder out =
+                    ControlProto.RequestTopics.newBuilder().setAllTopics(topics.allTopics()).setTruncated(topics.truncated());
+            for (RequestTopics.Target target : topics.targets()) {
+                ControlProto.RequestTopics.Target.Builder t = ControlProto.RequestTopics.Target.newBuilder();
+                if (target.topic() instanceof TopicReference.Resolved resolved) {
+                    t.setTopicName(resolved.name());
+                } else if (target.topic() instanceof TopicReference.Unresolved unresolved) {
+                    t.setTopicId(unresolved.id());
+                } else {
+                    throw new IllegalStateException("unmapped topic reference " + target.topic());
+                }
+                target.partition().ifPresent(t::setPartition);
+                out.addTargets(t);
+            }
+            wire.setTopics(out);
+        });
+        details.produceAcks().ifPresent(wire::setProduceAcks);
+        details.produceCompression().ifPresent(compression -> {
+            ControlProto.ProduceCompression.Builder out =
+                    ControlProto.ProduceCompression.newBuilder().setTruncated(compression.truncated());
+            for (ProduceCompression.BatchCodec batch : compression.batches()) {
+                out.addBatches(ControlProto.ProduceCompression.BatchCodec.newBuilder()
+                        .setPartition(toWire(batch.partition()))
+                        .setCodec(batch.codec()));
+            }
+            wire.setProduceCompression(out);
+        });
+        details.endTxnCommit().ifPresent(wire::setEndTxnCommit);
+        return wire.build();
+    }
+
+    /** The domain form of the details of a request; a malformed member is a protocol violation, never a default. */
+    private static RequestDetails detailsFromWire(ControlProto.RequestDetails details) {
+        Optional<CoordinatorKeys> keys = Optional.empty();
+        if (details.hasCoordinatorKeys()) {
+            ControlProto.CoordinatorKeys wire = details.getCoordinatorKeys();
+            if (wire.hasKeyType() && (wire.getKeyType() < Byte.MIN_VALUE || wire.getKeyType() > Byte.MAX_VALUE)) {
+                throw new IllegalArgumentException("coordinator key type out of range: " + wire.getKeyType());
+            }
+            keys = Optional.of(new CoordinatorKeys(
+                    wire.hasKeyType() ? java.util.OptionalInt.of(wire.getKeyType()) : java.util.OptionalInt.empty(),
+                    wire.getKeysList(),
+                    wire.getTruncated()));
+        }
+        Optional<RequestGroups> groups = details.hasGroups()
+                ? Optional.of(new RequestGroups(details.getGroups().getGroupsList(), details.getGroups().getTruncated()))
+                : Optional.empty();
+        Optional<RequestTopics> topics = Optional.empty();
+        if (details.hasTopics()) {
+            List<RequestTopics.Target> targets = new ArrayList<>();
+            for (ControlProto.RequestTopics.Target target : details.getTopics().getTargetsList()) {
+                TopicReference topic;
+                if (target.getTopicCase() == ControlProto.RequestTopics.Target.TopicCase.TOPIC_NAME) {
+                    topic = new TopicReference.Resolved(target.getTopicName());
+                } else if (target.getTopicCase() == ControlProto.RequestTopics.Target.TopicCase.TOPIC_ID) {
+                    topic = new TopicReference.Unresolved(target.getTopicId());
+                } else {
+                    throw new IllegalArgumentException("a topic target names no topic");
+                }
+                targets.add(new RequestTopics.Target(
+                        topic, target.hasPartition() ? java.util.OptionalInt.of(target.getPartition()) : java.util.OptionalInt.empty()));
+            }
+            topics = Optional.of(new RequestTopics(details.getTopics().getAllTopics(), targets, details.getTopics().getTruncated()));
+        }
+        if (details.hasProduceAcks()
+                && (details.getProduceAcks() < Short.MIN_VALUE || details.getProduceAcks() > Short.MAX_VALUE)) {
+            throw new IllegalArgumentException("produce acks out of range: " + details.getProduceAcks());
+        }
+        Optional<ProduceCompression> compression = Optional.empty();
+        if (details.hasProduceCompression()) {
+            List<ProduceCompression.BatchCodec> batches = new ArrayList<>();
+            for (ControlProto.ProduceCompression.BatchCodec batch : details.getProduceCompression().getBatchesList()) {
+                if (!batch.hasPartition()) {
+                    throw new IllegalArgumentException("a batch codec names no partition");
+                }
+                batches.add(new ProduceCompression.BatchCodec(partitionFromWire(batch.getPartition()), batch.getCodec()));
+            }
+            compression = Optional.of(new ProduceCompression(batches, details.getProduceCompression().getTruncated()));
+        }
+        return new RequestDetails(
+                keys,
+                groups,
+                topics,
+                details.hasProduceAcks() ? java.util.OptionalInt.of(details.getProduceAcks()) : java.util.OptionalInt.empty(),
+                compression,
+                details.hasEndTxnCommit() ? Optional.of(details.getEndTxnCommit()) : Optional.empty());
     }
 
     private static ControlProto.GroupMember toWire(GroupMember group) {
@@ -1553,6 +1661,7 @@ public final class WireMapper {
                             e.hasRequestBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getRequestBytes())) : java.util.OptionalInt.empty(),
                             e.getResponseAttributionUnknown(),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
+                            e.hasDetails() ? detailsFromWire(e.getDetails()) : RequestDetails.NONE,
                             causedBy);
                 }
                 case RULE_MATCHED: {

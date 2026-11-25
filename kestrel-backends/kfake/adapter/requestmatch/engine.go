@@ -254,6 +254,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	producer := identityOf(e.c, r)
 	fetchSession := fetchSessionOf(r)
 	group := groupMemberOf(r)
+	details := detailsOf(e.c, r)
 	groupID, _ := groupIDOf(r)
 	node := e.c.CurrentNode()
 	var bytes *int
@@ -286,6 +287,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Producer:     producer,
 		FetchSession: fetchSession,
 		Group:        group,
+		Details:      details,
 		GroupID:      groupID,
 		Bytes:        bytes,
 		Connection:   connection,

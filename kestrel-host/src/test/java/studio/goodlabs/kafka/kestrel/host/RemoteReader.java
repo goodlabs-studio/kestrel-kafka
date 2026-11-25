@@ -288,6 +288,39 @@ final class RemoteReader {
         }
     }
 
+    enum KeyTypeReading {
+        NOT_REPORTED,
+        GROUP,
+        TRANSACTION,
+        SHARE,
+        UNRECOGNISED
+    }
+
+    /**
+     * How a coordinator key type is read: not set is no key type (version 0 has none), 0, 1 and 2 are what they name, and any
+     * other number is a value of a newer schema that is kept as unrecognised and never read as a group.
+     */
+    KeyTypeReading keyType(RemoteProto.CoordinatorKeys keys) {
+        if (!keys.hasKeyType()) {
+            return KeyTypeReading.NOT_REPORTED;
+        }
+        switch (keys.getKeyType()) {
+            case 0:
+                return KeyTypeReading.GROUP;
+            case 1:
+                return KeyTypeReading.TRANSACTION;
+            case 2:
+                return KeyTypeReading.SHARE;
+            default:
+                return KeyTypeReading.UNRECOGNISED;
+        }
+    }
+
+    /** A list of a request's details is whole only when it was not cut: a reader never concludes "not named" from a prefix. */
+    boolean isWhole(boolean truncated) {
+        return !truncated;
+    }
+
     enum ConnectionRuleReading {
         ARMED,
         DISARMED,

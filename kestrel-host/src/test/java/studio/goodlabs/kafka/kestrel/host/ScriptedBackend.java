@@ -531,6 +531,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             record(false);
         }
 
+        /** One request of {@code api} that reports {@code details}, so a detail is present on exactly this event. */
+        void requestWithDetails(int api, int version, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails details) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.RequestObserved(
+                        new EventId("e" + seq), seq, Instant.now(), new RequestId("r" + (++requests)), KafkaApiKey.of(api),
+                        (short) version, 1, List.of(), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), false, Optional.empty(), details, Optional.empty()));
+                lock.notifyAll();
+            }
+        }
+
         /** One request that also carries a producer identity, so a typed field is present on exactly this event. */
         void requestWithProducer() {
             record(true);

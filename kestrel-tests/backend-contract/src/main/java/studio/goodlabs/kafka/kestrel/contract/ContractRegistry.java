@@ -81,6 +81,12 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.PRODUCER_IDENTITY, ProducerIdentityContract.class);
         contracts.put(ObservationCapabilities.FETCH_SESSION, FetchSessionContract.class);
         contracts.put(ObservationCapabilities.GROUP_MEMBER, GroupMemberContract.class);
+        contracts.put(ObservationCapabilities.COORDINATOR_KEYS, CoordinatorKeysContract.class);
+        contracts.put(ObservationCapabilities.GROUPS, RequestGroupsContract.class);
+        contracts.put(ObservationCapabilities.TOPICS, RequestTopicsContract.class);
+        contracts.put(ObservationCapabilities.PRODUCE_ACKS, ProduceAcksContract.class);
+        contracts.put(ObservationCapabilities.PRODUCE_COMPRESSION, ProduceCompressionContract.class);
+        contracts.put(ObservationCapabilities.END_TXN_COMMIT, EndTxnCommitContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_ERRORS, ResponseErrorsContract.class);
         contracts.put(ObservationCapabilities.REQUEST_BYTES, FrameBytesContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_BYTES, FrameBytesContract.class);
