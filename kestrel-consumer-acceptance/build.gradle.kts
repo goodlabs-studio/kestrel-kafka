@@ -70,6 +70,9 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    // The pinned-consumption tests read the whole archive into memory to corrupt, truncate and extend it, and a pin is now more than
+    // 350 MB: under Gradle's default test heap (512 MB) they ran out of it (observed 2026-11-25, pin 14 candidate).
+    maxHeapSize = "2g"
     // The point of the acceptance: nothing here needs a Go toolchain. The tests, the client process and the
     // sidecar they launch run with every directory that holds `go` taken off the PATH, and a test checks it.
     val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
