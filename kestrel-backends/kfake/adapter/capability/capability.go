@@ -259,6 +259,10 @@ const (
 // MatchGroup is the predicate that selects a request by the consumer group it carries (ADR-0015 section 9).
 const MatchGroup = "group"
 
+// MatchTopic is the predicate that selects a Metadata request by a topic it names (ADR-0005 amendment of #56): the request is the
+// unit that is matched and counted, never the topic, and a request for every topic names none.
+const MatchTopic = "topic"
+
 // ErrorCodes are the Kafka error codes a Produce can be answered with before it is applied. The set is
 // a finite, deliberately chosen list: every id advertised must be proven, and an unbounded family
 // cannot be. Extend it together with its contract.
@@ -314,10 +318,11 @@ const (
 // each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
-	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "capture-response", "replay-response"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate"},                                                                                                                        // Produce
-	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                            // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response"},                                                                       // Fetch
+	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle"}, // Metadata
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "set-partition-error"},                                                                                                                                                                                                             // Produce
+	19: {"set-throttle"},                                                                                                                                                                                                                                                                                        // CreateTopics: an administrative answer whose throttle a quota changes
+	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                        // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                   // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.
@@ -507,6 +512,7 @@ func Advertised() []string {
 		}
 	}
 	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
+	ids = append(ids, MatchID(MetadataAPI, MatchTopic))
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
 	for _, code := range FindCoordinatorErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, FindCoordinatorAPI, code))

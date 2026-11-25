@@ -25,6 +25,18 @@ const (
 	PatchSetPartitionReplicas PatchKind = "set-partition-replicas"
 	PatchSetThrottle          PatchKind = "set-throttle"
 
+	// Metadata (response patches of #56, G12): a topic-level error with the partitions left out, the leader epoch, the replicas
+	// appended to (not replaced) and the offline replicas reported for one partition. Fetch (G13): the error and the log start
+	// offset of one partition, and the records left out of its answer; Produce: the error of one partition's answer (a
+	// multi-entity answer is rewritten one entity at a time). set-partition-error and set-throttle are shared with the other
+	// APIs; the API of the rule says which response is edited.
+	PatchSetTopicError           PatchKind = "set-topic-error"
+	PatchSetLeaderEpoch          PatchKind = "set-leader-epoch"
+	PatchAppendPartitionReplicas PatchKind = "append-partition-replicas"
+	PatchSetOfflineReplicas      PatchKind = "set-offline-replicas"
+	PatchSetLogStartOffset       PatchKind = "set-log-start-offset"
+	PatchStripRecords            PatchKind = "strip-records"
+
 	// FindCoordinator: the error reported for one key. Fetch: the high watermark and the last stable offset reported for one
 	// partition (what a truncating election makes a consumer see).
 	PatchSetCoordinatorError PatchKind = "set-coordinator-error"
@@ -57,7 +69,7 @@ type PatchOp struct {
 	Millis    int32
 	Key       string  // the coordinator key of a FindCoordinator patch
 	Offset    int64   // the offset of a Fetch watermark patch
-	Replicas  []int32 // the replicas a Metadata partition reports
+	Replicas  []int32 // the replicas a Metadata partition reports (or appends to, or reports offline)
 	ISR       []int32 // the in-sync replicas a Metadata partition reports
 	Snapshot  string  // the name of the snapshot a capture keeps or a replay answers with
 }
@@ -71,6 +83,11 @@ func patchResponse(api, version int16, p []byte, ops []PatchOp, resolve TopicRes
 			// The field does not exist before Fetch version 11: encoding would drop it silently and the answer would not carry the hint.
 			return nil, fmt.Errorf("transport: a preferred read replica cannot be reported in a Fetch answer of version %d (it exists from 11)", version)
 		}
+		if min, ok := patchMinVersion(api, op.Kind); ok && version < min {
+			// Encoding would drop the field silently and the answer would not carry the patch: fail closed, naming the capability.
+			return nil, fmt.Errorf("transport: %s cannot be reported in an answer of API %d at version %d (the field exists from %d): fault.before-send.patch.api-%d.%s",
+				op.Kind, api, version, min, api, op.Kind)
+		}
 	}
 	return rewriteResponse(api, version, p, func(resp kmsg.Response) error {
 		for _, op := range ops {
@@ -82,21 +99,48 @@ func patchResponse(api, version int16, p []byte, ops []PatchOp, resolve TopicRes
 	})
 }
 
+// patchMinVersion is the first version of api whose answer has the field kind edits, where an earlier one has none (and the
+// encoder would drop the value without a word).
+func patchMinVersion(api int16, kind PatchKind) (int16, bool) {
+	switch kind {
+	case PatchSetThrottle:
+		switch kmsg.Key(api) {
+		case kmsg.Produce, kmsg.Fetch:
+			return 1, true
+		case kmsg.Metadata:
+			return 3, true
+		case kmsg.CreateTopics:
+			return 2, true
+		}
+	case PatchSetLeaderEpoch:
+		return 7, true
+	case PatchSetOfflineReplicas:
+		return 5, true
+	case PatchSetLogStartOffset:
+		return 5, true
+	}
+	return 0, false
+}
+
 func applyPatch(resp kmsg.Response, op PatchOp, resolve TopicResolver) error {
+	if op.Kind == PatchSetThrottle {
+		// The throttle is a field of the answers of the APIs the capability table advertises; the rule's API selects the response.
+		if t, ok := resp.(kmsg.SetThrottleResponse); ok {
+			t.SetThrottle(op.Millis)
+			return nil
+		}
+	}
 	switch r := resp.(type) {
 	case *kmsg.MetadataResponse:
 		return patchMetadata(r, op, resolve)
 	case *kmsg.ProduceResponse:
-		if op.Kind == PatchSetThrottle {
-			r.ThrottleMillis = op.Millis
-			return nil
+		if op.Kind == PatchSetPartitionError {
+			return patchProduceError(r, op, resolve)
 		}
 	case *kmsg.FetchResponse:
 		switch op.Kind {
-		case PatchSetThrottle:
-			r.ThrottleMillis = op.Millis
-			return nil
-		case PatchSetHighWatermark, PatchSetLastStableOffset, PatchSetPreferredReadReplica:
+		case PatchSetHighWatermark, PatchSetLastStableOffset, PatchSetPreferredReadReplica,
+			PatchSetPartitionError, PatchSetLogStartOffset, PatchStripRecords:
 			return patchFetchOffsets(r, op, resolve)
 		}
 	case *kmsg.FindCoordinatorResponse:
@@ -146,6 +190,14 @@ func patchFetchOffsets(r *kmsg.FetchResponse, op PatchOp, resolve TopicResolver)
 				r.Topics[i].Partitions[j].HighWatermark = op.Offset
 			case PatchSetPreferredReadReplica:
 				r.Topics[i].Partitions[j].PreferredReadReplica = op.Leader
+			case PatchSetPartitionError:
+				r.Topics[i].Partitions[j].ErrorCode = op.Code
+			case PatchSetLogStartOffset:
+				r.Topics[i].Partitions[j].LogStartOffset = op.Offset
+			case PatchStripRecords:
+				// The answer carries no records: the high watermark and the log are as they were, so a consumer is told there is
+				// data it is not given (what a leader that redirects a read to a follower answers).
+				r.Topics[i].Partitions[j].RecordBatches = nil
 			default:
 				r.Topics[i].Partitions[j].LastStableOffset = op.Offset
 			}
@@ -155,8 +207,50 @@ func patchFetchOffsets(r *kmsg.FetchResponse, op PatchOp, resolve TopicResolver)
 	return fmt.Errorf("transport: the response has no partition %s-%d to patch", op.Topic, op.Partition)
 }
 
+// patchProduceError sets the error reported for one partition of a Produce answer, which may answer several topics at once: only
+// that entity's entry changes, and the others, and what the cluster stored, are as they were.
+func patchProduceError(r *kmsg.ProduceResponse, op PatchOp, resolve TopicResolver) error {
+	for i := range r.Topics {
+		name := r.Topics[i].Topic
+		if name == "" && resolve != nil {
+			if n, ok := resolve(r.Topics[i].TopicID); ok {
+				name = n
+			}
+		}
+		if name != op.Topic {
+			continue
+		}
+		for j := range r.Topics[i].Partitions {
+			if r.Topics[i].Partitions[j].Partition == op.Partition {
+				r.Topics[i].Partitions[j].ErrorCode = op.Code
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("transport: the response has no partition %s-%d to patch", op.Topic, op.Partition)
+}
+
 func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) error {
 	switch op.Kind {
+	case PatchSetTopicError:
+		for i := range r.Topics {
+			name := ""
+			if r.Topics[i].Topic != nil {
+				name = *r.Topics[i].Topic
+			}
+			if name == "" && resolve != nil {
+				if n, ok := resolve(r.Topics[i].TopicID); ok {
+					name = n
+				}
+			}
+			if name == op.Topic {
+				// A topic that is answered with an error has no partitions to report, as a broker's answer is.
+				r.Topics[i].ErrorCode = op.Code
+				r.Topics[i].Partitions = nil
+				return nil
+			}
+		}
+		return fmt.Errorf("transport: the response does not answer for topic %s to patch", op.Topic)
 	case PatchDropBroker:
 		kept := r.Brokers[:0:0]
 		found := false
@@ -179,7 +273,7 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 			}
 		}
 		return fmt.Errorf("transport: the response lists no broker %d to rewrite", op.Broker)
-	case PatchSetPartitionLeader, PatchSetPartitionError, PatchSetPartitionReplicas:
+	case PatchSetPartitionLeader, PatchSetPartitionError, PatchSetPartitionReplicas, PatchSetLeaderEpoch, PatchAppendPartitionReplicas, PatchSetOfflineReplicas:
 		for i := range r.Topics {
 			name := ""
 			if r.Topics[i].Topic != nil {
@@ -203,6 +297,13 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 				case PatchSetPartitionReplicas:
 					r.Topics[i].Partitions[j].Replicas = append([]int32(nil), op.Replicas...)
 					r.Topics[i].Partitions[j].ISR = append([]int32(nil), op.ISR...)
+				case PatchSetLeaderEpoch:
+					r.Topics[i].Partitions[j].LeaderEpoch = op.Leader
+				case PatchAppendPartitionReplicas:
+					// The in-sync replicas and the offline ones are untouched: a follower that is listed and is not in sync.
+					r.Topics[i].Partitions[j].Replicas = append(r.Topics[i].Partitions[j].Replicas, op.Replicas...)
+				case PatchSetOfflineReplicas:
+					r.Topics[i].Partitions[j].OfflineReplicas = append([]int32(nil), op.Replicas...)
 				default:
 					r.Topics[i].Partitions[j].ErrorCode = op.Code
 				}

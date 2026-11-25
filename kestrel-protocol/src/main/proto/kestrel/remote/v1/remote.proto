@@ -1217,7 +1217,56 @@ message ResponsePatchSpec {
     // Proposed (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
     CaptureResponsePatch capture_response = 10;
     ReplayResponsePatch replay_response = 11;
+    // Proposed (#56, G12/G13; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
+    // apply to Fetch and Produce, and to Fetch, Metadata and CreateTopics, by the rule's API).
+    SetTopicErrorPatch set_topic_error = 14;
+    SetLeaderEpochPatch set_leader_epoch = 15;
+    AppendPartitionReplicasPatch append_partition_replicas = 16;
+    SetOfflineReplicasPatch set_offline_replicas = 17;
+    SetLogStartOffsetPatch set_log_start_offset = 18;
+    StripRecordsPatch strip_records = 19;
   }
+}
+
+// A Metadata answer that reports an error for one topic and no partitions for it (a topic still being created, an unknown one). The
+// cluster is untouched. Both fields are `optional`: 0 is a real error code, and not set is refused.
+message SetTopicErrorPatch {
+  optional string topic = 1;
+  optional int32 error_code = 2;
+}
+
+// A Metadata answer (version 7 and later) that reports another leader epoch for a partition; the leader is untouched.
+message SetLeaderEpochPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int32 epoch = 3;
+}
+
+// A Metadata answer whose replica list for a partition has `replicas` appended to what the cluster reported (not replaced).
+message AppendPartitionReplicasPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  repeated int32 replicas = 3;
+}
+
+// A Metadata answer (version 5 and later) that reports `replicas` as the offline replicas of a partition.
+message SetOfflineReplicasPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  repeated int32 replicas = 3;
+}
+
+// A Fetch answer (version 5 and later) that reports another log start offset for a partition; the log is untouched.
+message SetLogStartOffsetPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int64 offset = 3;
+}
+
+// A Fetch answer that carries no records for a partition; its high watermark and last stable offset are as the cluster answered.
+message StripRecordsPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
 }
 
 // Keeps the genuine response of the matched request under `snapshot`, whole as encoded, and delivers it unchanged. Explicit: nothing is

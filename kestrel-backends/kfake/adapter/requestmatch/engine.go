@@ -167,7 +167,9 @@ func (e *Engine) Arm(r Rule) error {
 	}
 	// Refuse, rather than silently never match, a selector that needs entities for an API
 	// whose entities are not known: a rule that cannot fire must not look armed.
-	needsEntities := r.Selector.Topic != "" || r.Scope == ScopeTopicPartition
+	// A Metadata request names topics but no partitions: a topic can be selected (the request names it), a partition cannot, and a
+	// request is never counted per entity.
+	needsEntities := (r.Selector.Topic != "" && !namesTopics(r.Selector.API)) || r.Selector.Partition != nil || r.Scope == ScopeTopicPartition
 	if needsEntities && !hasEntities(r.Selector.API) {
 		return fmt.Errorf("%w: API %d has no known topic-partitions, so it cannot be matched by topic or counted per partition", ErrUnmatchable, r.Selector.API)
 	}
@@ -251,6 +253,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 
 	// Resolving entities calls into the cluster, so it happens outside the engine's lock.
 	entities, _ := entitiesOf(e.c, r, func(id [16]byte, name string) { e.names.Store(id, name) })
+	topics := topicsNamedBy(e.c, r)
 	producer := identityOf(e.c, r)
 	fetchSession := fetchSessionOf(r)
 	group := groupMemberOf(r)
@@ -283,6 +286,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Version:      r.GetVersion(),
 		Node:         node,
 		Entities:     entities,
+		Topics:       topics,
 		Producer:     producer,
 		FetchSession: fetchSession,
 		Group:        group,
@@ -350,6 +354,20 @@ func (a *armed) keysFor(req Request) []string {
 	if sel.Group != "" && req.GroupID != sel.Group {
 		return nil
 	}
+	if sel.Topic != "" && namesTopics(req.API) {
+		// The request must name the topic: a Metadata request for every topic names none, and a rule that selects a topic is not
+		// matched by it (what is selected is the request, and it asked for no topic in particular).
+		named := false
+		for _, t := range req.Topics {
+			if t == sel.Topic {
+				named = true
+				break
+			}
+		}
+		if !named {
+			return nil
+		}
+	}
 	matching := req.Entities[:0:0]
 	for _, en := range req.Entities {
 		if sel.Topic != "" && en.Topic != sel.Topic {
@@ -362,7 +380,7 @@ func (a *armed) keysFor(req Request) []string {
 	}
 	// A selector constrained by topic or partition needs at least one matching entity. An
 	// unconstrained selector matches the request by API alone.
-	constrained := sel.Topic != "" || sel.Partition != nil
+	constrained := (sel.Topic != "" && !namesTopics(req.API)) || sel.Partition != nil
 	if constrained && len(matching) == 0 {
 		return nil
 	}

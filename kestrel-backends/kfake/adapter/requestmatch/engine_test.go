@@ -403,8 +403,8 @@ func TestArmRefusesWhatCouldNeverMatch(t *testing.T) {
 	noop := func(requestmatch.Match) {}
 
 	cases := map[string]requestmatch.Rule{
-		"topic on an API with no known partitions": {
-			ID: "a", Selector: requestmatch.Selector{API: int16(kmsg.Metadata), Topic: topic}, Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: noop},
+		"topic on an API that names no topics": {
+			ID: "a", Selector: requestmatch.Selector{API: int16(kmsg.Heartbeat), Topic: topic}, Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: noop},
 		"per-partition counting on an API with no known partitions": {
 			ID: "b", Selector: requestmatch.Selector{API: int16(kmsg.Metadata)}, Nth: 1, Scope: requestmatch.ScopeTopicPartition, OnMatch: noop},
 		"partition without a topic": {
@@ -422,7 +422,7 @@ func TestArmRefusesWhatCouldNeverMatch(t *testing.T) {
 		}
 	}
 
-	err := e.Arm(requestmatch.Rule{ID: "f", Selector: requestmatch.Selector{API: int16(kmsg.Metadata), Topic: topic}, Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: noop})
+	err := e.Arm(requestmatch.Rule{ID: "f", Selector: requestmatch.Selector{API: int16(kmsg.Heartbeat), Topic: topic}, Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: noop})
 	if !errors.Is(err, requestmatch.ErrUnmatchable) {
 		t.Errorf("expected ErrUnmatchable, got %v", err)
 	}
@@ -579,5 +579,59 @@ func TestArmRefusalsAreTypedSoACallerCanTellADuplicateFromAnInvalidRule(t *testi
 	}
 	if !e.Disarm("r") {
 		t.Fatal("the first rule stays armed after a refused duplicate")
+	}
+}
+
+// A Metadata request names topics but no partitions (ADR-0005 amendment, #56): a rule selects the requests that name its topic,
+// counts requests and never topics, and refuses what a Metadata request cannot carry.
+func TestAMetadataRuleSelectsTheRequestsThatNameItsTopic(t *testing.T) {
+	c, e := newCluster(t, 1)
+	other := "invoices"
+	if err := c.CreateTopic(other, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	arm(t, e, rec, "named", requestmatch.Selector{API: int16(kmsg.Metadata), Topic: topic}, 1, requestmatch.ScopeCluster)
+
+	ask := func(names ...string) {
+		t.Helper()
+		cl := newClient(t, c)
+		req := kmsg.NewPtrMetadataRequest()
+		req.Version = 9
+		if names == nil {
+			req.Topics = nil
+		} else {
+			req.Topics = []kmsg.MetadataRequestTopic{}
+			for _, n := range names {
+				rt := kmsg.NewMetadataRequestTopic()
+				rt.Topic = kmsg.StringPtr(n)
+				req.Topics = append(req.Topics, rt)
+			}
+		}
+		if _, err := cl.Request(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask(other)
+	ask()
+	if got := rec.keys(); len(got) != 0 {
+		t.Fatalf("a request that names another topic, or none, matched: %v", got)
+	}
+	ask(other, topic) // one request that names two topics is ONE occurrence
+	if got := rec.keys(); len(got) != 1 {
+		t.Fatalf("matches = %v, want exactly one for the request that names the topic", got)
+	}
+	ask(topic) // a once-rule is spent
+	if got := rec.keys(); len(got) != 1 {
+		t.Fatalf("matches = %v, a rule that fires once fired again", got)
+	}
+
+	for name, rule := range map[string]requestmatch.Rule{
+		"a partition of a Metadata request": {ID: "p", Selector: requestmatch.Selector{API: int16(kmsg.Metadata), Topic: topic, Partition: partition(0)}, Nth: 1, Scope: requestmatch.ScopeCluster, OnMatch: rec.record},
+		"counting Metadata per partition":   {ID: "s", Selector: requestmatch.Selector{API: int16(kmsg.Metadata), Topic: topic}, Nth: 1, Scope: requestmatch.ScopeTopicPartition, OnMatch: rec.record},
+	} {
+		if err := e.Arm(rule); !errors.Is(err, requestmatch.ErrUnmatchable) {
+			t.Errorf("%s: err = %v, want ErrUnmatchable", name, err)
+		}
 	}
 }
