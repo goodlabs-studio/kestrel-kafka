@@ -112,3 +112,20 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:dockerWitness
+
+  # The differential witness against real Apache Kafka (#26): nine hand-written answers and three unmodified-client scenarios, on a
+  # broker in a container and on kfake, compared, with the known divergences pinned. Not part of `build` (it needs a Docker daemon and
+  # the image apache/kafka:3.9.0, and fails, never skips, without them); the ubuntu runner has both. Read-only; no secret, no write permission.
+  real-kafka-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:realKafkaConformance
