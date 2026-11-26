@@ -247,6 +247,9 @@ const (
 	// MetadataAPI is the API a client asks for brokers, topics and leaders with. Only response patches act on it.
 	MetadataAPI int16 = 3
 
+	// DescribeClusterAPI is the API an admin client asks for the brokers and the controller with. Only the controller id patch acts on it.
+	DescribeClusterAPI int16 = 60
+
 	// ApiVersionsAPI is the API a client opens every connection with. A handshake fault answers it with an error
 	// (ADR-0015 amendment, "advertised ceilings"); it takes precedence over a version ceiling.
 	ApiVersionsAPI int16 = 18
@@ -361,11 +364,12 @@ const (
 // each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
-	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "set-partition-error"},                                                                                                                                                                                                             // Produce
-	19: {"set-throttle"},                                                                                                                                                                                                                                                                                                               // CreateTopics: an administrative answer whose throttle a quota changes
-	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                                               // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                                          // Fetch
+	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle", "set-controller-id"}, // Metadata
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "set-partition-error"},                                                                                                                                                                                                                                  // Produce
+	60: {"set-controller-id"},                                                                                                                                                                                                                                                                                                                               // DescribeCluster
+	19: {"set-throttle"},                                                                                                                                                                                                                                                                                                                                    // CreateTopics: an administrative answer whose throttle a quota changes
+	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                                                                    // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                                                               // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.

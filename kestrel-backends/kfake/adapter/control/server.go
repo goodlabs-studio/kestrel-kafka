@@ -1473,6 +1473,11 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a strip-records patch names a topic and a non-negative partition")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchStripRecords, Topic: e.GetTopic(), Partition: e.GetPartition()}, nil
+	case p.GetSetControllerId() != nil:
+		if p.GetSetControllerId().GetBrokerId() < 0 {
+			return cluster.PatchOp{}, errors.New("a controller id patch names a broker id that is not negative")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetControllerID, Leader: p.GetSetControllerId().GetBrokerId()}, nil
 	case p.GetSetThrottle() != nil:
 		if p.GetSetThrottle().GetMillis() < 0 {
 			return cluster.PatchOp{}, errors.New("a throttle time is not negative")
