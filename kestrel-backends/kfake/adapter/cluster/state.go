@@ -18,8 +18,12 @@ import (
 // never as an empty answer.
 var ErrUnavailable = errors.New("the cluster did not answer a state read in time")
 
-// StateReadTimeout bounds one read of broker state.
+// StateReadTimeout bounds one read of broker state, from its admission to its answer.
 var StateReadTimeout = 10 * time.Second
+
+// MaxPendingStateReads bounds the reads of broker state that can be waiting for kfake's loop at once.
+const MaxPendingStateReads = 8
+
 
 // Partition names one partition of a topic.
 type Partition struct {
@@ -43,13 +47,22 @@ func (c *Cluster) read(fn func()) error {
 	if closed {
 		return ErrClosed
 	}
+	timer := time.NewTimer(StateReadTimeout)
+	defer timer.Stop()
+	// Admission is bounded: a read that waits for a loop that is alive but stalled keeps its slot until the loop answers (kfake cannot
+	// cancel a call it has not taken), so only so many reads can be waiting at once, and the next ones are refused as unavailable
+	// without starting any work. Repeated timed-out reads therefore cannot accumulate goroutines (pre-merge review R10).
+	select {
+	case c.readSlots <- struct{}{}:
+	case <-timer.C:
+		return ErrUnavailable
+	}
 	done := make(chan struct{})
 	go func() {
+		defer func() { <-c.readSlots }()
 		defer close(done)
 		fn()
 	}()
-	timer := time.NewTimer(StateReadTimeout)
-	defer timer.Stop()
 	select {
 	case <-done:
 		// A read that kfake did not run, because its loop had stopped, is not an empty answer (kfake patch 8).

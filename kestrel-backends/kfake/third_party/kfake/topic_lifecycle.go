@@ -26,7 +26,7 @@ func (c *Cluster) CreateTopic(topic string, partitions int32, configs map[string
 		rt.Configs = append(rt.Configs, rc)
 	}
 	var e *kerr.Error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		if _, _, _, e = c.createTopic(&rt, nil, false); e != nil {
 			return
 		}
@@ -34,6 +34,9 @@ func (c *Cluster) CreateTopic(topic string, partitions int32, configs map[string
 		c.refreshCompactTicker()
 		c.persistTopicsState()
 	})
+	if stopped != nil {
+		return stopped
+	}
 	if e != nil {
 		return e
 	}
@@ -44,7 +47,7 @@ func (c *Cluster) CreateTopic(topic string, partitions int32, configs map[string
 // from every group before the delete finishes.
 func (c *Cluster) DeleteTopic(topic string) error {
 	var e *kerr.Error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		if _, ok := c.data.tps.gett(topic); !ok {
 			e = kerr.UnknownTopicOrPartition
 			return
@@ -54,6 +57,9 @@ func (c *Cluster) DeleteTopic(topic string) error {
 		c.refreshCompactTicker()
 		c.persistTopicsState()
 	})
+	if stopped != nil {
+		return stopped
+	}
 	if e != nil {
 		return e
 	}
@@ -64,7 +70,7 @@ func (c *Cluster) DeleteTopic(topic string) error {
 // request would. An offset of -1 truncates to the high watermark.
 func (c *Cluster) DeleteRecords(topic string, partition int32, offset int64) error {
 	var e *kerr.Error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		pd, ok := c.data.tps.getp(topic, partition)
 		if !ok {
 			e = kerr.UnknownTopicOrPartition
@@ -72,6 +78,9 @@ func (c *Cluster) DeleteRecords(topic string, partition int32, offset int64) err
 		}
 		_, e = c.deleteRecords(pd, offset)
 	})
+	if stopped != nil {
+		return stopped
+	}
 	if e != nil {
 		return e
 	}

@@ -224,7 +224,7 @@ func (c *Cluster) WaitGroupInfo(ctx context.Context, group string, fn func(*Grou
 // group configs are applied at group creation time and would be missed.
 // Notably, share.auto.offset.reset only applies to partitions that have
 // not yet been read.
-func (c *Cluster) SetGroupConfigs(group string, configs map[string]string) {
+func (c *Cluster) SetGroupConfigs(group string, configs map[string]string) error {
 	var rcs []kmsg.IncrementalAlterConfigsRequestResourceConfig
 	for k, v := range configs {
 		rc := kmsg.NewIncrementalAlterConfigsRequestResourceConfig()
@@ -233,5 +233,5 @@ func (c *Cluster) SetGroupConfigs(group string, configs map[string]string) {
 		rc.Value = kmsg.StringPtr(v)
 		rcs = append(rcs, rc)
 	}
-	c.admin(func() { c.setGroupConfigs(group, rcs) })
+	return c.admin(func() { c.setGroupConfigs(group, rcs) })
 }

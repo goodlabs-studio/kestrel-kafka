@@ -114,6 +114,16 @@ var (
 // refusal classifies an error kfake returned for a topic mutation: the Kafka error codes it uses for "the
 // topic exists", "there is no such topic" and "the request is not valid" become the sentinels above, and
 // anything else is returned as it is (an unexplained failure).
+// native is the one place that reads what kfake says about an administrative call that did not run: kfake.ErrStopped means the cluster's
+// loop had stopped and the operation was NOT executed, which is ErrClosed here, whatever else the call would have been taken for (a
+// refusal, a not-found). It is never nil and never a refusal of the operation itself.
+func native(err error) error {
+	if errors.Is(err, kfake.ErrStopped) {
+		return fmt.Errorf("%w: %v", ErrClosed, kfake.ErrStopped)
+	}
+	return err
+}
+
 func refusal(err error) error {
 	var ke *kerr.Error
 	if !errors.As(err, &ke) {
@@ -147,6 +157,8 @@ type Cluster struct {
 	minor     int
 
 	mu sync.Mutex
+	// readSlots admits at most MaxPendingStateReads reads of broker state at once (state.go).
+	readSlots chan struct{}
 	nodes      map[int32]node // the brokers there are now
 	controller int32          // kfake picks it at start and never elects another
 	deleg      delegation     // controller delegation (delegation.go): the switch, and the controller as the request loop reads it
@@ -227,7 +239,7 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
-	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	cl := &Cluster{c: c, eng: eng, tr: tr, readSlots: make(chan struct{}, MaxPendingStateReads), ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	cl.deleg.controller.Store(int32(spec.Brokers - 1))
 	if spec.TLS != nil {
 		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
@@ -340,7 +352,7 @@ func (c *Cluster) AddBrokerAt(id int32, newEndpoint bool) (int32, error) {
 	}
 	added, bound, err := c.c.AddNode(want, port)
 	if err != nil {
-		return 0, err
+		return 0, native(err)
 	}
 	p := strconv.Itoa(bound)
 	c.nodes[added] = node{
@@ -390,7 +402,7 @@ func (c *Cluster) removeBroker(id int32) (*ControllerMove, error) {
 			}
 		}
 		if err := c.c.SetController(successor); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+			return nil, native(fmt.Errorf("%w: %w", ErrInvalid, err))
 		}
 		moved = &ControllerMove{From: id, To: successor}
 	}
@@ -398,7 +410,7 @@ func (c *Cluster) removeBroker(id int32) (*ControllerMove, error) {
 		if moved != nil {
 			_ = c.c.SetController(id)
 		}
-		return nil, err
+		return nil, native(err)
 	}
 	if moved != nil {
 		c.controller = moved.To
@@ -424,7 +436,7 @@ func (c *Cluster) SetController(id int32) error {
 		return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
 	}
 	if err := c.c.SetController(id); err != nil {
-		return fmt.Errorf("%w: %v", ErrNotFound, err)
+		return native(fmt.Errorf("%w: %w", ErrNotFound, err))
 	}
 	c.controller = id
 	c.deleg.controller.Store(id)
@@ -546,27 +558,19 @@ func (c *Cluster) Close() {
 // CreateTopic creates a topic while the cluster runs. kfake does this outside the request path, so it
 // is neither observed nor counted by a rule; a topic that exists is an error.
 func (c *Cluster) CreateTopic(name string, partitions int32, configs map[string]string) error {
-	err := refusal(c.c.CreateTopic(name, partitions, configs))
-	if err == nil {
-		err = c.stopped()
-	}
-	return err
+	return native(refusal(c.c.CreateTopic(name, partitions, configs)))
 }
 
 // DeleteTopic deletes a topic; one that does not exist is an error.
 func (c *Cluster) DeleteTopic(name string) error {
-	err := refusal(c.c.DeleteTopic(name))
-	if err == nil {
-		err = c.stopped()
-	}
-	return err
+	return native(refusal(c.c.DeleteTopic(name)))
 }
 
 // MoveLeader makes node the leader of the partition.
 func (c *Cluster) MoveLeader(topic string, partition, node int32) error {
 	// kfake refuses only a node, a topic or a partition it does not have.
 	if err := c.c.MoveTopicPartition(topic, partition, node); err != nil {
-		return fmt.Errorf("%w: %v", ErrNotFound, err)
+		return native(fmt.Errorf("%w: %w", ErrNotFound, err))
 	}
 	return nil
 }
@@ -579,13 +583,13 @@ func (c *Cluster) AdvanceLogStart(topic string, partition int32, offset int64) e
 		// kfake reads -1 as "to the high watermark"; that is a different request than the one asked.
 		return fmt.Errorf("%w: a log start offset is not negative: %d", ErrInvalid, offset)
 	}
-	return refusal(c.c.DeleteRecords(topic, partition, offset))
+	return native(refusal(c.c.DeleteRecords(topic, partition, offset)))
 }
 
 // RehashCoordinators recomputes the coordinator of every group and transactional id at once. It is global: kfake
 // has no per-key move, so there is no narrower operation here to substitute it for.
-func (c *Cluster) RehashCoordinators() {
-	c.c.RehashCoordinators()
+func (c *Cluster) RehashCoordinators() error {
+	return native(c.c.RehashCoordinators())
 }
 
 // MoveCoordinator makes another broker the coordinator of the one group (or, with transaction, the one transactional id: a separate
@@ -633,7 +637,7 @@ func (c *Cluster) MoveCoordinator(transaction bool, key string, to int32) (from,
 		set = c.c.SetTransactionCoordinator
 	}
 	if err := set(key, to); err != nil {
-		return 0, 0, fmt.Errorf("%w: %v", ErrNotFound, err)
+		return 0, 0, native(fmt.Errorf("%w: %w", ErrNotFound, err))
 	}
 	return from, to, nil
 }
@@ -661,14 +665,13 @@ func (c *Cluster) SetFollowers(topic string, partition int32, followers []int32)
 	if missing {
 		return fmt.Errorf("%w: partition %s-%d does not exist", ErrNotFound, topic, partition)
 	}
-	c.c.SetFollowers(topic, partition, followers)
-	return nil
+	return native(c.c.SetFollowers(topic, partition, followers))
 }
 
 // CompactLogs compacts every compact topic once and applies retention to every topic, now, outside the request path (so it
 // is neither observed nor counted by a rule). It is global: kfake has no narrower operation to substitute it for.
-func (c *Cluster) CompactLogs() {
-	c.c.Compact()
+func (c *Cluster) CompactLogs() error {
+	return native(c.c.Compact())
 }
 
 // Decision is what a rule decided to do with the request being handled.

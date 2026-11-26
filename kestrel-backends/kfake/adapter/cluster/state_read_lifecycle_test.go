@@ -127,3 +127,70 @@ func TestAStateReadConcurrentWithShutdownIsNeverAnEmptyAnswer(t *testing.T) {
 	default:
 	}
 }
+
+// Every native mutator, called after the request loop has stopped, says that it did not run: none returns success for a change that was not
+// made (pre-merge review R10, the authoritative admin contract: executed, or ErrStopped which is ErrClosed here).
+func TestEveryMutationOfAStoppedLoopErrorsAndNeverSucceedsSilently(t *testing.T) {
+	c, err := Start(Spec{Brokers: 2, Major: 3, Minor: 7, Topics: []Topic{{Name: "t", Partitions: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	leader := c.c.LeaderFor("t", 0)
+	stopLoop(c)
+	other := (leader + 1) % 2
+	for name, call := range map[string]func() error{
+		"MoveLeader":         func() error { return c.MoveLeader("t", 0, other) },
+		"MoveCoordinator":    func() error { _, _, err := c.MoveCoordinator(false, "g", -1); return err },
+		"MoveTransactionCrd": func() error { _, _, err := c.MoveCoordinator(true, "x", -1); return err },
+		"AdvanceLogStart":    func() error { return c.AdvanceLogStart("t", 0, 0) },
+		"RehashCoordinators": c.RehashCoordinators,
+		"CompactLogs":        c.CompactLogs,
+		"SetFollowers":       func() error { return c.SetFollowers("t", 0, []int32{other}) },
+		"CreateTopic":        func() error { return c.CreateTopic("n", 1, nil) },
+		"DeleteTopic":        func() error { return c.DeleteTopic("t") },
+	} {
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrClosed) {
+				t.Errorf("%s on a stopped loop: %v, want ErrClosed (not executed)", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s still waits for a loop that has stopped", name)
+		}
+	}
+}
+
+// Given a loop that is alive but does not answer, reads of broker state do not accumulate: only MaxPendingStateReads can wait for it, and the
+// next reads are refused as unavailable without starting any work. (The stall is the reads' own slots held, which is what a loop that does not
+// answer does to them: kfake cannot cancel a call it has not taken.)
+func TestReadsWaitingForAStalledLoopAreBoundedAndDoNotAccumulate(t *testing.T) {
+	old := StateReadTimeout
+	StateReadTimeout = 30 * time.Millisecond
+	defer func() { StateReadTimeout = old }()
+	c, err := Start(Spec{Brokers: 1, Major: 3, Minor: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < MaxPendingStateReads; i++ {
+		c.readSlots <- struct{}{}
+	}
+	before := runtime.NumGoroutine()
+	for i := 0; i < 200; i++ {
+		if _, err := c.GroupState("g"); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("a read that cannot be admitted is unavailable: %v", err)
+		}
+	}
+	if after := runtime.NumGoroutine(); after > before+2 {
+		t.Fatalf("repeated timed-out reads accumulated goroutines: %d before, %d after", before, after)
+	}
+	for i := 0; i < MaxPendingStateReads; i++ {
+		<-c.readSlots
+	}
+	if _, err := c.GroupState("g"); err != nil {
+		t.Fatalf("once the loop answers, reads are admitted again: %v", err)
+	}
+}

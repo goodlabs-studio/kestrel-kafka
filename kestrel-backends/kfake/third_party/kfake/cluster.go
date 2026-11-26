@@ -1468,35 +1468,46 @@ func (bs *bsleep) waitQueue() {
 // real-world operations. These are performed synchronously in the goroutine
 // that handles client requests.
 
-func (c *Cluster) admin(fn func()) {
+// ErrStopped is what an administrative call returns when kfake refused it because the cluster's loop had stopped: the operation was NOT
+// executed, and nothing it would have changed changed. A call that returns nil was executed, to its end, by the loop. (A cluster that is
+// closing while a call is in flight gives one of the two answers, never a third: the loop either took the function or it did not.)
+// KESTREL patch 8.
+var ErrStopped = errors.New("kfake: the cluster has stopped and did not execute the operation")
+
+// admin runs fn in the cluster's loop and waits for it. It returns nil once fn has been run, and ErrStopped if the loop had stopped and
+// fn was never run. KESTREL patch 8.
+func (c *Cluster) admin(fn func()) error {
 	c.whenMu.Lock()
 	if c.inWhen {
 		defer c.whenMu.Unlock()
 		fn()
-		return
+		return nil
 	}
 	c.whenMu.Unlock()
 
 	ofn := fn
 	wait := make(chan struct{})
 	fn = func() { ofn(); close(wait) }
-	// KESTREL patch 8: a cluster whose loop has stopped reads nothing from adminCh, and a caller that waits on it waits for ever. Once the
-	// loop has taken fn it runs it to the end (the same loop), so the wait for it needs no escape.
+	// A cluster whose loop has stopped reads nothing from adminCh, and a caller that waits on it waits for ever. Once the loop has taken fn it
+	// runs it to the end (the loop's own goroutine), so the wait for it needs no escape, and the function has been executed.
 	select {
 	case c.adminCh <- fn:
 		<-wait
+		return nil
 	case <-c.die:
+		return ErrStopped
 	}
 }
 
-// Done is closed when the cluster's request loop has stopped, after which administrative calls return without running. KESTREL patch 8.
+// Done is closed once the cluster has been told to stop (its die channel). It is not proof that the loop has returned or that a function it
+// had taken has finished: an administrative call says what became of it (nil: executed, ErrStopped: not executed). KESTREL patch 8.
 func (c *Cluster) Done() <-chan struct{} { return c.die }
 
 // MoveTopicPartition simulates the rebalancing of a partition to an alternative
 // broker. This returns an error if the topic, partition, or node does not exit.
 func (c *Cluster) MoveTopicPartition(topic string, partition, nodeID int32) error {
 	var err error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		var br *broker
 		for _, b := range c.bs {
 			if b.node == nodeID {
@@ -1515,6 +1526,9 @@ func (c *Cluster) MoveTopicPartition(topic string, partition, nodeID int32) erro
 		}
 		c.setLeader(topic, partition, pd, br)
 	})
+	if stopped != nil {
+		return stopped
+	}
 	return err
 }
 
@@ -1523,7 +1537,7 @@ func (c *Cluster) MoveTopicPartition(topic string, partition, nodeID int32) erro
 // node does not exist. KESTREL patch 2 (see PATCHES.md): kfake picks its controller at start and has no way to choose another.
 func (c *Cluster) SetController(nodeID int32) error {
 	var err error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		for _, b := range c.bs {
 			if b.node == nodeID {
 				c.controller = b
@@ -1532,6 +1546,9 @@ func (c *Cluster) SetController(nodeID int32) error {
 		}
 		err = fmt.Errorf("node %d not found", nodeID)
 	})
+	if stopped != nil {
+		return stopped
+	}
 	return err
 }
 
@@ -1590,9 +1607,12 @@ func (c *Cluster) LeaderFor(topic string, partition int32) int32 {
 // RehashCoordinators simulates group and transacational ID coordinators moving
 // around. All group and transactional IDs are rekeyed. This forces clients to
 // reload coordinators.
-func (c *Cluster) RehashCoordinators() {
-	c.coordinatorGen.Add(1)
-	c.admin(func() { c.coordinatorMoved = nil }) // KESTREL patch 4: every key is rekeyed, so a chosen one is forgotten
+func (c *Cluster) RehashCoordinators() error {
+	// Rekeying happens inside the loop, so that a call that did not run did not rekey either (KESTREL patches 4 and 8).
+	return c.admin(func() {
+		c.coordinatorGen.Add(1)
+		c.coordinatorMoved = nil // KESTREL patch 4: every key is rekeyed, so a chosen one is forgotten
+	})
 }
 
 // SetCoordinator makes the node the coordinator of the group key, and of no other key: the destination is
@@ -1611,7 +1631,7 @@ func (c *Cluster) SetTransactionCoordinator(id string, nodeID int32) error {
 
 func (c *Cluster) setCoordinator(key coordKey, nodeID int32) error {
 	var err error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		for _, b := range c.bs {
 			if b.node == nodeID {
 				if c.coordinatorMoved == nil {
@@ -1623,6 +1643,9 @@ func (c *Cluster) setCoordinator(key coordKey, nodeID int32) error {
 		}
 		err = fmt.Errorf("node %d not found", nodeID)
 	})
+	if stopped != nil {
+		return stopped
+	}
 	return err
 }
 
@@ -1632,7 +1655,7 @@ func (c *Cluster) setCoordinator(key coordKey, nodeID int32) error {
 // the port cannot be listened to.
 func (c *Cluster) AddNode(nodeID int32, port int) (int32, int, error) {
 	var err error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		if nodeID >= 0 {
 			for _, b := range c.bs {
 				if b.node == nodeID {
@@ -1674,6 +1697,9 @@ func (c *Cluster) AddNode(nodeID int32, port int) (int32, int, error) {
 		c.shufflePartitions()
 		go b.listen()
 	})
+	if stopped != nil {
+		return -1, 0, stopped
+	}
 	return nodeID, port, err
 }
 
@@ -1681,7 +1707,7 @@ func (c *Cluster) AddNode(nodeID int32, port int) (int32, int, error) {
 // node does not exist.
 func (c *Cluster) RemoveNode(nodeID int32) error {
 	var err error
-	c.admin(func() {
+	stopped := c.admin(func() {
 		for i, b := range c.bs {
 			if b.node != nodeID {
 				continue
@@ -1700,14 +1726,17 @@ func (c *Cluster) RemoveNode(nodeID int32) error {
 		}
 		err = fmt.Errorf("node %d not found", nodeID)
 	})
+	if stopped != nil {
+		return stopped
+	}
 	return err
 }
 
 // ShufflePartitionLeaders simulates a leader election for all partitions: all
 // partitions have a randomly selected new leader and their internal epochs are
 // bumped.
-func (c *Cluster) ShufflePartitionLeaders() {
-	c.admin(func() {
+func (c *Cluster) ShufflePartitionLeaders() error {
+	return c.admin(func() {
 		c.shufflePartitions()
 	})
 }
@@ -1727,8 +1756,8 @@ func (c *Cluster) shufflePartitions() {
 // SetFollowers sets the node IDs of brokers that can also serve fetch requests
 // for a partition. Setting followers to an empty or nil slice reverts to the
 // default of only the leader being able to serve fetch requests.
-func (c *Cluster) SetFollowers(topic string, partition int32, followers []int32) {
-	c.admin(func() {
+func (c *Cluster) SetFollowers(topic string, partition int32, followers []int32) error {
+	return c.admin(func() {
 		pd, ok := c.data.tps.getp(topic, partition)
 		if !ok {
 			return
@@ -1740,16 +1769,16 @@ func (c *Cluster) SetFollowers(topic string, partition int32, followers []int32)
 // Compact triggers log compaction on all topics with cleanup.policy=compact.
 // Records with duplicate keys are deduplicated, keeping only the latest value.
 // Tombstones (nil value) older than delete.retention.ms are removed.
-func (c *Cluster) Compact() {
-	c.admin(func() {
+func (c *Cluster) Compact() error {
+	return c.admin(func() {
 		c.compactAll()
 	})
 }
 
 // ApplyRetention enforces retention.ms and retention.bytes on all topics,
 // removing batches that are expired or exceed the size limit.
-func (c *Cluster) ApplyRetention() {
-	c.admin(func() {
+func (c *Cluster) ApplyRetention() error {
+	return c.admin(func() {
 		c.applyRetentionAll()
 	})
 }

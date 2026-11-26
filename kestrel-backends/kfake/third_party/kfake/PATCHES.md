@@ -119,19 +119,33 @@ change of protocol (pre-merge review R03, 2026-11-26). A witness that guesses is
 **Upstream.** A natural small proposal (a field of an exported snapshot); not offered, nobody has been asked.
 
 
-## Patch 8: an administrative call does not wait for a loop that has stopped (`cluster.go`)
+## Patch 8: an administrative call reports whether it ran, and does not wait for a loop that has stopped (`cluster.go`, `topic_lifecycle.go`, `group_info.go`)
 
 **Why.** Every call that reads or changes kfake's state is handed to its request loop through an unbuffered channel and waited for. A
 loop that has stopped never takes it, so the caller waited for ever: a state read that timed out (or raced the release of the cluster) kept
 its goroutine blocked after the cluster was gone, and a read the loop never ran could not be told from an answer (pre-merge review R10,
 2026-11-26).
 
-**What.** `admin` hands its function to the loop or gives up when the cluster is done, and `Cluster.Done()` is that signal. A function the
-loop has taken is run to its end, so the wait for it is unchanged. The adapter treats a read or a topic operation that finished after the
-loop stopped as `ErrClosed`, never as an empty answer or a success.
+**What: one execution contract at the native boundary.** `admin` returns whether its function was executed: `nil` means the loop took it
+and ran it to its end (the wait for a taken function is unchanged), `ErrStopped` means the cluster had been told to stop and the function
+was **not** run, so nothing it would change changed. There is no third answer inside kfake (the loop either took the function or it did
+not); "unresolved" exists only above kfake, as the adapter's `ErrUnavailable` for a state read that timed out. Every exported mutator
+returns it: `MoveTopicPartition`, `SetController`, `SetCoordinator`/`SetTransactionCoordinator`, `AddNode`, `RemoveNode`, `CreateTopic`,
+`DeleteTopic`, `DeleteRecords`, and (they returned nothing before) `RehashCoordinators`, `ShufflePartitionLeaders`, `SetFollowers`,
+`Compact`, `ApplyRetention`, `SetGroupConfigs`; `RehashCoordinators` rekeys inside the loop, so a call that did not run did not rekey.
+The readers (`LeaderFor`, `GroupInfo`, `TopicInfo`, `PartitionInfo`...) return values and cannot say; the adapter checks `Done()` after
+them. `Done()` is closed when the cluster is told to stop: it is **not** proof that the loop has returned or that a function it had taken
+has finished, and nothing here claims that.
 
-**Used by.** `adapter/cluster/state.go` (`read`, `stopped`) and `CreateTopic`/`DeleteTopic`. Regression tests
-`adapter/cluster/state_read_lifecycle_test.go`.
+**In the adapter.** `native(err)` maps `ErrStopped` to `ErrClosed` for every mutator (before any other classification: a leader move on a
+stopped loop is not a "not found"), `read` checks `Done()` after it, and the session methods return it. State reads are admitted through
+`MaxPendingStateReads` (8) slots: a read waiting for a loop that is alive but does not answer holds its slot until the loop answers (kfake
+cannot cancel a call it has not taken), so repeated timed-out reads cannot accumulate goroutines; reads that cannot be admitted within
+`StateReadTimeout` are `ErrUnavailable` and start no work.
+
+**Used by.** `adapter/cluster/cluster.go`, `state.go`, `adapter/session/session.go`. Regression tests
+`adapter/cluster/state_read_lifecycle_test.go` (every mutator of a stopped loop errors, never succeeds silently; reads of a stopped loop
+leave no goroutine; bounded admission under a stall).
 
 **Upstream.** A natural small proposal (an `admin` that selects on the cluster's own `die`); not offered, nobody has been asked.
 

@@ -953,8 +953,7 @@ func (s *Session) CompactLogs() error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.CompactLogs}); len(missing) > 0 {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	s.cl.CompactLogs()
-	return nil
+	return s.cl.CompactLogs()
 }
 
 // RehashCoordinators executes the global coordinator redistribution.
@@ -962,8 +961,7 @@ func (s *Session) RehashCoordinators() error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RehashCoordinators}); len(missing) > 0 {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	s.cl.RehashCoordinators()
-	return nil
+	return s.cl.RehashCoordinators()
 }
 
 // MoveGroupCoordinator makes another broker the coordinator of one group (see cluster.MoveCoordinator).
