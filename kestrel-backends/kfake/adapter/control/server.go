@@ -640,7 +640,7 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			}
 			id = int32(mut.GetAddBroker().GetBrokerId())
 		}
-		_, err2 = sess.AddBroker(id)
+		_, err2 = sess.AddBroker(id, mut.GetAddBroker().GetNewEndpoint())
 	case mut.GetRemoveBroker() != nil:
 		if mut.GetRemoveBroker().GetBrokerId() > math.MaxInt32 {
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetRemoveBroker().GetBrokerId())
@@ -1037,6 +1037,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindControllerRequestDelegated:
 		out.Body = &wire.ScenarioEvent_ControllerRequestDelegated_{ControllerRequestDelegated: &wire.ScenarioEvent_ControllerRequestDelegated{
 			RequestId: e.RequestID, ApiKey: int32(e.API), FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
+	case recorder.KindControllerMoved:
+		out.Body = &wire.ScenarioEvent_ControllerMoved_{ControllerMoved: &wire.ScenarioEvent_ControllerMoved{
+			FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
 	case recorder.KindResponseSnapshotAcquired:
 		out.Body = &wire.ScenarioEvent_ResponseSnapshotAcquired_{ResponseSnapshotAcquired: &wire.ScenarioEvent_ResponseSnapshotAcquired{
 			Snapshot: e.Snapshot, ApiKey: int32(e.API), ApiVersion: int32(e.Version)}}

@@ -987,11 +987,15 @@ func (s *Session) DeleteTopic(topic string) error {
 }
 
 // AddBroker adds a broker to the running cluster; brokerID is -1 for the next id. It returns the id.
-func (s *Session) AddBroker(brokerID int32) (int32, error) {
-	if missing := capability.Missing([]string{capability.ClusterMutation, capability.AddBroker}); len(missing) > 0 {
+func (s *Session) AddBroker(brokerID int32, newEndpoint bool) (int32, error) {
+	required := []string{capability.ClusterMutation, capability.AddBroker}
+	if newEndpoint {
+		required = append(required, capability.AddBrokerNewEndpoint)
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
 		return 0, &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	return s.cl.AddBroker(brokerID)
+	return s.cl.AddBrokerAt(brokerID, newEndpoint)
 }
 
 // RemoveBroker removes a broker from the running cluster.
@@ -999,7 +1003,11 @@ func (s *Session) RemoveBroker(brokerID int32) error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RemoveBroker}); len(missing) > 0 {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	return s.cl.RemoveBroker(brokerID)
+	moved, err := s.cl.RemoveBrokerMoving(brokerID)
+	if moved != nil {
+		s.obs.RecordControllerMoved(moved.From, moved.To)
+	}
+	return err
 }
 
 // ExpandPartitions is refused: kfake can grow a topic only through a CreatePartitions request, which would

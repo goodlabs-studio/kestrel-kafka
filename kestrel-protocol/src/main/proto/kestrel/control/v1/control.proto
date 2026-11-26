@@ -1245,6 +1245,15 @@ message ScenarioEvent {
     uint32 from_broker = 3;
     uint32 to_broker = 4;
   }
+  // The broker the cluster natively treats as its controller changed because the controller was removed: the broker that left (from_broker)
+  // and the surviving broker chosen in its place, the lowest id (to_broker). A deterministic selection, not an election: nothing else
+  // moved. It carries no cause event: the removal that made it is a mutation, and the ConnectionClosed events of the removed broker
+  // (reason BROKER_REMOVED) are its other record. A controller chosen by set-controller is not recorded. Capability
+  // observation.event.controller-moved.
+  message ControllerMoved {
+    uint32 from_broker = 1;
+    uint32 to_broker = 2;
+  }
   // A response snapshot was acquired on purpose. Capability observation.event.response-snapshot-acquired.
   message ResponseSnapshotAcquired {
     string snapshot = 1;
@@ -1304,6 +1313,7 @@ message ScenarioEvent {
     ConnectionStalled connection_stalled = 19;
     ResponseSnapshotAcquired response_snapshot_acquired = 20;
     ControllerRequestDelegated controller_request_delegated = 21;
+    ControllerMoved controller_moved = 22;
   }
 }
 

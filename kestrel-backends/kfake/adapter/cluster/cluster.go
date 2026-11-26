@@ -316,7 +316,11 @@ func (c *Cluster) Controller() int32 {
 // the highest id plus one, and moves the leader of every partition at random as it does when a broker
 // leaves, so a leader is not promised to stay where it was. With a base port the broker listens on
 // base port + id, as the brokers the cluster started with do.
-func (c *Cluster) AddBroker(id int32) (int32, error) {
+func (c *Cluster) AddBroker(id int32) (int32, error) { return c.AddBrokerAt(id, false) }
+
+// AddBrokerAt is AddBroker with the choice of the endpoint: with newEndpoint the broker listens on a port chosen afresh, never the one its
+// id maps to under a base port, so a broker added again under an id it had before is a new endpoint (a broker re-homed).
+func (c *Cluster) AddBrokerAt(id int32, newEndpoint bool) (int32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -337,7 +341,7 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 		}
 	}
 	port := 0
-	if c.ep.BasePort > 0 {
+	if c.ep.BasePort > 0 && !newEndpoint {
 		port = c.ep.BasePort + int(want)
 		if port > 65535 {
 			return 0, fmt.Errorf("%w: broker %d would need port %d", ErrInvalid, want, port)
@@ -355,33 +359,66 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 	return added, nil
 }
 
-// RemoveBroker removes a broker from the cluster and ends its connections. An unknown broker, the last
-// one, and the controller are errors: kfake keeps naming a removed controller in Metadata, so the cluster
-// would tell every client about a controller that is gone.
+// ControllerMove is a change of the native controller made by a removal.
+type ControllerMove struct{ From, To int32 }
+
+// RemoveBrokerMoving ends the incarnation of a broker id: the broker leaves the cluster, its connections are closed (reason BrokerRemoved),
+// and its outage, if it had one, goes with it, so the id may be added again as a broker that serves. If it was the native controller,
+// the lowest surviving broker id becomes the controller (a deterministic selection, not an election: nothing else moves) and the move
+// is returned for the caller to record. An unknown broker and the last one are errors.
+func (c *Cluster) RemoveBrokerMoving(id int32) (*ControllerMove, error) {
+	return c.removeBroker(id)
+}
+
+// RemoveBroker is RemoveBrokerMoving for a caller that does not record a controller move.
 func (c *Cluster) RemoveBroker(id int32) error {
+	_, err := c.removeBroker(id)
+	return err
+}
+
+func (c *Cluster) removeBroker(id int32) (*ControllerMove, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return ErrClosed
+		return nil, ErrClosed
 	}
 	n, ok := c.nodes[id]
 	switch {
 	case !ok:
-		return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+		return nil, fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
 	case len(c.nodes) == 1:
-		return fmt.Errorf("%w: broker %d is the last broker of the cluster", ErrInvalid, id)
-	case id == c.controller:
-		return fmt.Errorf("%w: broker %d is the controller: another is chosen first (set-controller), as kfake elects none", ErrInvalid, id)
+		return nil, fmt.Errorf("%w: broker %d is the last broker of the cluster", ErrInvalid, id)
+	}
+	var moved *ControllerMove
+	if id == c.controller {
+		successor := int32(-1)
+		for _, other := range c.sortedIDs() {
+			if other != id {
+				successor = other
+				break
+			}
+		}
+		if err := c.c.SetController(successor); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		moved = &ControllerMove{From: id, To: successor}
 	}
 	if err := c.c.RemoveNode(id); err != nil {
-		return err
+		if moved != nil {
+			_ = c.c.SetController(id)
+		}
+		return nil, err
+	}
+	if moved != nil {
+		c.controller = moved.To
+		c.deleg.controller.Store(moved.To)
 	}
 	delete(c.nodes, id)
 	_, port, _ := net.SplitHostPort(n.local)
 	c.tr.CloseConnectionsOn(port)
 	// The outage belonged to the broker that left, not to its id: a broker added again at this port serves.
 	c.tr.ResetAvailability(port)
-	return nil
+	return moved, nil
 }
 
 // SetController makes broker id the controller: natively, in kfake (third_party/kfake/PATCHES.md, patch 2), so every answer that
