@@ -208,7 +208,7 @@ public interface RetainedResponseContract extends ObservationFixture {
 
     private void assertIntact(ObservationProbe probe) {
         ObservationAsserts.assertOrderAndCausality(probe.events());
-        // Refuses a ResponseWritten after the close of its connection and a ResponseWritten for a response not delivered.
+        // Refuses a ResponseWritten after the close of its connection and a ResponseWritten for a response whose write was not recorded as WRITTEN.
         EventTrace.snapshot(probe.events());
     }
 
@@ -325,7 +325,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 ScenarioEvent.ResponseReleased released = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the release");
                 assertThat(released.delivery()).isEqualTo(first.get(0).delivery());
                 assertThat(hasResponseFor(probe.events(), released.requestId()))
-                        .as("%d: no ResponseWritten: the response was not delivered", api).isFalse();
+                        .as("%d: no ResponseWritten: no write of the response is claimed", api).isFalse();
                 assertThat(EventTrace.snapshot(probe.events()).request(released.requestId()).orElseThrow().neverAnswered())
                         .as("%d: positive evidence that nothing was written, even in a live prefix", api).contains(true);
                 assertThat(releases(probe.events())).as("%d: exactly one resolution", api).hasSize(1);

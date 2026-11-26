@@ -238,13 +238,13 @@ public final class EventTrace {
                         + response.requestId() + ", whose retained response was recorded as " + drop.delivery().get().outcome()
                         + ": no delivery is claimed on a connection whose close was observed first, or on a write that failed");
             }
-            // A response is never written on a connection after its close: no backend can deliver on a terminated connection.
+            // A response is never written on a connection after its close: no backend can claim a write on a terminated connection.
             if (response.connection().isPresent()) {
                 List<ScenarioEvent.ConnectionClosed> closed = connectionCloses.get(response.connection().get());
                 if (closed != null && !closed.isEmpty() && closed.get(0).sequence() < response.sequence()) {
                     throw new IllegalArgumentException(response.eventId() + " is a response written for request "
                             + response.requestId() + " on connection " + response.connection().get() + ", which " + closed.get(0).eventId()
-                            + " had already closed: nothing is delivered on a terminated connection");
+                            + " had already closed: no write is claimed on a terminated connection");
                 }
             }
         }
