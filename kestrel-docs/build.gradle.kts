@@ -397,6 +397,11 @@ val docsPython by tasks.registering(Exec::class) {
     doLast { marker.get().asFile.writeText("installed from requirements.txt\n") }
 }
 
+// The canonical sources the guide shows code from (#267): staged verbatim, so the extracted samples are the files CI runs.
+val snippetSourcesList = layout.projectDirectory.file("snippet-sources.txt")
+fun snippetSources(): List<String> =
+    snippetSourcesList.asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+
 val docsStage by tasks.registering(Sync::class) {
     group = "documentation"
     description = "Assembles the MkDocs source tree: the repository's own docs and the generated references."
@@ -407,15 +412,57 @@ val docsStage by tasks.registering(Sync::class) {
         from(task.map { it.destinationDir!! }) { into("generated/java/${task.name.removePrefix("javadoc-")}") }
     }
     from(docsBuild.map { it.file("reports/javadoc-gaps.txt") }) { into("generated") }
+    from(repoRoot.asFile) {
+        include(snippetSources())
+        into("snippets-src")
+        includeEmptyDirs = false
+    }
+    inputs.file(snippetSourcesList)
+    doFirst {
+        val missing = snippetSources().filter { !repoRoot.asFile.resolve(it).isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException("kestrel-docs: snippet-sources.txt lists files that do not exist: $missing")
+        }
+    }
     dependsOn(protoGenerationTasks, javadocGaps)
     dependsOn(javadocTasks)
     into(stageDir)
 }
 
+val docsTest by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Regression tests of the documentation checks themselves (snippet extraction, link validation)."
+    dependsOn(docsPython)
+    val scripts = layout.projectDirectory.dir("scripts")
+    inputs.dir(scripts)
+    inputs.file(layout.projectDirectory.file("mkdocs.yml"))
+    outputs.upToDateWhen { false }
+    workingDir = scripts.asFile
+    environment("PYTHONDONTWRITEBYTECODE", "1")
+    doFirst {
+        commandLine(venvExecutable("python"), "-I", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-v")
+    }
+}
+
+val docsSnippets by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Fails on a missing, duplicated or malformed snippet region, an include that resolves to nothing, or code written in a page."
+    dependsOn(docsPython, docsStage)
+    inputs.dir(stageDir)
+    inputs.file(layout.projectDirectory.file("scripts/check_snippets.py"))
+    outputs.upToDateWhen { false }
+    doFirst {
+        commandLine(
+            venvExecutable("python"), "-I", layout.projectDirectory.file("scripts/check_snippets.py").asFile.absolutePath,
+            stageDir.get().asFile.absolutePath,
+        )
+    }
+}
+
 val docsSite by tasks.registering(Exec::class) {
     group = "documentation"
     description = "mkdocs build --strict over the staged tree into build/docs/site."
-    dependsOn(docsPython, docsStage)
+    dependsOn(docsPython, docsStage, docsSnippets)
     inputs.dir(stageDir)
     inputs.file(layout.projectDirectory.file("mkdocs.yml"))
     inputs.dir(layout.projectDirectory.dir("hooks"))
@@ -464,7 +511,7 @@ val docsManifest by tasks.registering(Exec::class) {
 tasks.register("docs") {
     group = "documentation"
     description = "THE documentation build: lint and check the schemas, generate Javadoc and the protobuf reference, build and verify the site."
-    dependsOn(protoLint, protoBreaking, docsVerify, docsManifest)
+    dependsOn(protoLint, protoBreaking, docsTest, docsVerify, docsManifest)
     doLast {
         logger.lifecycle("kestrel-docs: site at ${siteDir.get().asFile}/index.html; preview with ./gradlew docsPreview")
     }

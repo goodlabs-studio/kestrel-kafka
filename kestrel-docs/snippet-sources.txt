@@ -1,0 +1,11 @@
+# The canonical sources that documentation pages show code from (#267). Each is staged verbatim under snippets-src/ and
+# must be a file that CI compiles or executes (kestrel-docs/scripts/check_snippets.py enforces the roots). A page
+# includes a named region of one: --8<-- "<path below>:<region>".
+kestrel-consumer-acceptance/build.gradle.kts
+kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java
+kestrel-tests/remote-go/conformance/crossclient_test.go
+kestrel-tests/remote-go/conformance/scenario_test.go
+kestrel-tests/remote-go/conformance/group_tx_test.go
+kestrel-tests/remote-go/conformance/harness_test.go
+kestrel-tests/remote-go/contracts/cross-client.textproto
+kestrel-consumer-acceptance/settings.gradle.kts

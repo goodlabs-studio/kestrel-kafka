@@ -6,6 +6,7 @@
 //   ./gradlew :kestrel-dist:acceptConsumer
 // or by hand against an existing staging repository:
 //   ./gradlew -p kestrel-consumer-acceptance test -Pkestrel.staging=build/staging-repo -Pkestrel.version=<version>
+// --8<-- [start:consumer-build]
 plugins {
     java
 }
@@ -62,14 +63,20 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.assertj:assertj-core:3.26.3")
 }
+// --8<-- [end:consumer-build]
 
+// --8<-- [start:consumer-tasks]
 tasks.withType<JavaCompile>().configureEach {
     options.release.set(17)
     options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))
 }
 
-tasks.test {
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+}
+// --8<-- [end:consumer-tasks]
+
+tasks.test {
     // The point of the acceptance: nothing here needs a Go toolchain. The tests, the client process and the
     // sidecar they launch run with every directory that holds `go` taken off the PATH, and a test checks it.
     val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"

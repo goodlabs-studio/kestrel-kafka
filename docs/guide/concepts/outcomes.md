@@ -1,0 +1,56 @@
+# Assertions and outcomes: what a pass means
+
+## Two kinds of assertion
+
+A scenario's assertions decide the verdict. There are two kinds, and a complete resilience test uses both:
+
+- A **protocol assertion** reads the recorded trace: "the fault was applied exactly once, caused by its match, and the client sent a Produce again".
+- An **application assertion** reads what your workload returned: "every record was acknowledged despite the injected error".
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:assertion-application"
+```
+
+Injecting a fault alone establishes nothing. A test that never checks the fault was applied can pass because the fault never happened; a test that only checks the trace can pass while the application lost data. Assert both ([evidence](evidence.md)).
+
+## Outcomes
+
+Every way a run can end is a distinct outcome. **Only `Passed` is success.**
+
+| Outcome | Meaning |
+| --- | --- |
+| `Passed` | Every assertion held, on a complete trace. |
+| `Failed` | An assertion did not hold, or the deadline passed. Carries every result. This is the answer for "the producer did not recover". |
+| `Unsupported` | The backend cannot do something the scenario requires ([capabilities](capabilities.md)). The scenario did not run. |
+| `Inapplicable` | The Kafka release targeted does not have the behaviour. |
+| `Invalid` | The scenario itself is wrong (for example, no assertions, or a rule armed after the wait for the request it selects). Never skippable. |
+| `Cancelled` | The run was interrupted. |
+| `InfrastructureError` | KESTREL could not produce trustworthy evidence (lost events, a workload that threw, a backend contract violation). |
+
+A scenario with no assertions proves nothing and cannot pass. Unsupported, invalid and inconclusive outcomes are never presented as equivalent to success ([ADR-0004](../../adr/0004-capability-negotiation-and-no-silent-pass.md), [ADR-0012](../../adr/0012-scenario-runner.md)).
+
+## In JUnit
+
+The JUnit 5 adapter maps outcomes to test results. `Passed` is a passing test; `Failed` throws `ScenarioFailedError`; `Unsupported` throws `ScenarioNotVerifiedError`. A suite may choose to turn `Unsupported` or `Inapplicable` into a skip, which is reported as an explicit abort, never as a pass.
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-passes"
+```
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-fails"
+```
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-skip"
+```
+
+## Precedence
+
+When more than one thing applies, a cancelled run is reported as cancelled, then a passed deadline as a failure, then the assertions' verdict. A run that took longer than its deadline never passes, whichever step consumed the time.
+
+## Further reading
+
+- [ADR-0012: the scenario runner](../../adr/0012-scenario-runner.md) holds the complete outcome table.
+- [ADR-0004: capability negotiation and the outcome taxonomy](../../adr/0004-capability-negotiation-and-no-silent-pass.md).
+- Recipes: [producer recovers](../recipes/producer-recovers.md), [producer does not recover](../recipes/producer-does-not-recover.md).

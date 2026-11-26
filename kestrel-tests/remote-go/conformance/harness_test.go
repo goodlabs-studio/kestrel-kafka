@@ -106,6 +106,7 @@ func startHost(t *testing.T, args ...string) *host {
 	return startHostAs(t, secret(), args...)
 }
 
+// --8<-- [start:remote-host-lifecycle]
 // startHostAs starts a host whose principal's credential is the given secret: a host started after another one died can be
 // the same principal's, which is what a restarted deployment is.
 func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
@@ -208,6 +209,7 @@ func (h *host) stop() {
 		h.t.Errorf("the host did not exit within 30s of its owner's input ending")
 	}
 }
+// --8<-- [end:remote-host-lifecycle]
 
 // as returns a context carrying the bearer secret, the standard authorization metadata.
 func as(secret string) context.Context {

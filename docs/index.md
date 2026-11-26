@@ -1,23 +1,64 @@
-# KESTREL documentation
+# KESTREL: test how your Kafka application behaves when Kafka misbehaves
 
-KESTREL is a framework for running repeatable Kafka failure and recovery scenarios against replaceable cluster backends. The scenario catalog and execution semantics are the product; simulators are replaceable infrastructure.
+KESTREL lets you test how a **Kafka client or application** behaves under *controlled* Kafka protocol failures and
+recovery conditions, and judge the result from recorded evidence. You run your unmodified producer or consumer against
+a cluster whose behaviour you script: answer the first Produce request with a retriable error, then check that your
+producer retried, that no record was lost, and that the cluster saw the requests you expected.
 
-This site assembles two kinds of content, and keeps them apart:
+!!! warning "Experimental"
+    KESTREL is pre-1.0 and experimental. It is not published to Maven Central; you consume it as a pinned archive.
+    The remote API (`kestrel.remote.v1`) is accepted as an experimental contract and only partially implemented.
+    Only a small set of failure behaviours is verified end to end. [What can I test?](guide/what-can-i-test.md) says
+    exactly which.
 
-- **Authored documents**, written and reviewed in the repository under `docs/`: the architecture overview, the architecture decision records (ADRs), the policies and the design records. They are shown here exactly as they are in the repository.
-- **Generated references**, produced from the source on every build and never edited by hand: Javadoc from the Java source, and Markdown and JSON from the versioned `.proto` schemas. See the [reference overview](reference/index.md).
+## Start here
 
-## Four contract surfaces
+| I want to... | Go to |
+|---|---|
+| know which Kafka failures and recoveries I can test | [What can I test?](guide/what-can-i-test.md) |
+| run my first resilience test from Java and JUnit | [Quickstart: Java and JUnit](guide/getting-started/java.md) |
+| drive KESTREL from another language, out of process | [Quickstart: remote control](guide/getting-started/remote.md) |
+| copy a tested scenario for a problem I have | [Testing recipes](guide/recipes/index.md) |
+| understand scenarios, faults, evidence and outcomes | [Core concepts](guide/concepts/index.md) |
+| look up a class, method or message | [API reference](reference/index.md) |
 
-| Surface | For | Generated from | Reference |
-| --- | --- | --- | --- |
-| Java consumer API | Code that builds and runs scenarios from the JVM | Java source (Javadoc) | [scope](reference/java-api.md), [Javadoc](generated/java/java-api/index.html) |
-| Remote consumer API, `kestrel.remote.v1` | Clients of the remote host, in any language | `remote.proto` (protoc-gen-doc) | [scope and status](reference/remote-api.md), [schema](generated/proto/remote-v1/remote-v1.md) |
-| Backend SPI and adapters | Implementers of a cluster backend | Java source (Javadoc) | [scope](reference/backend-spi.md), [Javadoc](generated/java/backend-spi/index.html) |
-| Internal sidecar protocol, `kestrel.control.v1` | The Java core and a backend process; **not a consumer API** | `control.proto` (protoc-gen-doc) | [scope and status](reference/sidecar-protocol.md), [schema](generated/proto/control-v1/control-v1.md) |
+## Why use it, and how it differs from a real cluster
 
-The Java remote host, the Java process that serves the remote consumer API, has its own [reference](reference/remote-host.md) and is not part of the Java consumer API.
+* **Deterministic faults.** A real cluster fails when it likes. KESTREL fails the exact request you name (for example,
+  the first Produce for `orders-0`), so a test is repeatable instead of waiting for a flaky network.
+* **Evidence, not hope.** Every run records what the cluster received and did. A test asserts that the fault was
+  actually applied and that the client sent the requests it should have, not only that "nothing crashed".
+* **No false passes.** Only `Passed` is success. A scenario the backend cannot run is `Unsupported`, never a quiet
+  pass.
+* **Your real client.** The application under test is an ordinary Kafka client. KESTREL changes the cluster, not your
+  code.
 
-## What a reference does not say
+A real Kafka cluster remains the place to learn how Kafka itself behaves. KESTREL's current backend is a Kafka
+*protocol simulator* ([kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake)): it shows how your client
+reacts to the responses a cluster could give, not whether a real broker would give them. Conformance against real
+Kafka is not yet established, and the pages above state limits wherever they matter.
 
-A generated reference shows the schema or the source **as it is in this revision**. It does not say that a contract is accepted, nor how much of it is implemented. That is stated only by the [ADR index](adr/README.md): every ADR carries a decision status (Proposed, Accepted, Superseded, Rejected) and, separately, an implementation status (Planned, Partial, Implemented, Verified). Parts of `kestrel.remote.v1` are Proposed (see ADR-0017); a message that appears in the schema reference is not thereby a settled part of the API.
+## What kinds of tests it enables
+
+* A producer must recover from a retriable error without losing a record, and a producer that does not must fail the
+  test. ([Recipe](guide/recipes/producer-recovers.md), [negative recipe](guide/recipes/producer-does-not-recover.md))
+* A fault must be proven to have fired, and the client's follow-up requests proven to have happened.
+  ([Recipe](guide/recipes/verify-fault-applied.md))
+* A scenario the backend cannot run must say so. ([Recipe](guide/recipes/unsupported-capabilities.md))
+* The same scenario must be runnable from a non-JVM test harness. ([Recipe](guide/recipes/remote-scenario.md))
+
+More categories (consumer groups, offsets, transactions, connection disruption) are listed, with their honest status,
+in [What can I test?](guide/what-can-i-test.md).
+
+## How this site is organised
+
+The guide above is written for people testing an application. Behind it:
+
+* the [API reference](reference/index.md) is generated from the Java source and the `.proto` schemas on every build;
+* the [Advanced and internal](ARCHITECTURE.md) section holds the architecture, the accepted decisions
+  ([ADR index](adr/README.md)), the backend SPI, the remote host, the internal sidecar protocol and the maintainers'
+  documents.
+
+Every code sample in the guide is extracted from a source file that CI compiles and runs; a reference shows the source
+*as it is*, and says nothing about whether a contract is accepted or how much is implemented. That is stated only by
+the [ADR index](adr/README.md): each ADR has a decision status and, separately, an implementation status.

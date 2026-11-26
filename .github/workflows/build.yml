@@ -158,3 +158,24 @@ jobs:
             kestrel-docs/build/docs/reports/javadoc-gaps.txt
           if-no-files-found: warn
           retention-days: 14
+
+  # The examples the documentation shows (#267) are lines of tests that the jvm job (the Go conformance suite is part of
+  # `build`) and the dist job (the packaged-consumer acceptance, pinned consumption and the pinned remote suite) run. A
+  # documentation-only change still goes through this gate, so the site can never be accepted while an example it shows
+  # has not compiled and run. The docs job itself stays independent, so its site artifact is produced even when a gate fails.
+  docs-examples-gate:
+    if: ${{ always() }}
+    needs: [docs, jvm, dist, remote-integration-acceptance]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the documentation build and every job that runs a documented example
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "a job the documentation depends on did not succeed ($result)" >&2
+              exit 1
+            fi
+          done

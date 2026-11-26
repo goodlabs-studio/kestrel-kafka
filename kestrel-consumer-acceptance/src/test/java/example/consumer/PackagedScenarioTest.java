@@ -71,6 +71,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 @Execution(ExecutionMode.CONCURRENT)
 class PackagedScenarioTest {
 
+    // --8<-- [start:workload]
     private static final ClusterSpecification SPEC =
             new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7));
     private static final int RECORDS = 3;
@@ -106,7 +107,9 @@ class PackagedScenarioTest {
             return new Acknowledgments(failures);
         };
     }
+    // --8<-- [end:workload]
 
+    // --8<-- [start:scenario-recovers]
     private static RequestSelector produce(int nth) {
         return RequestSelector.of(
                 KnownKafkaIds.PRODUCE, "orders", 0, new Occurrence(nth, OccurrenceScope.TOPIC_PARTITION));
@@ -127,7 +130,9 @@ class PackagedScenarioTest {
                 List.of(theFaultHitOnceAndTheClientSentAgain(), everyRecordWasAcknowledged()),
                 Duration.ofSeconds(90));
     }
+    // --8<-- [end:scenario-recovers]
 
+    // --8<-- [start:scenario-unsupported]
     /** A fault the packaged backend does not provide (it refuses before-send faults), so it cannot be run. */
     private static Scenario needsAFaultTheBackendLacks() {
         FaultRule beforeSend = new FaultRule(
@@ -143,7 +148,9 @@ class PackagedScenarioTest {
                 List.of(everyRecordWasAcknowledged()),
                 Duration.ofSeconds(30));
     }
+    // --8<-- [end:scenario-unsupported]
 
+    // --8<-- [start:assertion-protocol]
     private static Assertion theFaultHitOnceAndTheClientSentAgain() {
         String name = "the fault was applied once, caused by its match, and the client sent the Produce again";
         return new ProtocolAssertion() {
@@ -183,7 +190,9 @@ class PackagedScenarioTest {
             }
         };
     }
+    // --8<-- [end:assertion-protocol]
 
+    // --8<-- [start:assertion-application]
     private static Assertion everyRecordWasAcknowledged() {
         String name = "the application's records were all acknowledged despite the injected error";
         return new ApplicationAssertion() {
@@ -210,7 +219,9 @@ class PackagedScenarioTest {
             }
         };
     }
+    // --8<-- [end:assertion-application]
 
+    // --8<-- [start:test-passes]
     @Test
     void anUnmodifiedClientCompletesTheScenarioAndTheAdapterReportsAPass(Scenarios scenarios) {
         ScenarioResult result = scenarios.run(recovers(), producer(5));
@@ -218,7 +229,9 @@ class PackagedScenarioTest {
         assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Passed.class, passed ->
                 assertThat(passed.assertions()).hasSize(2).allMatch(AssertionResult::passed));
     }
+    // --8<-- [end:test-passes]
 
+    // --8<-- [start:test-fails]
     @Test
     void aClientThatDoesNotRecoverFailsTheTestWithTheRecordThatWasLost(Scenarios scenarios) {
         ScenarioFailedError failure = assertThrows(ScenarioFailedError.class, () -> scenarios.run(recovers(), producer(0)));
@@ -226,7 +239,9 @@ class PackagedScenarioTest {
         assertThat(failure.result().outcome()).isInstanceOf(ScenarioOutcome.Failed.class);
         assertThat(failure).hasMessageContaining("record 0 failed with");
     }
+    // --8<-- [end:test-fails]
 
+    // --8<-- [start:test-unsupported]
     @Test
     void aScenarioThePackagedBackendCannotHonourFailsTheTestAndNamesWhatIsMissing(Scenarios scenarios) {
         ScenarioNotVerifiedError failure =
@@ -235,7 +250,9 @@ class PackagedScenarioTest {
         assertThat(failure.result().outcome()).isInstanceOf(ScenarioOutcome.Unsupported.class);
         assertThat(failure).hasMessageContaining("unsupported at PREFLIGHT").hasMessageContaining("fault.before-send");
     }
+    // --8<-- [end:test-unsupported]
 
+    // --8<-- [start:test-skip]
     @Test
     @Kestrel(
             backend = "kfake",
@@ -247,4 +264,5 @@ class PackagedScenarioTest {
 
         assertThat(aborted).hasMessageContaining("aborted, not passed");
     }
+    // --8<-- [end:test-skip]
 }
