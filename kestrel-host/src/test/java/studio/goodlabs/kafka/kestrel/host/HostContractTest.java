@@ -7271,6 +7271,45 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
+    // ---- C212 (#56, Proposed): a request hold that answers with an error when it is released ----
+
+    @Test
+    void c212_aHoldMayAnswerWithAnErrorWhenReleasedTheCodeIsPartOfTheRequestAndASessionLackingACellIsRefusedNamingEveryMissingId() {
+        String id = openWithHolds("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.hold.answer-error.v1");
+        RemoteProto.FaultRuleSpec answering = RemoteProto.FaultRuleSpec.newBuilder().setRuleId("h1").setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                        RemoteProto.HoldRequestAction.newBuilder().setAnswerOnReleaseErrorCode(10)))
+                .build();
+
+        assertThat(stateOf(arm(id, "a1", answering))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("h1").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest.answeringWith(
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(10)));
+        // 0 is a real code: set to 0 is an answer with NONE, not the absence of one.
+        RemoteProto.FaultRuleSpec zero = answering.toBuilder().setRuleId("h0").setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                RemoteProto.HoldRequestAction.newBuilder().setAnswerOnReleaseErrorCode(0))).build();
+        assertThat(refusedWith(() -> arm(id, "a0", zero))).as("a code this session has no cell for").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // The retried arm of the same rule without the answer is another request.
+        RemoteProto.FaultRuleSpec plain = answering.toBuilder().setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                RemoteProto.HoldRequestAction.getDefaultInstance())).build();
+        assertThat(refusedWith(() -> arm(id, "a1", plain))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = Set.of("fault.before-apply.hold.api-0.answer-error");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", answering);
+            throw new AssertionError("a hold that answers the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-apply.hold.api-0.answer-error");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
     // ---- C206 to C208 (#56, Proposed): retention of a withheld response across the peer's close (ORKA G07) ----
 
     private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {

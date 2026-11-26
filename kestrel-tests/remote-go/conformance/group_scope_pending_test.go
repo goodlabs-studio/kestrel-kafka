@@ -277,3 +277,48 @@ func TestC211_aRuleThatAsksForARequestAlreadyPendingAnswersAParkedFetchWhenDataA
 		t.Fatalf("the parked request is observed once, not again when it completes: %d", observed)
 	}
 }
+
+// C212 (#56, Proposed): a held request that is answered with an error when it is released, over the remote protocol, against the real
+// sidecar and an unmodified client.
+func TestC212_aHoldMayAnswerWithAnErrorWhenReleasedTheRequestIsNeverAppliedAndTheClientIsToldTheErrorWhileACodeWithoutACellIsRefusedNamingIt(t *testing.T) {
+	f := newFixture(t)
+	opened := openWithTopic(t, f, 1)
+	id := opened.GetSessionId()
+	code, bad := int32(10), int32(4242)
+	holdsAnswering := func(rule string, c *int32) *remotev1.FaultRuleSpec {
+		return &remotev1.FaultRuleSpec{RuleId: rule, Selector: produceOfT0(), Phase: phaseBeforeApply,
+			Action: &remotev1.FaultAction{Kind: &remotev1.FaultAction_HoldRequest{HoldRequest: &remotev1.HoldRequestAction{AnswerOnReleaseErrorCode: c}}}}
+	}
+	_, err := f.armRaw(id, "a0", holdsAnswering("bad", &bad))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
+	if d := errorDetail(err); d == nil || !contains(d.GetMissingCapabilityIds(), "fault.before-apply.error.api-0.code-4242") {
+		t.Fatalf("the refusal names the cell the session lacks: %v", err)
+	}
+	f.assertNoRecord(t, id, "a0")
+	f.arm(t, id, "a1", holdsAnswering("h1", &code))
+
+	held := startProduce(t, opened.GetBootstrapServers()[0])
+	f.waitFault(t, id, "h1", waitFired, 20000)
+	held.mustStillWait(t, "a held request")
+	if end := f.logEnd(t, id); end != 0 {
+		t.Fatalf("a held request is not applied: %d", end)
+	}
+	f.release(t, id, "r1", "h1")
+
+	err, answered := held.answered(30 * time.Second)
+	if !answered || err == nil {
+		t.Fatalf("the client is told an error when the request is released: %v (answered %v)", err, answered)
+	}
+	if end := f.logEnd(t, id); end != 0 {
+		t.Fatalf("the released request was answered with the error and never applied: %d", end)
+	}
+	f.disarmAll(t, id, "x1")
+	finished := f.finish(t, id, "f")
+	if res := eventsWhere(eventsOf(finished), isResolution); len(res) != 1 ||
+		res[0].GetRequestHoldResolved().GetState() != remotev1.HoldState_HOLD_STATE_RELEASED {
+		t.Fatalf("exactly one resolution, released: %v", res)
+	}
+	if life := lifeOf(eventsOf(finished), "h1"); len(life.matched) != 1 || len(life.applied) != 1 {
+		t.Fatalf("the hold matched and applied once: %+v", life)
+	}
+}

@@ -105,6 +105,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-apply.hold.api-0.signal"),
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
             new CapabilityId("fault.before-apply.hold.api-0.bound"),
+            new CapabilityId("fault.before-apply.hold.api-0.answer-error"),
             new CapabilityId("fault.before-send.withhold.api-0.bound"),
             new CapabilityId("fault.before-send.withhold.api-0.survive-peer-close"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
