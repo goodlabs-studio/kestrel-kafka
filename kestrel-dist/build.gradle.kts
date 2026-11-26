@@ -519,6 +519,13 @@ val normalizeStagingMetadata by tasks.registering {
     }
 }
 
+/**
+ * A PGP signature of a Maven artifact, or a checksum of one. They belong to the Maven Central deployment, not to the distribution a pin or a
+ * release asset is: the release job signs with a throwaway key, the publish job with the production key, and the archive must be the same
+ * bytes in both (it is compared by SHA-256), so no signature enters it, nor the manifest that lists its files.
+ */
+fun isSignatureFile(name: String) = name.endsWith(".asc") || name.contains(".asc.")
+
 val writePinManifest by tasks.registering {
     description = "Writes the manifest of a pin: version, source revision, platforms, pending gates and the checksum of every staged file."
     dependsOn(verifiedForPinning, stageHostForPin, normalizeStagingMetadata)
@@ -533,7 +540,7 @@ val writePinManifest by tasks.registering {
         val missing = platforms - packaged.toSet()
         if (missing.isNotEmpty()) throw GradleException("the staging repository has no sidecar jar for $missing")
         val hostRoot = hostPinDir.get().asFile
-        val sums = (root.walkTopDown().filter { it.isFile }.map { it.relativeTo(root).invariantSeparatorsPath to File(root, it.relativeTo(root).path) } +
+        val sums = (root.walkTopDown().filter { it.isFile && !isSignatureFile(it.name) }.map { it.relativeTo(root).invariantSeparatorsPath to File(root, it.relativeTo(root).path) } +
             hostRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(hostRoot).invariantSeparatorsPath to it })
             .sortedBy { it.first }
             .map { (path, file) -> "${sha256(file)}  repo/$path" }.toList()
@@ -560,20 +567,28 @@ val writePinManifest by tasks.registering {
     }
 }
 
-val pinnedArchive by tasks.registering(Tar::class) {
-    description = "Archives the verified staging repository with its manifest: the one file a consumer pins by version and SHA-256."
-    group = "distribution"
-    dependsOn(writePinManifest)
+/** The payload of a pin: the staged repository, the host jar and the manifest, in one reproducible archive layout. */
+fun Tar.pinPayload(staging: Any) {
     archiveFileName.set(pinArchiveName)
-    destinationDirectory.set(pinDir)
     compression = Compression.GZIP
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
     filePermissions { unix("rw-r--r--") }
     dirPermissions { unix("rwxr-xr-x") }
-    from(stagingRepo) { into("repo") }
+    from(staging) {
+        into("repo")
+        exclude("**/*.asc", "**/*.asc.*")
+    }
     from(hostPinDir) { into("repo") }
     from(pinMetadataDir)
+}
+
+val pinnedArchive by tasks.registering(Tar::class) {
+    description = "Archives the verified staging repository with its manifest: the one file a consumer pins by version and SHA-256."
+    group = "distribution"
+    dependsOn(writePinManifest)
+    destinationDirectory.set(pinDir)
+    pinPayload(stagingRepo)
     doLast {
         val archive = archiveFile.get().asFile
         val sum = sha256(archive)
@@ -816,6 +831,35 @@ val releaseAssets by tasks.registering {
     }
 }
 
+// The release job signs the Maven artifacts (the verify job with a throwaway key, the publish job with the production key) and the
+// publish job compares the SHA256SUMS of both. The archive must therefore not depend on a signature: these stage the same staging
+// repository with different dummy signatures, and the archive built from each must be the archive built without any.
+fun dummySignedStaging(tag: String) = tasks.register<Copy>("dummySignedStaging$tag") {
+    description = "A copy of the staging repository signed with a dummy key $tag (verification only)."
+    dependsOn(pinnedArchive)
+    from(stagingRepo)
+    into(pinDir.map { it.dir("dry-run-signed-$tag/staging") })
+    doLast {
+        destinationDir.walkTopDown().filter { it.isFile && (it.name.endsWith(".jar") || it.name.endsWith(".pom") || it.name.endsWith(".module")) }.toList().forEach { f ->
+            val signature = File(f.parentFile, f.name + ".asc")
+            signature.writeText("dummy signature $tag of " + f.name + "\n")
+            File(f.parentFile, signature.name + ".sha256").writeText(sha256(signature) + "\n")
+        }
+    }
+}
+
+fun dummySignedArchive(tag: String, staging: TaskProvider<Copy>) = tasks.register<Tar>("dummySignedArchive$tag") {
+    description = "The pin archive of the repository signed with the dummy key $tag (verification only)."
+    dependsOn(staging)
+    destinationDirectory.set(pinDir.map { it.dir("dry-run-signed-$tag/out") })
+    pinPayload(pinDir.map { it.dir("dry-run-signed-$tag/staging") })
+}
+
+val dummySignedStagingA = dummySignedStaging("A")
+val dummySignedStagingB = dummySignedStaging("B")
+val dummySignedArchiveA = dummySignedArchive("A", dummySignedStagingA)
+val dummySignedArchiveB = dummySignedArchive("B", dummySignedStagingB)
+
 // The dry run of the archive asset, independent of the release gates (which a development version never passes): the asset is staged
 // exactly as `releaseAssets` stages it, its line of SHA256SUMS must carry the checksum of the pin the archive task recorded, and the pin
 // script must accept it by that checksum, as a consumer that fetched it from a release does. A copy with one byte changed must be refused
@@ -823,7 +867,7 @@ val releaseAssets by tasks.registering {
 val verifyReleasePinnedAsset by tasks.registering {
     description = "Dry run: the pinned distribution archive as a release asset, listed in SHA256SUMS and consumed by the pin script."
     group = "verification"
-    dependsOn(pinnedArchive)
+    dependsOn(pinnedArchive, dummySignedArchiveA, dummySignedArchiveB)
     doLast {
         val dry = File(releaseDir.get().asFile, "dry-run")
         dry.deleteRecursively()
@@ -836,6 +880,15 @@ val verifyReleasePinnedAsset by tasks.registering {
         if (listed != recorded || sha256(asset) != recorded) {
             throw GradleException("the release asset $pinArchiveName is not the pinned archive: SHA256SUMS says $listed, the pin recorded $recorded, the file is ${sha256(asset)}")
         }
+        // The archive does not depend on the signatures: the same repository signed by two different keys gives the same archive.
+        val signedA = sha256(File(pinDir.get().asFile, "dry-run-signed-A/out/$pinArchiveName"))
+        val signedB = sha256(File(pinDir.get().asFile, "dry-run-signed-B/out/$pinArchiveName"))
+        if (signedA != recorded || signedB != recorded) {
+            throw GradleException("the pinned archive depends on the signatures of the Maven artifacts: unsigned $recorded, signed with key A $signedA, with key B $signedB")
+        }
+        val signatureEntries = mutableListOf<String>()
+        rootProject.tarTree(rootProject.resources.gzip(asset)).visit { if (!isDirectory && (name.endsWith(".asc") || name.contains(".asc."))) signatureEntries += path }
+        if (signatureEntries.isNotEmpty()) throw GradleException("the pinned archive carries signature files: $signatureEntries")
         fun consume(archive: File, into: File): Int {
             val command = mutableListOf(pinBash, pinScript.invariantSeparatorsPath, "consume", "--archive", archive.invariantSeparatorsPath,
                 "--version", releaseVersion, "--sha256", listed, "--into", into.invariantSeparatorsPath)

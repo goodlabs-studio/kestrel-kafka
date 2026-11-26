@@ -171,9 +171,11 @@ jobs:
             -Pkestrel.requireSignatures -Pkestrel.release.mode=publish \
             -Pkestrel.release.tag="v$VERSION" -Pkestrel.release.acceptPending="$ACCEPT"
 
-      # The native executables are reproducible, so the second build must match the verified one byte for
-      # byte. This compares the executables only: the Maven artifacts are signed here with the real key and
-      # are not compared digest by digest with the verify job (see docs/RELEASING.md).
+      # The native executables and the pinned distribution archive are reproducible, so the second build must
+      # match the verified one byte for byte. The archive carries no signature (a pin is the unsigned staged
+      # repository, so the throwaway key of the verify job and the real key here cannot make it differ); the
+      # Maven artifacts themselves are signed here with the real key and are not compared digest by digest
+      # with the verify job (see docs/RELEASING.md).
       - name: The published executables are the verified ones
         run: diff verified/assets/SHA256SUMS build/release/assets/SHA256SUMS
 
@@ -206,7 +208,9 @@ jobs:
 
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: build/release/assets/kestrel-kfake-*
+          subject-path: |
+            build/release/assets/kestrel-kfake-*
+            build/release/assets/kestrel-pinned-*
 
       # What was prepared, so that the finalization can check it is still what it publishes: the version, the
       # commit the assets were built from, the Central deployment that was validated and the digests of the
