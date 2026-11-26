@@ -29,6 +29,8 @@ const (
 	KindResponseSnapshotAcquired
 	// A broker that is not the controller delegated a controller request to the controller (the answer it gave is the controller's).
 	KindControllerRequestDelegated
+	// The native controller moved because it was removed: Broker is the broker that left, DelegatedTo the one chosen in its place.
+	KindControllerMoved
 )
 
 func (k Kind) String() string {
@@ -57,6 +59,8 @@ func (k Kind) String() string {
 		return "response-snapshot-acquired"
 	case KindControllerRequestDelegated:
 		return "controller-request-delegated"
+	case KindControllerMoved:
+		return "controller-moved"
 	}
 	return "unknown"
 }

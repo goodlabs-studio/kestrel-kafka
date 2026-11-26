@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kbin"
@@ -462,7 +463,13 @@ func (l *listener) admit(c net.Conn) (net.Conn, bool) {
 			_ = c.Close()
 			return nil, false
 		}
-		armed, spec, stallRule, ok := l.t.takeRefuseLocked()
+		rule, ok := l.t.takeRefuseLocked(port)
+		var armed uint64
+		var spec *StallSpec
+		var stallRule string
+		if ok {
+			armed, spec, stallRule = rule.armed, rule.stall, rule.id
+		}
 		if ok && spec == nil {
 			obs := l.t.obs
 			l.t.mu.Unlock()
@@ -479,7 +486,11 @@ func (l *listener) admit(c net.Conn) (net.Conn, bool) {
 		}
 		tc := &tconn{Conn: conn, t: l.t, observed: l.t.obs != nil, port: port, id: id, lost: make(chan struct{})}
 		if spec != nil {
-			tc.stall = newConnStall(*spec)
+			cs := newConnStall(*spec)
+			tc.stall.Store(cs)
+			if rule.open {
+				rule.stalls = append(rule.stalls, cs)
+			}
 		}
 		l.t.conns[tc] = struct{}{}
 		if tc.observed {
@@ -512,14 +523,53 @@ type refuseRule struct {
 	remaining int
 	armed     uint64     // the sequence of the RuleArmed event that causes each refusal
 	stall     *StallSpec // set for a stall rule: the connection is kept, and held back, instead of refused
+	port      string     // the port of the one broker the rule is scoped to; empty is every broker
+	open      bool       // the rule also acts on the connections already open when it is armed; disarming releases what it holds
+	stalls    []*connStall
 }
 
 // ArmStall installs a rule that stalls the next count accepted connections (D2-04, D2-06 to D2-08). It shares the
 // order and the id namespace of refusal rules: the first rule with a count left decides.
 func (t *Transport) ArmStall(id string, count int, armed uint64, spec StallSpec) {
+	t.ArmStallOn(id, count, armed, spec, "", false)
+}
+
+// ArmStallOn is ArmStall scoped to the broker listening on port (every broker when it is empty), and, with open, also acting on every
+// connection of the system under test that broker already has open: they stop reading from now on (the spec must be a stop-reading, an
+// input boundary of 0, because a boundary counted from accept has no meaning for a connection that is already open). A read already
+// waiting on such a connection holds back what it returns. Each is reported as stalled, caused by armed. Disarming the rule releases what
+// it holds back.
+func (t *Transport) ArmStallOn(id string, count int, armed uint64, spec StallSpec, port string, open bool) {
+	t.mu.Lock()
+	rule := &refuseRule{id: id, remaining: count, armed: armed, stall: &spec, port: port, open: open}
+	t.refuse_ = append(t.refuse_, rule)
+	var stalled []*tconn
+	if open {
+		for c := range t.conns {
+			if c.internal || !c.observed || (port != "" && c.port != port) || c.stall.Load() != nil {
+				continue
+			}
+			cs := newConnStall(spec)
+			c.stall.Store(cs)
+			rule.stalls = append(rule.stalls, cs)
+			stalled = append(stalled, c)
+		}
+	}
+	obs := t.obs
+	t.mu.Unlock()
+	if obs == nil {
+		return
+	}
+	for _, c := range stalled {
+		obs.ConnectionStalled(id, c.id, armed)
+	}
+}
+
+// ArmRefuseOn is ArmRefuse scoped to the broker listening on port (every broker when it is empty).
+func (t *Transport) ArmRefuseOn(id string, count int, armed uint64, port string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.refuse_ = append(t.refuse_, &refuseRule{id: id, remaining: count, armed: armed, stall: &spec})
+	t.refuse_ = append(t.refuse_, &refuseRule{id: id, remaining: count, armed: armed, port: port})
 }
 
 // ArmRefuse installs a rule that refuses the next count accepted connections; armed is the sequence of its
@@ -549,6 +599,9 @@ func (t *Transport) DisarmRefuse(id string) bool {
 	for i, r := range t.refuse_ {
 		if r.id == id {
 			t.refuse_ = append(t.refuse_[:i], t.refuse_[i+1:]...)
+			for _, cs := range r.stalls {
+				cs.release()
+			}
 			return true
 		}
 	}
@@ -556,14 +609,14 @@ func (t *Transport) DisarmRefuse(id string) bool {
 }
 
 // takeRefuseLocked consumes one refusal from the first rule that has one left. Call with t.mu held.
-func (t *Transport) takeRefuseLocked() (armed uint64, spec *StallSpec, rule string, ok bool) {
+func (t *Transport) takeRefuseLocked(port string) (*refuseRule, bool) {
 	for _, r := range t.refuse_ {
-		if r.remaining > 0 {
+		if r.remaining > 0 && (r.port == "" || r.port == port) {
 			r.remaining--
-			return r.armed, r.stall, r.id, true
+			return r, true
 		}
 	}
-	return 0, nil, "", false
+	return nil, false
 }
 
 // refuse closes c with a reset and reports it. If the socket cannot be reset the close would be an orderly one,
@@ -613,7 +666,7 @@ type tconn struct {
 	tlsCounted bool
 
 	// stall is set when a connection rule stalls this connection at accept (D2-04, D2-06 to D2-08).
-	stall *connStall
+	stall atomic.Pointer[connStall]
 
 	// internal marks a connection of the backend's own (see own.go). It is set at creation, by the transport, and never
 	// by anything a client sends, so the origin of a request is established by the backend and not claimed by a client.
@@ -645,8 +698,9 @@ type tconn struct {
 func (c *tconn) KestrelTrusted() bool { return c.internal }
 
 func (c *tconn) Read(p []byte) (int, error) {
-	if c.stall != nil {
-		limit, atBoundary := c.stall.readLimit(len(p))
+	st := c.stall.Load()
+	if st != nil {
+		limit, atBoundary := st.readLimit(len(p))
 		if atBoundary {
 			// Input is held back: the bound starts when input is pending, and a loss while it waits closes the
 			// connection under the reader, as for a hold.
@@ -656,8 +710,20 @@ func (c *tconn) Read(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(p)
 	c.countHandshake()
-	if n > 0 && c.stall != nil {
-		c.stall.read.Add(int64(n))
+	if st == nil && n > 0 {
+		// A stop-reading armed on an open connection while this read was waiting: what it returned arrived while the broker was to be deaf,
+		// so it is held back until the release, and not delivered to the request loop (or counted) before.
+		if now := c.stall.Load(); now != nil && now.spec.InputAfter == 0 {
+			now.engage()
+			select {
+			case <-now.released:
+			case <-c.lost:
+				return 0, net.ErrClosed
+			}
+		}
+	}
+	if n > 0 && st != nil {
+		st.read.Add(int64(n))
 	}
 	if n > 0 {
 		c.collect(p[:n])
@@ -994,8 +1060,8 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 	c.closed = true
 	c.markLost()
-	if c.stall != nil {
-		c.stall.stop()
+	if st := c.stall.Load(); st != nil {
+		st.stop()
 	}
 	if cause != nil {
 		c.cause = cause
@@ -1505,6 +1571,17 @@ func (t *Transport) CloseConnectionsOn(port string) {
 	t.mu.Unlock()
 	for _, c := range conns {
 		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
+	}
+}
+
+// ResetAvailability makes the endpoint on port admit connections again, as a broker that has never been taken out. A broker
+// that leaves the cluster takes its outage with it: the id may be added again, on the same port, as a replacement that serves
+// (a crashed or unavailable broker that is replaced comes back serving; F-CTL-2). The accounting is left as it is.
+func (t *Transport) ResetAvailability(port string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ps := t.ports[port]; ps != nil {
+		ps.availability = Available
 	}
 }
 

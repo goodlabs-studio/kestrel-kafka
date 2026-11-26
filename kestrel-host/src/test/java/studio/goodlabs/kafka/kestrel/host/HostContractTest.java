@@ -7310,6 +7310,141 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
+    // ---- C213 to C216 (#56, Proposed): the residual capabilities of the ORKA integration ----
+
+    private static RemoteProto.ResponsePatchSpec truncation(RemoteProto.FrameCorruption mode, Integer keepBytes) {
+        RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder().setMode(mode);
+        if (keepBytes != null) {
+            patch.setKeepBytes(keepBytes);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setCorruptFrame(patch).build();
+    }
+
+    @Test
+    void c213_aTruncationMayKeepAnExactNumberOfBytesOnlyForTheTruncateModeWithinBoundsTheValueIsPartOfTheRequestAndASessionLackingTheCellIsRefused() {
+        String id = openWithFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.patch.keep-bytes.v1");
+        String keeping = id;
+
+        assertThat(refusedWith(() -> arm(keeping, "a1", patchRuleOn(3, "p1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_GARBAGE_BODY, 9)))))
+                .as("keep_bytes on another mode").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(keeping, "a2", patchRuleOn(3, "p2", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 0)))))
+                .as("0 bytes").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(keeping, "a3", patchRuleOn(3, "p3", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, (1 << 20) + 1)))))
+                .as("beyond the bound").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3"}) {
+            assertNoRecord(keeping, key);
+        }
+        assertThat(stateOf(arm(keeping, "b1", patchRuleOn(3, "q1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 9)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.truncateKeeping(9))));
+        assertThat(stateOf(arm(keeping, "b2", patchRuleOn(3, "q2", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, null)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").action()).as("not set is the first half of the frame").isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE))));
+        assertThat(refusedWith(() -> arm(keeping, "b1", patchRuleOn(3, "q1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 10)))))
+                .as("the value is part of the request identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        // A session whose backend lacks the cell is refused naming it.
+        backend.notAdvertised = Set.of("fault.before-send.patch.api-3.truncate.keep-bytes");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", patchRuleOn(3, "p1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 9)));
+            throw new AssertionError("a truncation the backend cannot keep was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        }
+        assertNoRecord(lacking, "a1");
+        assertThat(id).isNotBlank();
+    }
+
+    @Test
+    void c214_aPatchMayNameTheControllerAnAnswerReportsWithTheBrokerStatedAndASessionLackingTheCellIsRefusedNamingItsId() {
+        String id = openWithFaults("k1");
+        RemoteProto.ResponsePatchSpec unstated = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.getDefaultInstance()).build();
+        RemoteProto.ResponsePatchSpec zero = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.newBuilder().setBrokerId(0)).build();
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(3, "p1", unstated)))).as("0 is a real broker, so not set is refused")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(3, "q1", zero)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetControllerId(0))));
+
+        backend.notAdvertised = Set.of("fault.before-send.patch.api-3.set-controller-id");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", patchRuleOn(3, "p1", zero));
+            throw new AssertionError("a controller patch the backend cannot make was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-send.patch.api-3.set-controller-id");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c215_aConnectionSelectorMayIncludeOpenConnectionsOnlyForAStopReadingTheFlagIsPartOfTheRequestAndASessionLackingTheCellIsRefused() {
+        String id = openWithConnectionFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.connection.selector.open.v1");
+        RemoteProto.ConnectionRuleSpec open = connection("c1", 1, stopReading(500)).toBuilder()
+                .setSelector(RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setBrokerId(0).setIncludeOpen(true)).build();
+        RemoteProto.ConnectionRuleSpec refusingOpen = refusing("c2", 1).toBuilder()
+                .setSelector(RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setIncludeOpen(true)).build();
+
+        assertThat(refusedWith(() -> armConnection(id, "a1", refusingOpen))).as("include_open on a refusal")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(armConnection(id, "b1", open))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("c1").selector()).isEqualTo(
+                studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector
+                        .nextOn(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0), 1).includingOpen());
+        assertThat(refusedWith(() -> armConnection(id, "b1", open.toBuilder().setSelector(
+                RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setBrokerId(0)).build())))
+                .as("the flag is part of the request identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = Set.of("fault.connection.match.open");
+        String lacking = openWithConnectionFaults("k2");
+        try {
+            armConnection(lacking, "a1", open);
+            throw new AssertionError("a selector the backend cannot honour was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.connection.match.open");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c216_aBrokerMayBeAddedOnANewEndpointTheFlagIsPartOfTheRequestAndASessionLackingTheCellIsRefusedNamingIt() {
+        String id = openWithMutations("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("cluster.mutation.add-broker.new-endpoint.v1");
+        RemoteProto.MutateStep rehomed = RemoteProto.MutateStep.newBuilder().setAddBroker(
+                RemoteProto.AddBrokerMutation.newBuilder().setBrokerId(2).setNewEndpoint(true)).build();
+
+        RemoteProto.Operation first = mutate(id, "m1", rehomed);
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("add-broker");
+        assertThat(backend.mutationsApplied).containsExactly(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AddBroker.withIdOnNewEndpoint(2));
+        assertThat(refusedWith(() -> mutate(id, "m1", RemoteProto.MutateStep.newBuilder().setAddBroker(
+                RemoteProto.AddBrokerMutation.newBuilder().setBrokerId(2)).build())))
+                .as("the flag is part of the request identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = java.util.Set.of("cluster.mutation.add-broker.new-endpoint");
+        String lacking = openWithMutations("k2");
+        RemoteProto.ErrorKind kind = refusedWith(() -> mutate(lacking, "m1", rehomed));
+        assertThat(kind).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
     // ---- C206 to C208 (#56, Proposed): retention of a withheld response across the peer's close (ORKA G07) ----
 
     private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {

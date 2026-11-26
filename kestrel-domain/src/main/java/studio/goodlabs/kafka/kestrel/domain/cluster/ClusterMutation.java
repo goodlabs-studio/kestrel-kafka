@@ -88,7 +88,11 @@ public sealed interface ClusterMutation {
      * that is already in the cluster is an error. The partition leaders of the cluster are not promised to
      * stay where they were.
      */
-    record AddBroker(OptionalInt brokerId) implements ClusterMutation {
+    record AddBroker(OptionalInt brokerId, boolean newEndpoint) implements ClusterMutation {
+        public AddBroker(OptionalInt brokerId) {
+            this(brokerId, false);
+        }
+
         public AddBroker {
             Objects.requireNonNull(brokerId, "brokerId");
             if (brokerId.isPresent() && brokerId.getAsInt() < 0) {
@@ -104,6 +108,25 @@ public sealed interface ClusterMutation {
             return new AddBroker(OptionalInt.of(id));
         }
 
+        /**
+         * A broker added under {@code id} that listens on a port chosen afresh, never the one its id maps to under a base port: added again
+         * under the id of a broker that was removed, it is a new endpoint (the broker re-homed). Needs
+         * {@code cluster.mutation.add-broker.new-endpoint}.
+         */
+        public static AddBroker withIdOnNewEndpoint(int id) {
+            return new AddBroker(OptionalInt.of(id), true);
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            if (!newEndpoint) {
+                return ClusterMutation.super.requiredCapabilities();
+            }
+            Set<CapabilityId> required = new java.util.LinkedHashSet<>(ClusterMutation.super.requiredCapabilities());
+            required.add(new CapabilityId("cluster.mutation.add-broker.new-endpoint"));
+            return Set.copyOf(required);
+        }
+
         @Override
         public String kind() {
             return "add-broker";
@@ -111,9 +134,11 @@ public sealed interface ClusterMutation {
     }
 
     /**
-     * Removes a broker for good: it leaves the cluster, its connections end, and a client sees it gone. An
-     * unknown broker, the last one, and a broker the backend cannot remove without leaving the cluster
-     * without a controller are errors, never no-ops.
+     * Removes a broker for good: it ends the broker id's incarnation. The broker leaves the cluster, its connections end (recorded as
+     * {@code BROKER_REMOVED}), a client sees it gone, and an outage it had goes with it, so the id may be added again as a broker that
+     * serves. If it was the controller the backend selects the lowest surviving broker id as the controller and records the move
+     * ({@code ControllerMoved}): a deterministic selection, not an election. An unknown broker and the last one are errors, never
+     * no-ops.
      */
     record RemoveBroker(BrokerId brokerId) implements ClusterMutation {
         public RemoveBroker {

@@ -420,6 +420,10 @@ message ClusterMutation {
   message AddBroker {
     // Absent: the backend picks the next id.
     optional uint32 broker_id = 1;
+    // The broker listens on a port the backend chooses afresh, never the one its id maps to under a base port, so a broker added
+    // again under an id it had before is a new endpoint (a broker re-homed; additive within version 2, #56). Needs
+    // cluster.mutation.add-broker.new-endpoint: a backend that does not advertise it refuses the mutation and never rebinds the old port.
+    bool new_endpoint = 2;
   }
   message RemoveBroker {
     uint32 broker_id = 1;
@@ -619,6 +623,11 @@ message RuleAction {
     message SetThrottle {
       int32 millis = 1;
     }
+    // Metadata (from version 1) and DescribeCluster: the controller the answer names. Only what the answer REPORTS changes: the native
+    // controller, which broker serves controller requests and every other answer are untouched (additive within version 2, #56).
+    message SetControllerId {
+      int32 broker_id = 1;
+    }
     // Metadata: an error for one topic, with the partitions left out of its entry (#56, G12). The cluster is untouched.
     message SetTopicError {
       string topic = 1;
@@ -685,6 +694,11 @@ message RuleAction {
     // Spoils the encoded frame instead of editing the decoded response; the only patch of its rule.
     message CorruptFrame {
       FrameCorruption mode = 1;
+      // TRUNCATE only (additive within version 2, #56): the number of bytes of the frame, its 4-byte length prefix included, that are
+      // written before the connection is lost (1 to 1048576). Not set is the first half of the frame. A value at or beyond the frame
+      // length cuts it one byte short: a truncated frame is never whole. A backend that does not advertise
+      // fault.before-send.patch.api-N.truncate.keep-bytes refuses it at arming and never cuts at its own boundary instead.
+      optional uint32 keep_bytes = 2;
     }
     // Keeps the genuine response of the matched request under a name, whole as encoded, and delivers it unchanged. Explicit: nothing
     // is captured unless a rule says so. The only patch of its rule (ADR-0015 amendment, response capture and replay).
@@ -717,6 +731,7 @@ message RuleAction {
         SetOfflineReplicas set_offline_replicas = 17;
         SetLogStartOffset set_log_start_offset = 18;
         StripRecords strip_records = 19;
+        SetControllerId set_controller_id = 20;
       }
     }
     repeated Patch patches = 1;
@@ -816,6 +831,13 @@ message ConnectionRule {
     optional uint64 bytes_per_second = 3;
     uint32 release_after_millis = 4;
   }
+  // Also acts on the connections the selected broker (every broker when broker_id is not set) already has open when the rule is armed,
+  // not only on those accepted afterwards (additive within version 2, #56; like RequestSelector.include_pending). Only for a stall that
+  // stops reading from the start (input boundary 0, no output boundary): a boundary counted from accept has no meaning for a connection
+  // that is already open. A stalled open connection is recorded as ConnectionStalled caused by the rule's arming, and disarming the rule
+  // releases what it holds back (within the bound that every stall has). Needs fault.connection.match.open: a backend that does not
+  // advertise it refuses the rule at arming and never stalls only the future connections.
+  bool include_open = 7;
   oneof action {
     // Close at accept with a reset, before any byte is read. Capability fault.connection.refuse.
     Refuse refuse = 4;
@@ -1223,6 +1245,15 @@ message ScenarioEvent {
     uint32 from_broker = 3;
     uint32 to_broker = 4;
   }
+  // The broker the cluster natively treats as its controller changed because the controller was removed: the broker that left (from_broker)
+  // and the surviving broker chosen in its place, the lowest id (to_broker). A deterministic selection, not an election: nothing else
+  // moved. It carries no cause event: the removal that made it is a mutation, and the ConnectionClosed events of the removed broker
+  // (reason BROKER_REMOVED) are its other record. A controller chosen by set-controller is not recorded. Capability
+  // observation.event.controller-moved.
+  message ControllerMoved {
+    uint32 from_broker = 1;
+    uint32 to_broker = 2;
+  }
   // A response snapshot was acquired on purpose. Capability observation.event.response-snapshot-acquired.
   message ResponseSnapshotAcquired {
     string snapshot = 1;
@@ -1282,6 +1313,7 @@ message ScenarioEvent {
     ConnectionStalled connection_stalled = 19;
     ResponseSnapshotAcquired response_snapshot_acquired = 20;
     ControllerRequestDelegated controller_request_delegated = 21;
+    ControllerMoved controller_moved = 22;
   }
 }
 

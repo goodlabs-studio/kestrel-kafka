@@ -94,7 +94,7 @@ func (c *tconn) writeThrough(p []byte) (int, error) {
 }
 
 func (c *tconn) writeStalled(p []byte) (int, error) {
-	s := c.stall
+	s := c.stall.Load()
 	if s != nil && s.spec.paced() && !s.isReleased() {
 		return c.writePaced(p)
 	}
@@ -136,7 +136,7 @@ func (c *tconn) writeStalled(p []byte) (int, error) {
 // pacing is released by its bound or the connection is lost; what is left is then written at once. Nothing is held back for ever,
 // so a paced write always ends.
 func (c *tconn) writePaced(p []byte) (int, error) {
-	s := c.stall
+	s := c.stall.Load()
 	s.engage()
 	chunk, gap := s.spec.Chunk, s.spec.Gap
 	if s.spec.BytesPerSecond > 0 {
@@ -179,7 +179,7 @@ func (c *tconn) writePaced(p []byte) (int, error) {
 // off the socket to know), engages the bound at that moment, and holds the byte until the stall is released or the
 // connection lost; it then hands the byte on first. A stall with nothing to hold back never starts its bound.
 func (c *tconn) holdInput(p []byte) (int, error) {
-	s := c.stall
+	s := c.stall.Load()
 	if len(s.held) == 0 {
 		var one [1]byte
 		n, err := c.Conn.Read(one[:])

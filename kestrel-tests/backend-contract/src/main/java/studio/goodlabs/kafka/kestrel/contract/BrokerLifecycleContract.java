@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -18,6 +19,8 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
@@ -307,6 +310,151 @@ public interface BrokerLifecycleContract extends ObservationFixture {
             // connection, say) are not this test's to judge, because a close names no connection.
             RemovalEvidence.assertRecorded(probe.events());
         }
+    }
+
+    // --- the incarnation of a broker id: a removal ends it, an add begins another ---
+
+    CapabilityId ADD_BROKER_NEW_ENDPOINT = new CapabilityId("cluster.mutation.add-broker.new-endpoint");
+    CapabilityId SET_AVAILABILITY_CRASHED = new CapabilityId("cluster.mutation.set-broker-availability.crashed");
+
+    private static List<ScenarioEvent.ControllerMoved> controllerMoves(ObservationProbe probe) {
+        return probe.events().stream().filter(e -> e instanceof ScenarioEvent.ControllerMoved)
+                .map(e -> (ScenarioEvent.ControllerMoved) e).toList();
+    }
+
+    /**
+     * The controller of a cluster can be removed (a KRaft cluster re-elects; here there is no election engine): the lowest surviving broker id
+     * is the controller every client reads afterwards, and the move is recorded once, naming the broker that left and the one chosen. Removing a
+     * broker that is not the controller moves nothing and records nothing.
+     */
+    @Test
+    default void removingTheControllerSelectsTheLowestSurvivingBrokerAndRecordsTheMove() {
+        assumeAdvertised(REMOVE_BROKER);
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ObservationCapabilities.CONTROLLER_MOVED),
+                "the move of the controller is not advertised as an event");
+        requireObservation();
+        MembershipView view = requireMembershipView();
+
+        try (ClusterSession session = createBackend().start(brokers(3))) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+            Membership before = view.membership(session);
+            int ordinary = before.brokers().stream().filter(id -> id != before.controller()).findFirst().orElseThrow();
+
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(ordinary)));
+            Membership afterOrdinary = view.membership(session);
+            assertThat(afterOrdinary.controller()).as("removing a broker that is not the controller moves nothing").isEqualTo(before.controller());
+            assertThat(controllerMoves(probe)).as("and records nothing").isEmpty();
+
+            int removed = afterOrdinary.controller();
+            int expected = afterOrdinary.brokers().stream().filter(id -> id != removed).min(Integer::compare).orElseThrow();
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(removed)));
+            Membership after = view.membership(session);
+            assertThat(after.brokers()).as("the controller left").doesNotContain(removed);
+            assertThat(after.controller()).as("the lowest surviving broker is the controller a client reads").isEqualTo(expected);
+            assertThat(probe.awaitMatching(events -> controllerMoves(probe).size() == 1, observationTimeout()))
+                    .as("the move is recorded").isTrue();
+            ScenarioEvent.ControllerMoved moved = controllerMoves(probe).get(0);
+            assertThat(moved.fromBroker()).isEqualTo(removed);
+            assertThat(moved.toBroker()).isEqualTo(expected);
+        }
+    }
+
+    /**
+     * A broker that was crashed and is replaced (removed, then added under its id) comes back serving at the endpoint its id maps to: the
+     * outage belonged to the incarnation that left (F-CTL-2; a replaced or restarted real broker serves). A broker that is crashed and stays a
+     * member keeps refusing, so the reset is the removal's and not a loosening of the outage.
+     */
+    @Test
+    default void aCrashedBrokerThatIsReplacedServesAgainAtTheEndpointOfItsId() {
+        assumeAdvertised(REMOVE_BROKER);
+        assumeAdvertised(ADD_BROKER);
+        assumeAdvertised(SET_AVAILABILITY_CRASHED);
+        MembershipView view = requireMembershipView();
+        int base = freePortRange(3);
+
+        try (ClusterSession session = createBackend().start(brokers(3).withEndpoints(BrokerEndpoints.LOOPBACK.pinnedAt(base)))) {
+            Membership before = view.membership(session);
+            int replaced = before.brokers().stream().filter(id -> id != before.controller()).findFirst().orElseThrow();
+            int stays = before.brokers().stream().filter(id -> id != before.controller() && id != replaced).findFirst().orElseThrow();
+            String address = before.addresses().get(replaced);
+
+            session.mutations().execute(new ClusterMutation.SetBrokerAvailability(new BrokerId(replaced), BrokerAvailability.CRASHED));
+            session.mutations().execute(new ClusterMutation.SetBrokerAvailability(new BrokerId(stays), BrokerAvailability.CRASHED));
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(replaced)));
+            session.mutations().execute(ClusterMutation.AddBroker.withId(replaced));
+
+            assertThat(view.membership(session).addresses().get(replaced)).as("its id maps to the same endpoint").isEqualTo(address);
+            view.answers(address);
+            assertThatThrownBy(() -> view.answers(before.addresses().get(stays)))
+                    .as("a crashed broker that stayed a member still refuses").isInstanceOf(Throwable.class);
+        }
+    }
+
+    /**
+     * A broker added under the id of one that was removed, asking for a new endpoint, listens on another address and serves there; the endpoint
+     * it left no longer accepts. Without the request it comes back where its id maps to (the negative control).
+     */
+    @Test
+    default void aBrokerAddedAgainOnANewEndpointIsAnotherAddressAndTheOldOneIsRetired() {
+        assumeAdvertised(REMOVE_BROKER);
+        assumeAdvertised(ADD_BROKER);
+        assumeAdvertised(ADD_BROKER_NEW_ENDPOINT);
+        MembershipView view = requireMembershipView();
+        int base = freePortRange(3);
+
+        try (ClusterSession session = createBackend().start(brokers(3).withEndpoints(BrokerEndpoints.LOOPBACK.pinnedAt(base)))) {
+            Membership before = view.membership(session);
+            int moved = before.brokers().stream().filter(id -> id != before.controller()).findFirst().orElseThrow();
+            String old = before.addresses().get(moved);
+
+            ClusterMutation.AddBroker rehomed = ClusterMutation.AddBroker.withIdOnNewEndpoint(moved);
+            assertThat(rehomed.requiredCapabilities()).contains(ADD_BROKER_NEW_ENDPOINT);
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(moved)));
+            session.mutations().execute(rehomed);
+
+            String now = view.membership(session).addresses().get(moved);
+            assertThat(now).as("the broker re-homed: its id is at another address").isNotEqualTo(old);
+            view.answers(now);
+            assertThat(accepts(address(old))).as("the endpoint it left is retired").isFalse();
+
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(moved)));
+            session.mutations().execute(ClusterMutation.AddBroker.withId(moved));
+            String mapped = view.membership(session).addresses().get(moved);
+            assertThat(mapped).as("without the request the id maps to its own port again").isEqualTo(old);
+        }
+    }
+
+    /** The first port of a run of {@code count} that nothing listens on right now. */
+    private static int freePortRange(int count) {
+        for (int base = 21_000; base < 60_000; base += 41) {
+            java.util.List<java.net.ServerSocket> held = new java.util.ArrayList<>();
+            boolean free = true;
+            try {
+                for (int i = 0; i < count && free; i++) {
+                    java.net.ServerSocket socket = new java.net.ServerSocket();
+                    held.add(socket);
+                    try {
+                        socket.bind(new InetSocketAddress("127.0.0.1", base + i));
+                    } catch (IOException e) {
+                        free = false;
+                    }
+                }
+            } catch (IOException e) {
+                free = false;
+            } finally {
+                for (java.net.ServerSocket socket : held) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                        // released on a best-effort basis; the next scan finds out
+                    }
+                }
+            }
+            if (free) {
+                return base;
+            }
+        }
+        throw new AssertionError("no free port range for the contract");
     }
 
     @Test

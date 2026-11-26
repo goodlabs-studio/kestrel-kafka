@@ -339,6 +339,7 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 		b := r.GetBrokerId()
 		rule.Broker = &b
 	}
+	rule.IncludeOpen = r.GetIncludeOpen()
 	cursor, err := sess.ArmConnection(rule)
 	if err != nil {
 		var m *session.MissingError
@@ -640,7 +641,7 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			}
 			id = int32(mut.GetAddBroker().GetBrokerId())
 		}
-		_, err2 = sess.AddBroker(id)
+		_, err2 = sess.AddBroker(id, mut.GetAddBroker().GetNewEndpoint())
 	case mut.GetRemoveBroker() != nil:
 		if mut.GetRemoveBroker().GetBrokerId() > math.MaxInt32 {
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetRemoveBroker().GetBrokerId())
@@ -1037,6 +1038,9 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 	case recorder.KindControllerRequestDelegated:
 		out.Body = &wire.ScenarioEvent_ControllerRequestDelegated_{ControllerRequestDelegated: &wire.ScenarioEvent_ControllerRequestDelegated{
 			RequestId: e.RequestID, ApiKey: int32(e.API), FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
+	case recorder.KindControllerMoved:
+		out.Body = &wire.ScenarioEvent_ControllerMoved_{ControllerMoved: &wire.ScenarioEvent_ControllerMoved{
+			FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
 	case recorder.KindResponseSnapshotAcquired:
 		out.Body = &wire.ScenarioEvent_ResponseSnapshotAcquired_{ResponseSnapshotAcquired: &wire.ScenarioEvent_ResponseSnapshotAcquired{
 			Snapshot: e.Snapshot, ApiKey: int32(e.API), ApiVersion: int32(e.Version)}}
@@ -1473,6 +1477,11 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a strip-records patch names a topic and a non-negative partition")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchStripRecords, Topic: e.GetTopic(), Partition: e.GetPartition()}, nil
+	case p.GetSetControllerId() != nil:
+		if p.GetSetControllerId().GetBrokerId() < 0 {
+			return cluster.PatchOp{}, errors.New("a controller id patch names a broker id that is not negative")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetControllerID, Leader: p.GetSetControllerId().GetBrokerId()}, nil
 	case p.GetSetThrottle() != nil:
 		if p.GetSetThrottle().GetMillis() < 0 {
 			return cluster.PatchOp{}, errors.New("a throttle time is not negative")
@@ -1492,18 +1501,32 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 		return cluster.PatchOp{Kind: cluster.PatchReplayResponse, Snapshot: c.GetSnapshot()}, nil
 	}
 	if c := p.GetCorruptFrame(); c != nil {
+		if c.KeepBytes != nil && c.GetMode() != wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE {
+			return cluster.PatchOp{}, errors.New("keep_bytes belongs to a truncation only")
+		}
 		switch c.GetMode() {
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_WRONG_CORRELATION_ID:
 			return cluster.PatchOp{Kind: cluster.PatchWrongCorrelationID}, nil
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_GARBAGE_BODY:
 			return cluster.PatchOp{Kind: cluster.PatchGarbageBody}, nil
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE:
-			return cluster.PatchOp{Kind: cluster.PatchTruncate}, nil
+			op := cluster.PatchOp{Kind: cluster.PatchTruncate}
+			if c.KeepBytes != nil {
+				if *c.KeepBytes < 1 || *c.KeepBytes > MaxKeepBytes {
+					return cluster.PatchOp{}, fmt.Errorf("keep_bytes is 1 to %d: %d", MaxKeepBytes, *c.KeepBytes)
+				}
+				op.KeepBytes = int(*c.KeepBytes)
+			}
+			return op, nil
 		}
+
 		return cluster.PatchOp{}, errors.New("a frame corruption names no mode, or one this version does not know")
 	}
 	return cluster.PatchOp{}, errors.New("a patch names no operation, or one this version does not know")
 }
+
+// MaxKeepBytes is the most bytes a truncation may keep of a frame.
+const MaxKeepBytes = 1 << 20
 
 // mutationOfRule names the kind of the mutation a rule applies (as the Java side's ClusterMutation.kind() does) and, for a
 // leader move, its parameters. A kind the backend cannot trigger is still named, so arming refuses it with the exact

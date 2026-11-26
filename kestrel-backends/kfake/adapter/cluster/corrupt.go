@@ -42,6 +42,13 @@ func (c *tconn) writeCorrupted(f *frame, p []byte) (int, error) {
 	f.responseCause = seq
 	if kind == PatchTruncate {
 		cut := 4 + (len(p)-4)/2
+		if keep := f.patch.ops[0].KeepBytes; keep > 0 {
+			// A truncated frame is never whole: a value at or past the frame cuts it one byte short.
+			cut = keep
+			if cut > len(p)-1 {
+				cut = len(p) - 1
+			}
+		}
 		_, _ = c.writeThrough(p[:cut])
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq})
 		return 0, net.ErrClosed

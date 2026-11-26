@@ -244,6 +244,12 @@ func (o *Observer) RecordControllerRequestDelegated(requestID string, api int16,
 	o.record(recorder.Event{Kind: recorder.KindControllerRequestDelegated, RequestID: requestID, API: api, Broker: from, DelegatedTo: to, CausedBy: cause})
 }
 
+// RecordControllerMoved records that the native controller moved from broker from, which was removed, to the surviving broker to. It has
+// no cause event: the removal is a mutation, and the closes of the removed broker's connections are its other record.
+func (o *Observer) RecordControllerMoved(from, to int32) {
+	o.record(recorder.Event{Kind: recorder.KindControllerMoved, Broker: from, DelegatedTo: to})
+}
+
 // RecordConnectionStalled records that a connection rule held a connection back: it was accepted and is now silent. cause is the
 // sequence of the RuleArmed of that rule, which is what the stall is the effect of.
 func (o *Observer) RecordConnectionStalled(ruleID, connection string, cause uint64) {

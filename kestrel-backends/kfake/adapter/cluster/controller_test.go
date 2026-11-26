@@ -80,10 +80,10 @@ func TestChoosingTheControllerIsNativeEveryBrokerReportsItAndItAloneServesContro
 	if got := controllerReportedBy(t, addrs[0]); got != target {
 		t.Fatalf("a refused selection changed nothing: %d", got)
 	}
-	if err := c.RemoveBroker(target); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("the current controller cannot be removed: %v", err)
-	}
 	if err := c.RemoveBroker(before); err != nil {
-		t.Fatalf("the former controller can: %v", err)
+		t.Fatalf("the former controller can be removed: %v", err)
+	}
+	if got := c.Controller(); got != target {
+		t.Fatalf("removing a broker that is not the controller moves nothing: %d", got)
 	}
 }

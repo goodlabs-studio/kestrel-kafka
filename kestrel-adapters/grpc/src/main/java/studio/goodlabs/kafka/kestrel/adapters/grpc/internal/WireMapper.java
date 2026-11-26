@@ -671,6 +671,7 @@ public final class WireMapper {
         if (mutation instanceof ClusterMutation.AddBroker add) {
             ControlProto.ClusterMutation.AddBroker.Builder builder = ControlProto.ClusterMutation.AddBroker.newBuilder();
             add.brokerId().ifPresent(builder::setBrokerId);
+            builder.setNewEndpoint(add.newEndpoint());
             return ControlProto.ClusterMutation.newBuilder().setAddBroker(builder).build();
         }
         if (mutation instanceof ClusterMutation.RemoveBroker remove) {
@@ -798,9 +799,11 @@ public final class WireMapper {
                 case CREATE_TOPIC:
                     return new ClusterMutation.CreateTopic(fromWire(mutation.getCreateTopic()));
                 case ADD_BROKER:
-                    return mutation.getAddBroker().hasBrokerId()
-                            ? ClusterMutation.AddBroker.withId(mutation.getAddBroker().getBrokerId())
-                            : ClusterMutation.AddBroker.next();
+                    return new ClusterMutation.AddBroker(
+                            mutation.getAddBroker().hasBrokerId()
+                                    ? java.util.OptionalInt.of(mutation.getAddBroker().getBrokerId())
+                                    : java.util.OptionalInt.empty(),
+                            mutation.getAddBroker().getNewEndpoint());
                 case REMOVE_BROKER:
                     return new ClusterMutation.RemoveBroker(new BrokerId(mutation.getRemoveBroker().getBrokerId()));
                 case ADVANCE_LOG_START:
@@ -895,6 +898,7 @@ public final class WireMapper {
                 .setRuleId(rule.id().value())
                 .setCount(rule.selector().count());
         rule.selector().broker().ifPresent(b -> builder.setBrokerId(b.value()));
+        builder.setIncludeOpen(rule.selector().includeOpen());
         if (rule.action() instanceof ConnectionAction.Refuse) {
             builder.setRefuse(ControlProto.ConnectionRule.Refuse.getDefaultInstance());
         } else if (rule.action() instanceof ConnectionAction.StopReading a) {
@@ -982,7 +986,7 @@ public final class WireMapper {
                     rule.hasBrokerId()
                             ? java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(rule.getBrokerId()))
                             : java.util.Optional.empty(),
-                    rule.getCount());
+                    rule.getCount(), rule.getIncludeOpen());
             return new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule(new RuleId(rule.getRuleId()), selector, action);
         });
     }
@@ -1103,7 +1107,12 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.ReplayResponse p) {
             out.setReplayResponse(ControlProto.RuleAction.PatchResponse.ReplayResponse.newBuilder().setSnapshot(p.snapshot()));
         } else if (patch instanceof ResponsePatch.CorruptFrame p) {
-            out.setCorruptFrame(ControlProto.RuleAction.PatchResponse.CorruptFrame.newBuilder().setMode(toWire(p.mode())));
+            ControlProto.RuleAction.PatchResponse.CorruptFrame.Builder corrupt =
+                    ControlProto.RuleAction.PatchResponse.CorruptFrame.newBuilder().setMode(toWire(p.mode()));
+            p.keepBytes().ifPresent(corrupt::setKeepBytes);
+            out.setCorruptFrame(corrupt);
+        } else if (patch instanceof ResponsePatch.SetControllerId p) {
+            out.setSetControllerId(ControlProto.RuleAction.PatchResponse.SetControllerId.newBuilder().setBrokerId(p.broker()));
         } else {
             throw new IllegalStateException("no wire mapping for response patch " + patch.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -1190,7 +1199,12 @@ public final class WireMapper {
             case REPLAY_RESPONSE:
                 return new ResponsePatch.ReplayResponse(patch.getReplayResponse().getSnapshot());
             case CORRUPT_FRAME:
-                return new ResponsePatch.CorruptFrame(fromWire(patch.getCorruptFrame().getMode()));
+                return new ResponsePatch.CorruptFrame(fromWire(patch.getCorruptFrame().getMode()),
+                        patch.getCorruptFrame().hasKeepBytes()
+                                ? java.util.OptionalInt.of(bytesFromWire(patch.getCorruptFrame().getKeepBytes()))
+                                : java.util.OptionalInt.empty());
+            case SET_CONTROLLER_ID:
+                return new ResponsePatch.SetControllerId(patch.getSetControllerId().getBrokerId());
             default:
                 throw new IllegalArgumentException("a patch names no operation, or one not known to this version");
         }
@@ -1373,6 +1387,9 @@ public final class WireMapper {
         } else if (event instanceof ScenarioEvent.ControllerRequestDelegated e) {
             builder.setControllerRequestDelegated(ControlProto.ScenarioEvent.ControllerRequestDelegated.newBuilder()
                     .setRequestId(e.requestId().value()).setApiKey(e.apiKey()).setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
+        } else if (event instanceof ScenarioEvent.ControllerMoved e) {
+            builder.setControllerMoved(ControlProto.ScenarioEvent.ControllerMoved.newBuilder()
+                    .setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
         } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
             builder.setResponseSnapshotAcquired(ControlProto.ScenarioEvent.ResponseSnapshotAcquired.newBuilder()
                     .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));
@@ -1778,6 +1795,10 @@ public final class WireMapper {
                     ControlProto.ScenarioEvent.ControllerRequestDelegated e = event.getControllerRequestDelegated();
                     return new ScenarioEvent.ControllerRequestDelegated(
                             id, sequence, timestamp, new RequestId(e.getRequestId()), e.getApiKey(), e.getFromBroker(), e.getToBroker(), causedBy);
+                }
+                case CONTROLLER_MOVED: {
+                    ControlProto.ScenarioEvent.ControllerMoved e = event.getControllerMoved();
+                    return new ScenarioEvent.ControllerMoved(id, sequence, timestamp, e.getFromBroker(), e.getToBroker(), causedBy);
                 }
                 case RESPONSE_SNAPSHOT_ACQUIRED: {
                     ControlProto.ScenarioEvent.ResponseSnapshotAcquired e = event.getResponseSnapshotAcquired();

@@ -31,6 +31,9 @@ const (
 	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
 	AddBroker = "cluster.mutation.add-broker"
 
+	// AddBrokerNewEndpoint is an add whose broker listens on a port chosen afresh instead of the one its id maps to: a broker re-homed.
+	AddBrokerNewEndpoint = "cluster.mutation.add-broker.new-endpoint"
+
 	// SetBrokerAvailability makes a member broker unavailable (its admitted connections are closed in order, new ones
 	// are refused) or restores it; SetBrokerAvailabilityCrashed is the abrupt form that resets them. The wrapper over the
 	// listener does it, so membership, endpoint, logs and Metadata are untouched; a restart that keeps state is not this.
@@ -153,6 +156,13 @@ const (
 	// ControllerRequestDelegated is the record of a delegation that ran: the broker that received a controller request, the controller
 	// that executed it and the request, caused by that request's RequestObserved.
 	ControllerRequestDelegated = "observation.event.controller-request-delegated"
+	// ControllerMoved is the record of the native controller moving because it was removed (a deterministic selection of the lowest
+	// surviving broker, not an election).
+	ControllerMoved = "observation.event.controller-moved"
+	// ConnectionMatchBroker scopes a connection rule to the connections of one broker; ConnectionMatchOpen makes a stop-reading rule also act on
+	// the connections that broker (or every broker) already has open, and be released by disarming it.
+	ConnectionMatchBroker = "fault.connection.match.broker"
+	ConnectionMatchOpen   = "fault.connection.match.open"
 	// ResponseSnapshotAcquired is the record of an explicit capture: the snapshot, and what it answers.
 	ResponseSnapshotAcquired = "observation.event.response-snapshot-acquired"
 
@@ -246,6 +256,9 @@ const (
 
 	// MetadataAPI is the API a client asks for brokers, topics and leaders with. Only response patches act on it.
 	MetadataAPI int16 = 3
+
+	// DescribeClusterAPI is the API an admin client asks for the brokers and the controller with. Only the controller id patch acts on it.
+	DescribeClusterAPI int16 = 60
 
 	// ApiVersionsAPI is the API a client opens every connection with. A handshake fault answers it with an error
 	// (ADR-0015 amendment, "advertised ceilings"); it takes precedence over a version ceiling.
@@ -361,11 +374,12 @@ const (
 // each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
-	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "set-partition-error"},                                                                                                                                                                                                             // Produce
-	19: {"set-throttle"},                                                                                                                                                                                                                                                                                        // CreateTopics: an administrative answer whose throttle a quota changes
-	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                        // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                   // Fetch
+	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle", "set-controller-id"}, // Metadata
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "set-partition-error"},                                                                                                                                                                                                                                  // Produce
+	60: {"set-controller-id"},                                                                                                                                                                                                                                                                                                                               // DescribeCluster
+	19: {"set-throttle"},                                                                                                                                                                                                                                                                                                                                    // CreateTopics: an administrative answer whose throttle a quota changes
+	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                                                                    // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                                                               // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.
@@ -500,7 +514,7 @@ func Advertised() []string {
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, CoordinatorKeys, RequestGroups, RequestTopics, ProduceAcks, ProduceCompression, EndTxnCommit,
 		ResponseErrors, RequestBytes, ResponseBytes,

@@ -23,6 +23,7 @@ public final class ObservationCapabilities {
     public static final CapabilityId CONNECTION_STALLED = event("connection-stalled");
     /** A broker that was not the controller delegated a controller request to the controller. */
     public static final CapabilityId CONTROLLER_REQUEST_DELEGATED = event("controller-request-delegated");
+    public static final CapabilityId CONTROLLER_MOVED = event("controller-moved");
     /** A response snapshot was acquired on purpose, by an explicit capture. */
     public static final CapabilityId RESPONSE_SNAPSHOT_ACQUIRED = event("response-snapshot-acquired");
     /** A request held before apply reached its single terminal resolution (ADR-0015 section 3a). */

@@ -104,14 +104,20 @@ public sealed interface ResponsePatch {
      * garbage body is a complete frame and is recorded as the response of its request; a truncated frame is never recorded as a
      * response, and the connection it was cut on is lost with the fault as its cause.
      */
-    record CorruptFrame(Mode mode) implements ResponsePatch {
+    record CorruptFrame(Mode mode, java.util.OptionalInt keepBytes) implements ResponsePatch {
+        /** The most bytes a truncation may keep. */
+        public static final int MAX_KEEP_BYTES = 1 << 20;
+
         /** How the frame is spoiled. */
         public enum Mode {
             /** The correlation id is not the request's: the client cannot match the answer to anything. */
             WRONG_CORRELATION_ID("wrong-correlation-id"),
             /** The frame has the length and correlation id it should, and a body that is not a response. */
             GARBAGE_BODY("garbage-body"),
-            /** Only the first half of the frame is written, and the connection is lost. */
+            /**
+             * Only the first half of the frame is written, and the connection is lost; with {@code keepBytes}, exactly that many bytes of
+             * the frame (its 4-byte length prefix included), and never the whole frame: a value at or past its length cuts it one byte short.
+             */
             TRUNCATE("truncate");
 
             private final String kind;
@@ -127,6 +133,25 @@ public sealed interface ResponsePatch {
 
         public CorruptFrame {
             Objects.requireNonNull(mode, "mode");
+            Objects.requireNonNull(keepBytes, "keepBytes");
+            if (keepBytes.isPresent()) {
+                if (mode != Mode.TRUNCATE) {
+                    throw new IllegalArgumentException("keep bytes belongs to a truncation only: " + mode);
+                }
+                if (keepBytes.getAsInt() < 1 || keepBytes.getAsInt() > MAX_KEEP_BYTES) {
+                    throw new IllegalArgumentException("a truncation keeps 1 to " + MAX_KEEP_BYTES + " bytes: " + keepBytes.getAsInt());
+                }
+            }
+        }
+
+        /** A frame spoiled as {@code mode} says, at the backend's own boundary for a truncation. */
+        public CorruptFrame(Mode mode) {
+            this(mode, java.util.OptionalInt.empty());
+        }
+
+        /** A frame cut after {@code bytes} bytes, its length prefix included. Needs {@code ...patch.api-N.truncate.keep-bytes}. */
+        public static CorruptFrame truncateKeeping(int bytes) {
+            return new CorruptFrame(Mode.TRUNCATE, java.util.OptionalInt.of(bytes));
         }
 
         @Override
@@ -344,6 +369,24 @@ public sealed interface ResponsePatch {
         @Override
         public String kind() {
             return "strip-records";
+        }
+    }
+
+    /**
+     * Metadata (from version 1) and DescribeCluster: the answer names {@code broker} as the controller. Only what the answer reports
+     * changes: the cluster's own controller, which broker serves controller requests, and every other answer are untouched. A client is
+     * told a controller that is not the one that serves, as it is while a controller change settles.
+     */
+    record SetControllerId(int broker) implements ResponsePatch {
+        public SetControllerId {
+            if (broker < 0) {
+                throw new IllegalArgumentException("a controller id is not negative: " + broker);
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "set-controller-id";
         }
     }
 

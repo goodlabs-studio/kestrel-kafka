@@ -141,6 +141,9 @@ func (r Rule) Required() ([]string, error) {
 	case ActionPatchResponse:
 		for _, op := range r.Patches {
 			ids = append(ids, capability.PatchID(r.Phase, r.API, string(op.Kind)))
+			if op.Kind == cluster.PatchTruncate && op.KeepBytes > 0 {
+				ids = append(ids, capability.PatchID(r.Phase, r.API, "truncate.keep-bytes"))
+			}
 		}
 	case ActionDisconnect:
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
@@ -267,6 +270,7 @@ func New(ctx context.Context, id string, spec cluster.Spec, retention int) (*Ses
 	cl.Execute(capability.SyncGroupAPI, s.decide)
 	cl.Execute(capability.ApiVersionsAPI, s.decide)
 	cl.Execute(capability.MetadataAPI, s.decide)
+	cl.Execute(capability.DescribeClusterAPI, s.decide)
 	cl.Execute(capability.CreateTopicsAPI, s.decide)
 	cl.Execute(capability.DeleteTopicsAPI, s.decide)
 	cl.Execute(capability.CreatePartitionsAPI, s.decide)
@@ -380,7 +384,10 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 type ConnectionRule struct {
 	ID     string
 	Count  int    // the next Count connections accepted after the arming
-	Broker *int32 // a broker-scoped rule needs fault.connection.match.broker, which is not advertised
+	Broker *int32 // a broker-scoped rule needs fault.connection.match.broker
+	// IncludeOpen also acts on the connections the selected broker (every broker when Broker is nil) already has open; only for a stall that
+	// stops reading from the start. Needs fault.connection.match.open.
+	IncludeOpen bool
 	// Stall, when set, makes the rule a stall instead of a refusal (D2-04, D2-06 to D2-08).
 	Stall *StallShape
 	// Pace, when set, makes the rule a shaping of the broker's output (fragments or a throttle) instead of a refusal.
@@ -466,7 +473,13 @@ func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 	}
 	required := []string{capability.FaultArming, action}
 	if r.Broker != nil {
-		required = append(required, "fault.connection.match.broker")
+		required = append(required, capability.ConnectionMatchBroker)
+	}
+	if r.IncludeOpen {
+		if r.Stall == nil || r.Stall.InputAfter == nil || *r.Stall.InputAfter != 0 || r.Stall.OutputAfter != nil {
+			return 0, fmt.Errorf("%w: include_open is for a stall that stops reading from the start (an input boundary of 0 and no output boundary): a boundary counted from accept has no meaning for a connection that is already open", requestmatch.ErrInvalidRule)
+		}
+		required = append(required, capability.ConnectionMatchOpen)
 	}
 	if missing := capability.Missing(required); len(missing) > 0 {
 		return 0, &MissingError{IDs: missing, Reason: "connection rule " + r.ID + " cannot be honored by this backend"}
@@ -482,6 +495,14 @@ func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 	s.armMu.Lock()
 	defer s.armMu.Unlock()
 	tr := s.cl.Transport()
+	port := ""
+	if r.Broker != nil {
+		p, err := s.cl.PortOf(*r.Broker)
+		if err != nil {
+			return 0, err
+		}
+		port = p
+	}
 	if tr.HasRefuse(r.ID) || s.obs.IsArmed(r.ID) {
 		return 0, fmt.Errorf("rule %q: %w", r.ID, requestmatch.ErrDuplicateRule)
 	}
@@ -498,7 +519,7 @@ func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 			spec.Chunk = int(*r.Pace.ChunkBytes)
 			spec.Gap = time.Duration(*r.Pace.GapMillis) * time.Millisecond
 		}
-		tr.ArmStall(r.ID, r.Count, cursor, spec)
+		tr.ArmStallOn(r.ID, r.Count, cursor, spec, port, false)
 		return cursor, nil
 	}
 	if r.Stall != nil {
@@ -509,10 +530,10 @@ func (s *Session) ArmConnection(r ConnectionRule) (uint64, error) {
 		if r.Stall.OutputAfter != nil {
 			spec.OutputAfter = int64(*r.Stall.OutputAfter)
 		}
-		tr.ArmStall(r.ID, r.Count, cursor, spec)
+		tr.ArmStallOn(r.ID, r.Count, cursor, spec, port, r.IncludeOpen)
 		return cursor, nil
 	}
-	tr.ArmRefuse(r.ID, r.Count, cursor)
+	tr.ArmRefuseOn(r.ID, r.Count, cursor, port)
 	return cursor, nil
 }
 
@@ -983,11 +1004,15 @@ func (s *Session) DeleteTopic(topic string) error {
 }
 
 // AddBroker adds a broker to the running cluster; brokerID is -1 for the next id. It returns the id.
-func (s *Session) AddBroker(brokerID int32) (int32, error) {
-	if missing := capability.Missing([]string{capability.ClusterMutation, capability.AddBroker}); len(missing) > 0 {
+func (s *Session) AddBroker(brokerID int32, newEndpoint bool) (int32, error) {
+	required := []string{capability.ClusterMutation, capability.AddBroker}
+	if newEndpoint {
+		required = append(required, capability.AddBrokerNewEndpoint)
+	}
+	if missing := capability.Missing(required); len(missing) > 0 {
 		return 0, &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	return s.cl.AddBroker(brokerID)
+	return s.cl.AddBrokerAt(brokerID, newEndpoint)
 }
 
 // RemoveBroker removes a broker from the running cluster.
@@ -995,7 +1020,11 @@ func (s *Session) RemoveBroker(brokerID int32) error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.RemoveBroker}); len(missing) > 0 {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	return s.cl.RemoveBroker(brokerID)
+	moved, err := s.cl.RemoveBrokerMoving(brokerID)
+	if moved != nil {
+		s.obs.RecordControllerMoved(moved.From, moved.To)
+	}
+	return err
 }
 
 // ExpandPartitions is refused: kfake can grow a topic only through a CreatePartitions request, which would

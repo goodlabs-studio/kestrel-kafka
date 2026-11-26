@@ -67,6 +67,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
             new CapabilityId("fault.before-send.patch.api-3.drop-broker"),
             new CapabilityId("fault.before-send.patch.api-3.truncate"),
+            new CapabilityId("fault.before-send.patch.api-3.truncate.keep-bytes"),
+            new CapabilityId("fault.before-send.patch.api-3.set-controller-id"),
             new CapabilityId("fault.before-send.patch.api-3.set-partition-replicas"),
             new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
             new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
@@ -122,7 +124,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.connection.blackhole"),
             new CapabilityId("fault.connection.fragment-output"),
             new CapabilityId("fault.connection.throttle-output"),
-            new CapabilityId("fault.connection.match.broker"));
+            new CapabilityId("fault.connection.match.broker"),
+            new CapabilityId("fault.connection.match.open"));
 
     /** What a backend that protects the data plane advertises (S7): TLS, the three SASL mechanisms and authorisation. */
     static final Set<CapabilityId> SECURITY = Set.of(
@@ -255,6 +258,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (mutationsAdvertised) {
             all.add(CoreCapabilities.CLUSTER_MUTATION);
             all.add(new CapabilityId("cluster.mutation.create-topic"));
+            all.add(new CapabilityId("cluster.mutation.add-broker"));
+            all.add(new CapabilityId("cluster.mutation.add-broker.new-endpoint"));
             all.add(new CapabilityId("cluster.mutation.set-broker-availability"));
             all.add(new CapabilityId("cluster.mutation.close-broker-connections"));
             all.add(new CapabilityId("cluster.mutation.set-api-version-ceiling"));

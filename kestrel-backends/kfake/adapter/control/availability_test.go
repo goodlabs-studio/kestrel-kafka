@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -141,4 +142,79 @@ func TestAnAvailabilityChangeOfAnUnknownBrokerOrWithoutAValueIsRefused(t *testin
 	if err := h.setAvailability(t, 0, wire.BrokerAvailability_BROKER_AVAILABILITY_UNSPECIFIED); err == nil {
 		t.Fatal("an unspecified availability must be refused")
 	}
+}
+
+// A broker that was crashed and is then removed and added again (the replacement of a broker: same id, same endpoint) comes
+// back serving: the outage belonged to the broker that left, not to the id (F-CTL-2; real Kafka brings a replaced broker back
+// serving). Without the reset the new broker's listener refuses every handshake.
+func TestABrokerCrashedThenRemovedAndAddedAgainServesAtItsEndpoint(t *testing.T) {
+	for _, outage := range []wire.BrokerAvailability{wire.BrokerAvailability_BROKER_AVAILABILITY_CRASHED, wire.BrokerAvailability_BROKER_AVAILABILITY_UNAVAILABLE} {
+		h := newHarness(t, control.Options{})
+		s := spec(2, nil)
+		s.Endpoints = &wire.EndpointSpec{BasePort: uint32(freePortBlock(t, 2))}
+		started := h.start("s1", s)
+		addr := started.BootstrapAddresses[0]
+		if err := h.setAvailability(t, 0, outage); err != nil {
+			t.Fatal(err)
+		}
+		mutate := func(m *wire.ClusterMutation) {
+			t.Helper()
+			if _, err := h.client.ExecuteMutation(context.Background(), &wire.ExecuteMutationRequest{SessionId: "s1", Mutation: m}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_RemoveBroker_{RemoveBroker: &wire.ClusterMutation_RemoveBroker{BrokerId: 0}}})
+		id := uint32(0)
+		mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_AddBroker_{AddBroker: &wire.ClusterMutation_AddBroker{BrokerId: &id}}})
+
+		if refusedByTheGate(t, addr) {
+			t.Fatalf("%v: the re-added broker refuses connections: the outage of the broker that left survived", outage)
+		}
+		before := h.connectionStats(t, 0)
+		cl := newProducer(t, []string{addr})
+		if err := produce(cl, "after-replacement"); err != nil {
+			t.Fatalf("%v: the re-added broker does not serve: %v", outage, err)
+		}
+		if after := h.connectionStats(t, 0); after.rejected != before.rejected || after.accepted <= before.accepted {
+			t.Fatalf("%v: stats before %+v after %+v: the client was admitted and nothing refused", outage, before, after)
+		}
+	}
+}
+
+// The negative control: a broker that is crashed and stays a member keeps refusing, so the reset is the removal's, not a
+// general loosening of the gate.
+func TestACrashedBrokerThatStaysAMemberKeepsRefusingConnections(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	started := h.start("s1", spec(2, nil))
+	if err := h.setAvailability(t, 1, wire.BrokerAvailability_BROKER_AVAILABILITY_CRASHED); err != nil {
+		t.Fatal(err)
+	}
+	if !refusedByTheGate(t, started.BootstrapAddresses[1]) {
+		t.Fatal("a crashed member still refuses")
+	}
+}
+
+// freePortBlock finds n consecutive ports that nothing listens on right now.
+func freePortBlock(t *testing.T, n int) int {
+	t.Helper()
+	for base := 30000; base < 60000; base += 41 {
+		var held []net.Listener
+		ok := true
+		for i := 0; i < n && ok; i++ {
+			l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(base+i)))
+			if err != nil {
+				ok = false
+				break
+			}
+			held = append(held, l)
+		}
+		for _, l := range held {
+			l.Close()
+		}
+		if ok {
+			return base
+		}
+	}
+	t.Fatal("no free port range")
+	return 0
 }

@@ -13,10 +13,11 @@ func TestInputStallBoundStartsWhenInputIsPending(t *testing.T) {
 	const bound = 300 * time.Millisecond
 	client, server := net.Pipe()
 	defer client.Close()
-	tc := &tconn{Conn: server, t: &Transport{}, lost: make(chan struct{}), stall: newConnStall(StallSpec{
+	tc := &tconn{Conn: server, t: &Transport{}, lost: make(chan struct{})}
+	tc.stall.Store(newConnStall(StallSpec{
 		InputAfter: 0, OutputAfter: -1, Bound: bound,
-	})}
-	defer tc.stall.stop()
+	}))
+	defer tc.stall.Load().stop()
 
 	type result struct {
 		n   int

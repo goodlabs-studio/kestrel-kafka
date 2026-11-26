@@ -266,6 +266,8 @@ final class KafkaTraffic
                 return NativeProduceProbe.produceReported(leaderAddress(session), "contract-topic", 0);
             case 19:
                 return NativePatchProbe.createTopicsReported(address, "contract-topic");
+            case 60:
+                return NativePatchProbe.describeClusterReported(address);
             default:
                 throw new AssertionError("no hand-written request for API " + api);
         }

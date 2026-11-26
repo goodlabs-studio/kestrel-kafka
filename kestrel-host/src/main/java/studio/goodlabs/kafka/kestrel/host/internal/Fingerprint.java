@@ -132,6 +132,7 @@ final class Fingerprint {
         RemoteProto.ConnectionSelectorSpec selector = rule.getSelector();
         field(canonical, "count", Integer.toUnsignedString(selector.getCount()));
         field(canonical, "broker", selector.hasBrokerId() ? Integer.toString(selector.getBrokerId()) : "any");
+        field(canonical, "include-open", Boolean.toString(selector.getIncludeOpen()));
         RemoteProto.ConnectionActionSpec action = rule.getAction();
         switch (action.getKindCase()) {
             case REFUSE:
@@ -187,6 +188,7 @@ final class Fingerprint {
             field(canonical, "partitions", Integer.toString(expand.partitions()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AddBroker add) {
             field(canonical, "broker", add.brokerId().isPresent() ? Integer.toString(add.brokerId().getAsInt()) : "next");
+            field(canonical, "new-endpoint", Boolean.toString(add.newEndpoint()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RemoveBroker remove) {
             field(canonical, "broker", Integer.toString(remove.brokerId().value()));
         } else if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move) {
@@ -387,7 +389,11 @@ final class Fingerprint {
                             patches.append(':').append(p.getSetThrottle().hasMillis() ? p.getSetThrottle().getMillis() : "unset");
                             break;
                         case CORRUPT_FRAME:
-                            patches.append(':').append(p.getCorruptFrame().hasMode() ? p.getCorruptFrame().getMode().name() : "unset");
+                            patches.append(':').append(p.getCorruptFrame().hasMode() ? p.getCorruptFrame().getMode().name() : "unset")
+                                    .append(':').append(p.getCorruptFrame().hasKeepBytes() ? Integer.toUnsignedString(p.getCorruptFrame().getKeepBytes()) : "half");
+                            break;
+                        case SET_CONTROLLER_ID:
+                            patches.append(':').append(p.getSetControllerId().hasBrokerId() ? p.getSetControllerId().getBrokerId() : "unset");
                             break;
                         default:
                             patches.append(":unset");

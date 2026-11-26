@@ -23,7 +23,7 @@ final class RemoteConnectionRules {
     static final java.util.List<String> ACTION_FEATURES = java.util.List.of(
             "fault.connection.refuse.v1", "fault.connection.stop-reading.v1", "fault.connection.stall-input.v1",
             "fault.connection.stall-output.v1", "fault.connection.blackhole.v1",
-            "fault.connection.fragment-output.v1", "fault.connection.throttle-output.v1");
+            "fault.connection.fragment-output.v1", "fault.connection.throttle-output.v1", "fault.connection.selector.open.v1");
 
     private RemoteConnectionRules() {}
 
@@ -45,7 +45,7 @@ final class RemoteConnectionRules {
             if (count < 1 || count > ConnectionSelector.MAX_COUNT) {
                 throw new IllegalArgumentException("a connection rule acts on 1 to " + ConnectionSelector.MAX_COUNT + " connections: " + count);
             }
-            return new ConnectionRule(new RuleId(spec.getRuleId()), new ConnectionSelector(broker, (int) count), action(spec.getAction()));
+            return new ConnectionRule(new RuleId(spec.getRuleId()), new ConnectionSelector(broker, (int) count, wire.getIncludeOpen()), action(spec.getAction()));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, String.valueOf(bad.getMessage()));
         }

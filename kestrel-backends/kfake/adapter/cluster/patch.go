@@ -24,6 +24,8 @@ const (
 	// reads). The leader, the log and the brokers are untouched.
 	PatchSetPartitionReplicas PatchKind = "set-partition-replicas"
 	PatchSetThrottle          PatchKind = "set-throttle"
+	// Metadata (from version 1) and DescribeCluster: the controller the answer names; the cluster's own controller is untouched.
+	PatchSetControllerID PatchKind = "set-controller-id"
 
 	// Metadata (response patches of #56, G12): a topic-level error with the partitions left out, the leader epoch, the replicas
 	// appended to (not replaced) and the offline replicas reported for one partition. Fetch (G13): the error and the log start
@@ -67,6 +69,7 @@ type PatchOp struct {
 	Leader    int32
 	Code      int16
 	Millis    int32
+	KeepBytes int     // a truncation keeps this many bytes of the frame, its length prefix included; 0 is half of it
 	Key       string  // the coordinator key of a FindCoordinator patch
 	Offset    int64   // the offset of a Fetch watermark patch
 	Replicas  []int32 // the replicas a Metadata partition reports (or appends to, or reports offline)
@@ -103,6 +106,10 @@ func patchResponse(api, version int16, p []byte, ops []PatchOp, resolve TopicRes
 // encoder would drop the value without a word).
 func patchMinVersion(api int16, kind PatchKind) (int16, bool) {
 	switch kind {
+	case PatchSetControllerID:
+		if kmsg.Key(api) == kmsg.Metadata {
+			return 1, true
+		}
 	case PatchSetThrottle:
 		switch kmsg.Key(api) {
 		case kmsg.Produce, kmsg.Fetch:
@@ -127,6 +134,16 @@ func applyPatch(resp kmsg.Response, op PatchOp, resolve TopicResolver) error {
 		// The throttle is a field of the answers of the APIs the capability table advertises; the rule's API selects the response.
 		if t, ok := resp.(kmsg.SetThrottleResponse); ok {
 			t.SetThrottle(op.Millis)
+			return nil
+		}
+	}
+	if op.Kind == PatchSetControllerID {
+		switch r := resp.(type) {
+		case *kmsg.MetadataResponse:
+			r.ControllerID = op.Leader
+			return nil
+		case *kmsg.DescribeClusterResponse:
+			r.ControllerID = op.Leader
 			return nil
 		}
 	}

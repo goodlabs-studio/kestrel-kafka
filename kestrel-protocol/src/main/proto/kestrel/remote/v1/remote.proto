@@ -569,6 +569,14 @@ message ObservedEvent {
     ResponseSnapshotAcquired response_snapshot_acquired = 20;
     // Proposed: a broker that was not the controller executed a controller request by delegating it to the controller.
     ControllerRequestDelegated controller_request_delegated = 21;
+    // Proposed (#56): the native controller moved because it was removed (a deterministic selection of the lowest surviving broker, not an
+    // election). No cause event: the removal is a mutation, and the removed broker's `connection-closed` (BROKER_REMOVED) events are its other record.
+    ControllerMoved controller_moved = 22;
+  }
+
+  message ControllerMoved {
+    int32 from_broker = 1;
+    int32 to_broker = 2;
   }
 
   message ControllerRequestDelegated {
@@ -1365,7 +1373,16 @@ message ResponsePatchSpec {
     SetOfflineReplicasPatch set_offline_replicas = 17;
     SetLogStartOffsetPatch set_log_start_offset = 18;
     StripRecordsPatch strip_records = 19;
+    // Proposed (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
+    // answer names. The native controller and every other answer are untouched.
+    SetControllerIdPatch set_controller_id = 20;
   }
+}
+
+// A Metadata answer (version 1 and later) or a DescribeCluster answer that names `broker_id` as the controller; the cluster's own controller,
+// which serves controller requests, is untouched. `broker_id` is `optional`: 0 is a real broker and not set is refused.
+message SetControllerIdPatch {
+  optional int32 broker_id = 1;
 }
 
 // A Metadata answer that reports an error for one topic and no partitions for it (a topic still being created, an unknown one). The
@@ -1464,6 +1481,10 @@ enum FrameCorruption {
 // response and the connection it was cut on is lost with the fault as its cause. `mode` is `optional`: not set is refused.
 message FrameCorruptionPatch {
   optional FrameCorruption mode = 1;
+  // TRUNCATE only (additive, #56; feature `fault.patch.keep-bytes.v1`, per cell `fault.before-send.patch.api-N.truncate.keep-bytes`): the
+  // frame is cut after exactly this many bytes, its 4-byte length prefix included (1 to 1048576); a value at or beyond the frame length cuts it
+  // one byte short, so a truncated frame is never whole. Not set is the first half of the frame. Refused on another mode, or out of bounds.
+  optional uint32 keep_bytes = 2;
 }
 
 // A Metadata answer that omits the broker; the partitions that name it as leader are left as they are.
@@ -1740,6 +1761,12 @@ message ConnectionSelectorSpec {
   // 1 to 1000; 0 is refused, never read as "all".
   uint32 count = 1;
   optional int32 broker_id = 2;
+  // Also acts on the connections the broker (every broker when `broker_id` is not set) already has open when the rule is armed (additive, #56;
+  // feature `fault.connection.selector.open.v1`, capability `fault.connection.match.open`). Only for a `stop_reading` action: a boundary counted
+  // from accept has no meaning for a connection that is already open. Each stalled open connection is a `connection-stalled` event caused by the
+  // rule's arming, and disarming the rule releases what it holds back. False (not set) is the previous behaviour: only connections accepted after
+  // the arming.
+  bool include_open = 3;
 }
 
 message ConnectionActionSpec {
@@ -2423,6 +2450,10 @@ message ExpandPartitionsMutation {
 message AddBrokerMutation {
   // Not set: the next id the backend assigns.
   optional int32 broker_id = 1;
+  // The broker listens on a port the backend chooses afresh, never the one its id maps to under a base port, so a broker added again under the
+  // id of one that was removed is a new endpoint (additive, #56; feature `cluster.mutation.add-broker.new-endpoint.v1`). False (not set) is the
+  // previous behaviour.
+  bool new_endpoint = 2;
 }
 
 message RemoveBrokerMutation {

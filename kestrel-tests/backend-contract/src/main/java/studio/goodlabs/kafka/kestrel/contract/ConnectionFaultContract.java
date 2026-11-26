@@ -347,6 +347,113 @@ public interface ConnectionFaultContract extends ObservationFixture {
         }
     }
 
+    CapabilityId MATCH_OPEN = new CapabilityId("fault.connection.match.open");
+
+    private void assumeBrokerScopedStall() {
+        assumeStall(STOP_READING);
+        assumeStall(MATCH_BROKER);
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ObservationCapabilities.CONNECTION_STALLED),
+                "the stall of a connection is not advertised as an event");
+        requireStallEvidence();
+    }
+
+    /**
+     * A stop-reading scoped to one broker acts on that broker's connections only (Q-10: a backend that stops draining its sockets blocks only
+     * its own node): a new connection to the scoped broker is held, one to the other broker is served, and the stall is recorded for the
+     * held connection alone.
+     */
+    @Test
+    default void aStopReadingScopedToABrokerHoldsThatBrokersNewConnectionsAndNoOtherBrokers() {
+        assumeBrokerScopedStall();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ConnectionRule rule = new ConnectionRule(new RuleId("scoped-stop"), ConnectionSelector.nextOn(new BrokerId(1), 3),
+                new ConnectionAction.StopReading(Duration.ofSeconds(30)));
+        assertThat(rule.required()).contains(STOP_READING, MATCH_BROKER);
+        try (ClusterSession session = createBackend().start(sampleSpec().withBrokers(2))) {
+            List<String> addresses = session.bootstrapEndpoints().addresses();
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(rule);
+            try (ConnectionTraffic.Connection other = traffic.connect(addresses.get(0));
+                    ConnectionTraffic.Connection scoped = traffic.connect(addresses.get(1))) {
+                assertThat(other.answered()).as("broker 0 is not the scoped broker: its new connection is served").isTrue();
+                scoped.send();
+                assertHeld(scoped.awaitReply(Duration.ofMillis(700)), 0, "a new connection to the scoped broker");
+                assertThat(probe.awaitMatching(events -> stalledOf(probe).size() == 1, observationTimeout()))
+                        .as("the stall is recorded for the held connection").isTrue();
+                assertThat(stalledOf(probe)).as("and for no other").hasSize(1);
+                session.faults().disarm(rule.id());
+            }
+        }
+    }
+
+    /**
+     * A stop-reading that includes open connections also holds the connections its broker already had open, which a rule that counts only new
+     * connections never reaches (StallNodeReads): the other broker's open connection is served; the stall is recorded for the held connection,
+     * caused by the arming; the held request completes once, in full, when the rule is disarmed.
+     */
+    @Test
+    default void aStopReadingThatIncludesOpenConnectionsHoldsTheScopedBrokersOpenConnectionsAndIsReleasedByDisarming() {
+        assumeBrokerScopedStall();
+        assumeStall(MATCH_OPEN);
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ConnectionRule rule = new ConnectionRule(new RuleId("open-stop"), ConnectionSelector.nextOn(new BrokerId(0), 1).includingOpen(),
+                new ConnectionAction.StopReading(Duration.ofSeconds(30)));
+        assertThat(rule.required()).contains(STOP_READING, MATCH_BROKER, MATCH_OPEN);
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec().withBrokers(2))) {
+            List<String> addresses = session.bootstrapEndpoints().addresses();
+            ObservationProbe probe = watch(session);
+            try (ConnectionTraffic.Connection held = traffic.connect(addresses.get(0));
+                    ConnectionTraffic.Connection healthy = traffic.connect(addresses.get(1))) {
+                assertThat(held.answered()).as("premise: the connection is open and served").isTrue();
+                assertThat(healthy.answered()).as("premise: so is the other broker's").isTrue();
+
+                ArmedRule armed = session.faults().armConnection(rule);
+                assertThat(armed.id()).isEqualTo(rule.id());
+                assertThat(probe.awaitMatching(events -> stalledOf(probe).size() == 1, observationTimeout()))
+                        .as("the open connection is recorded as stalled").isTrue();
+                ScenarioEvent.RuleArmed armedEvent = probe.first(ScenarioEvent.RuleArmed.class, e -> e.ruleId().equals(rule.id()))
+                        .orElseThrow(() -> new AssertionError("the arming of the rule was never recorded"));
+                ScenarioEvent.ConnectionStalled stalled = stalledOf(probe).get(0);
+                assertThat(stalled.ruleId()).isEqualTo(rule.id());
+                assertThat(stalled.connection()).as("it names the connection it holds").isPresent();
+                assertThat(stalled.causedBy()).as("caused by the arming of its rule").contains(armedEvent.eventId());
+
+                held.send();
+                healthy.send();
+                assertThat(healthy.awaitReply(Duration.ofSeconds(10)).complete()).as("the other broker's open connection is served").isTrue();
+                assertHeld(held.awaitReply(Duration.ofMillis(700)), 0, "the scoped broker's open connection");
+
+                session.faults().disarm(rule.id());
+                ConnectionTraffic.Reply released = held.awaitReply(Duration.ofSeconds(10));
+                assertThat(released.complete()).as("disarming releases what the rule held back").isTrue();
+                assertThat(released.bytes()).as("in full, once").isEqualTo(whole);
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    /** The negative control: a rule that does not ask leaves the connections that are open alone, and only a stop-reading may ask. */
+    @Test
+    default void openConnectionsAreLeftAloneUnlessTheRuleAsksAndOnlyAStopReadingMayAsk() {
+        assumeBrokerScopedStall();
+        assumeStall(MATCH_OPEN);
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        assertThatThrownBy(() -> new ConnectionRule(new RuleId("bad"), ConnectionSelector.next(1).includingOpen(), new ConnectionAction.Refuse()))
+                .as("closing an open connection is not what the selector's open flag means")
+                .isInstanceOf(IllegalArgumentException.class);
+        ConnectionRule rule = new ConnectionRule(new RuleId("future-stop"), ConnectionSelector.next(1),
+                new ConnectionAction.StopReading(Duration.ofSeconds(30)));
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            try (ConnectionTraffic.Connection open = traffic.connect(session)) {
+                assertThat(open.answered()).isTrue();
+                session.faults().armConnection(rule);
+                assertThat(open.answered()).as("a rule that does not include open connections leaves them alone").isTrue();
+                session.faults().disarm(rule.id());
+            }
+        }
+    }
+
     private static List<ScenarioEvent.ConnectionStalled> stalledOf(ObservationProbe probe) {
         return probe.events().stream()
                 .filter(e -> e instanceof ScenarioEvent.ConnectionStalled)
