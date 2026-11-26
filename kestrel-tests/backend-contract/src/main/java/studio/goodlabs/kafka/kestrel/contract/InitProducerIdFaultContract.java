@@ -130,6 +130,15 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
         return probe.events();
     }
 
+    private static String describe(List<ScenarioEvent> trace) {
+        long asked = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
+                .count();
+        long matched = trace.stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count();
+        long applied = trace.stream().filter(e -> e instanceof ScenarioEvent.FaultApplied).count();
+        return "the backend recorded %d InitProducerId requests, %d rule matches and %d applied faults".formatted(asked, matched, applied);
+    }
+
     @Test
     default void everyAdvertisedErrorFailsTheFirstInitProducerIdAndTheRuleFiresOnce() {
         List<Integer> codes = initProducerIdCodes();
@@ -147,13 +156,11 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                 ObservationProbe probe = armAndWatch(session, rule);
 
                 Initialized second = traffic.initialize(session);
-                if (INITPID_RETRIED.contains(code)) {
-                    assertThat(second.ok()).as("%s: the client retries a retriable error by itself and is answered", id).isTrue();
-                } else {
-                    assertThat(second.errorCode()).as("%s: what the client was told", id).hasValue(code);
-                }
 
+                // The trace is read before the client's outcome is judged, so a failure of that outcome reports what the
+                // backend did: whether the rule matched, whether it applied, and how often the client asked.
                 List<ScenarioEvent> trace = settled(traffic, session, probe);
+                String backendSaw = describe(trace);
                 List<ScenarioEvent.FaultApplied> applied = trace.stream()
                         .filter(e -> e instanceof ScenarioEvent.FaultApplied)
                         .map(e -> (ScenarioEvent.FaultApplied) e)
@@ -173,6 +180,12 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                                 && r.requestId().equals(fault.requestId())
                                 && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID));
                 ObservationAsserts.assertOrderAndCausality(trace);
+
+                if (INITPID_RETRIED.contains(code)) {
+                    assertThat(second.ok()).as("%s: the client retries a retriable error by itself and is answered; %s", id, backendSaw).isTrue();
+                } else {
+                    assertThat(second.errorCode()).as("%s: what the client was told; %s", id, backendSaw).hasValue(code);
+                }
 
                 assertThat(traffic.initialize(session).ok()).as("%s: the rule fired once, so the next request is answered", id).isTrue();
             }
