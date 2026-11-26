@@ -4,9 +4,17 @@
 val javaRelease = providers.gradleProperty("kestrel.javaRelease").get().toInt()
 val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
 
+// The one place the version is decided (ADR-0008). version.txt holds the last released version and only Release Please edits it, so a
+// development build is <that version>-SNAPSHOT with no bump or reset commit. -Pkestrel.release builds exactly that version (the release
+// workflow, at the release commit); -Pkestrel.version=<version> overrides both (a pin, or a consumer build given the staged version).
+// Every Java artifact, the scenario catalog and the Go sidecar (stamped into the executable) take it from here, so they cannot disagree.
+val releasedVersion = file("version.txt").readText().trim()
+val kestrelVersion = providers.gradleProperty("kestrel.version").orNull
+    ?: if (providers.gradleProperty("kestrel.release").isPresent) releasedVersion else "$releasedVersion-SNAPSHOT"
+
 allprojects {
     group = "studio.goodlabs.kafka.kestrel"
-    version = providers.gradleProperty("kestrel.version").get()
+    version = kestrelVersion
 
     repositories {
         mavenCentral()

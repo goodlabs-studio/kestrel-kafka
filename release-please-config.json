@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "kestrel",
+      "component": "kestrel",
+      "include-component-in-tag": false,
+      "changelog-path": "CHANGELOG.md",
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "alpha",
+      "draft": true,
+      "pull-request-title-pattern": "chore: release ${version}"
+    }
+  }
+}

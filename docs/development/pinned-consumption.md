@@ -6,7 +6,7 @@ How a consumer's CI obtains KESTREL by a **version and a SHA-256**, with the sam
 
 - A pin is **one archive** of the staged repository (`kestrel-pinned-<version>.tar.gz`) and the two values a consumer records: the **version** and the **SHA-256 of that archive**. Inside are `repo/` (a Maven repository with the four artifacts and every platform's sidecar), `PIN-MANIFEST.properties` and `PIN-FILES.sha256`.
 - The manifest records the version, the **source revision** the artifacts were built from, the Java minimum, the platforms packaged, the platforms KESTREL's CI exercises (`linux-amd64` only), the release gates that are still pending, and the number of files. `PIN-FILES.sha256` holds the SHA-256 of every file.
-- A pin is **not a release**. Producing one creates no tag, no GitHub Release and no Central deployment, and it is not signed. **Every release gate still applies to any public release**: today `real-kafka-conformance` (#26, waivable only by a pre-release) is pending in `kestrel-dist/pending-gates.properties`, and `:kestrel-dist:releaseGates` reports it. A pin must not be described as a release or as evidence that a gate is met.
+- A pin is **not a release**. Producing one creates no tag and no GitHub Release, and it is not signed. **Every release gate still applies to any public release**: today `real-kafka-conformance` (#26, waivable only by a pre-release) is pending in `kestrel-dist/pending-gates.properties`, and `:kestrel-dist:releaseGates` reports it. A pin must not be described as a release or as evidence that a gate is met.
 - A pin makes **no platform claim** beyond `linux-amd64`. The archive carries the sidecar of every platform the build cross-compiles; only `linux-amd64` is exercised by KESTREL's CI. That the `windows-amd64` sidecar ran (packaged, checksum-verified launch, no Go) on one Windows 11 machine during the integration spike (#118) is **observed evidence, not support**.
 - The consumer needs `bash`, `tar`, `sha256sum` or `shasum`, and a **Java runtime at the declared minimum** (17 today; the manifest says). It does not need KESTREL source, Go, Docker or network access to Maven Central for KESTREL.
 
@@ -80,6 +80,6 @@ Permanent pin archives are to be stored as **release assets in a separate privat
 Reported by `./gradlew :kestrel-dist:releaseGates` and listed in `kestrel-dist/pending-gates.properties`:
 
 - `real-kafka-conformance` (#26, waivable): no outcome has been compared against real Kafka. A pre-release may accept it explicitly; a stable release cannot.
-- No mandatory gate is pending, but the first alpha has not been released: a pin does not satisfy any release step (signing, Central handoff, the draft and its finalization, `docs/RELEASING.md`).
+- No mandatory gate is pending, but the first alpha has not been released: a pin does not satisfy any release step (the release PR, the draft and its publication, `docs/RELEASING.md`).
 
 Using a pin in a consumer's CI does not weaken, bypass or satisfy any of them, and all of them still apply to a public release.

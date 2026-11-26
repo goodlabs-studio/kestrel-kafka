@@ -274,7 +274,7 @@ Items 3 to 5 are the remote projection of the fault lifecycle. A defect found he
 | #90 | D10b | Blocked by #121 | May close as a recorded won't-do |
 | #91 | D10b | Blocked by #121 | May close as a recorded won't-do |
 | #93 | D8 | No composition ADR | A real-scenario criterion needs a catalogue that does not exist |
-| #113 | E1 | Five of six criteria done (`central-published.sh`, `release-finalize.yml`, tests); closure note prepared in the E1 PR (merged, PR #177) | Rehearsal to the first-release checklist |
+| #113 | E1 | Superseded by #268: the Central handoff and the finalization workflow were removed with the move to Release Please (ADR-0008 amendment) | The first release by the new workflow |
 | #114 | E1 | Done and merged (PR #177): `kestrel-dist/package-classification.txt` is the one list; `verifyDistribution` fails on an unclassified package | None |
 | #118 | A4 | Findings merged (PR #123); acceptance boxes unticked | Refresh text; ORKA-repository branch unverifiable here; loopback evidence to confirm |
 | #119 | A1 | ADR-0015 merged as Proposed (PR #124); Accepted after the A1 review (2026-11-19, PR #153) | Done; follow-up issues per G1 |

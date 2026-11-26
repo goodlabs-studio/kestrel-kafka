@@ -74,3 +74,4 @@ nav:
       - AI-assisted workflow: development/ai-workflow.md
       - Pinned consumption: development/pinned-consumption.md
       - Releasing: RELEASING.md
+      - Changes before the first release: development/pre-release-changes.md
