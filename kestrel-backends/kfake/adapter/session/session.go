@@ -78,7 +78,9 @@ type Rule struct {
 	Partition *int32 // nil for any
 	Group     string // "" for any; only requests that carry a consumer group id
 	Broker    *int32 // nil for any; only requests the broker with this id received
-	Nth       int
+	// IncludePending: the rule also acts on a request already pending (a parked Fetch) when it was armed, when that completes.
+	IncludePending bool
+	Nth            int
 	// Times is how many matching requests the rule fires for from the Nth on: 0 and 1 once, N > 1 the next N, negative every one.
 	Times     int
 	Scope     requestmatch.Scope
@@ -119,6 +121,9 @@ func (r Rule) Required() ([]string, error) {
 	}
 	if r.Broker != nil {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchBroker))
+	}
+	if r.IncludePending {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchPending))
 	}
 	if r.Topic != "" && r.API == capability.MetadataAPI {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchTopic))
@@ -295,6 +300,8 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		return 0, fmt.Errorf("%w: a patch names no operation", requestmatch.ErrInvalidRule)
 	case r.Action == ActionPatchResponse && len(r.Patches) > 1 && (cluster.HasCorruption(r.Patches) || cluster.HasSnapshotOp(r.Patches)):
 		return 0, fmt.Errorf("%w: a frame corruption, a capture or a replay is the only patch of its rule", requestmatch.ErrInvalidRule)
+	case r.IncludePending && !(r.Action == ActionReturnError && r.Phase == capability.PhaseBeforeApply) && r.Action != ActionObserve:
+		return 0, fmt.Errorf("%w: a rule that also acts on a pending request answers it with an error before it is applied, or observes it: nothing else is proven for a request that was already being handled", requestmatch.ErrInvalidRule)
 	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
 		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
 	case r.RetainOnPeerClose != 0 && r.Action != ActionWithholdResponse:
@@ -330,7 +337,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,
-		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group, Broker: r.Broker},
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group, Broker: r.Broker, IncludePending: r.IncludePending},
 		Nth:      r.Nth,
 		Times:    r.Times,
 		Scope:    r.Scope,

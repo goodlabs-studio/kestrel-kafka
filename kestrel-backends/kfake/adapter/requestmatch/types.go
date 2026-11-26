@@ -47,6 +47,11 @@ type Selector struct {
 	// Broker, if set, selects only requests that the broker with this id received (a leader's Fetch and a follower's are two requests of
 	// two brokers). Any API: it is a property of the connection a request arrived on, not of its content.
 	Broker *int32
+	// IncludePending also selects a request that was already pending when the rule was armed (a long-poll Fetch parked at the broker),
+	// at the moment the broker completes it: before the request is answered, the rule counts it as one occurrence, as it would a request
+	// that had just arrived. Without it a rule acts only on requests that arrive after it is armed (ADR-0005). Only an API the broker
+	// can park (Fetch) has it.
+	IncludePending bool
 }
 
 // Entity is one topic-partition a request addresses.

@@ -283,6 +283,13 @@ const MatchBroker = "broker"
 // MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
 var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI}
 
+// MatchPending is the predicate that makes a rule also act on a request already pending when it was armed (ADR-0005 amendment of #56):
+// a long-poll Fetch parked at the broker is answered when it completes, and a rule armed while it waited is given it then.
+const MatchPending = "pending"
+
+// MatchPendingAPIs are the APIs whose rules may include a request that was already pending. Extend it together with its contract.
+var MatchPendingAPIs = []int16{FetchAPI}
+
 // MatchTopic is the predicate that selects a Metadata request by a topic it names (ADR-0005 amendment of #56): the request is the
 // unit that is matched and counted, never the topic, and a request for every topic names none.
 const MatchTopic = "topic"
@@ -559,6 +566,9 @@ func Advertised() []string {
 	ids = append(ids, MatchID(MetadataAPI, MatchTopic))
 	for _, api := range MatchBrokerAPIs {
 		ids = append(ids, MatchID(api, MatchBroker))
+	}
+	for _, api := range MatchPendingAPIs {
+		ids = append(ids, MatchID(api, MatchPending))
 	}
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
 	for _, code := range FindCoordinatorErrorCodes {

@@ -571,6 +571,11 @@ message RequestSelector {
   // Selects only the requests the broker with this id received (any API; additive within version 2, #56). A rule that sets it requires the
   // capability fault.match.api-N.broker, so a backend that predates the field is refused at preflight and never matches every broker.
   optional uint32 broker_id = 8;
+  // Also selects a request that was already pending when the rule was armed (a long-poll Fetch parked at the broker), when the broker completes it
+  // (additive within version 2, #56). A rule that sets it requires the capability fault.match.api-N.pending, so a backend that predates the field is
+  // refused at preflight and never leaves the parked request unfaulted while claiming to act on it. False is the previous behaviour: only requests
+  // that arrive after the arming.
+  bool include_pending = 9;
 }
 
 message RuleAction {

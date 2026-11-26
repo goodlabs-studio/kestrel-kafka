@@ -49,6 +49,7 @@ type (
 
 		unmuted  bool          // a control slept this request with SleepOutOfOrder, releasing the mute
 		controls []*controlCtx // controls already given this request; tryControlKey skips them
+		woken    bool          // KESTREL patch 5: a parked Fetch that woke; its onWake controls are given it again
 
 		// Pre-validated error topics to merge into the response,
 		// used when TopicID resolution fails for some topics while

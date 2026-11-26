@@ -730,9 +730,14 @@ type Request struct {
 // loop right after the engine counted the request, so it can consult what rule matches the
 // engine just reported; it must be quick and must not wait for another request.
 func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
-	c.c.ControlKey(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
+	register := c.c.ControlKey
+	if kmsg.Key(api) == kmsg.Fetch {
+		// A parked Fetch is decided for again when it wakes, for the rules that asked for it (kfake patch 5).
+		register = c.c.ControlKeyOnWake
+	}
+	register(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 		c.c.KeepControl()
-		if c.tr.CurrentRequestInternal() {
+		if !c.c.Woken() && c.tr.CurrentRequestInternal() {
 			return nil, nil, false // the backend's own request: no executor decides for it
 		}
 		p, isProduce := r.(*kmsg.ProduceRequest)

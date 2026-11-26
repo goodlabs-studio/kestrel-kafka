@@ -1237,6 +1237,7 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		}
 		rule.Group = sel.GetGroup()
 	}
+	rule.IncludePending = sel.GetIncludePending()
 	if sel.BrokerId != nil {
 		if sel.GetBrokerId() > math.MaxInt32 {
 			return session.Rule{}, errors.New("the broker id of a selector is not a valid broker id")
