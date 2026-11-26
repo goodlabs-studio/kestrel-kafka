@@ -299,8 +299,23 @@ public final class ObservingBackend implements ClusterBackend {
         /** The bound passing after the hold was resolved records a second resolution. */
         BOUND_RECORDS_AFTER_RESOLUTION,
         /** The bound passing after a discard processes the discarded request. */
-        BOUND_RELEASES_A_DISCARD
+        BOUND_RELEASES_A_DISCARD,
+        /** A hold that answers with an error is, once released, processed all the same: the effect of the request is applied. */
+        ANSWER_PROCESSES_THE_REQUEST,
+        /** A hold that answers with an error acknowledges the request on release, as a hold that does not answer would. */
+        ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT,
+        /** A hold that answers with an error never tells the client: the connection is lost instead. */
+        ANSWER_NEVER_SENT,
+        /** The response written for the answer is attributed to the request, not to the hold that produced it. */
+        ANSWER_NOT_ATTRIBUTED_TO_THE_HOLD
     }
+
+    /** The cells of the hold that answers on release, for the two APIs the contract drives it on (Produce with code 10, OffsetCommit with 12). */
+    public static final Set<CapabilityId> ALL_HOLD_ANSWERS = Set.of(
+            new CapabilityId("fault.before-apply.hold.api-0.answer-error"),
+            new CapabilityId("fault.before-apply.hold.api-8.answer-error"),
+            new CapabilityId("fault.before-apply.error.api-0.code-10"),
+            new CapabilityId("fault.before-apply.error.api-8.code-12"));
 
     /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
     public static final Set<CapabilityId> ALL_HOLDS = Set.of(
@@ -1173,6 +1188,54 @@ public final class ObservingBackend implements ClusterBackend {
                             .orElseThrow(() -> new AssertionError("no session of this double serves " + hostAndPort));
                 }
                 return owner.connectClient(Integer.parseInt(hostAndPort.substring(colon + 1)) - 9092);
+            }
+        };
+    }
+
+    /** The cell of the pending-request predicate for Fetch, with the error cells the pending contract arms. */
+    public static final Set<CapabilityId> ALL_PENDING = Set.of(
+            new CapabilityId("fault.match.api-1.pending"),
+            new CapabilityId("fault.before-apply.error.api-1.code-70"),
+            new CapabilityId("fault.before-apply.error.api-1.code-71"));
+
+    /** One deliberate departure from the pending-request contract: each must be caught by {@link PendingRequestContract}. */
+    public enum PendingFlaw {
+        NONE,
+        /** A rule that did not ask for pending requests acts on the parked Fetch when it completes. */
+        ADOPTS_EVERY_RULE,
+        /** A rule that asked is never given the parked Fetch: the answer is the genuine one. */
+        NEVER_ADOPTS,
+        /** The parked Fetch is observed a second time when it completes. */
+        OBSERVED_AGAIN_ON_WAKE,
+        /** The faulted Fetch is answered with its data as well: a second response is written for it. */
+        ANSWERED_TWICE,
+        /** The faulted Fetch's answer still carries the records. */
+        ANSWER_CARRIES_RECORDS,
+        /** The response written for the faulted Fetch is attributed to the request, not to the fault. */
+        ANSWER_NOT_ATTRIBUTED_TO_THE_FAULT,
+        /** A rule that asked acts on the next Fetch as well (it is not spent by the parked one). */
+        RULE_NOT_SPENT_BY_THE_PARKED_FETCH
+    }
+
+    private volatile PendingFlaw pendingFlaw = PendingFlaw.NONE;
+
+    /** This double, with this deliberate departure from the pending-request contract. */
+    public ObservingBackend withPendingFlaw(PendingFlaw pendingFlaw) {
+        this.pendingFlaw = pendingFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double parks a Fetch the way an unmodified client's would be parked. */
+    public PendingRequestContract.PendingTraffic pendingTraffic() {
+        return new PendingRequestContract.PendingTraffic() {
+            @Override
+            public PendingRequestContract.PendingFetch startFetch(ClusterSession session) {
+                return ((Session) session).startParkedFetch();
+            }
+
+            @Override
+            public void produceOne(ClusterSession session) {
+                ((Session) session).dataArrivesForParkedFetches();
             }
         };
     }
@@ -3381,6 +3444,158 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        // --- a parked Fetch (the pending-request predicate) ---
+
+        private final Map<RuleId, Integer> fetchCounts = new HashMap<>();
+        private final List<ParkedFetch> parkedFetches = new ArrayList<>();
+        private int fetchData;
+
+        /** One hand-written long-poll Fetch of the contract partition: observed once, then answered or parked until data arrives. */
+        private final class ParkedFetch implements PendingRequestContract.PendingFetch {
+            final RequestId request;
+            final EventId observed;
+            final long connection;
+            final Set<RuleId> armedAtArrival;
+            volatile PendingRequestContract.FetchAnswer answer;
+            EventId matchedBy;
+
+            ParkedFetch(RequestId request, EventId observed, long connection, Set<RuleId> armedAtArrival) {
+                this.request = request;
+                this.observed = observed;
+                this.connection = connection;
+                this.armedAtArrival = armedAtArrival;
+            }
+
+            @Override
+            public PendingRequestContract.FetchAnswer await(java.time.Duration timeout) {
+                long deadline = System.nanoTime() + timeout.toNanos();
+                while (answer == null && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (answer == null) {
+                    throw new AssertionError("the Fetch was not answered within " + timeout);
+                }
+                return answer;
+            }
+        }
+
+        PendingRequestContract.PendingFetch startParkedFetch() {
+            synchronized (lock) {
+                long connection = ++connections;
+                RequestId request = new RequestId("req-" + (++requests));
+                EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 1), (short) 11, 0,
+                        List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        Optional.empty())));
+                Set<RuleId> armed = new java.util.HashSet<>();
+                armedRules.forEach(r -> armed.add(r.id()));
+                ParkedFetch fetch = new ParkedFetch(request, observed, connection, armed);
+                FaultRule acting = matchFetch(fetch, rule -> true);
+                if (acting != null) {
+                    answerFetchWithError(fetch, acting);
+                } else if (fetchData > 0) {
+                    answerFetchGenuinely(fetch);
+                } else {
+                    parkedFetches.add(fetch);
+                }
+                return fetch;
+            }
+        }
+
+        void dataArrivesForParkedFetches() {
+            synchronized (lock) {
+                fetchData++;
+                for (ParkedFetch fetch : List.copyOf(parkedFetches)) {
+                    parkedFetches.remove(fetch);
+                    if (pendingFlaw == PendingFlaw.OBSERVED_AGAIN_ON_WAKE) {
+                        record(seq -> new ScenarioEvent.RequestObserved(
+                                eventId(seq), seq, Instant.now(), fetch.request, new KafkaApiKey((short) 1), (short) 11, 0,
+                                List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                                java.util.OptionalInt.empty(), false,
+                                named(ObservationCapabilities.REQUEST_CONNECTION, fetch.connection), Optional.empty()));
+                    }
+                    // The rules armed before the Fetch arrived have counted it; only a rule armed since that asks for it is given it now.
+                    FaultRule acting = pendingFlaw == PendingFlaw.NEVER_ADOPTS ? null
+                            : matchFetch(fetch, rule -> pendingFlaw == PendingFlaw.ADOPTS_EVERY_RULE
+                                    || (rule.selector().includePending() && !fetch.armedAtArrival.contains(rule.id())));
+                    if (acting != null) {
+                        answerFetchWithError(fetch, acting);
+                    } else {
+                        answerFetchGenuinely(fetch);
+                    }
+                }
+            }
+        }
+
+        /** Counts the Fetch for every armed rule of Fetch that {@code counts} accepts, records the matches and returns the rule that acts. */
+        private FaultRule matchFetch(ParkedFetch fetch, java.util.function.Predicate<FaultRule> counts) {
+            FaultRule acting = null;
+            for (FaultRule rule : List.copyOf(armedRules)) {
+                if (rule.selector().api().value() != 1 || !counts.test(rule)) {
+                    continue;
+                }
+                int count = fetchCounts.merge(rule.id(), 1, Integer::sum);
+                boolean fires = count == rule.selector().occurrence().nth()
+                        || (pendingFlaw == PendingFlaw.RULE_NOT_SPENT_BY_THE_PARKED_FETCH && count > rule.selector().occurrence().nth());
+                if (!fires) {
+                    continue;
+                }
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), rule.id(), fetch.request, "cluster", Optional.of(fetch.observed), stamp(rule.id()))));
+                if (acting == null && rule.action() instanceof RuleAction.ReturnError) {
+                    acting = rule;
+                    fetch.matchedBy = matched;
+                }
+            }
+            return acting;
+        }
+
+        private void answerFetchWithError(ParkedFetch fetch, FaultRule rule) {
+            EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                    eventId(seq), seq, Instant.now(), rule.id(), fetch.request, RequestPhase.BEFORE_APPLY, "return-error",
+                    Optional.of(fetch.matchedBy), stamp(rule.id()))));
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                    named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection),
+                    Optional.of(pendingFlaw == PendingFlaw.ANSWER_NOT_ATTRIBUTED_TO_THE_FAULT ? fetch.observed : applied)));
+            if (pendingFlaw == PendingFlaw.ANSWERED_TWICE) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
+            }
+            int code = ((RuleAction.ReturnError) rule.action()).error().value();
+            fetch.answer = new PendingRequestContract.FetchAnswer(code, 0,
+                    pendingFlaw == PendingFlaw.ANSWER_CARRIES_RECORDS ? 40 : 0);
+        }
+
+        private void answerFetchGenuinely(ParkedFetch fetch) {
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                    named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
+            fetch.answer = new PendingRequestContract.FetchAnswer(0, 0, fetchData > 0 ? 40 : 0);
+        }
+
+        /** The response written for a held request that is answered with {@code code}: it reports that error for the partition. */
+        private void respondWithError(Held held, EventId cause, int code) {
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                ResponseErrors errors = new ResponseErrors(
+                        Optional.empty(),
+                        List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(code))),
+                        false);
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), held.request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        java.util.OptionalInt.empty(), named(ObservationCapabilities.RESPONSE_CONNECTION, held.connection),
+                        Optional.of(cause)));
+            }
+        }
+
         /** One request that a hold may hold: observed, matched, and held, or applied and answered. */
         HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
             return startHoldable(api, api.key());
@@ -3565,7 +3780,21 @@ public final class ObservingBackend implements ClusterBackend {
                 record(seq -> new ScenarioEvent.RequestHoldResolved(
                         eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
                         new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause), stampArming(held.arming)));
-                if (state == HoldState.RELEASED) {
+                boolean answers = held.rule.action() instanceof RuleAction.HoldRequest h && h.answerOnRelease().isPresent();
+                if (state == HoldState.RELEASED && answers) {
+                    // Released, a hold that answers is not processed: the client is told the rule's error and the effect never happens.
+                    if (holdFlaw == HoldFlaw.ANSWER_PROCESSES_THE_REQUEST || holdFlaw == HoldFlaw.ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT) {
+                        applyEffect(held.api);
+                    }
+                    if (holdFlaw == HoldFlaw.ANSWER_NEVER_SENT) {
+                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    } else {
+                        respondWithError(held, holdFlaw == HoldFlaw.ANSWER_NOT_ATTRIBUTED_TO_THE_HOLD ? held.observed : held.cause,
+                                ((RuleAction.HoldRequest) held.rule.action()).answerOnRelease().orElseThrow().value());
+                        held.pending.client = holdFlaw == HoldFlaw.ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT
+                                ? HoldTraffic.Outcome.ACKNOWLEDGED : HoldTraffic.Outcome.FAILED;
+                    }
+                } else if (state == HoldState.RELEASED) {
                     if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION && holdFlaw != HoldFlaw.APPLIES_WHILE_HELD) {
                         applyEffect(held.api);
                     }

@@ -68,15 +68,23 @@ class HoldContractBitesTest {
         return failed;
     }
 
+    /** Everything the double does about holds, including the hold that answers with an error on release. */
+    private static Set<CapabilityId> withAnswers() {
+        Set<CapabilityId> all = new java.util.HashSet<>(ObservingBackend.ALL_CAPABILITIES);
+        all.addAll(ObservingBackend.ALL_HOLD_ANSWERS);
+        return all;
+    }
+
     @Test
     void aFlawlessDoubleFailsNoContractTest() throws Exception {
         assertThat(failures(ObservingBackend.HoldFlaw.NONE, ObservingBackend.ALL_CAPABILITIES)).isEmpty();
+        assertThat(failures(ObservingBackend.HoldFlaw.NONE, withAnswers())).isEmpty();
     }
 
     @ParameterizedTest
     @EnumSource(value = ObservingBackend.HoldFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
     void everyDeliberateDepartureIsCaught(ObservingBackend.HoldFlaw flaw) throws Exception {
-        assertThat(failures(flaw, ObservingBackend.ALL_CAPABILITIES))
+        assertThat(failures(flaw, withAnswers()))
                 .as("a double that %s must fail the contract", flaw)
                 .isNotEmpty();
     }
