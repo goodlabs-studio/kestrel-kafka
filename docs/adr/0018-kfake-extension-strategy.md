@@ -238,3 +238,7 @@ Accepting this ADR does not by itself approve any of the above.
 ## Amendment: patch 7, the protocol kfake holds for a group (2026-11-26, pre-merge review R03, #56)
 
 **Status:** Accepted with this change; within the fork discipline above. `GroupInfo.Type` (`PATCHES.md`, patch 7) exposes the protocol kfake itself holds for a group, so the state witness `state.field.group-state.protocol` reads it instead of inferring it from observed requests. A rejected ConsumerGroupHeartbeat therefore changes nothing in the witness. Regression: `adapter/cluster/group_protocol_native_test.go`. Not offered upstream; nobody has been asked.
+
+## Amendment: patch 8, an administrative call does not wait for a loop that has stopped (2026-11-26, pre-merge review R10, #56)
+
+**Status:** Accepted with this change; within the fork discipline above. `admin` gives up when the cluster is done and `Cluster.Done` says so (`PATCHES.md`, patch 8), so a state read that timed out, or that raced the release of the cluster, no longer leaves a goroutine waiting on a loop that will never answer, and the adapter reports such a read as `ErrClosed`, never as an empty answer. Regression: `adapter/cluster/state_read_lifecycle_test.go`. Not offered upstream; nobody has been asked.

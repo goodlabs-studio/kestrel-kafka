@@ -546,12 +546,20 @@ func (c *Cluster) Close() {
 // CreateTopic creates a topic while the cluster runs. kfake does this outside the request path, so it
 // is neither observed nor counted by a rule; a topic that exists is an error.
 func (c *Cluster) CreateTopic(name string, partitions int32, configs map[string]string) error {
-	return refusal(c.c.CreateTopic(name, partitions, configs))
+	err := refusal(c.c.CreateTopic(name, partitions, configs))
+	if err == nil {
+		err = c.stopped()
+	}
+	return err
 }
 
 // DeleteTopic deletes a topic; one that does not exist is an error.
 func (c *Cluster) DeleteTopic(name string) error {
-	return refusal(c.c.DeleteTopic(name))
+	err := refusal(c.c.DeleteTopic(name))
+	if err == nil {
+		err = c.stopped()
+	}
+	return err
 }
 
 // MoveLeader makes node the leader of the partition.

@@ -1480,9 +1480,17 @@ func (c *Cluster) admin(fn func()) {
 	ofn := fn
 	wait := make(chan struct{})
 	fn = func() { ofn(); close(wait) }
-	c.adminCh <- fn
-	<-wait
+	// KESTREL patch 8: a cluster whose loop has stopped reads nothing from adminCh, and a caller that waits on it waits for ever. Once the
+	// loop has taken fn it runs it to the end (the same loop), so the wait for it needs no escape.
+	select {
+	case c.adminCh <- fn:
+		<-wait
+	case <-c.die:
+	}
 }
+
+// Done is closed when the cluster's request loop has stopped, after which administrative calls return without running. KESTREL patch 8.
+func (c *Cluster) Done() <-chan struct{} { return c.die }
 
 // MoveTopicPartition simulates the rebalancing of a partition to an alternative
 // broker. This returns an error if the topic, partition, or node does not exit.

@@ -118,6 +118,23 @@ change of protocol (pre-merge review R03, 2026-11-26). A witness that guesses is
 
 **Upstream.** A natural small proposal (a field of an exported snapshot); not offered, nobody has been asked.
 
+
+## Patch 8: an administrative call does not wait for a loop that has stopped (`cluster.go`)
+
+**Why.** Every call that reads or changes kfake's state is handed to its request loop through an unbuffered channel and waited for. A
+loop that has stopped never takes it, so the caller waited for ever: a state read that timed out (or raced the release of the cluster) kept
+its goroutine blocked after the cluster was gone, and a read the loop never ran could not be told from an answer (pre-merge review R10,
+2026-11-26).
+
+**What.** `admin` hands its function to the loop or gives up when the cluster is done, and `Cluster.Done()` is that signal. A function the
+loop has taken is run to its end, so the wait for it is unchanged. The adapter treats a read or a topic operation that finished after the
+loop stopped as `ErrClosed`, never as an empty answer or a success.
+
+**Used by.** `adapter/cluster/state.go` (`read`, `stopped`) and `CreateTopic`/`DeleteTopic`. Regression tests
+`adapter/cluster/state_read_lifecycle_test.go`.
+
+**Upstream.** A natural small proposal (an `admin` that selects on the cluster's own `die`); not offered, nobody has been asked.
+
 ## Provenance, licence and maintenance
 
 **Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),
@@ -147,5 +164,5 @@ the regression test of the patch in the same change. Never edit an unmarked line
 **What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
 tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,
 `adapter/control/transport_test.go` (`TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly`, with its negative control)
-and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`; patch 7, `adapter/cluster/group_protocol_native_test.go`.
+and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`; patch 7, `adapter/cluster/group_protocol_native_test.go`; patch 8, `adapter/cluster/state_read_lifecycle_test.go`.
 

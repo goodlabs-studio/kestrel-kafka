@@ -10,7 +10,6 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kmsg"
-
 )
 
 // ErrUnavailable is returned when the cluster could not answer a state read in time: the state exists and
@@ -53,9 +52,20 @@ func (c *Cluster) read(fn func()) error {
 	defer timer.Stop()
 	select {
 	case <-done:
-		return nil
+		// A read that kfake did not run, because its loop had stopped, is not an empty answer (kfake patch 8).
+		return c.stopped()
 	case <-timer.C:
 		return ErrUnavailable
+	}
+}
+
+// stopped is ErrClosed once kfake's request loop has stopped: what an administrative call made after that did not do is unknown.
+func (c *Cluster) stopped() error {
+	select {
+	case <-c.c.Done():
+		return ErrClosed
+	default:
+		return nil
 	}
 }
 
