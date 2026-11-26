@@ -67,6 +67,7 @@ type PatchOp struct {
 	Leader    int32
 	Code      int16
 	Millis    int32
+	KeepBytes int     // a truncation keeps this many bytes of the frame, its length prefix included; 0 is half of it
 	Key       string  // the coordinator key of a FindCoordinator patch
 	Offset    int64   // the offset of a Fetch watermark patch
 	Replicas  []int32 // the replicas a Metadata partition reports (or appends to, or reports offline)

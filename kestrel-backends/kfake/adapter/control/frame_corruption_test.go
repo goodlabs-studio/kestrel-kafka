@@ -1,7 +1,10 @@
 package control_test
 
 import (
+	"context"
 	"encoding/binary"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"io"
 	"net"
 	"testing"
@@ -144,6 +147,56 @@ func TestAFrameCorruptionSpoilsOneEncodedAnswerAndNothingElse(t *testing.T) {
 			}
 		} else if !written {
 			t.Fatalf("%s: a whole frame is the recorded response of its request", id)
+		}
+	}
+}
+
+func truncateKeeping(keep *uint32) *patch {
+	return &patch{Patch: &wire.RuleAction_PatchResponse_Patch_CorruptFrame{
+		CorruptFrame: &wire.RuleAction_PatchResponse_CorruptFrame{
+			Mode: wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE, KeepBytes: keep}}}
+}
+
+// Given a truncating rule with keep_bytes, when a client reads the answer, then exactly that many bytes of the frame, its length
+// prefix included, arrive before the connection is lost (the original keeps nine: the prefix, the correlation id and one byte); a
+// value at or past the frame cuts it one byte short, and a rule without it still cuts at half of the frame.
+func TestATruncatedAnswerKeepsExactlyTheBytesAskedFor(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	started := h.start("s1", spec(1, nil))
+	addr := started.BootstrapAddresses[0]
+	genuine := rawMetadataFrame(t, addr)
+	frameLen := 4 + int(genuine.declared)
+
+	keep := func(n uint32) *uint32 { return &n }
+	for i, tc := range []struct {
+		keep *uint32
+		want int
+	}{{keep(9), 9}, {keep(5), 5}, {keep(1 << 20), frameLen - 1}, {nil, 4 + (frameLen-4)/2}} {
+		id := "keep-" + string(rune('a'+i))
+		h.armPatch(t, patchRule(id, 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, truncateKeeping(tc.keep)))
+		got := rawMetadataFrame(t, addr)
+		// rawMetadataFrame reads the 4-byte prefix first: what arrived of the frame is the prefix and the body it read.
+		if !got.cut || 4+len(got.body) != tc.want {
+			t.Fatalf("case %d: %d bytes of the frame arrived (cut=%v), want %d", i, 4+len(got.body), got.cut, tc.want)
+		}
+		if again := rawMetadataFrame(t, addr); !again.decodes() {
+			t.Fatalf("case %d: the rule fired once", i)
+		}
+	}
+}
+
+func TestKeepBytesIsRefusedWhereItHasNoMeaningOrIsOutOfBounds(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("s1", spec(1, nil))
+	zero, huge := uint32(0), uint32(1<<20+1)
+	one := uint32(9)
+	garbage := &patch{Patch: &wire.RuleAction_PatchResponse_Patch_CorruptFrame{CorruptFrame: &wire.RuleAction_PatchResponse_CorruptFrame{
+		Mode: wire.RuleAction_PatchResponse_FRAME_CORRUPTION_GARBAGE_BODY, KeepBytes: &one}}}
+	for name, p := range map[string]*patch{"zero": truncateKeeping(&zero), "beyond the bound": truncateKeeping(&huge), "on a garbage body": garbage} {
+		_, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+			Rule: patchRule("bad-"+name, 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, p)})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("%s: %v, want InvalidArgument", name, err)
 		}
 	}
 }

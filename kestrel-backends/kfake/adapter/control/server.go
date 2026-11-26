@@ -1492,18 +1492,32 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 		return cluster.PatchOp{Kind: cluster.PatchReplayResponse, Snapshot: c.GetSnapshot()}, nil
 	}
 	if c := p.GetCorruptFrame(); c != nil {
+		if c.KeepBytes != nil && c.GetMode() != wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE {
+			return cluster.PatchOp{}, errors.New("keep_bytes belongs to a truncation only")
+		}
 		switch c.GetMode() {
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_WRONG_CORRELATION_ID:
 			return cluster.PatchOp{Kind: cluster.PatchWrongCorrelationID}, nil
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_GARBAGE_BODY:
 			return cluster.PatchOp{Kind: cluster.PatchGarbageBody}, nil
 		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE:
-			return cluster.PatchOp{Kind: cluster.PatchTruncate}, nil
+			op := cluster.PatchOp{Kind: cluster.PatchTruncate}
+			if c.KeepBytes != nil {
+				if *c.KeepBytes < 1 || *c.KeepBytes > MaxKeepBytes {
+					return cluster.PatchOp{}, fmt.Errorf("keep_bytes is 1 to %d: %d", MaxKeepBytes, *c.KeepBytes)
+				}
+				op.KeepBytes = int(*c.KeepBytes)
+			}
+			return op, nil
 		}
+
 		return cluster.PatchOp{}, errors.New("a frame corruption names no mode, or one this version does not know")
 	}
 	return cluster.PatchOp{}, errors.New("a patch names no operation, or one this version does not know")
 }
+
+// MaxKeepBytes is the most bytes a truncation may keep of a frame.
+const MaxKeepBytes = 1 << 20
 
 // mutationOfRule names the kind of the mutation a rule applies (as the Java side's ClusterMutation.kind() does) and, for a
 // leader move, its parameters. A kind the backend cannot trigger is still named, so arming refuses it with the exact

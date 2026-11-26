@@ -141,6 +141,9 @@ func (r Rule) Required() ([]string, error) {
 	case ActionPatchResponse:
 		for _, op := range r.Patches {
 			ids = append(ids, capability.PatchID(r.Phase, r.API, string(op.Kind)))
+			if op.Kind == cluster.PatchTruncate && op.KeepBytes > 0 {
+				ids = append(ids, capability.PatchID(r.Phase, r.API, "truncate.keep-bytes"))
+			}
 		}
 	case ActionDisconnect:
 		ids = append(ids, capability.DisconnectID(r.Phase, r.API))
