@@ -346,7 +346,8 @@ public interface ReadHoldContract extends ObservationFixture {
                 .sorted(Comparator.naturalOrder())
                 .toList();
         Assumptions.assumeFalse(ids.isEmpty(), "no hold on a read is advertised");
-        assertThat(ids).as("a hold on a read is released on signal or by its bound, the two cells this contract proves")
-                .allMatch(v -> v.endsWith(".signal") || v.endsWith(".bound"));
+        assertThat(ids).as("a hold on a read is released on signal or by its bound, the two cells this contract proves; the retention "
+                        + "cell (survive-peer-close) is the opt-in policy of the same signal hold, proven by RetainedResponseContract")
+                .allMatch(v -> v.endsWith(".signal") || v.endsWith(".bound") || v.endsWith(".survive-peer-close"));
     }
 }

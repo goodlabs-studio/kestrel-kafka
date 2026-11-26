@@ -39,6 +39,24 @@ func observedOf(t *testing.T, h *harness, cl *kgo.Client, req kmsg.Request) reco
 	return *found
 }
 
+// sameKeys compares as a set: the client library orders the keys of a multi-key FindCoordinator itself (from a map), so the order
+// the wire carries is the library's, not the test's. The recorder reports the order the wire carries.
+func sameKeys(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, k := range got {
+		seen[k] = true
+	}
+	for _, k := range want {
+		if !seen[k] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestRequestDetailsAreRecordedFromTheWireForTheRequestKindThatCarriesThem(t *testing.T) {
 	h := newHarness(t)
 	cl := h.client(t)
@@ -46,7 +64,7 @@ func TestRequestDetailsAreRecordedFromTheWireForTheRequestKindThatCarriesThem(t 
 	fc := kmsg.NewPtrFindCoordinatorRequest()
 	fc.Version, fc.CoordinatorType, fc.CoordinatorKeys = 4, 1, []string{"txn-1", "txn-2"}
 	d := observedOf(t, h, cl, fc).Details
-	if d == nil || d.CoordinatorKeys == nil || *d.CoordinatorKeys.KeyType != 1 || fmt.Sprint(d.CoordinatorKeys.Keys) != "[txn-1 txn-2]" || d.CoordinatorKeys.Truncated {
+	if d == nil || d.CoordinatorKeys == nil || *d.CoordinatorKeys.KeyType != 1 || !sameKeys(d.CoordinatorKeys.Keys, "txn-1", "txn-2") || d.CoordinatorKeys.Truncated {
 		t.Fatalf("a transaction lookup of two keys: %+v", d)
 	}
 	if d.Groups != nil || d.Topics != nil || d.ProduceAcks != nil || d.ProduceCompression != nil || d.EndTxnCommit != nil {
