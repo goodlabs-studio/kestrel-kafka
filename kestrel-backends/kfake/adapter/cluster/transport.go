@@ -1508,6 +1508,17 @@ func (t *Transport) CloseConnectionsOn(port string) {
 	}
 }
 
+// ResetAvailability makes the endpoint on port admit connections again, as a broker that has never been taken out. A broker
+// that leaves the cluster takes its outage with it: the id may be added again, on the same port, as a replacement that serves
+// (a crashed or unavailable broker that is replaced comes back serving; F-CTL-2). The accounting is left as it is.
+func (t *Transport) ResetAvailability(port string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ps := t.ports[port]; ps != nil {
+		ps.availability = Available
+	}
+}
+
 func (t *Transport) portLocked(port string) *portState {
 	ps := t.ports[port]
 	if ps == nil {

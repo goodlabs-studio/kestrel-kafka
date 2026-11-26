@@ -379,6 +379,8 @@ func (c *Cluster) RemoveBroker(id int32) error {
 	delete(c.nodes, id)
 	_, port, _ := net.SplitHostPort(n.local)
 	c.tr.CloseConnectionsOn(port)
+	// The outage belonged to the broker that left, not to its id: a broker added again at this port serves.
+	c.tr.ResetAvailability(port)
 	return nil
 }
 
