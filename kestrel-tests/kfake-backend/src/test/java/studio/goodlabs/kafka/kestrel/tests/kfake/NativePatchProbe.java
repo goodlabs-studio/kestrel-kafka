@@ -126,6 +126,18 @@ final class NativePatchProbe {
             throw new AssertionError("the answer does not mention topic " + topic);
         }
         m.put("throttle", Integer.toString(response.throttleTimeMs()));
+        m.put("controller", Integer.toString(response.controllerId()));
+        return m;
+    }
+
+    /** What the answer to one DescribeCluster (version 0) reports, as named fields; see ResponsePatchContract. */
+    static java.util.Map<String, String> describeClusterReported(String address) {
+        org.apache.kafka.common.message.DescribeClusterRequestData data = new org.apache.kafka.common.message.DescribeClusterRequestData();
+        org.apache.kafka.common.message.DescribeClusterResponseData response = new org.apache.kafka.common.message.DescribeClusterResponseData(
+                new ByteBufferAccessor(exchange(address, ApiKeys.DESCRIBE_CLUSTER, (short) 0, data)), (short) 0);
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("controller", Integer.toString(response.controllerId()));
+        m.put("brokers", Integer.toString(response.brokers().size()));
         return m;
     }
 

@@ -235,7 +235,7 @@ final class NativeProduceProbe {
                 // a reset ends the frame short, which is what a lost connection is
             }
             if (read < declared) {
-                return new studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer(false, 0, false);
+                return new studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer(false, 0, false, 4 + read);
             }
             ByteBuffer buffer = ByteBuffer.wrap(answer);
             int correlation = buffer.getInt(0);
@@ -251,7 +251,7 @@ final class NativeProduceProbe {
             } catch (RuntimeException e) {
                 decodes = false;
             }
-            return new studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer(true, correlation, decodes);
+            return new studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer(true, correlation, decodes, 4 + declared);
         } catch (IOException e) {
             throw new AssertionError("the native request failed before an answer began: " + e, e);
         }

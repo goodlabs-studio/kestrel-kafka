@@ -147,7 +147,8 @@ public interface ResponsePatchContract extends ObservationFixture {
     /** The cells whose effect is read as the named fields of {@link PatchTraffic#reported}, beside the ones with a read of their own. */
     private static boolean readAsFields(int api, String op) {
         switch (op) {
-            case "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-log-start-offset", "strip-records":
+            case "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-log-start-offset", "strip-records",
+                    "set-controller-id":
                 return true;
             case "set-partition-error":
                 return api == 0 || api == 1;
@@ -178,6 +179,8 @@ public interface ResponsePatchContract extends ObservationFixture {
                 return Map.of("recordBytes", "0");
             case "set-throttle":
                 return Map.of("throttle", "250");
+            case "set-controller-id":
+                return Map.of("controller", "0");
             default:
                 throw new AssertionError("the patch operation " + op + " is not read as fields");
         }
@@ -209,6 +212,8 @@ public interface ResponsePatchContract extends ObservationFixture {
                 return new ResponsePatch.SetPartitionReplicas(TOPIC, 0, List.of(0, 1), List.of(0));
             case "set-throttle":
                 return new ResponsePatch.SetThrottle(250);
+            case "set-controller-id":
+                return new ResponsePatch.SetControllerId(0);
             case "set-coordinator-error":
                 return new ResponsePatch.SetCoordinatorError(GROUP, KafkaErrorCode.of(15));
             case "set-high-watermark":
@@ -255,7 +260,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                 long[] genuineOffsets = api == 1 ? traffic.fetchOffsets(session) : null;
                 int dropped = genuine == null ? -1 : genuine.brokers().keySet().stream().filter(b -> b != 0).findFirst().orElse(-1);
                 ResponsePatch patch = patchFor(api, op, dropped);
-                RequestSelector selector = api == 3 || api == 10 || api == 19
+                RequestSelector selector = api == 3 || api == 10 || api == 19 || api == 60
                         ? new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
                                 new Occurrence(1, OccurrenceScope.CLUSTER))
                         : RequestSelector.of(new KafkaApiKey((short) api), TOPIC, 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION));

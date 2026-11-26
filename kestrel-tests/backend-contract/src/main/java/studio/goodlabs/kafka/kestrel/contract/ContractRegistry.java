@@ -52,6 +52,8 @@ public final class ContractRegistry {
         }
         contracts.put(CoreCapabilities.CLUSTER_AUTHORISATION, SecurityContract.class);
         contracts.put(BrokerLifecycleContract.ADD_BROKER, BrokerLifecycleContract.class);
+        contracts.put(BrokerLifecycleContract.ADD_BROKER_NEW_ENDPOINT, BrokerLifecycleContract.class);
+        contracts.put(ObservationCapabilities.CONTROLLER_MOVED, BrokerLifecycleContract.class);
         contracts.put(BrokerLifecycleContract.REMOVE_BROKER, BrokerLifecycleContract.class);
         contracts.put(CoreCapabilities.TOPIC_CONFIG, TopicsContract.class);
         contracts.put(CoreCapabilities.TOPIC_AUTO_CREATE, TopicsContract.class);
