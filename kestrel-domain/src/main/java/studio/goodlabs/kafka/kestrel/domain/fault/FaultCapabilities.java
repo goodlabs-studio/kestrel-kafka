@@ -98,6 +98,12 @@ public final class FaultCapabilities {
             required.add(id("fault.observe." + api));
         } else if (action instanceof RuleAction.HoldRequest hold) {
             required.add(id(prefix + "hold." + api + (hold.releaseAfter().isPresent() ? ".bound" : ".signal")));
+            // A hold that answers with an error on release needs that answer in its own right: the hold cell says the request can be held,
+            // the answer cell that its release is the error, and the error's cell that the backend can word that error for the API.
+            hold.answerOnRelease().ifPresent(error -> {
+                required.add(id(prefix + "hold." + api + ".answer-error"));
+                required.add(id(prefix + "error." + api + "." + code(error)));
+            });
         } else if (action instanceof RuleAction.WithholdResponse withhold) {
             required.add(id(prefix + "withhold." + api + (withhold.releaseAfter().isPresent() ? ".bound" : ".signal")));
             withhold.replaceWithSnapshot().ifPresent(name -> required.add(id(prefix + "patch." + api + ".replay-response")));

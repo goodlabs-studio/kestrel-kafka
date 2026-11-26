@@ -407,7 +407,9 @@ final class Fingerprint {
                 return "observe";
             case HOLD_REQUEST:
                 return "hold-request:" + (action.getHoldRequest().hasReleaseAfterMillis()
-                        ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal");
+                        ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal")
+                        + (action.getHoldRequest().hasAnswerOnReleaseErrorCode()
+                                ? ":answer:" + action.getHoldRequest().getAnswerOnReleaseErrorCode() : "");
             case WITHHOLD_RESPONSE:
                 return "withhold-response:" + (action.getWithholdResponse().hasReleaseAfterMillis()
                         ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal")

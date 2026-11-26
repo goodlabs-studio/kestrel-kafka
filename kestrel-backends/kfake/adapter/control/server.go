@@ -1310,6 +1310,13 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, err
 		}
 		rule.ReleaseAfter = bound
+		if a.HoldRequest.AnswerOnReleaseErrorCode != nil {
+			code := a.HoldRequest.GetAnswerOnReleaseErrorCode()
+			if code < -32768 || code > 32767 {
+				return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
+			}
+			rule.HoldAnswers, rule.ErrorCode = true, int16(code)
+		}
 	case *wire.RuleAction_WithholdResponse_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
 			return session.Rule{}, errors.New("a response is withheld before it is sent: WithholdResponse is valid only at the before-send phase")

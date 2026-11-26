@@ -330,7 +330,10 @@ final class RemoteFaults {
     }
 
     private static RuleAction holdRequest(RemoteProto.HoldRequestAction wire) {
-        return new RuleAction.HoldRequest(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()));
+        return new RuleAction.HoldRequest(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()),
+                wire.hasAnswerOnReleaseErrorCode()
+                        ? java.util.Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(wire.getAnswerOnReleaseErrorCode()))
+                        : java.util.Optional.empty());
     }
 
     private static RuleAction withholdResponse(RemoteProto.WithholdResponseAction wire) {

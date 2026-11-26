@@ -46,7 +46,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 		case <-h.Done():
 		}
 	}()
-	return cluster.Decision{
+	decision := cluster.Decision{
 		Kind: cluster.Hold,
 		Wait: func() { <-h.Done() },
 		Released: func() bool {
@@ -56,9 +56,19 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 				target.Retire()
 				return false
 			}
+			if p.answer {
+				// The release answers with the error: the response that is written is attributed to the hold's FaultApplied, as the answer of
+				// a ReturnError is to its own, and the request is never processed.
+				tr.AnsweredBy(p.request, applied, p.code)
+			}
 			return true
 		},
 	}
+	if p.answer {
+		code := p.code
+		decision.AnswerOnRelease = &code
+	}
+	return decision
 }
 
 // withholdResponse runs in the writer of the connection of the request, when its response is about to be written,

@@ -542,6 +542,9 @@ func Advertised() []string {
 	for _, code := range ApiVersionsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ApiVersionsAPI, code))
 	}
+	for _, api := range HoldAnswerAPIs {
+		ids = append(ids, HoldAnswerErrorID(api))
+	}
 	for api, ops := range PatchOps {
 		for _, op := range ops {
 			ids = append(ids, PatchID(PhaseBeforeSend, api, op))
@@ -656,6 +659,16 @@ func DisconnectID(phase string, api int16) string {
 // HoldID is the capability to hold a request of api before it is applied until it is released on signal.
 func HoldID(api int16) string {
 	return fmt.Sprintf("fault.%s.hold.api-%d.signal", PhaseBeforeApply, api)
+}
+
+// HoldAnswerAPIs are the APIs whose held request can be answered with an error when it is released, instead of being processed. They are the
+// ones the hold contract proves the answer for with a client that is told the error and a witness that the request was not applied.
+var HoldAnswerAPIs = []int16{ProduceAPI, OffsetCommitAPI}
+
+// HoldAnswerErrorID is the capability to hold a request of api and, on release, answer it with a typed error instead of processing it (ADR-0015
+// amendment, "a held request answered with an error"). The error's own cell (ErrorID) is required beside it.
+func HoldAnswerErrorID(api int16) string {
+	return fmt.Sprintf("fault.%s.hold.api-%d.answer-error", PhaseBeforeApply, api)
 }
 
 // WithholdID is the capability to withhold the genuine response of a request of api, after it was processed,

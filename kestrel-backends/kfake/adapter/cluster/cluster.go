@@ -698,6 +698,9 @@ type Decision struct {
 	Wait func()
 	// Released says, once Wait returned, whether the held request is processed (true) or discarded (false).
 	Released func() bool
+	// AnswerOnRelease, for a Hold, is the error code the request is answered with when it is released, in place of being processed: it
+	// is decided from the request alone, so a change of the cluster while it was held does not reach it.
+	AnswerOnRelease *int16
 }
 
 // DecisionKind says what happens to a request before it is applied.
@@ -764,6 +767,13 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 			c.c.SleepControl(d.Wait)
 			if !d.Released() {
 				return nil, errors.New("kestrel: a held request was discarded without being processed"), true
+			}
+			if d.AnswerOnRelease != nil {
+				if resp := answerWithError(r, *d.AnswerOnRelease); resp != nil {
+					return resp, nil, true
+				}
+				// A request shape the executor cannot answer for would be silently processed: close instead.
+				return nil, errors.New("kestrel: no error response can be built for this held request"), true
 			}
 			return nil, nil, false
 		}
