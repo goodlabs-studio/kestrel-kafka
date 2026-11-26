@@ -69,6 +69,16 @@ RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; it
 
 **Upstream.** A natural small proposal (a public call beside `RehashCoordinators`); not offered, nobody has been asked.
 
+## Patch 5: give a parked Fetch to the controls that ask for it again (`cluster.go`, `client_conn.go`)
+
+**Why.** kfake parks a long-poll Fetch until data arrives or its wait ends, and a control function is given a request once: the controls already given it are skipped when it wakes. A rule armed while a Fetch is parked therefore never saw it, and the answer formed when the data arrives is the genuine one. ORKA's session scenarios (a rule armed while a consumer long-polls, then a record produced) need the broker's answer to *that* Fetch to be the rule's error, which kfake's own native fault check gives by accident (it is created lazily, and is still empty when the request first passes). A transport workaround would have to rewrite the answer after kfake had formed it (a second source of truth for what a Fetch answered); the instrumentation is two small calls.
+
+**What.** `Cluster.ControlKeyOnWake(key, fn)` registers a control like `ControlKey` that is also given a parked Fetch again when it wakes, before the Fetch is completed (the controls registered with `ControlKey` are not: they have had the request). `Cluster.Woken()`, valid inside a control, says whether the call is that second one. The wake path of the request loop marks the request woken and forgets only the on-wake controls it had been given. A control that answers a woken Fetch answers the request instead of the data, which stays in the log.
+
+**Used by.** `adapter/requestmatch` (`Engine.observeWake`, for the rules that asked and were armed after the request arrived) and the executor of Fetch (`adapter/cluster` `Execute`). Regression tests `adapter/control/pending_fetch_test.go` (the stimulus with and without the flag, and a rule armed before the Fetch) and `PendingRequestContract` against the sidecar.
+
+**Upstream.** A natural small proposal (a registration beside `ControlKey` and a predicate beside `CurrentNode`); not offered, nobody has been asked.
+
 ## Provenance, licence and maintenance
 
 **Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),
@@ -98,5 +108,5 @@ the regression test of the patch in the same change. Never edit an unmarked line
 **What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
 tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,
 `adapter/control/transport_test.go` (`TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly`, with its negative control)
-and `adapter/cluster/connection_identity_test.go`.
+and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`.
 
