@@ -1641,6 +1641,69 @@ public final class ObservingBackend implements ClusterBackend {
         };
     }
 
+    /**
+     * What a test double that models its own requests (a cluster of brokers with coordinators, a request-scope rule engine) needs of this
+     * one: the rules armed on the session and the recorder, so the events it writes are delivered, replayed and stamped exactly as this
+     * double's own. It decides nothing: matching, counting and answering stay with the double that models them.
+     */
+    public final class Scribe {
+
+        private final Session session;
+
+        private Scribe(Session session) {
+            this.session = session;
+        }
+
+        /** The rules armed now, in arming order. */
+        public List<FaultRule> armed() {
+            synchronized (session.lock) {
+                return List.copyOf(session.armedRules);
+            }
+        }
+
+        /** The number of the next request of the session (1, 2, ...). */
+        public long nextRequest() {
+            synchronized (session.lock) {
+                return ++session.requests;
+            }
+        }
+
+        public EventId observed(RequestId request, KafkaApiKey api, int broker, long connection) {
+            return session.eventId(session.record(seq -> new ScenarioEvent.RequestObserved(
+                    session.eventId(seq), seq, Instant.now(), request, api, (short) 5, broker, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    session.named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+        }
+
+        public EventId matched(FaultRule rule, RequestId request, EventId cause) {
+            return session.eventId(session.record(seq -> new ScenarioEvent.RuleMatched(
+                    session.eventId(seq), seq, Instant.now(), rule.id(), request, "scope", Optional.of(cause), session.stamp(rule.id()))));
+        }
+
+        public EventId applied(FaultRule rule, RequestId request, RequestPhase phase, EventId cause) {
+            return session.eventId(session.record(seq -> new ScenarioEvent.FaultApplied(
+                    session.eventId(seq), seq, Instant.now(), rule.id(), request, phase,
+                    rule.action().getClass().getSimpleName(), Optional.of(cause), session.stamp(rule.id()))));
+        }
+
+        public void written(RequestId request, long connection, EventId cause) {
+            session.record(seq -> new ScenarioEvent.ResponseWritten(
+                    session.eventId(seq), seq, Instant.now(), request, Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(60), session.named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(cause)));
+        }
+
+        public long lastRecorded() {
+            return session.lastRecorded();
+        }
+    }
+
+    /** The recorder and armed rules of a session this double started. */
+    public Scribe scribe(ClusterSession session) {
+        return new Scribe((Session) session);
+    }
+
     private final class Session implements ClusterSession {
 
         private final ClusterSessionId id;

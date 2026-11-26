@@ -7310,7 +7310,7 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
-    // ---- C213 to C216 (#56, Proposed): the residual capabilities of the ORKA integration ----
+    // ---- C213 to C217 (#56, Proposed): the residual capabilities of the ORKA integration ----
 
     private static RemoteProto.ResponsePatchSpec truncation(RemoteProto.FrameCorruption mode, Integer keepBytes) {
         RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder().setMode(mode);
@@ -7386,6 +7386,34 @@ class HostContractTest {
             assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
             assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
                     .containsExactly("fault.before-send.patch.api-3.set-controller-id");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c217_aDescribeClusterPatchMayNameTheControllerTheAnswerReportsWithTheBrokerStatedAndASessionLackingTheCellIsRefusedNamingItsId() {
+        String id = openWithFaults("k1");
+        RemoteProto.ResponsePatchSpec unstated = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.getDefaultInstance()).build();
+        RemoteProto.ResponsePatchSpec zero = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.newBuilder().setBrokerId(0)).build();
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(60, "p1", unstated)))).as("0 is a real broker, so not set is refused")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(60, "q1", zero)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetControllerId(0))));
+
+        backend.notAdvertised = Set.of("fault.before-send.patch.api-60.set-controller-id");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", patchRuleOn(60, "p1", zero));
+            throw new AssertionError("a controller patch the backend cannot make was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-send.patch.api-60.set-controller-id");
         }
         assertNoRecord(lacking, "a1");
     }

@@ -160,7 +160,7 @@ not a capability skip; they run on Linux CI.
 | `PartialErrorContract` | `PartialErrorContractBitesTest`: 8 flaws including `MATCHES_NO_BATCHED_GROUP` | unchanged (confirmed passing); the group scope's "other group not altered" is covered by the Go controls |
 | `PendingRequestContract` | none (the contract ran only against the sidecar) | **added**: the double parks a Fetch (`ObservingBackend.pendingTraffic()`) with 7 deliberate flaws (`ADOPTS_EVERY_RULE`, `NEVER_ADOPTS`, `OBSERVED_AGAIN_ON_WAKE`, `ANSWERED_TWICE`, `ANSWER_CARRIES_RECORDS`, `ANSWER_NOT_ATTRIBUTED_TO_THE_FAULT`, `RULE_NOT_SPENT_BY_THE_PARKED_FETCH`) in `PendingRequestContractBitesTest` (9 tests, flawless double fails none, each flaw caught). `ANSWERED_TWICE` exposed the missing assertion, now added |
 | hold `answer-error` | none | **added**: 4 flaws on `HoldFlaw` (`ANSWER_PROCESSES_THE_REQUEST`, `ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT`, `ANSWER_NEVER_SENT`, `ANSWER_NOT_ATTRIBUTED_TO_THE_HOLD`); `HoldContractBitesTest` now advertises the answer cells and the flawless double passes them (27 tests) |
-| `BrokerPredicateContract`, `CoordinatorMoveContract`, `RawErrorCodeContract`, error + patch composition | none in the Java suite (the double does not implement them) | **Go negative controls**: `kestrel-backends/kfake/negative-controls.sh` makes one departure in the production code, runs the Go tests that must catch it and fails if they pass |
+| `BrokerPredicateContract`, `CoordinatorMoveContract`, `RawErrorCodeContract`, error + patch composition | none in the Java suite (the double did not implement them); Go negative controls only | **Go negative controls** (`kestrel-backends/kfake/negative-controls.sh`) **and, added at the final verification, Java doubles** (`RequestScopeDouble` over `ObservingBackend.scribe(...)`, `RequestScopeContractBitesTest`, 44 tests): the flawless double passes each contract test and the test checks that it ran (a skip is not a pass); every flaw fails it (broker predicate: `IGNORES_THE_BROKER`, `COUNTS_OTHER_BROKERS_REQUESTS`, `RECORDS_A_MATCH_FOR_OTHER_BROKERS`, `MATCHES_THE_NEXT_BROKER`; coordinator move, for groups and transactions alike: `MOVES_EVERY_KEY`, `NEXT_BROKER_IS_THE_SAME_BROKER`, `DESTINATION_IGNORED`, `SAME_DESTINATION_ACCEPTED`, `UNKNOWN_BROKER_ACCEPTED`, `REFUSED_MOVE_STILL_MOVES`; raw codes: `ANSWER_CODE_LOST`, `MINUS_ONE_ANSWERED_AS_ANOTHER_CODE`, `REQUEST_STILL_APPLIED`, `FIRES_EVERY_TIME`, `NOT_RECORDED`, `WRONG_PHASE`; composition: `PATCH_DROPPED_WHEN_THE_ERROR_IS_FIRST`, `ERROR_DROPPED_WHEN_THE_PATCH_IS_FIRST`, `TWO_PATCHES_BOTH_ACT`, `TWO_ERRORS_BOTH_ACT`, `COMPOSED_PATCH_NOT_RECORDED`). A flaw confined to one API is shown to fail that API's cell alone (api-0/1/10 broker cells; api-1, api-8 code -1 and api-11 code 30). No contract assertion was changed |
 
 `negative-controls.sh` (15 controls, all caught on this revision): broker predicate ignored; group scope (batch not searched, any group
 matches); pending (flag ignored, armed-before counts again, parked Fetch never adopted); hold answer (the release processes the request);
@@ -169,13 +169,20 @@ composition (the error and patch pair never composes). The raw-code control expo
 `adapter/control/raw_error_code_test.go` was added (JoinGroup 30 creates no group; Fetch and OffsetCommit -1 as encoded, the commit
 not applied, the rule fired once).
 
+The remote row of `fault.before-send.patch.api-60.set-controller-id` (DescribeCluster) was the one cell of C214 without its own evidence: C214 drove
+Metadata only. **C217** adds it (Java host test `HostContractTest.c217_...`, Go conformance `TestC217_...` against the real sidecar, `contracts.tsv`):
+stated broker, not-set refused, a session lacking the cell refused naming it, a persistent rule makes every DescribeCluster answer name the
+advertised broker while the native controller (witnessed through the unpatched Metadata) is untouched, and disarming restores the native one.
+
 ## Unresolved verification gaps (for the integrated review)
 
 1. The parked Fetch of a vanished client still consumes an `include_pending` rule (documented; changing it is a counting-semantics
    decision).
 2. The hold that answers is advertised for Produce and OffsetCommit only; the original's Heartbeat and EndTxn variants have no user in
    the corpus and no cell.
-3. No Java doubles for `BrokerPredicateContract`, `CoordinatorMoveContract`, `RawErrorCodeContract` or the composition (Go controls
-   stand in; a Java double would let them be bitten from the contract itself).
+3. ~~No Java doubles for `BrokerPredicateContract`, `CoordinatorMoveContract`, `RawErrorCodeContract` or the composition~~ closed at the final verification
+   (section 6): `RequestScopeContractBitesTest`. Limit: the double is a model of the contract's own stimuli, so it shows the contract bites, not that
+   kfake is right (the sidecar run and the Go controls do that). The contracts do not assert that a group move leaves the same key's
+   transaction coordinator alone (the key spaces are separate); that is untested, not claimed.
 4. `state.read.log` and `cluster.mutation.expand-partitions` are not advertised by kfake (4 skipped contract tests): real gaps, not hidden.
 5. Real-Kafka behaviour of these mechanisms was not in scope (kfake only). The strengthened `PendingRequestContract` passes against the sidecar (`KfakeBackendContractTest` 353 run, 14 skipped, 0 failed, rerun after the change).
