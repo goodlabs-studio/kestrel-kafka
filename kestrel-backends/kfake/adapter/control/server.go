@@ -1544,7 +1544,7 @@ func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, *sessio
 		if err != nil {
 			return "", nil, nil, err
 		}
-		return "move-transaction-coordinator", nil, &session.CoordinatorMove{Key: m.GetMoveTransactionCoordinator().GetTransactionalId(), To: to}, nil
+		return "move-transaction-coordinator", nil, &session.CoordinatorMove{Key: m.GetMoveTransactionCoordinator().GetTransactionalId(), To: to, Transaction: true}, nil
 	}
 	kind, move, err := leaderMutationOfRule(m)
 	return kind, move, nil, err

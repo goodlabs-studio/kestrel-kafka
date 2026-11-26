@@ -91,6 +91,9 @@ func (c *Cluster) handleFindCoordinator(creq *clientReq) (kmsg.Response, error) 
 		}
 
 		b := c.coordinator(key)
+		if req.CoordinatorType == 1 { // KESTREL patch 4: a transactional id is not a group
+			b = c.txnCoordinator(key)
+		}
 		sc.NodeID = b.node
 		sc.Host, sc.Port = b.hostport()
 	}

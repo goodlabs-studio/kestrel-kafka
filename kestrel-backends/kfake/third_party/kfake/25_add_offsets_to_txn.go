@@ -34,7 +34,7 @@ func (c *Cluster) handleAddOffsetsToTxn(creq *clientReq) (kmsg.Response, error) 
 	// ACL checks: WRITE on TxnID, READ on Group. Faults fire only on the
 	// transaction coordinator; elsewhere doAddOffsets answers
 	// NOT_COORDINATOR.
-	misrouted := !c.isCoordinator(creq, req.TransactionalID)
+	misrouted := !c.isTxnCoordinator(creq, req.TransactionalID)
 	if e := c.deny(creq, req.TransactionalID, kmsg.ACLResourceTypeTransactionalId, kmsg.ACLOperationWrite, faultKey{txnID: req.TransactionalID, misrouted: misrouted}); e != nil {
 		return errResp(e), nil
 	}

@@ -63,11 +63,12 @@ type MoveSpec struct {
 	Node      int32
 }
 
-// CoordinatorMove is a targeted coordinator move: Key is the group or the transactional id, To the destination broker or a
-// negative number for the next broker after the current coordinator.
+// CoordinatorMove is a targeted coordinator move: Key is the group, or the transactional id when Transaction is set (the two are
+// separate namespaces), To the destination broker or a negative number for the next broker after the current coordinator.
 type CoordinatorMove struct {
-	Key string
-	To  int32
+	Key         string
+	To          int32
+	Transaction bool
 }
 
 // Rule is a fault rule in backend vocabulary.
@@ -748,7 +749,7 @@ func (s *Session) runTrigger(p *pendingFault, move *MoveSpec) {
 		return
 	}
 	if p.coord != nil {
-		if _, _, err := s.cl.MoveCoordinator(p.coord.Key, p.coord.To); err != nil {
+		if _, _, err := s.cl.MoveCoordinator(p.coord.Transaction, p.coord.Key, p.coord.To); err != nil {
 			s.obs.Fail(fmt.Errorf("rule %s: the triggered coordinator move of %q failed: %w", p.rule, p.coord.Key, err))
 			return
 		}
@@ -970,7 +971,7 @@ func (s *Session) MoveGroupCoordinator(group string, to int32) error {
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveGroupCoordinator}); len(missing) > 0 {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	_, _, err := s.cl.MoveCoordinator(group, to)
+	_, _, err := s.cl.MoveCoordinator(false, group, to)
 	return err
 }
 
@@ -979,7 +980,7 @@ func (s *Session) MoveTransactionCoordinator(transactionalID string, to int32) e
 	if missing := capability.Missing([]string{capability.ClusterMutation, capability.MoveTransactionCoordinator}); len(missing) > 0 {
 		return &MissingError{IDs: missing, Reason: "mutation cannot be honored by this backend"}
 	}
-	_, _, err := s.cl.MoveCoordinator(transactionalID, to)
+	_, _, err := s.cl.MoveCoordinator(true, transactionalID, to)
 	return err
 }
 

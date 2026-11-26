@@ -65,7 +65,9 @@ RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; it
 
 **What.** `Cluster.SetCoordinator(key, node)` runs in the cluster's loop and records the node for the key; `coordinator(key)` consults that record first and falls back to the hash when the node has left the cluster (the stale record is dropped). Everything keyed on the coordinator then follows natively: FindCoordinator, the NOT_COORDINATOR of the other brokers, the group and transaction state machines. `RehashCoordinators` forgets every chosen coordinator, as it re-keys every key. An unknown node is an error and nothing changes. The group state itself is not moved (kfake keeps it in one place).
 
-**Used by.** `adapter/cluster/cluster.go` `MoveCoordinator`, regression tests `adapter/control/coordinator_move_test.go` and the contract `CoordinatorMoveContract`.
+**Two namespaces (R09, 2026-11-26).** The chosen coordinators are kept per kind (`coordKey{txn, id}`): `SetCoordinator` and `CoordinatorFor` are the group's, `SetTransactionCoordinator` and `TransactionCoordinatorFor` the transactional id's, and FindCoordinator key type 1 and the transaction APIs read the transaction namespace, so a group and a transactional id of one name no longer move together. The hash of an unmoved key is unchanged (equal names still hash alike).
+
+**Used by.** `adapter/cluster/cluster.go` `MoveCoordinator`, regression tests `adapter/control/coordinator_move_test.go`, `adapter/control/coordinator_namespace_test.go` and the contract `CoordinatorMoveContract`.
 
 **Upstream.** A natural small proposal (a public call beside `RehashCoordinators`); not offered, nobody has been asked.
 

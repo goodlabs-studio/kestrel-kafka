@@ -29,7 +29,7 @@ type (
 		coordinatorGen atomic.Uint64
 
 		// coordinatorMoved holds the coordinators SetCoordinator chose by key; the loop owns it. KESTREL patch 4.
-		coordinatorMoved map[string]int32
+		coordinatorMoved map[coordKey]int32
 
 		adminCh      chan func()
 		reqCh        chan *clientReq
@@ -1544,9 +1544,15 @@ func (c *Cluster) setLeader(t string, p int32, pd *partData, leader *broker) {
 	}
 }
 
-// CoordinatorFor returns the node ID of the group or transaction coordinator
-// for the given key.
-func (c *Cluster) CoordinatorFor(key string) int32 {
+// CoordinatorFor returns the node ID of the group coordinator for the given key.
+func (c *Cluster) CoordinatorFor(key string) int32 { return c.coordinatorFor(coordKey{id: key}) }
+
+// TransactionCoordinatorFor returns the node ID of the transaction coordinator for the given transactional id. KESTREL patch 4.
+func (c *Cluster) TransactionCoordinatorFor(id string) int32 {
+	return c.coordinatorFor(coordKey{txn: true, id: id})
+}
+
+func (c *Cluster) coordinatorFor(k coordKey) int32 {
 	var n int32
 	c.admin(func() {
 		l := len(c.bs)
@@ -1554,7 +1560,7 @@ func (c *Cluster) CoordinatorFor(key string) int32 {
 			n = -1
 			return
 		}
-		n = c.coordinator(key).node
+		n = c.coordinatorOf(k).node
 	})
 	return n
 }
@@ -1581,18 +1587,27 @@ func (c *Cluster) RehashCoordinators() {
 	c.admin(func() { c.coordinatorMoved = nil }) // KESTREL patch 4: every key is rekeyed, so a chosen one is forgotten
 }
 
-// SetCoordinator makes the node the coordinator of the group or transactional id key, and of no other key: the destination is
+// SetCoordinator makes the node the coordinator of the group key, and of no other key: the destination is
 // chosen, the other keys keep the coordinator they had, and the group state itself is untouched (kfake keeps it in one place).
 // Requests for key that arrive at another node answer NOT_COORDINATOR, FindCoordinator names the node, and RehashCoordinators
 // forgets the choice. It returns an error if the node does not exist, and nothing changes. KESTREL patch 4 (see PATCHES.md):
 // kfake rekeys every coordinator at once and has no way to move one.
 func (c *Cluster) SetCoordinator(key string, nodeID int32) error {
+	return c.setCoordinator(coordKey{id: key}, nodeID)
+}
+
+// SetTransactionCoordinator is SetCoordinator for a transactional id: a group of the same name keeps its coordinator. KESTREL patch 4.
+func (c *Cluster) SetTransactionCoordinator(id string, nodeID int32) error {
+	return c.setCoordinator(coordKey{txn: true, id: id}, nodeID)
+}
+
+func (c *Cluster) setCoordinator(key coordKey, nodeID int32) error {
 	var err error
 	c.admin(func() {
 		for _, b := range c.bs {
 			if b.node == nodeID {
 				if c.coordinatorMoved == nil {
-					c.coordinatorMoved = map[string]int32{}
+					c.coordinatorMoved = map[coordKey]int32{}
 				}
 				c.coordinatorMoved[key] = nodeID
 				return

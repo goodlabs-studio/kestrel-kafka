@@ -200,7 +200,7 @@ func (pids *pids) doInitProducerID(creq *clientReq) kmsg.Response {
 			resp.ErrorCode = kerr.InvalidRequest.Code
 			return resp
 		}
-		coordinator := pids.c.coordinator(txid)
+		coordinator := pids.c.txnCoordinator(txid)
 		if creq.cc.b != coordinator {
 			resp.ErrorCode = kerr.NotCoordinator.Code
 			return resp
@@ -300,7 +300,7 @@ func (pids *pids) doAddPartitions(creq *clientReq, t *kmsg.AddPartitionsToTxnReq
 	// Clients (v0-3) need WRITE on the transactional ID and each topic;
 	// brokers (v4+) passed the cluster check. Faults fire only on the
 	// transaction coordinator; elsewhere we answer NOT_COORDINATOR below.
-	isCoordinator := c.isCoordinator(creq, txnID)
+	isCoordinator := c.isTxnCoordinator(creq, txnID)
 	deny := func(resource string, rt kmsg.ACLResourceType, k faultKey) *kerr.Error {
 		k.misrouted = !isCoordinator
 		if fromClient {
@@ -406,7 +406,7 @@ func (pids *pids) doAddOffsets(creq *clientReq) kmsg.Response {
 	req := creq.kreq.(*kmsg.AddOffsetsToTxnRequest)
 	resp := req.ResponseKind().(*kmsg.AddOffsetsToTxnResponse)
 
-	coordinator := pids.c.coordinator(req.TransactionalID)
+	coordinator := pids.c.txnCoordinator(req.TransactionalID)
 	if creq.cc.b != coordinator {
 		resp.ErrorCode = kerr.NotCoordinator.Code
 		return resp
@@ -563,7 +563,7 @@ func (pids *pids) doEnd(creq *clientReq) kmsg.Response {
 	req := creq.kreq.(*kmsg.EndTxnRequest)
 	resp := req.ResponseKind().(*kmsg.EndTxnResponse)
 
-	coordinator := pids.c.coordinator(req.TransactionalID)
+	coordinator := pids.c.txnCoordinator(req.TransactionalID)
 	if creq.cc.b != coordinator {
 		resp.ErrorCode = kerr.NotCoordinator.Code
 		return resp
@@ -959,7 +959,7 @@ func (pids *pids) doDescribeTransactions(creq *clientReq) kmsg.Response {
 		st := kmsg.NewDescribeTransactionsResponseTransactionState()
 		st.TransactionalID = txnID
 
-		isCoordinator := pids.c.isCoordinator(creq, txnID)
+		isCoordinator := pids.c.isTxnCoordinator(creq, txnID)
 		if e := pids.c.deny(creq, txnID, kmsg.ACLResourceTypeTransactionalId, kmsg.ACLOperationDescribe, faultKey{txnID: txnID, misrouted: !isCoordinator}); e != nil {
 			st.ErrorCode = e.Code
 			resp.TransactionStates = append(resp.TransactionStates, st)

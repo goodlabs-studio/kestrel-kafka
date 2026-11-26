@@ -174,15 +174,33 @@ var emptyConsumerAssignment = func() []byte {
 	return assignment.AppendTo(nil)
 }()
 
-func (c *Cluster) coordinator(id string) *broker {
+func (c *Cluster) coordinator(id string) *broker { return c.coordinatorOf(coordKey{id: id}) }
+
+// txnCoordinator is the coordinator of a transactional id: its own namespace, as __transaction_state is not __consumer_offsets. A group
+// and a transactional id of the same name hash alike, and are moved apart. KESTREL patch 4.
+func (c *Cluster) txnCoordinator(id string) *broker { return c.coordinatorOf(coordKey{txn: true, id: id}) }
+
+// isTxnCoordinator is isCoordinator for a transactional id.
+func (c *Cluster) isTxnCoordinator(creq *clientReq, id string) bool {
+	return c.txnCoordinator(id) == creq.cc.b
+}
+
+// coordKey is a key of the coordinator namespaces: a group (or a share key), or a transactional id.
+type coordKey struct {
+	txn bool
+	id  string
+}
+
+func (c *Cluster) coordinatorOf(k coordKey) *broker {
+	id := k.id
 	// KESTREL patch 4: a coordinator chosen by SetCoordinator, while its node is still a member.
-	if node, ok := c.coordinatorMoved[id]; ok {
+	if node, ok := c.coordinatorMoved[k]; ok {
 		for _, b := range c.bs {
 			if b.node == node {
 				return b
 			}
 		}
-		delete(c.coordinatorMoved, id) // its node left the cluster: the key falls back to the hash, and a node of that id that joins later does not inherit it
+		delete(c.coordinatorMoved, k) // its node left the cluster: the key falls back to the hash, and a node of that id that joins later does not inherit it
 	}
 	gen := c.coordinatorGen.Load()
 	n := hashString(fmt.Sprintf("%d", gen)+"\x00\x00"+id) % uint64(len(c.bs))

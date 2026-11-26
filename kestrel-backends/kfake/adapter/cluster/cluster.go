@@ -580,13 +580,14 @@ func (c *Cluster) RehashCoordinators() {
 	c.c.RehashCoordinators()
 }
 
-// MoveCoordinator makes another broker the coordinator of the one group or transactional id key, natively, in kfake
+// MoveCoordinator makes another broker the coordinator of the one group (or, with transaction, the one transactional id: a separate
+// namespace, so a group of the same name keeps its coordinator) key, natively, in kfake
 // (third_party/kfake/PATCHES.md, patch 4): the coordinator every answer names and every request is served by follows, the
 // coordinator of every other key and the state of the group stay where they were, and a request that reaches the old broker
 // is answered NOT_COORDINATOR. to is the destination, or negative for the next broker (in id order, wrapping) after the
 // current coordinator. A destination that is not a member of the cluster is ErrNotFound; one that already coordinates the key,
 // or a cluster of one broker, is ErrInvalid, because nothing would move. It returns the coordinator before and after.
-func (c *Cluster) MoveCoordinator(key string, to int32) (from, now int32, err error) {
+func (c *Cluster) MoveCoordinator(transaction bool, key string, to int32) (from, now int32, err error) {
 	if key == "" {
 		return 0, 0, fmt.Errorf("%w: a coordinator move names its group or transactional id", ErrInvalid)
 	}
@@ -599,6 +600,9 @@ func (c *Cluster) MoveCoordinator(key string, to int32) (from, now int32, err er
 	_, member := c.nodes[to]
 	c.mu.Unlock()
 	from = c.c.CoordinatorFor(key)
+	if transaction {
+		from = c.c.TransactionCoordinatorFor(key)
+	}
 	if to < 0 {
 		if len(ids) < 2 {
 			return 0, 0, fmt.Errorf("%w: a cluster of one broker has no other coordinator to move %q to", ErrInvalid, key)
@@ -616,7 +620,11 @@ func (c *Cluster) MoveCoordinator(key string, to int32) (from, now int32, err er
 	if to == from {
 		return 0, 0, fmt.Errorf("%w: broker %d already coordinates %q, so nothing would move", ErrInvalid, to, key)
 	}
-	if err := c.c.SetCoordinator(key, to); err != nil {
+	set := c.c.SetCoordinator
+	if transaction {
+		set = c.c.SetTransactionCoordinator
+	}
+	if err := set(key, to); err != nil {
 		return 0, 0, fmt.Errorf("%w: %v", ErrNotFound, err)
 	}
 	return from, to, nil

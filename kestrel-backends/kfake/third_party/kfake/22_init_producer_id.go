@@ -31,7 +31,7 @@ func (c *Cluster) handleInitProducerID(creq *clientReq) (kmsg.Response, error) {
 	var e *kerr.Error
 	if req.TransactionalID != nil {
 		txnID := *req.TransactionalID
-		e = c.deny(creq, txnID, kmsg.ACLResourceTypeTransactionalId, kmsg.ACLOperationWrite, faultKey{txnID: txnID, misrouted: !c.isCoordinator(creq, txnID)})
+		e = c.deny(creq, txnID, kmsg.ACLResourceTypeTransactionalId, kmsg.ACLOperationWrite, faultKey{txnID: txnID, misrouted: !c.isTxnCoordinator(creq, txnID)})
 	} else {
 		// Non-transactional: need idempotent write on cluster or write on any topic
 		if !c.allowedClusterACL(creq, kmsg.ACLOperationIdempotentWrite) && !c.anyAllowedACL(creq, kmsg.ACLResourceTypeTopic, kmsg.ACLOperationWrite) {
