@@ -148,13 +148,9 @@ type Cluster struct {
 	minor     int
 
 	mu sync.Mutex
-	// maxMessageBytes is max.message.bytes of the topics created with one, which kfake stores and does not enforce: the executor
-	// does, for an acknowledged Produce. A topic whose limit is changed by a client afterwards (IncrementalAlterConfigs) keeps
-	// the limit it was created with.
-	maxMessageBytes map[string]int
-	nodes           map[int32]node // the brokers there are now
-	controller      int32          // kfake picks it at start and never elects another
-	deleg           delegation     // controller delegation (delegation.go): the switch, and the controller as the request loop reads it
+	nodes      map[int32]node // the brokers there are now
+	controller int32          // kfake picks it at start and never elects another
+	deleg      delegation     // controller delegation (delegation.go): the switch, and the controller as the request loop reads it
 	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
 	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
 	probeTLS *tls.Config
@@ -235,9 +231,6 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
 	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	cl.deleg.controller.Store(int32(spec.Brokers - 1))
-	for _, t := range spec.Topics {
-		cl.noteTopicConfig(t.Name, t.Configs) // created on kfake directly above, so the wrapper learns the limit here
-	}
 	if spec.TLS != nil {
 		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
 	}
@@ -555,78 +548,12 @@ func (c *Cluster) Close() {
 // CreateTopic creates a topic while the cluster runs. kfake does this outside the request path, so it
 // is neither observed nor counted by a rule; a topic that exists is an error.
 func (c *Cluster) CreateTopic(name string, partitions int32, configs map[string]string) error {
-	if err := refusal(c.c.CreateTopic(name, partitions, configs)); err != nil {
-		return err
-	}
-	c.noteTopicConfig(name, configs)
-	return nil
-}
-
-// noteTopicConfig remembers the maximum message size of a topic created with one.
-func (c *Cluster) noteTopicConfig(name string, configs map[string]string) {
-	v, ok := configs["max.message.bytes"]
-	if !ok {
-		return
-	}
-	if limit, err := strconv.Atoi(v); err == nil && limit >= 0 {
-		c.mu.Lock()
-		if c.maxMessageBytes == nil {
-			c.maxMessageBytes = map[string]int{}
-		}
-		c.maxMessageBytes[name] = limit
-		c.mu.Unlock()
-	}
+	return refusal(c.c.CreateTopic(name, partitions, configs))
 }
 
 // DeleteTopic deletes a topic; one that does not exist is an error.
 func (c *Cluster) DeleteTopic(name string) error {
-	if err := refusal(c.c.DeleteTopic(name)); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	delete(c.maxMessageBytes, name)
-	c.mu.Unlock()
-	return nil
-}
-
-// enforceSizeLimits refuses, as the broker does, the partitions of an acknowledged Produce whose records exceed the topic's
-// max.message.bytes (MESSAGE_TOO_LARGE), leaving the others to be applied. A request with every partition over the limit is
-// answered as a whole and not applied. It records no fault: this is the broker's own behaviour. handled is true when the request
-// was answered whole. An acks=0 Produce has no response to carry the error, so it is left as kfake handles it.
-func (c *Cluster) enforceSizeLimits(r *kmsg.ProduceRequest) (resp kmsg.Response, handled bool) {
-	c.mu.Lock()
-	if len(c.maxMessageBytes) == 0 {
-		c.mu.Unlock()
-		return nil, false
-	}
-	limits := make(map[string]int, len(c.maxMessageBytes))
-	for k, v := range c.maxMessageBytes {
-		limits[k] = v
-	}
-	c.mu.Unlock()
-	if id, ok := c.tr.CurrentRequestID(); ok && c.tr.hasPartial(id) {
-		return nil, false // a rule already answers part of this request: the rule decides
-	}
-	res := c.rewriteWhere(r, func(topic string, _ int32, size int) bool {
-		limit, ok := limits[topic]
-		return ok && size > limit
-	})
-
-	switch {
-	case !res.OK:
-		return nil, false
-	case res.Whole:
-		return answerWithError(r, 10), true
-	}
-	id, ok := c.tr.CurrentRequestID()
-	if !ok {
-		if obs := c.tr.observer(); obs != nil {
-			obs.Defect(fmt.Errorf("transport: a Produce over a topic's maximum message size cannot be attributed to a request, so its refusal cannot be recorded"))
-		}
-		return nil, false
-	}
-	c.tr.PartialAnswer(id, res.Removed, 10, nil)
-	return nil, false
+	return refusal(c.c.DeleteTopic(name))
 }
 
 // MoveLeader makes node the leader of the partition.
@@ -818,11 +745,6 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 				return nil, errors.New("kestrel: no error response can be built for this held request"), true
 			}
 			return nil, nil, false
-		}
-		if p, ok := r.(*kmsg.ProduceRequest); ok && p.Acks != 0 {
-			if resp, handled := c.enforceSizeLimits(p); handled {
-				return resp, nil, true
-			}
 		}
 		return nil, nil, false
 	})
