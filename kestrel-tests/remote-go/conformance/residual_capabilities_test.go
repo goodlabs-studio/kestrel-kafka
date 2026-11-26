@@ -14,7 +14,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C213 to C216 (#56, Proposed): the residual capabilities of the ORKA integration, over the remote protocol against the real sidecar: a
+// C213 to C217 (#56, Proposed): the residual capabilities of the ORKA integration, over the remote protocol against the real sidecar: a
 // truncation that keeps exactly N bytes, the controller a Metadata answer names, a stop-reading that also acts on the connections a broker has
 // open, and the lifecycle of a broker id (add on a new endpoint, removal of the controller, the move recorded).
 
@@ -151,6 +151,62 @@ func TestC214_aMetadataPatchNamesAnAdvertisedControllerWhileTheNativeControllerI
 	}
 	if got := controllerNamedBy(t, addrs[1]); got != native {
 		t.Fatalf("without the patch Metadata names the native controller %d again: %d", native, got)
+	}
+}
+
+// describedControllerNamedBy asks DescribeCluster (api 60) of the broker at addr and returns the controller the answer names.
+func describedControllerNamedBy(t *testing.T, addr string) int32 {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(addr), kgo.RequestRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	resp, err := kmsg.NewPtrDescribeClusterRequest().RequestWith(context.Background(), cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ErrorCode != 0 {
+		t.Fatalf("DescribeCluster answered error %d", resp.ErrorCode)
+	}
+	return resp.ControllerID
+}
+
+func TestC217_aDescribeClusterPatchNamesAnAdvertisedControllerWhileTheNativeControllerIsUntouchedAndStatingNoBrokerIsRefused(t *testing.T) {
+	f := newFixture(t)
+	opened := openWithBrokers(t, f, 3)
+	id := opened.GetSessionId()
+	addrs := opened.GetBootstrapServers()
+	native := describedControllerNamedBy(t, addrs[0])
+	advertised := int32(0)
+	if native == advertised {
+		advertised = 1
+	}
+	_, err := f.armRaw(id, "a1", patchRuleOn(60, "p1", &remotev1.ResponsePatchSpec{Patch: &remotev1.ResponsePatchSpec_SetControllerId{
+		SetControllerId: &remotev1.SetControllerIdPatch{}}}))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	f.assertNoRecord(t, id, "a1")
+
+	every := int32(-1)
+	rule := patchRuleOn(60, "adv", &remotev1.ResponsePatchSpec{Patch: &remotev1.ResponsePatchSpec_SetControllerId{
+		SetControllerId: &remotev1.SetControllerIdPatch{BrokerId: &advertised}}})
+	rule.Selector.OccurrenceTimes = &every
+	f.arm(t, id, "b1", rule)
+	for i := 0; i < 3; i++ {
+		if got := describedControllerNamedBy(t, addrs[1]); got != advertised {
+			t.Fatalf("DescribeCluster answer %d names the advertised controller %d, not %d", i, advertised, got)
+		}
+	}
+	f.waitFault(t, id, "adv", waitFired, 20000)
+	// The native controller is untouched, witnessed independently through Metadata (not patched: the rule is on api 60 only).
+	if got := controllerNamedBy(t, addrs[1]); got != native {
+		t.Fatalf("a patch on DescribeCluster leaves Metadata and the native controller alone: want %d, got %d", native, got)
+	}
+	if op, err := f.disarmRaw(id, "d1", "adv"); err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("disarm: %v %v", op, err)
+	}
+	if got := describedControllerNamedBy(t, addrs[1]); got != native {
+		t.Fatalf("without the patch DescribeCluster names the native controller %d again: %d", native, got)
 	}
 }
 
