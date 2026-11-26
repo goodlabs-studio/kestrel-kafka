@@ -1096,8 +1096,7 @@ message RequestDetails {
   optional RequestGroups groups = 2;
   // Metadata and ListOffsets (topics).
   optional RequestTopics topics = 3;
-  // Produce (produce-acks): the required acknowledgements as the int16 of the wire (0, 1, -1; another value as it is).
-  optional int32 produce_acks = 4;
+  reserved 4; // produce_acks: carried by the typed RequestObserved.produce_acks (field 13), not here.
   // Produce (produce-compression).
   optional ProduceCompression produce_compression = 5;
   // EndTxn (end-txn-commit): true for a commit, false for an abort.
@@ -1187,10 +1186,15 @@ message ScenarioEvent {
     // response_attribution_unknown and for a backend that does not advertise the capability. Never a
     // default, and an empty string is not an absent one. Additive to version 1.
     optional string connection_id = 12;
+    // The acknowledgment mode of a Produce request (capability observation.field.request-observed.produce-acks): -1 (all
+    // in-sync replicas), 0 (none), 1 (the leader), decoded from the request the backend received, never inferred from
+    // client configuration. Set only for a Produce from a backend that advertises the capability; unset means NOT
+    // OBSERVED, never 0 (0 is a real value: acks=0). Additive to version 1.
+    optional int32 produce_acks = 13;
     // The details its API and version carry (RequestDetails: capabilities observation.field.request-observed.coordinator-keys,
-    // groups, topics, produce-acks, produce-compression and end-txn-commit). Unset when none was reported. Additive to
+    // groups, topics, produce-compression and end-txn-commit). Unset when none was reported. Additive to
     // version 1: a client that does not know the field ignores it, and a backend that advertises none never sets it.
-    optional RequestDetails details = 13;
+    optional RequestDetails details = 14;
   }
   message RuleMatched {
     string rule_id = 1;

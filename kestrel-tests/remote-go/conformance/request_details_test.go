@@ -99,10 +99,10 @@ func TestC169_theTypedDetailsOfRequestsReachTheRemoteConsumerExactlyAsTheWireCar
 		set := func() bool { return d != nil }
 		switch r.GetApiKey() {
 		case 0: // Produce
-			if !set() || d.ProduceAcks == nil {
-				t.Fatalf("every Produce carries its acks, 0 included: %v", r)
+			if r.ProduceAcks == nil {
+				t.Fatalf("every Produce carries its acks, 0 included, as the typed member and not in its details: %v", r)
 			}
-			if d.GetProduceAcks() == 1 && d.GetProduceCompression() != nil {
+			if set() && d.GetProduceCompression() != nil && r.GetProduceAcks() == 1 {
 				for _, b := range d.GetProduceCompression().GetBatches() {
 					if b.GetCodec() == 1 {
 						gzip++
@@ -153,12 +153,12 @@ func TestC169_theTypedDetailsOfRequestsReachTheRemoteConsumerExactlyAsTheWireCar
 				}
 			}
 		default:
-			if set() && (d.GetCoordinatorKeys() != nil || d.GetGroups() != nil || d.GetTopics() != nil || d.ProduceAcks != nil ||
+			if set() && (d.GetCoordinatorKeys() != nil || d.GetGroups() != nil || d.GetTopics() != nil ||
 				d.GetProduceCompression() != nil || d.EndTxnCommit != nil) {
 				t.Fatalf("api %d carries none of these details, and none must be set for it: %v", r.GetApiKey(), d)
 			}
 		}
-		if set() && (r.GetApiKey() != 0 && d.ProduceAcks != nil || r.GetApiKey() != 26 && d.EndTxnCommit != nil) {
+		if set() && r.GetApiKey() != 26 && d.EndTxnCommit != nil {
 			t.Fatalf("a detail of another API on api %d: %v", r.GetApiKey(), d)
 		}
 	}
@@ -208,14 +208,14 @@ func TestC170_aReaderNeverReadsAnUnsetDetailAsAValueACutListAsCompleteOrAnUnknow
 		t.Fatal("an event with no details reports none of them")
 	}
 	empty := &remotev1.RequestDetails{}
-	if empty.ProduceAcks != nil || empty.EndTxnCommit != nil || empty.GetCoordinatorKeys() != nil {
+	if empty.EndTxnCommit != nil || empty.GetCoordinatorKeys() != nil {
 		t.Fatal("members that are not set are not zero, false or empty: they are not reported")
 	}
 
 	zero, one := int32(0), int32(1)
-	acks := &remotev1.RequestDetails{ProduceAcks: &zero, EndTxnCommit: new(bool)}
-	if acks.ProduceAcks == nil || acks.GetProduceAcks() != 0 || acks.EndTxnCommit == nil || acks.GetEndTxnCommit() {
-		t.Fatal("acks 0 and a commit flag of false are carried values, distinct from not reported")
+	acks := &remotev1.RequestDetails{EndTxnCommit: new(bool)}
+	if acks.EndTxnCommit == nil || acks.GetEndTxnCommit() {
+		t.Fatal("a commit flag of false is a carried value, distinct from not reported")
 	}
 
 	if readKeyType(&remotev1.CoordinatorKeys{}) != keyTypeNotReported {

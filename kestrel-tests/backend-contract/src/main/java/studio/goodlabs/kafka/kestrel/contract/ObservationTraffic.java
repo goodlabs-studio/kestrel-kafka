@@ -135,6 +135,16 @@ public interface ObservationTraffic {
     }
 
     /**
+     * Sends one ordinary Produce like {@link #sendRequest} with the given {@code acks} (-1, 0 or 1) and returns once the
+     * backend has handled it (for {@code acks=0} the request was received and recorded, no response is awaited). The mode is
+     * set by the client, so it is independent of what the backend reports. Needed only by a backend that advertises
+     * {@code observation.field.request-observed.produce-acks}, and by the absence check of one that does not.
+     */
+    default void sendProduceWithAcks(ClusterSession session, short acks) {
+        throw new UnsupportedOperationException("this traffic driver cannot send a Produce with a given acks");
+    }
+
+    /**
      * Runs one member of {@code group} on the KIP-848 consumer protocol ({@code group.protocol=consumer}:
      * a consumer that subscribes to {@code contract-topic}, heartbeats until it is assigned the
      * partition, and stops) and returns once the backend has handled it. Needed only by a backend that
@@ -264,16 +274,16 @@ public interface ObservationTraffic {
                 OptionalInt.of(CoordinatorKeys.TRANSACTION), List.of("detail-txn-a", "detail-txn-b"), false))),
 
         /** A Produce v9 with acks 0 and one uncompressed batch. */
-        PRODUCE_ACKS_NONE(0, 9, produce(0, ProduceCompression.NONE)),
+        PRODUCE_ACKS_NONE(0, 9, produce(ProduceCompression.NONE)),
         /** A Produce v9 with acks 1 and one uncompressed batch. */
-        PRODUCE_ACKS_LEADER(0, 9, produce(1, ProduceCompression.NONE)),
+        PRODUCE_ACKS_LEADER(0, 9, produce(ProduceCompression.NONE)),
         /** A Produce v9 with acks -1 (all) and one uncompressed batch. */
-        PRODUCE_ACKS_ALL(0, 9, produce(-1, ProduceCompression.NONE)),
+        PRODUCE_ACKS_ALL(0, 9, produce(ProduceCompression.NONE)),
         /** A Produce v9 with acks 1 and one gzip batch. */
-        PRODUCE_GZIP(0, 9, produce(1, ProduceCompression.GZIP)),
+        PRODUCE_GZIP(0, 9, produce(ProduceCompression.GZIP)),
         /** A Produce v9 with acks 1 and two batches for the partition, the first gzip and the second uncompressed. */
         PRODUCE_GZIP_THEN_NONE(0, 9, new RequestDetails(
-                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.of(1),
+                Optional.empty(), Optional.empty(), Optional.empty(),
                 Optional.of(new ProduceCompression(List.of(
                         new ProduceCompression.BatchCodec(DETAIL_PARTITION, ProduceCompression.GZIP),
                         new ProduceCompression.BatchCodec(DETAIL_PARTITION, ProduceCompression.NONE)), false)),
@@ -329,8 +339,8 @@ public interface ObservationTraffic {
             this.carries = carries;
         }
 
-        private static RequestDetails produce(int acks, int codec) {
-            return RequestDetails.ofProduce(acks, Optional.of(new ProduceCompression(
+        private static RequestDetails produce(int codec) {
+            return RequestDetails.ofProduce(Optional.of(new ProduceCompression(
                     List.of(new ProduceCompression.BatchCodec(DETAIL_PARTITION, codec)), false)));
         }
 

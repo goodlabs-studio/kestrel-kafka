@@ -20,7 +20,6 @@ type Details struct {
 	CoordinatorKeys    *CoordinatorKeys
 	Groups             *RequestGroups
 	Topics             *RequestTopics
-	ProduceAcks        *int16
 	ProduceCompression *ProduceCompression
 	EndTxnCommit       *bool
 }
@@ -99,10 +98,6 @@ func (d *Details) clone() *Details {
 		}
 		c.Topics = &t
 	}
-	if d.ProduceAcks != nil {
-		a := *d.ProduceAcks
-		c.ProduceAcks = &a
-	}
 	if d.ProduceCompression != nil {
 		p := *d.ProduceCompression
 		p.Batches = append([]BatchCodec(nil), d.ProduceCompression.Batches...)
@@ -131,8 +126,6 @@ func detailsOf(c *kfake.Cluster, r kmsg.Request) *Details {
 	case *kmsg.ListOffsetsRequest:
 		d.Topics = listOffsetsTopicsOf(req)
 	case *kmsg.ProduceRequest:
-		acks := req.Acks
-		d.ProduceAcks = &acks
 		d.ProduceCompression = produceCompressionOf(c, req)
 	case *kmsg.EndTxnRequest:
 		commit := req.Commit

@@ -17,6 +17,8 @@ subprojects {
     if (childProjects.isNotEmpty()) return@subprojects
     // The kfake backend is a Go module; its build file only drives Go and protoc.
     if (path == ":kestrel-backends:kfake") return@subprojects
+    // The documentation build drives Javadoc, Buf and MkDocs over the other modules; it has no Java sources.
+    if (path == ":kestrel-docs") return@subprojects
     // The sidecar distribution packages native executables; it has no Java sources.
     if (path == ":kestrel-dist:kestrel-backend-kfake-sidecar") return@subprojects
 

@@ -290,6 +290,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	topics := topicsNamedBy(e.c, r)
 	producer := identityOf(e.c, r)
 	fetchSession := fetchSessionOf(r)
+	acks := produceAcksOf(r)
 	group := groupMemberOf(r)
 	details := detailsOf(e.c, r)
 	groupID, _ := groupIDOf(r)
@@ -325,6 +326,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Topics:       topics,
 		Producer:     producer,
 		FetchSession: fetchSession,
+		ProduceAcks:  acks,
 		Group:        group,
 		Details:      details,
 		GroupID:      groupID,

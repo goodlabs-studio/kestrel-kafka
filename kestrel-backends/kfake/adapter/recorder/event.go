@@ -168,7 +168,6 @@ type DetailsRef struct {
 	CoordinatorKeys    *CoordinatorKeysRef
 	Groups             *GroupsRef
 	Topics             *TopicsRef
-	ProduceAcks        *int16
 	ProduceCompression *CompressionRef
 	EndTxnCommit       *bool
 }
@@ -247,10 +246,6 @@ func (d *DetailsRef) clone() *DetailsRef {
 			t.Targets[i] = target
 		}
 		c.Topics = &t
-	}
-	if d.ProduceAcks != nil {
-		a := *d.ProduceAcks
-		c.ProduceAcks = &a
 	}
 	if d.ProduceCompression != nil {
 		p := *d.ProduceCompression
@@ -351,6 +346,9 @@ type Event struct {
 	// small and fixed in size apart from their identifiers, which are never shortened.
 	FetchSession *FetchSessionRef
 	Group        *GroupRef
+	// ProduceAcks is the acknowledgment mode a Produce carried (-1, 0, 1), nil for any other request or when not
+	// reported.
+	ProduceAcks *int16
 	// Details are the typed details its API and version carry, nil when none was reported. Its lists are bounded like
 	// Partitions, each by its own budget.
 	Details *DetailsRef
@@ -420,6 +418,10 @@ func (e Event) clone() Event {
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
+	}
+	if e.ProduceAcks != nil {
+		a := *e.ProduceAcks
+		e.ProduceAcks = &a
 	}
 	return e
 }
@@ -550,6 +552,10 @@ func bound(e Event, maxBytes int) Event {
 	if e.FetchSession != nil {
 		s := *e.FetchSession
 		e.FetchSession = &s
+	}
+	if e.ProduceAcks != nil {
+		a := *e.ProduceAcks
+		e.ProduceAcks = &a
 	}
 	if e.Bytes != nil {
 		n := *e.Bytes

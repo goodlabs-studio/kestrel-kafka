@@ -1430,7 +1430,7 @@ class HostContractTest {
     }
 
     @Test
-    void c138_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentClientRetriesAndTheTraceShowsBothRequests() {
+    void c171_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentClientRetriesAndTheTraceShowsBothRequests() {
         String id = openWithFaults("k1");
         // The batch was appended once: the retry of the same producer identity and sequence did not duplicate it.
         backend.stateScript = request -> snapshot(request.query(),
@@ -2388,7 +2388,7 @@ class HostContractTest {
         backend.last().requestWithDetails(2, 5, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
                 new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
                         studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("a", 3)), true)));
-        backend.last().requestWithDetails(0, 9, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofProduce(0, java.util.Optional.of(
+        backend.last().requestWithDetails(0, 9, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofProduce(java.util.Optional.of(
                 new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression(List.of(
                         new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec(
                                 new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
@@ -2418,8 +2418,6 @@ class HostContractTest {
         assertThat(listed.getTargets(0).getPartition()).isEqualTo(3);
         assertThat(listed.getTruncated()).isTrue();
         RemoteProto.RequestDetails produce = requests.get(6).getDetails();
-        assertThat(produce.hasProduceAcks()).isTrue();
-        assertThat(produce.getProduceAcks()).as("acks 0 is a carried value").isZero();
         assertThat(produce.getProduceCompression().getBatches(0).getCodec()).isEqualTo(4);
         assertThat(produce.getProduceCompression().getBatches(0).getPartition().getPartition()).isEqualTo(1);
         RemoteProto.RequestDetails endTxn = requests.get(7).getDetails();
@@ -2428,10 +2426,10 @@ class HostContractTest {
         assertThat(requests.get(8).hasDetails()).as("a request with no details has no member, not an empty one").isFalse();
         for (int i : new int[] {0, 1}) {
             RemoteProto.RequestDetails d = requests.get(i).getDetails();
-            assertThat(d.hasGroups() || d.hasTopics() || d.hasProduceAcks() || d.hasProduceCompression() || d.hasEndTxnCommit())
+            assertThat(d.hasGroups() || d.hasTopics() || d.hasProduceCompression() || d.hasEndTxnCommit())
                     .as("a FindCoordinator reports only its keys").isFalse();
         }
-        assertThat(requests.get(7).getDetails().hasCoordinatorKeys() || requests.get(7).getDetails().hasProduceAcks()).isFalse();
+        assertThat(requests.get(7).getDetails().hasCoordinatorKeys() || requests.get(7).hasProduceAcks()).isFalse();
         assertThat(details).isNotNull();
         assertThat(topics).isNotNull();
     }
@@ -2441,12 +2439,12 @@ class HostContractTest {
         RemoteReader reader = new RemoteReader();
         RemoteProto.RequestDetails unset = RemoteProto.RequestDetails.getDefaultInstance();
 
-        assertThat(unset.hasProduceAcks() || unset.hasEndTxnCommit() || unset.hasCoordinatorKeys() || unset.hasGroups()
+        assertThat(unset.hasEndTxnCommit() || unset.hasCoordinatorKeys() || unset.hasGroups()
                 || unset.hasTopics() || unset.hasProduceCompression())
                 .as("members that are not set are not zero, false or empty: they are not reported").isFalse();
-        RemoteProto.RequestDetails carried = RemoteProto.RequestDetails.newBuilder().setProduceAcks(0).setEndTxnCommit(false).build();
-        assertThat(carried.hasProduceAcks() && carried.hasEndTxnCommit())
-                .as("acks 0 and a commit flag of false are carried values, distinct from not reported").isTrue();
+        RemoteProto.RequestDetails carried = RemoteProto.RequestDetails.newBuilder().setEndTxnCommit(false).build();
+        assertThat(carried.hasEndTxnCommit())
+                .as("a commit flag of false is a carried value, distinct from not reported").isTrue();
 
         assertThat(reader.keyType(RemoteProto.CoordinatorKeys.getDefaultInstance()))
                 .as("version 0 has no key type").isEqualTo(RemoteReader.KeyTypeReading.NOT_REPORTED);
@@ -4760,6 +4758,35 @@ class HostContractTest {
     }
 
     // ---- the catalogue ------------------------------------------------------------------------------------------------
+
+    @Test
+    void c138_aProduceAcksIsATypedFieldReportedAsSentNeverDefaultedAndAReaderTreatsUnsetAsNotObserved() throws Exception {
+        String id = open("k1").getSessionId();
+        backend.last().request();
+        backend.last().requestWithAcks((short) -1);
+        backend.last().requestWithAcks((short) 0);
+        backend.last().requestWithAcks((short) 1);
+        RemoteClient.Stream stream = new RemoteClient.Stream();
+
+        session.eventsAsync.subscribe(
+                RemoteProto.SubscribeRequest.newBuilder().setSessionId(id).setFromStart(true).build(), stream.observer());
+
+        assertThat(stream.next(5000).getMessageCase()).isEqualTo(RemoteProto.SubscribeResponse.MessageCase.SUBSCRIBED);
+        RemoteProto.ObservedEvent none = stream.next(5000).getEvent();
+        RemoteProto.ObservedEvent all = stream.next(5000).getEvent();
+        RemoteProto.ObservedEvent zero = stream.next(5000).getEvent();
+        RemoteProto.ObservedEvent leader = stream.next(5000).getEvent();
+        assertThat(none.getRequestObserved().hasProduceAcks()).as("not reported: unset, never 0").isFalse();
+        assertThat(all.getRequestObserved().hasProduceAcks()).isTrue();
+        assertThat(all.getRequestObserved().getProduceAcks()).as("-1 is all in-sync replicas").isEqualTo(-1);
+        assertThat(zero.getRequestObserved().hasProduceAcks()).as("0 is a value, not the absence of one").isTrue();
+        assertThat(zero.getRequestObserved().getProduceAcks()).isZero();
+        assertThat(leader.getRequestObserved().getProduceAcks()).isEqualTo(1);
+
+        // The reader rule: an event of an older host has no such field, and that is NOT observed, never acks=0.
+        RemoteProto.ObservedEvent.RequestObserved older = none.getRequestObserved().toBuilder().build();
+        assertThat(older.hasProduceAcks() ? older.getProduceAcks() : null).isNull();
+    }
 
     @Test
     void everyContractRowHasATestAndEveryTestARow() throws IOException {

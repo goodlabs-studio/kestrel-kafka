@@ -2,6 +2,8 @@
 
 Written 2026-11-22 at the end of the last round of Milestone D, from the traceability matrix ([`milestone-d-traceability.md`](milestone-d-traceability.md), the authority for every row) and the reconciliation plan ([`milestone-d-reconciliation.md`](milestone-d-reconciliation.md)). This page states, without softening, what is proven, what is partly proven, what is refused, what waits for something outside the code, and what needs a human decision. It claims nothing the matrix does not.
 
+> **Superseded on 2026-11-23 for the decision status.** ADR-0017 accepted the whole remote surface (Experimental, pre-1.0), so every "Proposed" below that describes a remote message, and the statement that ADR-0017 stays Proposed, is historical: the ADR and the ADR index are authoritative. What is Verified, what is not built and the owner decisions below stand as written.
+
 ## What the words mean here
 
 - **Verified** means a test that fails if the behaviour is missing passed in the build of this repository: a contract against the real Go sidecar with an unmodified Kafka client, a Java engine test, or a Go test against franz-go. The build runs on Windows locally and on `linux-amd64` in CI; nothing was run against another operating system or against real Kafka.

@@ -100,6 +100,11 @@ public sealed interface ScenarioEvent {
      * backend that advertises {@code observation.field.request-observed.bytes}; it is read from the
      * wire, and absent means "not reported", never 0.
      *
+     * <p>{@code produceAcks} is the acknowledgment mode ({@code -1} all in-sync replicas, {@code 0} none, {@code 1} the
+     * leader) that a Produce request carried, decoded from the request the backend received and never inferred from client
+     * configuration, from a backend that advertises {@code observation.field.request-observed.produce-acks}. It is present only
+     * for a Produce; absent means "not observed", never {@code 0} (which is the real value of {@code acks=0}).
+     *
      * <p>{@code responseAttributionUnknown} is true when the backend could not tie any response or
      * close on the wire to this request (several connections held it identically and the backend
      * tolerated that for a request nothing can target). Its response is then neither recorded nor known
@@ -113,7 +118,7 @@ public sealed interface ScenarioEvent {
      * cannot say; absent means "not reported", never a default.
      *
      * <p>{@code details} are the typed details its API and version carry beyond the above (the coordinator keys of a
-     * FindCoordinator, the groups of an OffsetFetch or LeaveGroup, the topics of a Metadata or ListOffsets, the acks and
+     * FindCoordinator, the groups of an OffsetFetch or LeaveGroup, the topics of a Metadata or ListOffsets, the
      * compression of a Produce, the commit flag of an EndTxn), each under its own capability
      * ({@link RequestDetails}); {@link RequestDetails#NONE} is "nothing reported", never a request without details.
      */
@@ -133,6 +138,7 @@ public sealed interface ScenarioEvent {
             OptionalInt requestBytes,
             boolean responseAttributionUnknown,
             Optional<ConnectionId> connection,
+            OptionalInt produceAcks,
             RequestDetails details,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
@@ -147,6 +153,15 @@ public sealed interface ScenarioEvent {
             Objects.requireNonNull(groupMember, "groupMember");
             Objects.requireNonNull(requestBytes, "requestBytes");
             Objects.requireNonNull(connection, "connection");
+            Objects.requireNonNull(produceAcks, "produceAcks");
+            if (produceAcks.isPresent()) {
+                if (api.value() != 0) {
+                    throw new IllegalArgumentException("produceAcks belongs to a Produce request, not API " + api.value());
+                }
+                if (produceAcks.getAsInt() < Short.MIN_VALUE || produceAcks.getAsInt() > Short.MAX_VALUE) {
+                    throw new IllegalArgumentException("produceAcks is a 16-bit value: " + produceAcks.getAsInt());
+                }
+            }
             if (requestBytes.isPresent() && requestBytes.getAsInt() < 0) {
                 throw new IllegalArgumentException("requestBytes must not be negative: " + requestBytes.getAsInt());
             }
@@ -158,7 +173,7 @@ public sealed interface ScenarioEvent {
             partitions = List.copyOf(partitions);
         }
 
-        /** A request that reports no request details: the shape of every backend that advertises none of them. */
+        /** A request that reports neither an acknowledgment mode nor request details: the shape of every event before either existed. */
         public RequestObserved(
                 EventId eventId,
                 long sequence,
@@ -178,7 +193,55 @@ public sealed interface ScenarioEvent {
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
                     producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
-                    RequestDetails.NONE, causedBy);
+                    OptionalInt.empty(), RequestDetails.NONE, causedBy);
+        }
+
+        /** A request that reports an acknowledgment mode but no other request details. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                boolean responseAttributionUnknown,
+                Optional<ConnectionId> connection,
+                OptionalInt produceAcks,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
+                    produceAcks, RequestDetails.NONE, causedBy);
+        }
+
+        /** A request that reports request details but no acknowledgment mode. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                boolean responseAttributionUnknown,
+                Optional<ConnectionId> connection,
+                RequestDetails details,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
+                    OptionalInt.empty(), details, causedBy);
         }
 
         /** A request that names no connection: the shape every backend without connection identity reports. */
@@ -200,7 +263,7 @@ public sealed interface ScenarioEvent {
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
                     producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, Optional.empty(),
-                    RequestDetails.NONE, causedBy);
+                    causedBy);
         }
 
         /** A request whose responses and closes were attributed to it, which is every request but a tolerated ambiguity. */

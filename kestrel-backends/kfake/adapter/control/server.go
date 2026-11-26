@@ -914,10 +914,6 @@ func requestDetailsOf(d *recorder.DetailsRef) *wire.RequestDetails {
 		}
 		out.Topics = topics
 	}
-	if d.ProduceAcks != nil {
-		acks := int32(*d.ProduceAcks)
-		out.ProduceAcks = &acks
-	}
 	if c := d.ProduceCompression; c != nil {
 		compression := &wire.ProduceCompression{Truncated: c.Truncated}
 		for _, b := range c.Batches {
@@ -1001,6 +997,10 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		if e.Bytes != nil {
 			n := uint32(*e.Bytes)
 			ro.RequestBytes = &n
+		}
+		if e.ProduceAcks != nil {
+			acks := int32(*e.ProduceAcks)
+			ro.ProduceAcks = &acks
 		}
 		out.Body = &wire.ScenarioEvent_RequestObserved_{RequestObserved: ro}
 	case recorder.KindRuleMatched:

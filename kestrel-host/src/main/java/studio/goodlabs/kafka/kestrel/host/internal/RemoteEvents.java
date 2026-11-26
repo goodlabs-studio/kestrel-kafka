@@ -126,6 +126,7 @@ final class RemoteEvents {
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
+            e.produceAcks().ifPresent(observed::setProduceAcks);
             if (!e.details().isEmpty()) {
                 observed.setDetails(toWire(e.details()));
             }
@@ -234,7 +235,6 @@ final class RemoteEvents {
             }
             wire.setTopics(out);
         });
-        details.produceAcks().ifPresent(wire::setProduceAcks);
         details.produceCompression().ifPresent(compression -> {
             RemoteProto.ProduceCompression.Builder out =
                     RemoteProto.ProduceCompression.newBuilder().setTruncated(compression.truncated());

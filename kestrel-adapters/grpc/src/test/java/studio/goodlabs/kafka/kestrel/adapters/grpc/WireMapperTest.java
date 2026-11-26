@@ -381,6 +381,18 @@ class WireMapperTest {
                                 java.util.OptionalInt.empty(), java.util.OptionalInt.of(-2))),
                         Optional.empty()),
                 new ScenarioEvent.RequestObserved(
+                        new EventId("e2ga"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                        Optional.empty(), java.util.OptionalInt.of(-1), Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2gb"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                        Optional.empty(), java.util.OptionalInt.of(0), Optional.empty()),
+                new ScenarioEvent.RequestObserved(
+                        new EventId("e2gc"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                        Optional.empty(), java.util.OptionalInt.of(1), Optional.empty()),
+                new ScenarioEvent.RequestObserved(
                         new EventId("e2d"), 3, WHEN, request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         Optional.of(new ProducerIdentity(-1, (short) -1, Optional.empty(), List.of(), false)),
                         Optional.empty(), Optional.empty(), Optional.empty()),
@@ -463,18 +475,17 @@ class WireMapperTest {
                         new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target(
                                 new TopicReference.Unresolved("ab"), OptionalInt.empty())), false));
         var full = new studio.goodlabs.kafka.kestrel.domain.event.RequestDetails(
-                d.coordinatorKeys(), d.groups(), d.topics(), OptionalInt.of(0),
+                d.coordinatorKeys(), d.groups(), d.topics(),
                 Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression(List.of(
                         new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec(
                                 new PartitionReference(new TopicReference.Resolved("t"), 1), 1)), false)),
                 Optional.of(false));
         ScenarioEvent event = new ScenarioEvent.RequestObserved(
                 new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
-                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, Optional.empty(), full,
-                Optional.empty());
+                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, Optional.empty(),
+                OptionalInt.of(0), full, Optional.empty());
         assertThat(WireMapper.fromWire(WireMapper.toWire(event))).isEqualTo(event);
         ControlProto.RequestDetails wire = WireMapper.toWire(event).getRequestObserved().getDetails();
-        assertThat(wire.hasProduceAcks()).isTrue();
         assertThat(wire.getCoordinatorKeys().hasKeyType()).isFalse();
 
         ScenarioEvent none = new ScenarioEvent.RequestObserved(

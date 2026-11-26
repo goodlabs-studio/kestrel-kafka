@@ -132,6 +132,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Group:             groupRef(req.Group),
 		Details:           detailsRef(req.Details),
 		Bytes:             req.Bytes,
+		ProduceAcks:       req.ProduceAcks,
 		ConnectionID:      deref(req.Connection),
 
 		ResponseAttributionUnknown: req.ResponseAttributionUnknown,
@@ -366,7 +367,7 @@ func detailsRef(d *requestmatch.Details) *recorder.DetailsRef {
 	if d == nil {
 		return nil
 	}
-	out := &recorder.DetailsRef{ProduceAcks: d.ProduceAcks, EndTxnCommit: d.EndTxnCommit}
+	out := &recorder.DetailsRef{EndTxnCommit: d.EndTxnCommit}
 	if k := d.CoordinatorKeys; k != nil {
 		out.CoordinatorKeys = &recorder.CoordinatorKeysRef{KeyType: k.KeyType, Keys: k.Keys, Omitted: k.Omitted, Truncated: k.Omitted > 0}
 	}

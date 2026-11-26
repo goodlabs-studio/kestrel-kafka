@@ -14,7 +14,7 @@ func answersAfterApply(id string, code int32) *remotev1.FaultRuleSpec {
 	}
 }
 
-func TestC138_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentClientRetriesAndTheTraceShowsBothRequests(t *testing.T) {
+func TestC171_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentClientRetriesAndTheTraceShowsBothRequests(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")
 	id := opened.GetSessionId()

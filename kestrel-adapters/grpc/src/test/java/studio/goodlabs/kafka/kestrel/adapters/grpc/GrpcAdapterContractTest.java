@@ -260,6 +260,11 @@ final class HostedTraffic implements ObservationTraffic {
     }
 
     @Override
+    public void sendProduceWithAcks(ClusterSession session, short acks) {
+        direct.sendProduceWithAcks(hosted(session), acks);
+    }
+
+    @Override
     public void runConsumerProtocolMember(ClusterSession session, String group) {
         direct.runConsumerProtocolMember(hosted(session), group);
     }

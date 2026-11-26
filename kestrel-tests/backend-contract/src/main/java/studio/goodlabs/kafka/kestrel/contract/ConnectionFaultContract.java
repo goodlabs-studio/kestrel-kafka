@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -224,8 +225,16 @@ public interface ConnectionFaultContract extends ObservationFixture {
     /** The release bound of the pacing tests that must see the whole shaped answer: longer than any of them takes. */
     Duration PACE_BOUND = Duration.ofSeconds(10);
 
-    /** The release bound the stall tests use: long enough to see the stall, short enough to see its release. */
-    Duration STALL_BOUND = Duration.ofMillis(800);
+    /** The release bound of the test that shows a bound ending a throttle early: well under the seconds the throttle would take. */
+    Duration PACE_RELEASE_BOUND = Duration.ofMillis(800);
+
+    /**
+     * The release bound the stall tests use: long enough to see the stall, short enough to see its release. The bound runs
+     * from the moment the stall begins (for a stall at an input boundary, when the request before it has been read), and the
+     * test asserts "still held" a third of it later, so the margin is what a loaded host may lose between the two (#247):
+     * about two seconds, where 800 ms left a third of a second and a CI pause released the stall before it was looked at.
+     */
+    Duration STALL_BOUND = Duration.ofSeconds(3);
 
     private void assumeStall(CapabilityId capability) {
         Assumptions.assumeTrue(createBackend().capabilities().supports(capability), capability + " is not advertised");
@@ -270,38 +279,53 @@ public interface ConnectionFaultContract extends ObservationFixture {
         }
     }
 
-    /**
-     * The size of one request, learned on a connection that is opened and closed before a rule is armed. A connect returns
-     * once the kernel has completed the handshake, which can be before the backend has accepted the connection, and a rule
-     * armed in between would act on that late accept instead of on the connection under test. So the arming waits for the
-     * backend to have recorded the close of the sizing connection, which it can only do once it accepted it.
-     */
-    private long sizedBeforeArming(ConnectionTraffic traffic, ClusterSession session, ObservationProbe probe) {
-        int closedBefore = (int) probe.events().stream().filter(e -> e instanceof ScenarioEvent.ConnectionClosed).count();
-        long frame;
-        try (ConnectionTraffic.Connection sizing = traffic.connect(session)) {
-            frame = sizing.requestBytes();
-        }
-        assertThat(probe.awaitMatching(events -> events.stream().filter(e -> e instanceof ScenarioEvent.ConnectionClosed).count()
-                        > closedBefore, observationTimeout()))
-                .as("the backend accepted and closed the sizing connection before the rule is armed").isTrue();
-        return frame;
-    }
-
-    private static void assertHeld(ConnectionTraffic.Reply reply, int bytes, String what) {
+    private static void assertHeldExactly(ConnectionTraffic.Reply reply, int bytes, String what) {
         assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
         assertThat(reply.complete()).as(what + ": the reply is not complete").isFalse();
         assertThat(reply.bytes()).as(what + ": bytes that arrived").isEqualTo(bytes);
     }
 
     /**
-     * {@link #assertHeld} with the time the client looked at the connection, counted from its send. A reply that is complete
-     * only because the client looked after the release bound is not a hold released early, and the message says which it was.
+     * The size of a request on the wire, learned on a session of its own. A connection opened on the session under test
+     * before the rule is armed can be accepted after it, and a rule for the next connection is then spent on that one
+     * and never reaches the connection under test (#257).
      */
-    private static void assertHeldSince(long sentNanos, ConnectionTraffic.Reply reply, int bytes, String what) {
-        long looked = Duration.ofNanos(System.nanoTime() - sentNanos).toMillis();
-        assertHeld(reply, bytes, what + " (the client looked " + looked + " ms after its send; the release bound is "
-                + STALL_BOUND.toMillis() + " ms)");
+    private long requestFrame(ConnectionTraffic traffic) {
+        try (ClusterSession session = createBackend().start(sampleSpec());
+                ConnectionTraffic.Connection sizing = traffic.connect(session)) {
+            return sizing.requestBytes();
+        }
+    }
+
+    /**
+     * A stall held if no byte beyond the {@code allowed} ones reached the client before the release bound passed, judged on
+     * when the bytes arrived (a reader that does not wait for the test thread stamps them), never on when the test thread
+     * looked: a host that pauses it past the bound still sees the evidence of a hold, and a backend that released early
+     * fails however late the test resumes (#257).
+     */
+    private static void assertHeld(ConnectionTraffic.Reply reply, long sentNanos, Duration bound, int allowed, String what) {
+        assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
+        assertThat(reply.bytes()).as(what + ": the bytes before the boundary arrived").isGreaterThanOrEqualTo(allowed);
+        if (reply.bytes() > allowed) {
+            // The first byte beyond the boundary, not the last of the reply: bytes that leaked early and a rest that came
+            // on time must not average out to a hold.
+            long first = reply.arrivalOfByte(allowed + 1)
+                    .orElseThrow(() -> new AssertionError(what + ": bytes beyond the boundary arrived with no arrival recorded"));
+            assertThat(Duration.ofNanos(first - sentNanos))
+                    .as(what + ": the first byte beyond the boundary arrived before the release bound")
+                    .isGreaterThanOrEqualTo(bound);
+        }
+    }
+
+    /** The rest of a reply that a stall held back: what {@code first} already holds, or the next reply if it was complete. */
+    private static ConnectionTraffic.Reply restOf(ConnectionTraffic.Connection connection, ConnectionTraffic.Reply first) {
+        return first.complete() ? first : connection.awaitReply(Duration.ofSeconds(10));
+    }
+
+    /** What the broker recorded between the request and the release bound, which a stall that held records none of. */
+    private static <E extends ScenarioEvent> List<E> recordedWithinBound(List<E> events, Instant sent) {
+        Instant end = sent.plus(STALL_BOUND);
+        return events.stream().filter(e -> !e.timestamp().isBefore(sent) && e.timestamp().isBefore(end)).toList();
     }
 
     private static void assertAfterBound(long sentNanos, String what) {
@@ -377,7 +401,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                     ConnectionTraffic.Connection scoped = traffic.connect(addresses.get(1))) {
                 assertThat(other.answered()).as("broker 0 is not the scoped broker: its new connection is served").isTrue();
                 scoped.send();
-                assertHeld(scoped.awaitReply(Duration.ofMillis(700)), 0, "a new connection to the scoped broker");
+                assertHeldExactly(scoped.awaitReply(Duration.ofMillis(700)), 0, "a new connection to the scoped broker");
                 assertThat(probe.awaitMatching(events -> stalledOf(probe).size() == 1, observationTimeout()))
                         .as("the stall is recorded for the held connection").isTrue();
                 assertThat(stalledOf(probe)).as("and for no other").hasSize(1);
@@ -422,7 +446,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 held.send();
                 healthy.send();
                 assertThat(healthy.awaitReply(Duration.ofSeconds(10)).complete()).as("the other broker's open connection is served").isTrue();
-                assertHeld(held.awaitReply(Duration.ofMillis(700)), 0, "the scoped broker's open connection");
+                assertHeldExactly(held.awaitReply(Duration.ofMillis(700)), 0, "the scoped broker's open connection");
 
                 session.faults().disarm(rule.id());
                 ConnectionTraffic.Reply released = held.awaitReply(Duration.ofSeconds(10));
@@ -474,11 +498,14 @@ public interface ConnectionFaultContract extends ObservationFixture {
             session.faults().armConnection(rule);
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
+                Instant sentAt = Instant.now();
                 connection.send();
-                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a broker that stopped reading");
-                assertThat(requestsOf(probe)).as("nothing was read, so no request is recorded").isEmpty();
+                ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
+                assertHeld(held, sent, STALL_BOUND, 0, "a broker that stopped reading");
+                assertThat(recordedWithinBound(requestsOf(probe), sentAt))
+                        .as("nothing was read, so no request is recorded").isEmpty();
 
-                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("after the bound the request is read and answered").isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
                 assertAfterBound(sent, "stop-reading");
@@ -507,11 +534,14 @@ public interface ConnectionFaultContract extends ObservationFixture {
             session.faults().armConnection(rule);
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
+                Instant sentAt = Instant.now();
                 connection.send();
-                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 6, "a response held back after 6 bytes");
-                assertThat(responsesOf(probe)).as("a response not written is not recorded as written").isEmpty();
+                ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
+                assertHeld(held, sent, STALL_BOUND, 6, "a response held back after 6 bytes");
+                assertThat(recordedWithinBound(responsesOf(probe), sentAt))
+                        .as("a response not written is not recorded as written").isEmpty();
 
-                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the rest arrives after the bound").isTrue();
                 assertThat(reply.bytes()).as("the whole frame").isEqualTo(whole);
                 assertAfterBound(sent, "stall-output");
@@ -588,7 +618,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             watch(session);
             // At this rate the whole answer takes four seconds; the bound is under one.
-            session.faults().armConnection(stall("throttle-released", new ConnectionAction.ThrottleOutput(Math.max(1, whole / 4), STALL_BOUND)));
+            session.faults().armConnection(stall("throttle-released", new ConnectionAction.ThrottleOutput(Math.max(1, whole / 4), PACE_RELEASE_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
@@ -608,9 +638,9 @@ public interface ConnectionFaultContract extends ObservationFixture {
         requireStallEvidence();
         ConnectionTraffic traffic = requireConnectionTraffic();
         int whole = wholeReply(traffic);
+        long frame = requestFrame(traffic);
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
-            long frame = sizedBeforeArming(traffic, session, probe);
             session.faults().armConnection(stall("stall-input", new ConnectionAction.StallInput(frame, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 connection.send();
@@ -618,12 +648,18 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 assertThat(first.complete()).as("a request entirely before the boundary is answered").isTrue();
                 assertThat(first.bytes()).isEqualTo(whole);
 
+                int before = requestsOf(probe).size();
                 long sent = System.nanoTime();
+                Instant sentAt = Instant.now();
                 connection.send();
-                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a request beyond the input boundary");
-                assertThat(requestsOf(probe)).as("only the request before the boundary was read").hasSize(1);
+                ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
+                assertHeld(held, sent, STALL_BOUND, 0, "a request beyond the input boundary");
+                List<ScenarioEvent.RequestObserved> requests = requestsOf(probe);
+                assertThat(recordedWithinBound(requests.subList(Math.min(before, requests.size()), requests.size()), sentAt))
+                        .as("only the request before the boundary was read: the next is not recorded before the bound")
+                        .isEmpty();
 
-                ConnectionTraffic.Reply second = connection.awaitReply(Duration.ofSeconds(10));
+                ConnectionTraffic.Reply second = restOf(connection, held);
                 assertThat(second.complete()).as("it is read and answered after the bound").isTrue();
                 assertAfterBound(sent, "stall-input");
             }
@@ -637,17 +673,18 @@ public interface ConnectionFaultContract extends ObservationFixture {
         requireStallEvidence();
         ConnectionTraffic traffic = requireConnectionTraffic();
         int whole = wholeReply(traffic);
+        long frame = requestFrame(traffic);
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
-            long frame = sizedBeforeArming(traffic, session, probe);
             session.faults().armConnection(stall("blackhole", new ConnectionAction.Blackhole(frame, 0, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
                 long sent = System.nanoTime();
                 connection.send();
-                assertHeldSince(sent, connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a blackhole");
+                ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
+                assertHeld(held, sent, STALL_BOUND, 0, "a blackhole");
                 connection.send();
 
-                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the first answer arrives after the bound").isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
                 assertAfterBound(sent, "blackhole");
@@ -667,8 +704,10 @@ public interface ConnectionFaultContract extends ObservationFixture {
         ObservationProbe probe = watch(session);
         session.faults().armConnection(stall("stall-until-close", new ConnectionAction.StopReading(Duration.ofSeconds(60))));
         try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+            long sent = System.nanoTime();
             connection.send();
-            assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), 0, "a stall with a long bound");
+            assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), sent, Duration.ofSeconds(60), 0,
+                    "a stall with a long bound");
 
             session.close();
             assertThat(probe.awaitEnd(observationTimeout())).as("the close ends the trace: a stall never blocks it").isTrue();

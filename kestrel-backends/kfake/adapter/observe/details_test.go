@@ -67,7 +67,7 @@ func TestRequestDetailsAreRecordedFromTheWireForTheRequestKindThatCarriesThem(t 
 	if d == nil || d.CoordinatorKeys == nil || *d.CoordinatorKeys.KeyType != 1 || !sameKeys(d.CoordinatorKeys.Keys, "txn-1", "txn-2") || d.CoordinatorKeys.Truncated {
 		t.Fatalf("a transaction lookup of two keys: %+v", d)
 	}
-	if d.Groups != nil || d.Topics != nil || d.ProduceAcks != nil || d.ProduceCompression != nil || d.EndTxnCommit != nil {
+	if d.Groups != nil || d.Topics != nil || d.ProduceCompression != nil || d.EndTxnCommit != nil {
 		t.Fatalf("nothing else is reported for a FindCoordinator: %+v", d)
 	}
 
@@ -123,8 +123,11 @@ func TestAProducerClientsAcksAndCodecAreReadFromItsRequests(t *testing.T) {
 			continue
 		}
 		d := ev.Details
-		if d == nil || d.ProduceAcks == nil || *d.ProduceAcks != 1 {
-			t.Fatalf("acks=1 as the client configured them: %+v", d)
+		if ev.ProduceAcks == nil || *ev.ProduceAcks != 1 {
+			t.Fatalf("acks=1 as the client configured them, in the typed member and not in the details: %v", ev.ProduceAcks)
+		}
+		if d == nil {
+			t.Fatal("a Produce reports its compression")
 		}
 		if d.ProduceCompression == nil || len(d.ProduceCompression.Batches) != 1 || d.ProduceCompression.Batches[0].Codec != 1 ||
 			d.ProduceCompression.Batches[0].Partition.Topic.Name != topic {

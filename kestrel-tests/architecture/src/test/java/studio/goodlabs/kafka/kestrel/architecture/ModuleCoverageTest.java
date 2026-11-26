@@ -34,7 +34,9 @@ class ModuleCoverageTest {
     private static final Set<String> EXEMPT = Set.of(
             // The backend contract suite: test infrastructure that lives in src/main so that backends can
             // depend on it. It is a library for tests, not a production module.
-            "kestrel-tests/backend-contract");
+            "kestrel-tests/backend-contract",
+            // The conformance model, catalogue and reference fixture (#26): test infrastructure for the same reason.
+            "kestrel-tests/simulator-conformance");
 
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("build", ".gradle", ".git", "node_modules");
 

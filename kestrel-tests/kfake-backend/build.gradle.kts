@@ -5,6 +5,8 @@ dependencies {
     testImplementation(project(":kestrel-adapters:grpc"))
     testImplementation(project(":kestrel-bootstrap"))
     testImplementation(project(":kestrel-tests:backend-contract"))
+    // The comparison model and the real-Kafka reference fixture (#26); the differential test is opt-in, see realKafkaConformance.
+    testImplementation(project(":kestrel-tests:simulator-conformance"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
     // The cross-client run (CrossClientScenarioTest) starts the remote host over the real sidecar, as the Go suite does.
     testImplementation(project(":kestrel-host"))
@@ -94,10 +96,11 @@ val dockerWitness by tasks.registering(Test::class) {
     testLogging { events("passed", "failed") }
 }
 
-// The differential witness against real Apache Kafka (#26, first slice) needs a Docker daemon and an Apache Kafka image, so it is
-// opt-in like the Docker witness: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance`. It fails, never skips, without them.
+// The differential comparison against real Apache Kafka (#26, ADR-0009) needs a Docker daemon, so it is not part of
+// `test` or `build`: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` runs it, it fails, never skips,
+// without Docker, and it writes its structured result to build/conformance whether it passes or not.
 val realKafkaConformance by tasks.registering(Test::class) {
-    description = "Puts the same hand-written requests to a real Apache Kafka broker in Docker and to kfake, and compares the answers."
+    description = "Runs the kfake-versus-real-Kafka differential comparison (needs a Docker daemon; fails without one)."
     group = "verification"
     testClassesDirs = sourceSets["test"].output.classesDirs
     classpath = sourceSets["test"].runtimeClasspath
@@ -106,9 +109,13 @@ val realKafkaConformance by tasks.registering(Test::class) {
     inputs.files(buildSidecar.get().outputs.files)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
-            listOf("-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath)
+            listOf(
+                "-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath,
+                "-Dkestrel.version=" + project.version,
+            )
         },
     )
+    // never up to date: whether Docker answers, and what real Kafka does, are not inputs Gradle can see
     outputs.upToDateWhen { false }
-    testLogging { events("passed", "failed"); showStandardStreams = false }
+    testLogging { events("passed", "failed") }
 }

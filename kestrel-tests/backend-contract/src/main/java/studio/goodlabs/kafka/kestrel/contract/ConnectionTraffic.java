@@ -1,6 +1,8 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.OptionalLong;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 
 /**
@@ -25,9 +27,26 @@ public interface ConnectionTraffic {
     /**
      * What the client has received of the reply to its oldest unanswered request: how many bytes, whether the whole
      * reply frame (size prefix included) is in, and whether the peer ended the connection. {@code bytes} of a complete
-     * reply is the size of the frame.
+     * reply is the size of the frame. {@code arrivals} says when those bytes reached the client, as the reader that does not
+     * wait for the test thread saw them: a stall contract judges a hold on when bytes arrived, never on when the test
+     * thread happened to look (#257). The witness is the reader's: it stamps when its read returned, so a JVM descheduled
+     * as a whole can still stamp an early byte late, and it claims no more than that.
      */
-    record Reply(int bytes, boolean complete, boolean ended) {}
+    record Reply(int bytes, boolean complete, boolean ended, List<Arrival> arrivals) {
+
+        /** After this arrival the client held {@code bytes} bytes of the reply, the latest taken at {@code nanos} ({@link System#nanoTime()}). */
+        public record Arrival(int bytes, long nanos) {}
+
+        /** When byte number {@code index} (1 is the first) arrived: the first arrival that brought the reply to that size. */
+        public OptionalLong arrivalOfByte(int index) {
+            for (Arrival arrival : arrivals) {
+                if (arrival.bytes() >= index) {
+                    return OptionalLong.of(arrival.nanos());
+                }
+            }
+            return OptionalLong.empty();
+        }
+    }
 
     /** One client connection. */
     interface Connection extends AutoCloseable {
@@ -48,7 +67,7 @@ public interface ConnectionTraffic {
 
         /**
          * Reads the reply to the oldest request sent and not yet completely answered for at most {@code wait} (no
-         * error on a timeout: the bytes that came are the answer), and returns early once the reply is complete or the
+         * error on a timeout: the bytes that came are the answer, with when each arrived), and returns early once the reply is complete or the
          * peer ended the connection. A later call continues the same reply.
          */
         default Reply awaitReply(Duration wait) {

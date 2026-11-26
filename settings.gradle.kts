@@ -11,6 +11,7 @@ include(
     ":kestrel-adapters:junit5",
     ":kestrel-adapters:cli",
     ":kestrel-adapters:scenario-yaml",
+    ":kestrel-docs",
     ":kestrel-dist:kestrel-core",
     ":kestrel-dist:kestrel-backend-kfake",
     ":kestrel-dist:kestrel-junit5",

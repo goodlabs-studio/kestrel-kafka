@@ -2,69 +2,106 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.DetailRequest;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import java.util.List;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /**
- * The acknowledgements a Produce required (acks 0, 1 or -1) are reported on its {@code RequestObserved} (ADR-0006,
- * amendment of #56). Required of a backend that advertises {@link ObservationCapabilities#PRODUCE_ACKS}.
+ * The acknowledgment mode of a Produce, read from the request the backend received (ADR-0006). Required of a backend that
+ * advertises {@link ObservationCapabilities#PRODUCE_ACKS}.
  *
- * <p>The independent evidence is the request itself ({@link DetailRequest#carries()}): three Produce requests that differ
- * only in their acks, written by hand. Acks 0 is a carried value, not an absent one, and it is the one that has no response.
+ * <p>The independent evidence is the client: it sends Produce requests with {@code acks} of -1, 0 and 1, so each
+ * {@code RequestObserved} must carry exactly the value that client configured and no other, in particular {@code 0} is a
+ * value (not "absent") and -1 is not turned into 1. Only a Produce carries one. A backend that does not advertise the
+ * capability must not report it at all: absent means "not observed", never a default.
  */
-public interface ProduceAcksContract extends RequestDetailsFixture {
+public interface ProduceAcksContract extends ObservationFixture {
 
     @Test
-    default void eachProduceCarriesTheAcksItRequiredAndTheThreeAreDistinguishable() {
-        assumeAdvertised(ObservationCapabilities.PRODUCE_ACKS);
-
-        List<ScenarioEvent.RequestObserved> observed = observedFor(
-                DetailRequest.PRODUCE_ACKS_NONE, DetailRequest.PRODUCE_ACKS_LEADER, DetailRequest.PRODUCE_ACKS_ALL);
-
-        assertThat(observed.get(0).details().produceAcks()).as("acks 0 is a carried value, not an absent one").hasValue(0);
-        assertThat(observed.get(1).details().produceAcks()).hasValue(1);
-        assertThat(observed.get(2).details().produceAcks()).as("acks -1 is all, as the wire holds it").hasValue(-1);
-    }
-
-    @Test
-    default void aRequestThatIsNotAProduceCarriesNoAcks() {
-        assumeAdvertised(ObservationCapabilities.PRODUCE_ACKS);
-
-        List<ScenarioEvent.RequestObserved> observed = observedFor(
-                DetailRequest.END_TXN_ABORT, DetailRequest.METADATA_TWO_TOPICS, DetailRequest.OFFSET_FETCH_V7_GROUP,
-                DetailRequest.FIND_COORDINATOR_V1_GROUP, DetailRequest.LIST_OFFSETS_THREE_PARTITIONS);
-
-        assertThat(observed).allSatisfy(r -> assertThat(r.details().produceAcks())
-                .as("%s has no acks, so none is reported (not 0)", r.api())
-                .isEmpty());
-    }
-
-    @Test
-    default void anUnmodifiedProducersRequestCarriesTheAcksItWasConfiguredWith() {
+    default void aProduceReportsTheAcknowledgmentModeItCarried() {
         assumeAdvertised(ObservationCapabilities.PRODUCE_ACKS);
         requireObservation();
         ObservationTraffic traffic = requireTraffic();
 
-        try (studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session = createBackend().start(sampleSpec())) {
-            ObservationProbe probe = ObservationProbe.subscribe(
-                    session, studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition.live());
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+            short[] modes = {-1, 0, 1, -1};
+            for (int i = 0; i < modes.length; i++) {
+                int expectedProduces = i + 1;
+                traffic.sendProduceWithAcks(session, modes[i]);
+                assertThat(probe.awaitMatching(seen -> produces(seen).size() >= expectedProduces, observationTimeout()))
+                        .as("the Produce with acks=%d was observed", modes[i])
+                        .isTrue();
+            }
+            List<ScenarioEvent.RequestObserved> produces = produces(probe.events());
+            assertThat(produces).as("one RequestObserved per Produce").hasSize(modes.length);
+            for (int i = 0; i < modes.length; i++) {
+                assertThat(produces.get(i).produceAcks())
+                        .as("the Produce %d was sent with acks=%d, so that is what it reports", i, modes[i])
+                        .hasValue(modes[i]);
+            }
+        }
+    }
 
-            traffic.sendRequest(session);
+    @Test
+    default void onlyAProduceReportsAnAcknowledgmentMode() {
+        assumeAdvertised(ObservationCapabilities.PRODUCE_ACKS);
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
 
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+            traffic.sendProduceWithAcks(session, (short) -1);
+            traffic.sendFetches(session, 1);
             long boundary = traffic.lastRecordedSequence(session);
-            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
-            List<ScenarioEvent.RequestObserved> produces = probe.events().stream()
+            List<ScenarioEvent> events = catchUp(probe, boundary);
+
+            List<ScenarioEvent.RequestObserved> others = events.stream()
                     .filter(ScenarioEvent.RequestObserved.class::isInstance)
                     .map(ScenarioEvent.RequestObserved.class::cast)
-                    .filter(r -> r.api().value() == 0)
+                    .filter(r -> !r.api().equals(KnownKafkaIds.PRODUCE))
                     .toList();
-            assertThat(produces).isNotEmpty();
-            assertThat(produces).allSatisfy(produce -> assertThat(produce.details().produceAcks())
-                    .as("the ordinary Produce of the contract suite is sent with acks=all, which is what the wire carried")
-                    .hasValue(-1));
+            assertThat(others).as("a request that is not a Produce was observed, so the check is not vacuous").isNotEmpty();
+            assertThat(others.stream().filter(r -> r.produceAcks().isPresent()).count())
+                    .as("a request that is not a Produce has no acknowledgment mode")
+                    .isZero();
         }
+    }
+
+    @Test
+    default void whereProduceAcksAreNotAdvertisedNoRequestReportsOne() {
+        Assumptions.assumeFalse(
+                createBackend().capabilities().supports(ObservationCapabilities.PRODUCE_ACKS),
+                ObservationCapabilities.PRODUCE_ACKS + " is advertised, so the opposite promise does not apply");
+        Assumptions.assumeTrue(
+                createBackend().capabilities().supports(ObservationCapabilities.REQUEST_OBSERVED),
+                "request observation is not advertised, so there is nothing to carry it");
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
+
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+            traffic.sendProduceWithAcks(session, (short) -1);
+            long boundary = traffic.lastRecordedSequence(session);
+            List<ScenarioEvent> events = catchUp(probe, boundary);
+
+            assertThat(events).as("the stimulus was observed").isNotEmpty();
+            assertThat(produces(events).stream().filter(r -> r.produceAcks().isPresent()).count())
+                    .as("%s is not advertised, so no request may report an acknowledgment mode", ObservationCapabilities.PRODUCE_ACKS)
+                    .isZero();
+        }
+    }
+
+    private static List<ScenarioEvent.RequestObserved> produces(List<ScenarioEvent> events) {
+        return events.stream()
+                .filter(ScenarioEvent.RequestObserved.class::isInstance)
+                .map(ScenarioEvent.RequestObserved.class::cast)
+                .filter(r -> r.api().equals(KnownKafkaIds.PRODUCE))
+                .toList();
     }
 }

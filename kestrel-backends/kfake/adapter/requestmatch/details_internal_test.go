@@ -219,14 +219,12 @@ func TestListOffsetsNamesEveryTopicAndPartitionAndATopicWithNoPartition(t *testi
 	}
 }
 
-func TestProduceAcksAreCarriedForEveryValueIncludingZero(t *testing.T) {
+func TestAProduceWithNoReadableBatchHasNoCompressionDetail(t *testing.T) {
+	// The acknowledgement mode is the typed Request.ProduceAcks (fields_internal_test.go), never a detail.
 	for _, acks := range []int16{0, 1, -1, 7} {
 		req := kmsg.NewPtrProduceRequest()
 		req.Acks = acks
 		d := detailsOf(nil, req)
-		if d.ProduceAcks == nil || *d.ProduceAcks != acks {
-			t.Fatalf("acks %d are a carried value: %+v", acks, d.ProduceAcks)
-		}
 		if d.ProduceCompression != nil {
 			t.Fatalf("a Produce with no batch has no readable codec, which is not uncompressed: %+v", d.ProduceCompression)
 		}

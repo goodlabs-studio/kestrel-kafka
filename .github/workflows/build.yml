@@ -113,19 +113,40 @@ jobs:
           go-version-file: kestrel-backends/kfake/go.mod
       - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:dockerWitness
 
-  # The differential witness against real Apache Kafka (#26): nine hand-written answers and three unmodified-client scenarios, on a
-  # broker in a container and on kfake, compared, with the known divergences pinned. Not part of `build` (it needs a Docker daemon and
-  # the image apache/kafka:3.9.0, and fails, never skips, without them); the ubuntu runner has both. Read-only; no secret, no write permission.
-  real-kafka-conformance:
+  # The documentation site (#242): Javadoc and the protobuf reference generated from source, Buf lint and the schema
+  # compatibility check against main, the MkDocs site built with --strict and verified offline, then built a second time
+  # from scratch to prove the output is reproducible. The site is uploaded as an artifact: nothing is published or hosted.
+  # Read-only like every job here; no secret and no write permission.
+  docs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # buf breaking compares the schemas with origin/main, so the history and the branch must be present.
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      # Buf and protoc-gen-doc are built from kestrel-docs/tools/go.mod.
       - uses: actions/setup-go@v5
         with:
-          go-version-file: kestrel-backends/kfake/go.mod
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:realKafkaConformance
+          go-version-file: kestrel-docs/tools/go.mod
+          cache-dependency-path: kestrel-docs/tools/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: bash .github/scripts/gradle-retry.sh docs
+      - run: bash .github/scripts/docs-venv-recovery.sh
+      - run: bash .github/scripts/docs-reproducibility.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: kestrel-documentation-site
+          path: |
+            kestrel-docs/build/docs/site
+            kestrel-docs/build/docs/site-manifest.txt
+            kestrel-docs/build/docs/reports/javadoc-gaps.txt
+          if-no-files-found: warn
+          retention-days: 14

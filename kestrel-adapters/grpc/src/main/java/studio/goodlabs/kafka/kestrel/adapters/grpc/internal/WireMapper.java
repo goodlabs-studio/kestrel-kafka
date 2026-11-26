@@ -1357,6 +1357,7 @@ public final class WireMapper {
             e.requestBytes().ifPresent(observed::setRequestBytes);
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
+            e.produceAcks().ifPresent(observed::setProduceAcks);
             if (!e.details().isEmpty()) {
                 observed.setDetails(toWire(e.details()));
             }
@@ -1492,7 +1493,6 @@ public final class WireMapper {
             }
             wire.setTopics(out);
         });
-        details.produceAcks().ifPresent(wire::setProduceAcks);
         details.produceCompression().ifPresent(compression -> {
             ControlProto.ProduceCompression.Builder out =
                     ControlProto.ProduceCompression.newBuilder().setTruncated(compression.truncated());
@@ -1540,10 +1540,6 @@ public final class WireMapper {
             }
             topics = Optional.of(new RequestTopics(details.getTopics().getAllTopics(), targets, details.getTopics().getTruncated()));
         }
-        if (details.hasProduceAcks()
-                && (details.getProduceAcks() < Short.MIN_VALUE || details.getProduceAcks() > Short.MAX_VALUE)) {
-            throw new IllegalArgumentException("produce acks out of range: " + details.getProduceAcks());
-        }
         Optional<ProduceCompression> compression = Optional.empty();
         if (details.hasProduceCompression()) {
             List<ProduceCompression.BatchCodec> batches = new ArrayList<>();
@@ -1559,7 +1555,6 @@ public final class WireMapper {
                 keys,
                 groups,
                 topics,
-                details.hasProduceAcks() ? java.util.OptionalInt.of(details.getProduceAcks()) : java.util.OptionalInt.empty(),
                 compression,
                 details.hasEndTxnCommit() ? Optional.of(details.getEndTxnCommit()) : Optional.empty());
     }
@@ -1750,6 +1745,7 @@ public final class WireMapper {
                             e.hasRequestBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getRequestBytes())) : java.util.OptionalInt.empty(),
                             e.getResponseAttributionUnknown(),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
+                            e.hasProduceAcks() ? java.util.OptionalInt.of(e.getProduceAcks()) : java.util.OptionalInt.empty(),
                             e.hasDetails() ? detailsFromWire(e.getDetails()) : RequestDetails.NONE,
                             causedBy);
                 }

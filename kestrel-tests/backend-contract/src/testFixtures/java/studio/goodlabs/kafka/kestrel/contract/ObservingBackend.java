@@ -162,6 +162,14 @@ public final class ObservingBackend implements ClusterBackend {
         BYTES_REQUEST_CONSTANT,
         /** A response is reported with a size of 0. */
         BYTES_RESPONSE_ZERO,
+        /** Every Produce reports acks=1, whatever it carried. */
+        ACKS_CONSTANT,
+        /** A Produce with acks=0 reports no acknowledgment mode, as if 0 meant absent. */
+        ACKS_ZERO_IS_ABSENT,
+        /** A Produce reports acks=-1 as 1 (the sign is lost). */
+        ACKS_NEGATIVE_AS_LEADER,
+        /** The acknowledgment mode is reported although the backend does not advertise it. */
+        ACKS_NAMED_WITHOUT_CAPABILITY,
         /** Every request is reported on a connection of its own, so one connection's events do not share an identity. */
         CONNECTION_PER_REQUEST,
         /** Every client is reported on the same connection, so two clients are not told apart. */
@@ -192,10 +200,6 @@ public final class ObservingBackend implements ClusterBackend {
         DETAILS_ALL_TOPICS_AS_NONE,
         /** The partitions of a ListOffsets are dropped, leaving the topics only. */
         DETAILS_PARTITIONS_DROPPED,
-        /** The acks of every Produce are reported as -1. */
-        DETAILS_ACKS_DEFAULTED,
-        /** Acks 0 is reported as not carried. */
-        DETAILS_ACKS_ZERO_ABSENT,
         /** Only the first batch of a Produce is reported for its codec. */
         DETAILS_COMPRESSION_FIRST_BATCH_ONLY,
         /** Every batch is reported as uncompressed. */
@@ -435,6 +439,8 @@ public final class ObservingBackend implements ClusterBackend {
         STALL_CLOSES_THE_CONNECTION,
         /** A broker told to stop reading goes on processing. */
         STOP_READING_STILL_PROCESSES,
+        /** A few bytes past the output boundary leak out long before the release bound; the rest is released on time. */
+        STALL_OUTPUT_LEAKS_EARLY,
         /** The output boundary is ignored: nothing is written before it. */
         OUTPUT_BOUNDARY_IGNORED,
         /** A response held back is recorded as written while it is held. */
@@ -1610,6 +1616,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendRequestWithPayload(ClusterSession session, int payloadBytes) {
                 ((Session) session).handleRequest(false, payloadBytes);
+            }
+
+            @Override
+            public void sendProduceWithAcks(ClusterSession session, short acks) {
+                ((Session) session).handleRequest(false, 5, acks);
             }
 
             @Override
@@ -2930,6 +2941,8 @@ public final class ObservingBackend implements ClusterBackend {
             long deliveredOut;
             long completedOut;
             int recorded;
+            /** (total bytes delivered, when), in order; a reply reads its own slice by the bytes completed before it. */
+            final List<long[]> arrivals = new ArrayList<>();
             boolean ended;
 
             StallClient(long number, studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction action) {
@@ -2987,12 +3000,15 @@ public final class ObservingBackend implements ClusterBackend {
                         : Math.max(1, bytesPerSecond / 20) + (long) (bytesPerSecond * (elapsed / 1_000_000_000.0));
             }
 
+            private long effectiveBound() {
+                return connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
+            }
+
             private boolean released(long now) {
                 if (engagedAt == 0 || connectionFlaw == ConnectionFlaw.STALL_NEVER_RELEASED) {
                     return false;
                 }
-                long bound = connectionFlaw == ConnectionFlaw.STALL_RELEASED_EARLY ? boundNanos / 8 : boundNanos;
-                return now - engagedAt >= bound;
+                return now - engagedAt >= effectiveBound();
             }
 
             /** Moves what can move. Call with the session lock held. */
@@ -3017,7 +3033,9 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 long outLimit = released || outputAfter < 0 || (blackhole && connectionFlaw == ConnectionFlaw.BLACKHOLE_DELIVERS_OUTPUT)
                         ? Long.MAX_VALUE
-                        : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED ? 0 : outputAfter);
+                        : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED
+                                ? 0
+                                : outputAfter + (connectionFlaw == ConnectionFlaw.STALL_OUTPUT_LEAKS_EARLY ? 2 : 0));
                 if (paced() && !released && connectionFlaw != ConnectionFlaw.PACE_IGNORED) {
                     if (queuedOut > 0 && engagedAt == 0) {
                         engagedAt = now;
@@ -3027,7 +3045,13 @@ public final class ObservingBackend implements ClusterBackend {
                 if (queuedOut > outLimit && engagedAt == 0) {
                     engagedAt = now;
                 }
-                deliveredOut = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                long delivering = Math.max(deliveredOut, Math.min(queuedOut, outLimit));
+                if (delivering > deliveredOut) {
+                    // Time is simulated lazily, when the test thread asks. Bytes that a release let through arrived when the
+                    // bound passed, not when the test thread looked: that is what a real reader would have stamped (#257).
+                    arrivals.add(new long[] {delivering, released && engagedAt != 0 ? Math.min(now, engagedAt + effectiveBound()) : now});
+                }
+                deliveredOut = delivering;
                 while (connectionFlaw != ConnectionFlaw.RESPONSE_RECORDED_WHILE_HELD && recorded < deliveredOut / RESPONSE) {
                     recordOne();
                 }
@@ -3064,14 +3088,23 @@ public final class ObservingBackend implements ClusterBackend {
                         long inReply = deliveredOut - completedOut;
                         boolean complete = inReply >= RESPONSE;
                         if (complete || ended || System.nanoTime() >= deadline) {
+                            long completedOutBefore = completedOut;
                             if (complete) {
                                 completedOut += RESPONSE;
+                            }
+                            long from = completedOutBefore;
+                            List<ConnectionTraffic.Reply.Arrival> seen = new ArrayList<>();
+                            for (long[] arrival : arrivals) {
+                                long inThisReply = Math.min(arrival[0] - from, RESPONSE);
+                                if (inThisReply > 0) {
+                                    seen.add(new ConnectionTraffic.Reply.Arrival((int) inThisReply, arrival[1]));
+                                }
                             }
                             int bytes = (int) Math.min(inReply, RESPONSE);
                             if (complete && paced() && connectionFlaw == ConnectionFlaw.PACE_LOSES_A_BYTE) {
                                 bytes--;
                             }
-                            return new ConnectionTraffic.Reply(bytes, complete, ended && !complete);
+                            return new ConnectionTraffic.Reply(bytes, complete, ended && !complete, seen);
                         }
                     }
                     try {
@@ -4404,6 +4437,23 @@ public final class ObservingBackend implements ClusterBackend {
             handleRequest(idempotent, 5);
         }
 
+        /** What the double says about the acknowledgment mode of the Produce it just handled. */
+        private java.util.OptionalInt reportedAcks(short acks) {
+            if (!has(ObservationCapabilities.PRODUCE_ACKS)) {
+                return flaw == Flaw.ACKS_NAMED_WITHOUT_CAPABILITY ? java.util.OptionalInt.of(acks) : java.util.OptionalInt.empty();
+            }
+            if (flaw == Flaw.ACKS_CONSTANT) {
+                return java.util.OptionalInt.of(1);
+            }
+            if (flaw == Flaw.ACKS_ZERO_IS_ABSENT && acks == 0) {
+                return java.util.OptionalInt.empty();
+            }
+            if (flaw == Flaw.ACKS_NEGATIVE_AS_LEADER && acks == -1) {
+                return java.util.OptionalInt.of(1);
+            }
+            return java.util.OptionalInt.of(acks);
+        }
+
         /** A Produce of one record with a value of {@code payload} bytes: a 100-byte frame plus the payload. */
         private ObservationTraffic.ProduceResult lastProduce = ObservationTraffic.ProduceResult.ok();
         private final Map<RuleId, Integer> lifetimeMatches = new java.util.HashMap<>();
@@ -4739,6 +4789,11 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         void handleRequest(boolean idempotent, int payload) {
+            handleRequest(idempotent, payload, (short) -1);
+        }
+
+        /** A Produce with the acknowledgment mode {@code acks}, which the client chose. */
+        void handleRequest(boolean idempotent, int payload, short acks) {
             synchronized (lock) {
                 lastProduce = ObservationTraffic.ProduceResult.ok();
             }
@@ -4778,6 +4833,7 @@ public final class ObservingBackend implements ClusterBackend {
                                 : java.util.OptionalInt.empty(),
                         false,
                         named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        reportedAcks(acks),
                         ordinaryProduceDetails(),
                         Optional.empty())));
             }
@@ -4973,7 +5029,6 @@ public final class ObservingBackend implements ClusterBackend {
         private RequestDetails ordinaryProduceDetails() {
             return new RequestDetails(
                     Optional.empty(), Optional.empty(), Optional.empty(),
-                    has(ObservationCapabilities.PRODUCE_ACKS) ? java.util.OptionalInt.of(-1) : java.util.OptionalInt.empty(),
                     has(ObservationCapabilities.PRODUCE_COMPRESSION)
                             ? Optional.of(new ProduceCompression(
                                     List.of(new ProduceCompression.BatchCodec(
@@ -5193,12 +5248,6 @@ public final class ObservingBackend implements ClusterBackend {
                         topics.allTopics() && flaw != Flaw.DETAILS_ALL_TOPICS_AS_NONE,
                         cut ? targets.subList(0, bound) : targets, cut && marks));
             }
-            if (has(ObservationCapabilities.PRODUCE_ACKS) && truth.produceAcks().isPresent()
-                    && !(flaw == Flaw.DETAILS_ACKS_ZERO_ABSENT && truth.produceAcks().getAsInt() == 0)) {
-                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
-                        java.util.OptionalInt.of(flaw == Flaw.DETAILS_ACKS_DEFAULTED ? -1 : truth.produceAcks().getAsInt()),
-                        out.produceCompression(), out.endTxnCommit());
-            }
             if (has(ObservationCapabilities.PRODUCE_COMPRESSION) && truth.produceCompression().isPresent()) {
                 List<ProduceCompression.BatchCodec> batches = truth.produceCompression().get().batches();
                 if (flaw == Flaw.DETAILS_COMPRESSION_FIRST_BATCH_ONLY) {
@@ -5208,12 +5257,12 @@ public final class ObservingBackend implements ClusterBackend {
                     batches = batches.stream()
                             .map(b -> new ProduceCompression.BatchCodec(b.partition(), ProduceCompression.NONE)).toList();
                 }
-                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(), out.produceAcks(),
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
                         Optional.of(new ProduceCompression(batches, false)), out.endTxnCommit());
             }
             if (has(ObservationCapabilities.END_TXN_COMMIT) && truth.endTxnCommit().isPresent()
                     && !(flaw == Flaw.DETAILS_END_TXN_ABORT_ABSENT && !truth.endTxnCommit().get())) {
-                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(), out.produceAcks(),
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
                         out.produceCompression(),
                         Optional.of(flaw == Flaw.DETAILS_END_TXN_ALWAYS_COMMIT || truth.endTxnCommit().get()));
             }
@@ -5222,7 +5271,7 @@ public final class ObservingBackend implements ClusterBackend {
                     out = out.withGroups(new RequestGroups(List.of("detail-group-a"), false));
                 }
                 if (has(ObservationCapabilities.END_TXN_COMMIT) && out.endTxnCommit().isEmpty()) {
-                    out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(), out.produceAcks(),
+                    out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
                             out.produceCompression(), Optional.of(false));
                 }
             }

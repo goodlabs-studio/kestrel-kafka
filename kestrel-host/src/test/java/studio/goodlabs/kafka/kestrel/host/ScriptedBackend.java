@@ -613,6 +613,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             record(true);
         }
 
+        /** One Produce that reports the acknowledgment mode the client sent. */
+        void requestWithAcks(short acks) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.RequestObserved(
+                        new EventId("e" + seq), seq, Instant.now(), new RequestId("acks" + seq), KafkaApiKey.of(0), (short) 9, 1,
+                        List.of(), false, Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
+                        Optional.empty(), java.util.OptionalInt.of(acks), Optional.empty()));
+                lock.notifyAll();
+            }
+        }
+
         /** One request whose observation is large: it names a partition of a topic with a long name. */
         void largeRequest(int bytes) {
             synchronized (lock) {
