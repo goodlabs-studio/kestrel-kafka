@@ -160,6 +160,35 @@ final class NativeProduceProbe {
     }
 
     /**
+     * What ONE OffsetFetch of version 8 naming {@code groups} in this order answers for each of them: the group's error code and the
+     * committed offset of {@code topic}-0 (-1 for none), in the order of the answer.
+     */
+    static Map<String, studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry> offsetFetchGroups(
+            String address, String topic, java.util.List<String> groups) {
+        short version = 8;
+        Map<String, java.util.List<org.apache.kafka.common.TopicPartition>> asked = new LinkedHashMap<>();
+        for (String group : groups) {
+            asked.put(group, java.util.List.of(new org.apache.kafka.common.TopicPartition(topic, 0)));
+        }
+        var request = new org.apache.kafka.common.requests.OffsetFetchRequest.Builder(asked, false, false).build(version);
+        ByteBuffer answer = exchange(address, ApiKeys.OFFSET_FETCH, request, version);
+        Map<String, studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry> entries = new LinkedHashMap<>();
+        for (var group : new org.apache.kafka.common.message.OffsetFetchResponseData(new ByteBufferAccessor(answer), version).groups()) {
+            long offset = -1;
+            for (var t : group.topics()) {
+                for (var p : t.partitions()) {
+                    if (t.name().equals(topic) && p.partitionIndex() == 0) {
+                        offset = p.committedOffset();
+                    }
+                }
+            }
+            entries.put(group.groupId(),
+                    new studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry(group.errorCode(), offset));
+        }
+        return entries;
+    }
+
+    /**
      * One request of {@code api} (0: a Produce of one record to {@code topic}-0, 3: a Metadata of {@code topic}) sent with
      * correlation id 1 on a connection of its own, and the answer read as bytes: whether the whole frame arrived, the correlation
      * id it carries, and whether its body decodes as that API's response.

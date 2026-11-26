@@ -971,13 +971,17 @@ public final class ObservingBackend implements ClusterBackend {
         /** The recorded answer is attributed to the request, not to the fault. */
         RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT,
         /** The fault is recorded at the phase after the request was applied. */
-        WRONG_PHASE
+        WRONG_PHASE,
+        /** A rule that selects a group does not match a request that names several (the defect measured at pin 18). */
+        MATCHES_NO_BATCHED_GROUP
     }
 
     /** What the double answers with an error for one partition of a Produce and of an OffsetCommit. */
     public static final Set<CapabilityId> ALL_PARTIAL = Set.of(
             new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
-            new CapabilityId("fault.before-apply.partial-error.api-8.code-12"));
+            new CapabilityId("fault.before-apply.partial-error.api-8.code-12"),
+            new CapabilityId("fault.before-apply.partial-error.api-9.code-14"),
+            new CapabilityId("fault.match.api-9.group"));
 
     private volatile PartialFlaw partialFlaw = PartialFlaw.NONE;
 
@@ -1003,6 +1007,11 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public Map<Integer, Integer> commitBoth(ClusterSession session, String group, long offset0, long offset1) {
                 return ((Session) session).partialRun(8, group, offset0, offset1);
+            }
+
+            @Override
+            public Map<String, GroupEntry> fetchGroups(ClusterSession session, List<String> groups) {
+                return ((Session) session).groupRun(groups);
             }
         };
     }
@@ -4266,6 +4275,89 @@ public final class ObservingBackend implements ClusterBackend {
                     java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
                     Optional.of(responseCause)));
             return Map.of(0, told0, 1, told1);
+        }
+
+        /**
+         * One OffsetFetch of version 8 naming {@code groups}: a rule that selects one of them fails that group's entry before the
+         * request is applied and the others are fetched normally; what the client is told for each group is returned, in order.
+         */
+        Map<String, PartialErrorContract.PartialErrorTraffic.GroupEntry> groupRun(List<String> groups) {
+            KafkaApiKey key = new KafkaApiKey((short) 9);
+            long requestNumber;
+            long connection;
+            FaultRule rule = null;
+            synchronized (lock) {
+                partialUsed = true;
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule candidate : armedRules) {
+                    if (!(candidate.action() instanceof RuleAction.ReturnPartitionError) || !candidate.selector().api().equals(key)) {
+                        continue;
+                    }
+                    boolean named = candidate.selector().group().map(groups::contains).orElse(true);
+                    if (partialFlaw == PartialFlaw.MATCHES_NO_BATCHED_GROUP && groups.size() > 1) {
+                        named = false;
+                    }
+                    if (!named) {
+                        continue;
+                    }
+                    int n = partialMatches.merge(candidate.id(), 1, Integer::sum);
+                    int nth = candidate.selector().occurrence().nth();
+                    if (n == nth || (partialFlaw == PartialFlaw.FIRES_EVERY_TIME && n >= nth)) {
+                        rule = candidate;
+                        break;
+                    }
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, key, (short) 8, 0, List.of(CONTRACT_PARTITION), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            EventId cause = observed;
+            int code = 0;
+            String failedGroup = null;
+            if (rule != null) {
+                FaultRule matchedRule = rule;
+                code = ((RuleAction.ReturnPartitionError) rule.action()).error().value();
+                failedGroup = rule.selector().group().orElse(null);
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        stamp(matchedRule.id()))));
+                RequestPhase phase = partialFlaw == PartialFlaw.WRONG_PHASE
+                        ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
+                EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                        matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                cause = partialFlaw == PartialFlaw.RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT ? observed : applied;
+            }
+            Map<String, PartialErrorContract.PartialErrorTraffic.GroupEntry> told = new java.util.LinkedHashMap<>();
+            List<ResponseErrors.EntityError> entities = new ArrayList<>();
+            synchronized (lock) {
+                for (String group : groups) {
+                    boolean failed = rule != null && (group.equals(failedGroup) || partialFlaw == PartialFlaw.FAILS_BOTH_PARTITIONS);
+                    boolean fetched = !failed && !(rule != null && partialFlaw == PartialFlaw.DROPS_THE_OTHER_PARTITION && !group.equals(failedGroup));
+                    boolean offsetShown = fetched || partialFlaw == PartialFlaw.APPLIES_THE_FAILED_PARTITION;
+                    long offset = offsetShown ? partialCommits.getOrDefault(group, Map.of()).getOrDefault(0, -1L) : -1;
+                    int told0 = failed ? code : 0;
+                    told.put(group, new PartialErrorContract.PartialErrorTraffic.GroupEntry(told0, offset));
+                    if (partialFlaw != PartialFlaw.RESPONSE_REPORTS_ONE_ENTITY || entities.isEmpty()) {
+                        entities.add(new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(group), KafkaErrorCode.of(told0)));
+                    }
+                }
+            }
+            EventId responseCause = cause;
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    has(ObservationCapabilities.RESPONSE_ERRORS)
+                            ? Optional.of(new ResponseErrors(Optional.empty(), entities, false)) : Optional.empty(),
+                    java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(responseCause)));
+            return told;
         }
 
         /** The partition offsets of the two partitions the partial error traffic writes, as the double holds them. */

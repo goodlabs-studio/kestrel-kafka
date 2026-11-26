@@ -286,6 +286,12 @@ final class KafkaTraffic
         return NativeProduceProbe.commitCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", group, offset0, offset1);
     }
 
+    @Override
+    public java.util.Map<String, studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry> fetchGroups(
+            ClusterSession session, List<String> groups) {
+        return NativeProduceProbe.offsetFetchGroups(session.bootstrapEndpoints().addresses().get(0), "contract-topic", groups);
+    }
+
     /** An idempotent producer of its own: one producer id and epoch, and sequences that advance from 0. */
     @Override
     public void sendIdempotentProduces(ClusterSession session, int count) {
