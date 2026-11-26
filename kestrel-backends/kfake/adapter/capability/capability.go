@@ -281,7 +281,14 @@ const MatchGroup = "group"
 const MatchBroker = "broker"
 
 // MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
-var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI}
+var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI, FindCoordinatorAPI}
+
+// MatchPending is the predicate that makes a rule also act on a request already pending when it was armed (ADR-0005 amendment of #56):
+// a long-poll Fetch parked at the broker is answered when it completes, and a rule armed while it waited is given it then.
+const MatchPending = "pending"
+
+// MatchPendingAPIs are the APIs whose rules may include a request that was already pending. Extend it together with its contract.
+var MatchPendingAPIs = []int16{FetchAPI}
 
 // MatchTopic is the predicate that selects a Metadata request by a topic it names (ADR-0005 amendment of #56): the request is the
 // unit that is matched and counted, never the topic, and a request for every topic names none.
@@ -327,7 +334,10 @@ var MutationTriggerKinds = map[string][]int16{
 // Each is driven through the response read exactly as encoded and through a state witness by the partial-error contract.
 var PartialErrorCodes = map[int16][]int16{
 	ProduceAPI:      {3, 6, 7, 10},
-	OffsetCommitAPI: {12, 15, 16},
+	OffsetCommitAPI: {-1, 12, 15, 16},
+	// A batched OffsetFetch (version 8 and later) fails the entry of the group the rule selects and fetches the others (the codes are
+	// those a group's entry can report; OffsetFetchErrorCodes lists what a whole request can carry).
+	OffsetFetchAPI: {14, 15, 16},
 }
 
 // PartialErrorID is the capability of a rule that reports code for only the selected partitions of api at phase.
@@ -532,6 +542,9 @@ func Advertised() []string {
 	for _, code := range ApiVersionsErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ApiVersionsAPI, code))
 	}
+	for _, api := range HoldAnswerAPIs {
+		ids = append(ids, HoldAnswerErrorID(api))
+	}
 	for api, ops := range PatchOps {
 		for _, op := range ops {
 			ids = append(ids, PatchID(PhaseBeforeSend, api, op))
@@ -556,6 +569,9 @@ func Advertised() []string {
 	ids = append(ids, MatchID(MetadataAPI, MatchTopic))
 	for _, api := range MatchBrokerAPIs {
 		ids = append(ids, MatchID(api, MatchBroker))
+	}
+	for _, api := range MatchPendingAPIs {
+		ids = append(ids, MatchID(api, MatchPending))
 	}
 	ids = append(ids, MatchID(FindCoordinatorAPI, MatchGroup))
 	for _, code := range FindCoordinatorErrorCodes {
@@ -643,6 +659,16 @@ func DisconnectID(phase string, api int16) string {
 // HoldID is the capability to hold a request of api before it is applied until it is released on signal.
 func HoldID(api int16) string {
 	return fmt.Sprintf("fault.%s.hold.api-%d.signal", PhaseBeforeApply, api)
+}
+
+// HoldAnswerAPIs are the APIs whose held request can be answered with an error when it is released, instead of being processed. They are the
+// ones the hold contract proves the answer for with a client that is told the error and a witness that the request was not applied.
+var HoldAnswerAPIs = []int16{ProduceAPI, OffsetCommitAPI}
+
+// HoldAnswerErrorID is the capability to hold a request of api and, on release, answer it with a typed error instead of processing it (ADR-0015
+// amendment, "a held request answered with an error"). The error's own cell (ErrorID) is required beside it.
+func HoldAnswerErrorID(api int16) string {
+	return fmt.Sprintf("fault.%s.hold.api-%d.answer-error", PhaseBeforeApply, api)
 }
 
 // WithholdID is the capability to withhold the genuine response of a request of api, after it was processed,

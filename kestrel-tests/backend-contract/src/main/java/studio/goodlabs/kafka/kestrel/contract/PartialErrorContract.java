@@ -78,10 +78,27 @@ public interface PartialErrorContract extends ObservationFixture {
 
         /** One OffsetCommit of {@code group} for partitions 0 and 1, written by hand on the wire: the code of each, by partition. */
         Map<Integer, Integer> commitBoth(ClusterSession session, String group, long offset0, long offset1);
+
+        /** What an OffsetFetch reported for one group: its error code and the committed offset of {@code contract-topic}-0 (-1 for none). */
+        record GroupEntry(int code, long offset) {}
+
+        /**
+         * ONE OffsetFetch of version 8 naming {@code groups} in this order and asking for {@code contract-topic}-0 of each, written by
+         * hand on the wire: the entry of each group, in the order of the answer (a map that keeps it).
+         */
+        default Map<String, GroupEntry> fetchGroups(ClusterSession session, List<String> groups) {
+            throw new AssertionError("the backend advertises a per-group error but its PartialErrorTraffic cannot send a batched OffsetFetch");
+        }
     }
 
     default Optional<PartialErrorTraffic> partialErrorTraffic() {
         return Optional.empty();
+    }
+
+    /** Whether {@code capability} is a per-group cell: the entry of one group of a batched OffsetFetch. */
+    static boolean isPerGroupId(CapabilityId capability) {
+        Matcher cell = PARTIAL.matcher(capability.value());
+        return cell.matches() && cell.group(1).equals("9");
     }
 
     /** Whether {@code capability} is a partial error cell. */
@@ -127,6 +144,7 @@ public interface PartialErrorContract extends ObservationFixture {
     default void everyAdvertisedPartialErrorFailsOnlyTheSelectedPartitionAndAppliesTheRest() {
         List<CapabilityId> advertised = createBackend().capabilities().supported().stream()
                 .filter(PartialErrorContract::isPartialErrorId)
+                .filter(id -> !isPerGroupId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
         Assumptions.assumeFalse(advertised.isEmpty(), "no partial error is advertised");
@@ -195,6 +213,115 @@ public interface PartialErrorContract extends ObservationFixture {
                             .containsEntry(new TopicPartition(TOPIC, 0), 9L)
                             .containsEntry(new TopicPartition(TOPIC, 1), 11L);
                 }
+            }
+        }
+    }
+
+    String[] BATCH = {"partial-group-a", "partial-group-b", "partial-group-c"};
+
+    private static FaultRule perGroupRule(String id, String group, int code) {
+        return new FaultRule(new RuleId(id),
+                new RequestSelector(new KafkaApiKey((short) 9), Optional.empty(), Optional.empty(), Optional.of(group),
+                        new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY, new RuleAction.ReturnPartitionError(KafkaErrorCode.of(code)));
+    }
+
+    /**
+     * The per-group cells {@code fault.before-apply.partial-error.api-9.code-N} (ADR-0015 amendment, "group scope of a batched
+     * request"): the entity of a batched OffsetFetch is the group, and a rule that selects one group fails only that group's entry.
+     *
+     * <ul>
+     *   <li>Given committed offsets for groups A, B and C and a rule that selects B, when ONE OffsetFetch (version 8) names A, B and C,
+     *       then the rule matches (B is among the request's groups), B's entry carries the error and no offset, A's and C's carry
+     *       their own offsets, and the answer keeps the order of the request, read exactly as encoded;
+     *   <li>the failed group's committed offset is still stored (read through a state witness): the error was answered, nothing erased;
+     *   <li>the trace shows the rule matched and applied at {@code BEFORE_APPLY}, and the response recorded for that very request
+     *       reports the error under group B and under no other group;
+     *   <li>the request counted once: the next request names the same groups and every entry is genuine;
+     *   <li>a rule that selects a group the request does not name never matches it.
+     * </ul>
+     */
+    @Test
+    default void everyAdvertisedPerGroupErrorFailsOnlyTheSelectedGroupsEntry() {
+        List<CapabilityId> advertised = createBackend().capabilities().supported().stream()
+                .filter(PartialErrorContract::isPerGroupId)
+                .sorted(Comparator.comparing(CapabilityId::value))
+                .toList();
+        Assumptions.assumeFalse(advertised.isEmpty(), "no per-group error is advertised");
+        requireObservation();
+        requireArming();
+        PartialErrorTraffic traffic = requirePartialErrorTraffic();
+        List<String> groups = List.of(BATCH);
+
+        for (CapabilityId capability : advertised) {
+            Matcher cell = PARTIAL.matcher(capability.value());
+            assertThat(cell.matches()).isTrue();
+            String id = capability.value();
+            int code = (cell.group(2) == null ? 1 : -1) * Integer.parseInt(cell.group(3));
+            FaultRule rule = perGroupRule("per-group-" + code, BATCH[1], code);
+            assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
+            try (ClusterSession session = createBackend().start(twoPartitions())) {
+                for (String group : groups) {
+                    assertThat(traffic.commitBoth(session, group, 5, 7)).as("the seed commit of %s", group)
+                            .containsEntry(0, 0).containsEntry(1, 0);
+                }
+                // A rule of a group the request does not name never matches it.
+                FaultRule absent = perGroupRule("absent-" + code, "partial-group-z", code);
+                ArmedRule armedAbsent = session.faults().arm(absent);
+                ObservationProbe absentProbe = ObservationProbe.subscribe(session, ReplayPosition.from(armedAbsent.replayCursor().getAsLong()));
+                Map<String, PartialErrorTraffic.GroupEntry> untouched = traffic.fetchGroups(session, groups);
+                assertThat(untouched.values().stream().map(PartialErrorTraffic.GroupEntry::code).toList())
+                        .as("%s: a rule of a group the request does not name acted on it", id).containsOnly(0);
+                long boundary = traffic.lastRecordedSequence(session);
+                assertThat(absentProbe.awaitSequence(boundary, observationTimeout())).as("%s: the trace is delivered", id).isTrue();
+                assertThat(absentProbe.events().stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count())
+                        .as("%s: a group the request does not name is never matched", id).isZero();
+                session.faults().disarm(absent.id());
+
+                ArmedRule armed = session.faults().arm(rule);
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+
+                Map<String, PartialErrorTraffic.GroupEntry> first = traffic.fetchGroups(session, groups);
+
+                assertThat(List.copyOf(first.keySet())).as("%s: the answer keeps the order of the request", id).isEqualTo(groups);
+                assertThat(first.get(BATCH[1])).as("%s: the selected group reports the error and no offset", id)
+                        .isEqualTo(new PartialErrorTraffic.GroupEntry(code, -1));
+                assertThat(first.get(BATCH[0])).as("%s: the first group is fetched normally", id)
+                        .isEqualTo(new PartialErrorTraffic.GroupEntry(0, 5));
+                assertThat(first.get(BATCH[2])).as("%s: the last group is fetched normally", id)
+                        .isEqualTo(new PartialErrorTraffic.GroupEntry(0, 5));
+                StateAnswer stored = session.state()
+                        .snapshot(StateRequest.unordered(StateQuery.CommittedOffsets.allOf(BATCH[1]))).answer();
+                assertThat(stored).isInstanceOf(StateAnswer.Present.class);
+                assertThat(((StateValue.CommittedOffsetsValue) ((StateAnswer.Present) stored).value()).offsets())
+                        .as("%s: the selected group's committed offset is untouched, the error only answered", id)
+                        .containsEntry(new TopicPartition(TOPIC, 0), 5L);
+
+                ScenarioEvent.FaultApplied applied = probe.awaitFirst(ScenarioEvent.FaultApplied.class, observationTimeout())
+                        .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
+                assertThat(applied.ruleId()).isEqualTo(rule.id());
+                assertThat(applied.phase()).as("%s: it names its phase", id).isEqualTo(RequestPhase.BEFORE_APPLY);
+                if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)
+                        && createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_ERRORS)) {
+                    ScenarioEvent.ResponseWritten written = probe.awaitFirst(
+                                    ScenarioEvent.ResponseWritten.class,
+                                    w -> w.requestId().equals(applied.requestId()),
+                                    observationTimeout())
+                            .orElseThrow(() -> new AssertionError(id + ": the faulted request has no recorded response"));
+                    List<ResponseErrors.EntityError> entities = written.errors().map(ResponseErrors::entities).orElse(List.of());
+                    assertThat(entities.stream().filter(e -> e.error().value() == code).map(ResponseErrors.EntityError::entity).toList())
+                            .as("%s: the recorded response reports the error under group B alone", id)
+                            .containsExactly(new ResponseErrors.Entity.Group(BATCH[1]));
+                    assertThat(written.causedBy()).as("%s: attributed to the fault", id).contains(applied.eventId());
+                }
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count())
+                        .as("%s: the request counted once", id).isEqualTo(1);
+                ObservationAsserts.assertOrderAndCausality(probe.events());
+
+                Map<String, PartialErrorTraffic.GroupEntry> second = traffic.fetchGroups(session, groups);
+                assertThat(second.values().stream().map(PartialErrorTraffic.GroupEntry::code).toList())
+                        .as("%s: the rule fires once, so the next request is untouched", id).containsOnly(0);
+                assertThat(second.get(BATCH[1]).offset()).as("%s: and B's offset is there", id).isEqualTo(5);
             }
         }
     }

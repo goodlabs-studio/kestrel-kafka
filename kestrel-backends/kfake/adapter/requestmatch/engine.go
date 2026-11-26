@@ -3,7 +3,9 @@ package requestmatch
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -33,6 +35,9 @@ type Engine struct {
 	connector func() (string, bool)
 	// internal says whether the request being handled is one of the backend's own, set once before traffic.
 	internal func() bool
+
+	ruleSeq uint64
+	pend    map[kmsg.Request]*pendingFetch // guarded by mu
 
 	names sync.Map // topic id ([16]byte) -> name, learned from the requests that carried both
 }
@@ -84,7 +89,23 @@ type armed struct {
 	rule     Rule
 	counts   map[string]int
 	disarmed bool
+	seq      uint64 // the order of arming: a request that was observed before it never saw the rule
 }
+
+// pendingFetch is a Fetch that may be parked at the broker: observed and not yet completed. A rule armed after it was observed and
+// that asks for it (Selector.IncludePending) is given the request when it wakes, as the request it would have matched had it arrived
+// then.
+type pendingFetch struct {
+	req          Request
+	armedThrough uint64
+	deadline     time.Time
+}
+
+// pendingGrace is how long past its own wait a pending Fetch is remembered, so a request that never wakes is not kept for ever.
+const pendingGrace = 30 * time.Second
+
+// parks reports whether requests of this API can be parked at the broker, so that one can be pending when a rule is armed.
+func parks(api int16) bool { return kmsg.Key(api) == kmsg.Fetch }
 
 // Install attaches an engine to a cluster. Call it right after creating the cluster, before
 // adding any other control and before any traffic.
@@ -95,10 +116,15 @@ type armed struct {
 // first, the engine sees a request before any other control can act on it. The controls only
 // observe: they never handle a request, so processing is unchanged.
 func Install(c *kfake.Cluster) *Engine {
-	e := &Engine{c: c}
+	e := &Engine{c: c, pend: make(map[kmsg.Request]*pendingFetch)}
 	for key := int16(0); key <= maxAPIKey; key++ {
 		if observable(key) {
-			c.ControlKey(key, e.observe)
+			if parks(key) {
+				// A parked Fetch is given to the engine again when it wakes (KESTREL patch 5).
+				c.ControlKeyOnWake(key, e.observe)
+			} else {
+				c.ControlKey(key, e.observe)
+			}
 		}
 	}
 	return e
@@ -165,6 +191,9 @@ func (e *Engine) Arm(r Rule) error {
 	if r.Selector.Group != "" && !hasGroup(r.Selector.API) {
 		return fmt.Errorf("%w: API %d carries no consumer group, so it cannot be matched by group", ErrUnmatchable, r.Selector.API)
 	}
+	if r.Selector.IncludePending && !parks(r.Selector.API) {
+		return fmt.Errorf("%w: API %d is never parked at the broker, so no request of it can be pending when a rule is armed", ErrUnmatchable, r.Selector.API)
+	}
 	// Refuse, rather than silently never match, a selector that needs entities for an API
 	// whose entities are not known: a rule that cannot fire must not look armed.
 	// A Metadata request names topics but no partitions: a topic can be selected (the request names it), a partition cannot, and a
@@ -188,7 +217,8 @@ func (e *Engine) Arm(r Rule) error {
 			return fmt.Errorf("arming rule %q: %w", r.ID, err)
 		}
 	}
-	e.rules = append(e.rules, &armed{rule: r, counts: make(map[string]int)})
+	e.ruleSeq++
+	e.rules = append(e.rules, &armed{rule: r, counts: make(map[string]int), seq: e.ruleSeq})
 	return nil
 }
 
@@ -242,6 +272,10 @@ func (e *Engine) Subscribe(fn func(Request)) {
 // observe is the control function. It never handles a request.
 func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 	e.c.KeepControl()
+	if e.c.Woken() {
+		e.observeWake(r)
+		return nil, nil, false
+	}
 
 	// A request of the backend's own is not the system under test's: it is not counted, matched or recorded.
 	e.mu.Lock()
@@ -259,6 +293,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	group := groupMemberOf(r)
 	details := detailsOf(e.c, r)
 	groupID, _ := groupIDOf(r)
+	groupIDs := groupIDsOf(r)
 	node := e.c.CurrentNode()
 	var bytes *int
 	e.mu.Lock()
@@ -293,25 +328,24 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Group:        group,
 		Details:      details,
 		GroupID:      groupID,
+		GroupIDs:     groupIDs,
 		Bytes:        bytes,
 		Connection:   connection,
 
 		ResponseAttributionUnknown: unattributed,
 	}
 	subs := append([]func(Request){}, e.subs...)
-	var matches []fire
-	for _, a := range e.rules {
-		if a.disarmed || a.rule.Selector.API != req.API {
-			continue
-		}
-		for _, key := range a.keysFor(req) {
-			a.counts[key]++
-			if a.firesAt(a.counts[key]) {
-				matches = append(matches, fire{a.rule.OnMatch, Match{
-					RuleID: a.rule.ID, Request: req, ScopeKey: key, Count: a.counts[key],
-				}})
+	matches := e.matchLocked(req, func(*armed) bool { return true })
+	if fetch, ok := r.(*kmsg.FetchRequest); ok && fetch.MaxWaitMillis > 0 {
+		// It may park: remember it, so that a rule armed while it is parked and asking for it can be given the request when it wakes.
+		now := time.Now()
+		for k, p := range e.pend {
+			if now.After(p.deadline) {
+				delete(e.pend, k)
 			}
 		}
+		e.pend[r] = &pendingFetch{req: req.clone(), armedThrough: e.ruleSeq,
+			deadline: now.Add(time.Duration(fetch.MaxWaitMillis)*time.Millisecond + pendingGrace)}
 	}
 	e.mu.Unlock()
 
@@ -327,6 +361,44 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		f.fn(f.m)
 	}
 	return nil, nil, false
+}
+
+// matchLocked counts req for every armed rule of its API that include accepts and returns what fires. e.mu is held.
+func (e *Engine) matchLocked(req Request, include func(*armed) bool) []fire {
+	var matches []fire
+	for _, a := range e.rules {
+		if a.disarmed || a.rule.Selector.API != req.API || !include(a) {
+			continue
+		}
+		for _, key := range a.keysFor(req) {
+			a.counts[key]++
+			if a.firesAt(a.counts[key]) {
+				matches = append(matches, fire{a.rule.OnMatch, Match{
+					RuleID: a.rule.ID, Request: req, ScopeKey: key, Count: a.counts[key],
+				}})
+			}
+		}
+	}
+	return matches
+}
+
+// observeWake gives a parked Fetch that woke to the rules that were armed after it was observed and ask for it
+// (Selector.IncludePending). The request is the one already observed: the same id, and no new observation event, so a rule counts
+// it once, here. A rule armed before it arrived has already counted it and is not given it again.
+func (e *Engine) observeWake(r kmsg.Request) {
+	e.mu.Lock()
+	p := e.pend[r]
+	delete(e.pend, r)
+	if p == nil {
+		e.mu.Unlock()
+		return
+	}
+	matches := e.matchLocked(p.req, func(a *armed) bool { return a.rule.Selector.IncludePending && a.seq > p.armedThrough })
+	e.mu.Unlock()
+	for _, f := range matches {
+		f.m.Request = f.m.Request.clone()
+		f.fn(f.m)
+	}
 }
 
 // firesAt says whether the rule fires for the count-th matching request of one key.
@@ -353,7 +425,7 @@ type fire struct {
 // topic-partition for topic-partition scope.
 func (a *armed) keysFor(req Request) []string {
 	sel := a.rule.Selector
-	if sel.Group != "" && req.GroupID != sel.Group {
+	if sel.Group != "" && req.GroupID != sel.Group && !slices.Contains(req.GroupIDs, sel.Group) {
 		return nil
 	}
 	if sel.Broker != nil && req.Node != *sel.Broker {

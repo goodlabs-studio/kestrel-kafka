@@ -135,10 +135,16 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 			}
 		}
 	}
+	// A held request answered with an error on release is proven for the APIs whose answer the hold contract reads (ADR-0015 amendment of #56).
+	for _, api := range HoldAnswerAPIs {
+		if !got[HoldAnswerErrorID(api)] {
+			t.Errorf("%s is proven by the hold contract and must be advertised", HoldAnswerErrorID(api))
+		}
+	}
 	for id := range got {
 		held := strings.Contains(id, ".hold.") || strings.Contains(id, ".withhold.")
-		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") && !strings.HasSuffix(id, ".survive-peer-close") {
-			t.Errorf("%s: only release on signal, after a bound or retention across a peer close is proven", id)
+		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") && !strings.HasSuffix(id, ".survive-peer-close") && !strings.HasSuffix(id, ".answer-error") {
+			t.Errorf("%s: only release on signal, after a bound, retention across a peer close or an answer with an error is proven", id)
 		}
 	}
 }

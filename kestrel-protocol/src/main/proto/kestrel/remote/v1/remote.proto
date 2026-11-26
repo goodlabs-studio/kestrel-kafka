@@ -1282,6 +1282,12 @@ message FaultSelector {
   // so a rule can act on the leader's answers and leave a follower's untouched. Not set is any broker; a negative id is refused invalid-argument.
   // A backend that does not advertise the cell for the API refuses the rule unsupported naming its id.
   optional int32 broker_id = 8;
+  // Proposed (feature `fault.selector.pending.v1`, per cell `fault.match.api-N.pending`; #56): the rule also acts on a request of the API that was
+  // already pending when it was armed (a long-poll Fetch parked at the broker), when the broker completes it, counting it as one occurrence. Not set
+  // and false are the same: only requests that arrive after the arming (ADR-0005). Only a rule that returns an error before the request is applied,
+  // or observes, may set it; any other action is refused invalid-argument. A backend that does not advertise the cell for the API refuses the rule
+  // unsupported naming its id; the rule is never armed to miss the request it was written for.
+  optional bool include_pending = 9;
 }
 
 // TIER 3: an action kind a host does not implement cannot arrive set; a client requires `fault.action.<kind>.v1`.
@@ -1517,6 +1523,12 @@ message ResetConnectionAction {}
 // it started holding (cause BOUND_EXPIRED); 1 to 600000, anything else is INVALID_ARGUMENT and 0 is not "no bound".
 message HoldRequestAction {
   optional uint32 release_after_millis = 1;
+  // Proposed (feature `fault.hold.answer-error.v1`, per cells `fault.before-apply.hold.api-N.answer-error` and `fault.before-apply.error.api-N.code-M`;
+  // #56): when the hold is released the request is not processed but answered with this error code, decided from the request alone, so a
+  // change of the cluster while it was held (a leader or a coordinator moved) does not reach the answer (ORKA HoldFaultedResponse). 0 is a real
+  // code, so not set is the previous behaviour: the released request is processed. A backend without the cells refuses the rule unsupported
+  // naming them.
+  optional int32 answer_on_release_error_code = 2;
 }
 message WithholdResponseAction {
   optional uint32 release_after_millis = 1;

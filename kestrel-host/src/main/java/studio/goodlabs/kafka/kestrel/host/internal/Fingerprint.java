@@ -290,6 +290,9 @@ final class Fingerprint {
         if (selector.hasBrokerId()) {
             field(canonical, "broker", Integer.toString(selector.getBrokerId()));
         }
+        if (selector.hasIncludePending()) {
+            field(canonical, "pending", Boolean.toString(selector.getIncludePending())); // only when stated, so an arm without one keeps its identity
+        }
         field(canonical, "scope", Integer.toString(selector.getScopeValue()));
         field(canonical, "times", selector.hasOccurrenceTimes() ? Integer.toString(selector.getOccurrenceTimes()) : "once");
     }
@@ -404,7 +407,9 @@ final class Fingerprint {
                 return "observe";
             case HOLD_REQUEST:
                 return "hold-request:" + (action.getHoldRequest().hasReleaseAfterMillis()
-                        ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal");
+                        ? Integer.toUnsignedString(action.getHoldRequest().getReleaseAfterMillis()) : "signal")
+                        + (action.getHoldRequest().hasAnswerOnReleaseErrorCode()
+                                ? ":answer:" + action.getHoldRequest().getAnswerOnReleaseErrorCode() : "");
             case WITHHOLD_RESPONSE:
                 return "withhold-response:" + (action.getWithholdResponse().hasReleaseAfterMillis()
                         ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal")

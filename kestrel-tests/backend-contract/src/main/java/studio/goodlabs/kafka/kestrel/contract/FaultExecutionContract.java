@@ -140,6 +140,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !RawErrorCodeContract.isRawErrorId(id))
                 // The predicate that selects the broker a request arrived at is proven by its own contract, which drives two brokers.
                 .filter(id -> !BrokerPredicateContract.isBrokerMatchId(id))
+                // The predicate that makes a rule act on a request already parked is proven by its own contract, which parks one.
+                .filter(id -> !PendingRequestContract.isPendingMatchId(id))
                 // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.
                 .filter(id -> !MutationTriggerContract.isTriggerContractId(id))
                 // A rule that fails only the selected partitions is proven by the partial error contract.

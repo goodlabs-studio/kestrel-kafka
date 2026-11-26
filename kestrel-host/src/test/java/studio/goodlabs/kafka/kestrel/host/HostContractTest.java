@@ -7177,6 +7177,139 @@ class HostContractTest {
         assertNoRecord(id, "c1");
     }
 
+    // ---- C209 to C211 (#56, Proposed): the group scope of a batched request, partial error -1 and the pending-request predicate ----
+
+    private static RemoteProto.FaultRuleSpec ruleOf(RemoteProto.FaultSelector.Builder selector, RemoteProto.RequestPhase phase,
+            RemoteProto.FaultAction.Builder action, String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector).setPhase(phase).setAction(action).build();
+    }
+
+    @Test
+    void c209_aGroupSelectorWithAPartialErrorOnABatchedOffsetFetchIsArmedAsTheDomainRuleAndRefusedNamingEveryCellTheSessionLacks() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(9).setGroup("g-b").setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        RemoteProto.FaultAction.Builder action = RemoteProto.FaultAction.newBuilder().setReturnPartitionError(
+                RemoteProto.ReturnPartitionErrorAction.newBuilder().setErrorCode(14));
+
+        assertThat(stateOf(arm(id, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "g1"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("g1");
+        assertThat(held.selector().group()).contains("g-b");
+        assertThat(held.selector().api().value()).isEqualTo((short) 9);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnPartitionError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(14)));
+        // An empty group is refused before any record, as for every API.
+        assertThat(refusedWith(() -> arm(id, "a2", ruleOf(selector.clone().setGroup(""), RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "g2"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a2");
+
+        backend.notAdvertised = Set.of("fault.before-apply.partial-error.api-9.code-14", "fault.match.api-9.group");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "g3"));
+            throw new AssertionError("a per-group error the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactlyInAnyOrder("fault.before-apply.partial-error.api-9.code-14", "fault.match.api-9.group");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c210_aPartialErrorMayCarryCodeMinusOneAndTheRuleHoldsExactlyThatCode() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(8).setTopic("t").setPartition(1)
+                .setOccurrence(1).setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        RemoteProto.FaultAction.Builder action = RemoteProto.FaultAction.newBuilder().setReturnPartitionError(
+                RemoteProto.ReturnPartitionErrorAction.newBuilder().setErrorCode(-1));
+
+        assertThat(stateOf(arm(id, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "m1"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("m1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnPartitionError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(-1)));
+        assertThat(studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities.required(backend.last().ruleOf("m1")).stream().map(c -> c.value()))
+                .contains("fault.before-apply.partial-error.api-8.code-neg1");
+    }
+
+    @Test
+    void c211_aSelectorMayAskForARequestAlreadyPendingOnlyWithAnErrorBeforeApplyOrObserveAndOnlyWhereTheSessionAdvertisesItNamingTheCell() {
+        String id = openWithFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.selector.pending.v1");
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(1).setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER).setIncludePending(true);
+        RemoteProto.FaultAction.Builder error = RemoteProto.FaultAction.newBuilder().setReturnError(
+                RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(70));
+
+        assertThat(stateOf(arm(id, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe1"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("pe1").selector().includePending()).isTrue();
+        // Not set is false: only the requests that arrive after the arming.
+        assertThat(stateOf(arm(id, "a2", ruleOf(selector.clone().clearIncludePending(), RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe2"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("pe2").selector().includePending()).isFalse();
+        // The retried arm of the same rule is the same request; the flag is part of it.
+        assertThat(refusedWith(() -> arm(id, "a1", ruleOf(selector.clone().clearIncludePending(), RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe1"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        // Nothing but an error before apply (or an observation) is proven on a request that was already being handled.
+        assertThat(refusedWith(() -> arm(id, "b1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY,
+                RemoteProto.FaultAction.newBuilder().setDisconnectConnection(RemoteProto.DisconnectConnectionAction.getDefaultInstance()), "pe3"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "b1");
+
+        backend.notAdvertised = Set.of("fault.match.api-1.pending");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe4"));
+            throw new AssertionError("a pending-request predicate the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.match.api-1.pending");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    // ---- C212 (#56, Proposed): a request hold that answers with an error when it is released ----
+
+    @Test
+    void c212_aHoldMayAnswerWithAnErrorWhenReleasedTheCodeIsPartOfTheRequestAndASessionLackingACellIsRefusedNamingEveryMissingId() {
+        String id = openWithHolds("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.hold.answer-error.v1");
+        RemoteProto.FaultRuleSpec answering = RemoteProto.FaultRuleSpec.newBuilder().setRuleId("h1").setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                        RemoteProto.HoldRequestAction.newBuilder().setAnswerOnReleaseErrorCode(10)))
+                .build();
+
+        assertThat(stateOf(arm(id, "a1", answering))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("h1").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest.answeringWith(
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(10)));
+        // 0 is a real code: set to 0 is an answer with NONE, not the absence of one.
+        RemoteProto.FaultRuleSpec zero = answering.toBuilder().setRuleId("h0").setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                RemoteProto.HoldRequestAction.newBuilder().setAnswerOnReleaseErrorCode(0))).build();
+        assertThat(refusedWith(() -> arm(id, "a0", zero))).as("a code this session has no cell for").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // The retried arm of the same rule without the answer is another request.
+        RemoteProto.FaultRuleSpec plain = answering.toBuilder().setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                RemoteProto.HoldRequestAction.getDefaultInstance())).build();
+        assertThat(refusedWith(() -> arm(id, "a1", plain))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = Set.of("fault.before-apply.hold.api-0.answer-error");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", answering);
+            throw new AssertionError("a hold that answers the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-apply.hold.api-0.answer-error");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
     // ---- C206 to C208 (#56, Proposed): retention of a withheld response across the peer's close (ORKA G07) ----
 
     private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {

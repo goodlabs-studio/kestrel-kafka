@@ -79,10 +79,16 @@ public sealed interface RuleAction {
      * bounds and never an exact interleaving. Capability {@code fault.before-apply.hold.<api>.bound}; an explicit
      * release still works.
      */
-    record HoldRequest(Optional<Duration> releaseAfter) implements RuleAction {
+    record HoldRequest(Optional<Duration> releaseAfter, Optional<KafkaErrorCode> answerOnRelease) implements RuleAction {
         public HoldRequest {
             Objects.requireNonNull(releaseAfter, "releaseAfter");
+            Objects.requireNonNull(answerOnRelease, "answerOnRelease");
             releaseAfter.ifPresent(RuleAction::checkBound);
+        }
+
+        /** A hold that, once released, lets the request be processed; released only on signal or after {@code releaseAfter}. */
+        public HoldRequest(Optional<Duration> releaseAfter) {
+            this(releaseAfter, Optional.empty());
         }
 
         /** A hold released only on signal. */
@@ -93,6 +99,16 @@ public sealed interface RuleAction {
         /** A hold released on signal or when {@code bound} has passed. */
         public static HoldRequest after(Duration bound) {
             return new HoldRequest(Optional.of(bound));
+        }
+
+        /**
+         * A hold whose release does not let the request be processed: it is answered with {@code error} and never applied, the answer
+         * being the typed error of a {@link ReturnError} decided from the request alone, so no change of the cluster while it was held
+         * (a leader moved, a coordinator moved) reaches it. Capabilities {@code fault.before-apply.hold.<api>.answer-error} and the
+         * error's own cell {@code fault.before-apply.error.<api>.<code>}.
+         */
+        public static HoldRequest answeringWith(KafkaErrorCode error) {
+            return new HoldRequest(Optional.empty(), Optional.of(error));
         }
     }
 

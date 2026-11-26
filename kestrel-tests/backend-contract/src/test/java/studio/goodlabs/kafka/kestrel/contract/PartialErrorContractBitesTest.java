@@ -76,7 +76,7 @@ class PartialErrorContractBitesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ObservingBackend.PartialFlaw.class, names = {"FAILS_BOTH_PARTITIONS", "APPLIES_THE_FAILED_PARTITION", "DROPS_THE_OTHER_PARTITION", "FIRES_EVERY_TIME", "RESPONSE_REPORTS_ONE_ENTITY", "RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT", "WRONG_PHASE"})
+    @EnumSource(value = ObservingBackend.PartialFlaw.class, names = {"FAILS_BOTH_PARTITIONS", "APPLIES_THE_FAILED_PARTITION", "DROPS_THE_OTHER_PARTITION", "FIRES_EVERY_TIME", "RESPONSE_REPORTS_ONE_ENTITY", "RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT", "WRONG_PHASE", "MATCHES_NO_BATCHED_GROUP"})
     void everyDeliberateDepartureIsCaught(ObservingBackend.PartialFlaw flaw) throws Exception {
         assertThat(failures(flaw, advertised())).as("a double that %s must fail the contract", flaw).isNotEmpty();
     }

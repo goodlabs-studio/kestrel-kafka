@@ -698,6 +698,9 @@ type Decision struct {
 	Wait func()
 	// Released says, once Wait returned, whether the held request is processed (true) or discarded (false).
 	Released func() bool
+	// AnswerOnRelease, for a Hold, is the error code the request is answered with when it is released, in place of being processed: it
+	// is decided from the request alone, so a change of the cluster while it was held does not reach it.
+	AnswerOnRelease *int16
 }
 
 // DecisionKind says what happens to a request before it is applied.
@@ -730,9 +733,14 @@ type Request struct {
 // loop right after the engine counted the request, so it can consult what rule matches the
 // engine just reported; it must be quick and must not wait for another request.
 func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
-	c.c.ControlKey(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
+	register := c.c.ControlKey
+	if kmsg.Key(api) == kmsg.Fetch {
+		// A parked Fetch is decided for again when it wakes, for the rules that asked for it (kfake patch 5).
+		register = c.c.ControlKeyOnWake
+	}
+	register(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 		c.c.KeepControl()
-		if c.tr.CurrentRequestInternal() {
+		if !c.c.Woken() && c.tr.CurrentRequestInternal() {
 			return nil, nil, false // the backend's own request: no executor decides for it
 		}
 		p, isProduce := r.(*kmsg.ProduceRequest)
@@ -759,6 +767,13 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 			c.c.SleepControl(d.Wait)
 			if !d.Released() {
 				return nil, errors.New("kestrel: a held request was discarded without being processed"), true
+			}
+			if d.AnswerOnRelease != nil {
+				if resp := answerWithError(r, *d.AnswerOnRelease); resp != nil {
+					return resp, nil, true
+				}
+				// A request shape the executor cannot answer for would be silently processed: close instead.
+				return nil, errors.New("kestrel: no error response can be built for this held request"), true
 			}
 			return nil, nil, false
 		}

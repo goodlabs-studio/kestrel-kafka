@@ -571,6 +571,11 @@ message RequestSelector {
   // Selects only the requests the broker with this id received (any API; additive within version 2, #56). A rule that sets it requires the
   // capability fault.match.api-N.broker, so a backend that predates the field is refused at preflight and never matches every broker.
   optional uint32 broker_id = 8;
+  // Also selects a request that was already pending when the rule was armed (a long-poll Fetch parked at the broker), when the broker completes it
+  // (additive within version 2, #56). A rule that sets it requires the capability fault.match.api-N.pending, so a backend that predates the field is
+  // refused at preflight and never leaves the parked request unfaulted while claiming to act on it. False is the previous behaviour: only requests
+  // that arrive after the arming.
+  bool include_pending = 9;
 }
 
 message RuleAction {
@@ -729,6 +734,11 @@ message RuleAction {
   // (D2-09, D2-10). Not set is a hold released only on signal. 0 is not a bound.
   message HoldRequest {
     optional uint32 release_after_millis = 1;
+    // Additive within version 2 (#56): when the hold is released the request is not processed but answered with this error code, decided
+    // from the request alone (the typed error of a return_error rule), so what changed in the cluster while it was held does not reach the
+    // answer. Its capabilities are fault.before-apply.hold.api-N.answer-error and fault.before-apply.error.api-N.code-M; a backend without
+    // them is refused at preflight and never processes a request that was to be answered with an error. Not set is the previous behaviour.
+    optional int32 answer_on_release_error_code = 2;
   }
   // Retain the genuine response of the matched request, after it was processed, until it is released (release on
   // signal) or its connection is lost (it is then dropped; the effect is never undone). Only at

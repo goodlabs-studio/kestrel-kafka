@@ -78,7 +78,9 @@ type Rule struct {
 	Partition *int32 // nil for any
 	Group     string // "" for any; only requests that carry a consumer group id
 	Broker    *int32 // nil for any; only requests the broker with this id received
-	Nth       int
+	// IncludePending: the rule also acts on a request already pending (a parked Fetch) when it was armed, when that completes.
+	IncludePending bool
+	Nth            int
 	// Times is how many matching requests the rule fires for from the Nth on: 0 and 1 once, N > 1 the next N, negative every one.
 	Times     int
 	Scope     requestmatch.Scope
@@ -94,6 +96,9 @@ type Rule struct {
 	Coordinator *CoordinatorMove
 	// Patches are the operations of an ActionPatchResponse.
 	Patches []cluster.PatchOp
+	// HoldAnswers, for an ActionHoldRequest, makes the release of the hold answer the request with ErrorCode, never processing it: the
+	// answer is decided from the request alone (ADR-0015 amendment, "a held request answered with an error").
+	HoldAnswers bool
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
 	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
 	ReleaseAfter time.Duration
@@ -119,6 +124,9 @@ func (r Rule) Required() ([]string, error) {
 	}
 	if r.Broker != nil {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchBroker))
+	}
+	if r.IncludePending {
+		ids = append(ids, capability.MatchID(r.API, capability.MatchPending))
 	}
 	if r.Topic != "" && r.API == capability.MetadataAPI {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchTopic))
@@ -147,6 +155,9 @@ func (r Rule) Required() ([]string, error) {
 			ids = append(ids, capability.HoldBoundID(r.API))
 		} else {
 			ids = append(ids, capability.HoldID(r.API))
+		}
+		if r.HoldAnswers {
+			ids = append(ids, capability.HoldAnswerErrorID(r.API), capability.ErrorID(r.Phase, r.API, r.ErrorCode))
 		}
 	case ActionWithholdResponse:
 		if r.ReleaseAfter > 0 {
@@ -207,6 +218,8 @@ type pendingFault struct {
 	appliedSeq  uint64
 	topic       string // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
 	part        int32
+	answer      bool   // an ActionHoldRequest that answers with code when it is released, never processing the request
+	group       string // what an ActionReturnPartitionError selects in a batched request of consumer groups: the group
 	matched     uint64 // sequence of the RuleMatched event
 	gen         uint64 // the arming of the rule that matched (a hold belongs to it)
 }
@@ -294,6 +307,10 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		return 0, fmt.Errorf("%w: a patch names no operation", requestmatch.ErrInvalidRule)
 	case r.Action == ActionPatchResponse && len(r.Patches) > 1 && (cluster.HasCorruption(r.Patches) || cluster.HasSnapshotOp(r.Patches)):
 		return 0, fmt.Errorf("%w: a frame corruption, a capture or a replay is the only patch of its rule", requestmatch.ErrInvalidRule)
+	case r.IncludePending && !(r.Action == ActionReturnError && r.Phase == capability.PhaseBeforeApply) && r.Action != ActionObserve:
+		return 0, fmt.Errorf("%w: a rule that also acts on a pending request answers it with an error before it is applied, or observes it: nothing else is proven for a request that was already being handled", requestmatch.ErrInvalidRule)
+	case r.HoldAnswers && r.Action != ActionHoldRequest:
+		return 0, fmt.Errorf("%w: only a held request is answered with an error when it is released", requestmatch.ErrInvalidRule)
 	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
 		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
 	case r.RetainOnPeerClose != 0 && r.Action != ActionWithholdResponse:
@@ -329,7 +346,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 	}
 	rule := requestmatch.Rule{
 		ID:       r.ID,
-		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group, Broker: r.Broker},
+		Selector: requestmatch.Selector{API: r.API, Topic: r.Topic, Partition: r.Partition, Group: r.Group, Broker: r.Broker, IncludePending: r.IncludePending},
 		Nth:      r.Nth,
 		Times:    r.Times,
 		Scope:    r.Scope,
@@ -536,7 +553,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, retain: r.RetainOnPeerClose, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, retain: r.RetainOnPeerClose, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition), group: r.Group, answer: r.HoldAnswers}
 	switch {
 	case s.pending == nil:
 		s.pending = p
@@ -619,7 +636,7 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			s.obs.Fail(fmt.Errorf("rule %s: a ReturnPartitionError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
-		res := req.Rewrite(cluster.PartialSpec{Topic: p.topic, Partition: p.part, Code: p.code})
+		res := req.Rewrite(cluster.PartialSpec{Topic: p.topic, Partition: p.part, Code: p.code, Group: p.group})
 		switch {
 		case !res.OK:
 			// Nothing in the request is selected, or the API cannot be rewritten: the requested fault cannot be executed. It is

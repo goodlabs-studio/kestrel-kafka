@@ -997,6 +997,9 @@ public final class WireMapper {
         selector.partition().ifPresent(wireSelector::setPartition);
         selector.group().ifPresent(wireSelector::setGroup);
         selector.broker().ifPresent(wireSelector::setBrokerId);
+        if (selector.includePending()) {
+            wireSelector.setIncludePending(true);
+        }
         if (selector.occurrence().times() != 1) {
             wireSelector.setOccurrenceTimes(selector.occurrence().times());
         }
@@ -1032,6 +1035,7 @@ public final class WireMapper {
         } else if (action instanceof RuleAction.HoldRequest) {
             ControlProto.RuleAction.HoldRequest.Builder hold = ControlProto.RuleAction.HoldRequest.newBuilder();
             ((RuleAction.HoldRequest) action).releaseAfter().ifPresent(d -> hold.setReleaseAfterMillis((int) d.toMillis()));
+            ((RuleAction.HoldRequest) action).answerOnRelease().ifPresent(e -> hold.setAnswerOnReleaseErrorCode(e.value()));
             builder.setHoldRequest(hold);
         } else if (action instanceof RuleAction.WithholdResponse) {
             ControlProto.RuleAction.WithholdResponse.Builder withhold = ControlProto.RuleAction.WithholdResponse.newBuilder();
@@ -1205,7 +1209,8 @@ public final class WireMapper {
                     selector.hasGroup() ? Optional.of(selector.getGroup()) : Optional.empty(),
                     new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope()),
                             selector.hasOccurrenceTimes() ? selector.getOccurrenceTimes() : 1),
-                    selector.hasBrokerId() ? Optional.of(selector.getBrokerId()) : Optional.empty());
+                    selector.hasBrokerId() ? Optional.of(selector.getBrokerId()) : Optional.empty(),
+                    selector.getIncludePending());
             return new FaultRule(
                     new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
         });
@@ -1237,9 +1242,11 @@ public final class WireMapper {
             case APPLY_MUTATION:
                 return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
             case HOLD_REQUEST:
-                return action.getHoldRequest().hasReleaseAfterMillis()
-                        ? RuleAction.HoldRequest.after(bound(action.getHoldRequest().getReleaseAfterMillis()))
-                        : new RuleAction.HoldRequest();
+                return new RuleAction.HoldRequest(
+                        action.getHoldRequest().hasReleaseAfterMillis()
+                                ? Optional.of(bound(action.getHoldRequest().getReleaseAfterMillis())) : Optional.empty(),
+                        action.getHoldRequest().hasAnswerOnReleaseErrorCode()
+                                ? Optional.of(KafkaErrorCode.of(action.getHoldRequest().getAnswerOnReleaseErrorCode())) : Optional.empty());
             case WITHHOLD_RESPONSE:
                 return new RuleAction.WithholdResponse(
                         action.getWithholdResponse().hasReleaseAfterMillis()

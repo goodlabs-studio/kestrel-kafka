@@ -109,6 +109,8 @@ type (
 		fn   controlFn
 		keep bool
 		drop bool
+		// KESTREL patch 5: a control that is given a parked request again when it wakes.
+		onWake bool
 	}
 
 	controlResp struct {
@@ -608,6 +610,9 @@ outer:
 			}
 			w.cleanup()
 			creq = w.creq
+			// KESTREL patch 5: the controls that asked to see a woken Fetch are given it again (the others have already had it).
+			creq.woken = true
+			creq.controls = slices.DeleteFunc(creq.controls, func(cc *controlCtx) bool { return cc.onWake })
 
 		case wsf = <-c.shareGroups.watchFetchCh:
 			if wsf.cleaned {
@@ -892,6 +897,27 @@ func (c *Cluster) ControlKey(key int16, fn func(kmsg.Request) (kmsg.Response, er
 		key: key,
 		fn:  fn,
 	})
+}
+
+// ControlKeyOnWake is ControlKey for a control function that is also given a parked Fetch again when it wakes, before the Fetch is
+// completed: the request has not been answered, and a control that registered after the Fetch arrived can still answer it, as it
+// would a request that had just arrived. Inside the function, [Cluster.Woken] says which of the two calls it is. KESTREL patch 5.
+func (c *Cluster) ControlKeyOnWake(key int16, fn func(kmsg.Request) (kmsg.Response, error, bool)) {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
+	c.control[key] = append(c.control[key], &controlCtx{
+		key:    key,
+		fn:     fn,
+		onWake: true,
+	})
+}
+
+// Woken is solely valid from within a control function; it reports whether the request the function was given is a parked Fetch that
+// woke (its data arrived or its wait ended), a second call for a request the function already saw when it arrived. KESTREL patch 5.
+func (c *Cluster) Woken() bool {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
+	return c.currentReq != nil && c.currentReq.woken
 }
 
 // KeepControl marks the currently running control function to be kept even if

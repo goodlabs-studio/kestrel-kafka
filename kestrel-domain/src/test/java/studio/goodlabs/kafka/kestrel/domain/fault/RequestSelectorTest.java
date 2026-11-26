@@ -40,6 +40,36 @@ class RequestSelectorTest {
     }
 
     @Test
+    void aSelectorActsOnlyOnRequestsThatArriveAfterTheArmingUnlessItAsksForThePendingOnes() {
+        RequestSelector fetch = new RequestSelector(KnownKafkaIds.FETCH, Optional.empty(), Optional.empty(), THIRD);
+
+        assertThat(fetch.includePending()).isFalse();
+        assertThat(fetch.includingPending().includePending()).isTrue();
+        assertThat(FaultCapabilities.required(new FaultRule(new RuleId("r"), fetch, RequestPhase.BEFORE_APPLY,
+                        new RuleAction.ReturnError(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(70))))
+                .stream().map(c -> c.value()).toList()).doesNotContain("fault.match.api-1.pending");
+        assertThat(FaultCapabilities.required(new FaultRule(new RuleId("r"), fetch.includingPending(), RequestPhase.BEFORE_APPLY,
+                        new RuleAction.ReturnError(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(70))))
+                .stream().map(c -> c.value()).toList())
+                .contains("fault.match.api-1.pending", "fault.before-apply.error.api-1.code-70");
+        // The other predicates survive it, and it survives them.
+        assertThat(fetch.includingPending().onBroker(1).includePending()).isTrue();
+        assertThat(fetch.onBroker(1).includingPending().broker()).contains(1);
+    }
+
+    @Test
+    void aRuleThatActsOnAPendingRequestOnlyReturnsAnErrorBeforeApplyOrObserves() {
+        RequestSelector pending = new RequestSelector(KnownKafkaIds.FETCH, Optional.empty(), Optional.empty(), THIRD).includingPending();
+
+        new FaultRule(new RuleId("ok"), pending, RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
+        assertThatThrownBy(() -> new FaultRule(new RuleId("late"), pending, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
+                new RuleAction.ReturnError(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(70))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new FaultRule(new RuleId("drop"), pending, RequestPhase.BEFORE_APPLY, new RuleAction.DisconnectConnection()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void fullySpecifiedSelectorIsBuiltByFactory() {
         RequestSelector selector = RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, THIRD);
 
