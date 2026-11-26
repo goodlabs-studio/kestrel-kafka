@@ -134,6 +134,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !AdminFaultContract.isAdminId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
+                // A response retained across the peer's close is proven by the retained response contract, with a peer that closes.
+                .filter(id -> !RetainedResponseContract.isRetentionId(id))
                 // A code a client does not report as what it is is proven by the raw error code contract, from the bytes written.
                 .filter(id -> !RawErrorCodeContract.isRawErrorId(id))
                 // The predicate that selects the broker a request arrived at is proven by its own contract, which drives two brokers.

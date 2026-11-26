@@ -26,7 +26,7 @@ import org.apache.kafka.common.requests.RequestHeader;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.RetentionTraffic;
-import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 
 /**
