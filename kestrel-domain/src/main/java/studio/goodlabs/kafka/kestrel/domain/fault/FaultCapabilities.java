@@ -88,7 +88,12 @@ public final class FaultCapabilities {
         } else if (action instanceof RuleAction.ReturnPartitionError partial) {
             required.add(id(prefix + "partial-error." + api + "." + code(partial.error())));
         } else if (action instanceof RuleAction.PatchResponse patch) {
-            patch.patches().forEach(p -> required.add(id(prefix + "patch." + api + "." + p.kind())));
+            patch.patches().forEach(p -> {
+                required.add(id(prefix + "patch." + api + "." + p.kind()));
+                if (p instanceof ResponsePatch.CorruptFrame c && c.keepBytes().isPresent()) {
+                    required.add(id(prefix + "patch." + api + ".truncate.keep-bytes"));
+                }
+            });
         } else if (action instanceof RuleAction.DisconnectConnection) {
             required.add(id(prefix + "disconnect." + api));
         } else if (action instanceof RuleAction.ResetConnection) {

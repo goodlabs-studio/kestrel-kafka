@@ -796,8 +796,9 @@ final class RemoteScenarios {
                     return new ClusterMutation.ExpandPartitions(expand.getTopic(), expand.getPartitions());
                 }
                 case ADD_BROKER:
-                    return wire.getAddBroker().hasBrokerId()
-                            ? ClusterMutation.AddBroker.withId(wire.getAddBroker().getBrokerId()) : ClusterMutation.AddBroker.next();
+                    return new ClusterMutation.AddBroker(
+                            wire.getAddBroker().hasBrokerId() ? java.util.OptionalInt.of(wire.getAddBroker().getBrokerId()) : java.util.OptionalInt.empty(),
+                            wire.getAddBroker().getNewEndpoint());
                 case REMOVE_BROKER:
                     if (!wire.getRemoveBroker().hasBrokerId()) {
                         throw new IllegalArgumentException("broker_id must be stated");

@@ -446,6 +446,28 @@ public sealed interface ScenarioEvent {
     }
 
     /**
+     * The broker the cluster natively treats as its controller changed because the controller was removed: {@code fromBroker} left and
+     * {@code toBroker}, the lowest surviving id, took its place. It is a deterministic selection, never an election: nothing else moved.
+     * It has no cause event (the removal is a mutation; the {@code ConnectionClosed(BROKER_REMOVED)} events of the broker that left are
+     * its other record). A controller chosen by {@code set-controller} is not recorded.
+     */
+    record ControllerMoved(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            int fromBroker,
+            int toBroker,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ControllerMoved {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            if (fromBroker < 0 || toBroker < 0 || fromBroker == toBroker) {
+                throw new IllegalArgumentException("a controller moves from one broker to another: " + fromBroker + " to " + toBroker);
+            }
+        }
+    }
+
+    /**
      * A response snapshot was acquired on purpose: the backend put the request to its own cluster at the moment a caller chose and kept
      * the answer under {@code snapshot}, to be replayed later by a rule. It is the explicit form of a capture, so it is an event of
      * its own and never a side effect of arming. {@code apiKey} and {@code apiVersion} say what the snapshot answers.

@@ -190,9 +190,25 @@ final class RemoteFaults {
                     throw new IllegalArgumentException("a replay names its snapshot");
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse(wire.getReplayResponse().getSnapshot());
+            case SET_CONTROLLER_ID:
+                if (!wire.getSetControllerId().hasBrokerId()) {
+                    throw new IllegalArgumentException("a controller id patch states the broker");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetControllerId(wire.getSetControllerId().getBrokerId());
             case CORRUPT_FRAME: {
                 if (!wire.getCorruptFrame().hasMode()) {
                     throw new IllegalArgumentException("a frame corruption states its mode");
+                }
+                if (wire.getCorruptFrame().hasKeepBytes()) {
+                    if (wire.getCorruptFrame().getMode() != RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE) {
+                        throw new IllegalArgumentException("keep_bytes belongs to a truncation only");
+                    }
+                    long keep = Integer.toUnsignedLong(wire.getCorruptFrame().getKeepBytes());
+                    if (keep < 1 || keep > studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.MAX_KEEP_BYTES) {
+                        throw new IllegalArgumentException("a truncation keeps 1 to "
+                                + studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.MAX_KEEP_BYTES + " bytes: " + keep);
+                    }
+                    return studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.truncateKeeping((int) keep);
                 }
                 switch (wire.getCorruptFrame().getMode()) {
                     case FRAME_CORRUPTION_WRONG_CORRELATION_ID:

@@ -19,11 +19,28 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(selector, "selector");
         Objects.requireNonNull(action, "action");
+        if (selector.includeOpen() && !(action instanceof ConnectionAction.StopReading)) {
+            throw new IllegalArgumentException("a rule that includes open connections is a stop-reading: " + action.getClass().getSimpleName());
+        }
     }
 
     /** Which connections a rule acts on: the next {@code count} accepted after the arming, optionally of one broker. */
-    public record ConnectionSelector(Optional<BrokerId> broker, int count) {
+    public record ConnectionSelector(Optional<BrokerId> broker, int count, boolean includeOpen) {
         public static final int MAX_COUNT = 1000;
+
+        public ConnectionSelector(Optional<BrokerId> broker, int count) {
+            this(broker, count, false);
+        }
+
+        /**
+         * The same selection that also acts on the connections the broker (every broker when none is named) already has open when the rule
+         * is armed, not only on those accepted afterwards. Only for {@link ConnectionAction.StopReading}: a boundary counted from accept has no
+         * meaning for a connection that is already open. A stalled open connection is recorded as {@code ConnectionStalled} caused by the
+         * rule's arming, and disarming the rule releases what it holds back. Needs {@code fault.connection.match.open}.
+         */
+        public ConnectionSelector includingOpen() {
+            return new ConnectionSelector(broker, count, true);
+        }
 
         public ConnectionSelector {
             Objects.requireNonNull(broker, "broker");
@@ -185,6 +202,9 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         }
         if (selector.broker().isPresent()) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.match.broker"));
+        }
+        if (selector.includeOpen()) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.match.open"));
         }
         return java.util.Set.copyOf(required);
     }
