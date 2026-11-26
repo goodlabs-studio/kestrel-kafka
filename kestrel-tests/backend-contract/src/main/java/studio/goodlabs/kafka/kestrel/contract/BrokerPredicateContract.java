@@ -35,7 +35,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * Required of a backend that advertises {@code fault.match.api-N.broker} (ADR-0005 and ADR-0015 amendment of #56): a rule may select
  * the requests that one broker received, so it can act on the leader's answers and leave a follower's untouched (ORKA
  * {@code set-preferred-read-replica} and {@code strip-records} on the leader only). The serving broker is a property of the connection
- * a request arrived on, so the predicate is the same for every API; a cell is advertised for the APIs this contract drives.
+ * a request arrived on, so the predicate is the same for every API; a cell is advertised for the APIs this contract drives (Produce,
+ * Fetch and FindCoordinator, which any broker answers: a rule on one broker leaves the others' lookups untouched).
  *
  * <ul>
  *   <li>Given a partition led by one broker and followed by another, and a rule on the broker that LEADS, when both brokers are sent
@@ -60,6 +61,11 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
 
         /** The error code of {@code contract-topic}-0 in the answer of broker {@code broker} to one Produce of one record. */
         int produce(ClusterSession session, int broker);
+
+        /** The error code of the entry for group {@code contract-group} in the answer of broker {@code broker} to one FindCoordinator (any broker answers one). */
+        default int findCoordinator(ClusterSession session, int broker) {
+            throw new AssertionError("the backend advertises the broker predicate for FindCoordinator but its BrokerTraffic cannot send one");
+        }
 
         long lastRecordedSequence(ClusterSession session);
     }
@@ -88,7 +94,7 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
             assertThat(cell.matches()).isTrue();
             int api = Integer.parseInt(cell.group(1));
             String id = capability.value();
-            assertThat(api).as("%s: this contract has traffic for Produce and Fetch", id).isIn(0, 1);
+            assertThat(api).as("%s: this contract has traffic for Produce, Fetch and FindCoordinator", id).isIn(0, 1, 10);
             ClusterSpecification three = new ClusterSpecification(3, List.of(new TopicSpec("contract-topic", 1)), KafkaTarget.of(3, 7));
             try (ClusterSession session = createBackend().start(three)) {
                 int leader = view.leaderOf(session, partition);
@@ -96,10 +102,15 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
                 if (api == 1) {
                     session.mutations().execute(new ClusterMutation.SetFollowers(partition, List.of(new BrokerId(follower))));
                 }
-                int code = api == 1 ? 29 : 6;
-                java.util.function.IntUnaryOperator send = broker -> api == 1 ? traffic.fetch(session, broker) : traffic.produce(session, broker);
-                RequestSelector base = RequestSelector.of(new KafkaApiKey((short) api), "contract-topic", 0,
-                        new Occurrence(1, OccurrenceScope.TOPIC_PARTITION));
+                int code = api == 1 ? 29 : api == 10 ? 15 : 6;
+                java.util.function.IntUnaryOperator send = broker -> api == 1 ? traffic.fetch(session, broker)
+                        : api == 10 ? traffic.findCoordinator(session, broker) : traffic.produce(session, broker);
+                // A FindCoordinator names no topic and partition: its occurrences are counted for the cluster.
+                RequestSelector base = api == 10
+                        ? new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
+                                new Occurrence(1, OccurrenceScope.CLUSTER))
+                        : RequestSelector.of(new KafkaApiKey((short) api), "contract-topic", 0,
+                                new Occurrence(1, OccurrenceScope.TOPIC_PARTITION));
 
                 // A rule on the broker that does not receive the request never matches it.
                 int other = api == 1 ? follower : (leader + 1) % 3;
@@ -111,7 +122,7 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
                 if (api == 1) {
                     assertThat(send.applyAsInt(leader)).as("%s: the leader's request is not the follower's rule's", id).isNotEqualTo(code);
                 } else {
-                    assertThat(send.applyAsInt(leader)).as("%s: the leader's produce is not the other broker's rule's", id).isZero();
+                    assertThat(send.applyAsInt(leader)).as("%s: the request is not the other broker's rule's", id).isZero();
                 }
                 long boundary = traffic.lastRecordedSequence(session);
                 assertThat(probe.awaitSequence(boundary, observationTimeout())).as("%s: the trace is delivered", id).isTrue();

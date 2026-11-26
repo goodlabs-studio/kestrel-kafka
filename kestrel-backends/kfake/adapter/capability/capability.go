@@ -281,7 +281,7 @@ const MatchGroup = "group"
 const MatchBroker = "broker"
 
 // MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
-var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI}
+var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI, FindCoordinatorAPI}
 
 // MatchPending is the predicate that makes a rule also act on a request already pending when it was armed (ADR-0005 amendment of #56):
 // a long-poll Fetch parked at the broker is answered when it completes, and a rule armed while it waited is given it then.

@@ -311,6 +311,11 @@ class KfakeBackendContractTest
             }
 
             @Override
+            public int findCoordinator(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativePatchProbe.findCoordinatorError(session.bootstrapEndpoints().addresses().get(broker), "contract-group");
+            }
+
+            @Override
             public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
                 return traffic().lastRecordedSequence(session);
             }
