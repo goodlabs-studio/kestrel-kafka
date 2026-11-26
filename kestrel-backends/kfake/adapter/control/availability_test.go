@@ -2,9 +2,11 @@ package control_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,18 +22,62 @@ func (h *harness) setAvailability(t *testing.T, broker uint32, a wire.BrokerAvai
 	return err
 }
 
-// refusedByTheGate dials the broker and says whether the connection was closed on us without a byte: a listener that
-// stays bound accepts the TCP connection, and an unavailable broker closes it at once.
-func refusedByTheGate(t *testing.T, addr string) bool {
+// gateOutcome is what a client dialling a broker's endpoint observed. A listener that stays bound accepts the TCP
+// connection, and the gate closes it before a byte is read: in order for an unavailable broker (a FIN), and with a reset
+// for a crashed one (SO_LINGER 0 and close). The reset can reach the client before the dial returns or after it, so both
+// are the same outcome. Nothing else is the gate: a refused dial means the listener is gone, a timeout means nobody
+// answered, and a byte means the broker served the client.
+type gateOutcome int
+
+const (
+	closedInOrder gateOutcome = iota // the read ended with io.EOF
+	resetByPeer                      // ECONNRESET, from the dial or from the first read
+	served                           // the broker wrote a byte
+	silent                           // the connection stayed open without a byte until the deadline
+)
+
+func (o gateOutcome) String() string {
+	return [...]string{"closed in order", "reset", "served a byte", "silent until the deadline"}[o]
+}
+
+func isConnReset(err error) bool {
+	var errno syscall.Errno
+	// 10054 is WSAECONNRESET, which is how Windows reports a reset.
+	return errors.As(err, &errno) && (errno == syscall.ECONNRESET || errno == 10054)
+}
+
+// dialGate dials the endpoint and classifies what the gate did. A dial that fails for any reason but a reset is a failure
+// of the test's premise (the listener must stay bound), not a rejection.
+func dialGate(t *testing.T, addr string) gateOutcome {
 	t.Helper()
 	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
 	if err != nil {
-		t.Fatalf("an unavailable broker keeps its listener bound, so the endpoint still accepts: %v", err)
+		if isConnReset(err) {
+			return resetByPeer
+		}
+		t.Fatalf("an unavailable broker keeps its listener bound, so the endpoint still accepts (only a reset may surface in the dial): %v", err)
 	}
 	defer c.Close()
 	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, err = c.Read(make([]byte, 1))
-	return err == io.EOF || (err != nil && !isTimeout(err))
+	n, err := c.Read(make([]byte, 1))
+	switch {
+	case n > 0:
+		return served
+	case err == io.EOF:
+		return closedInOrder
+	case isConnReset(err):
+		return resetByPeer
+	case isTimeout(err):
+		return silent
+	}
+	t.Fatalf("the connection ended in a way that is neither the gate nor a service: %v", err)
+	return silent
+}
+
+// refusedByTheGate says whether an unavailable broker closed the connection on us in order, without a byte.
+func refusedByTheGate(t *testing.T, addr string) bool {
+	t.Helper()
+	return dialGate(t, addr) == closedInOrder
 }
 
 func isTimeout(err error) bool {
@@ -167,8 +213,8 @@ func TestABrokerCrashedThenRemovedAndAddedAgainServesAtItsEndpoint(t *testing.T)
 		id := uint32(0)
 		mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_AddBroker_{AddBroker: &wire.ClusterMutation_AddBroker{BrokerId: &id}}})
 
-		if refusedByTheGate(t, addr) {
-			t.Fatalf("%v: the re-added broker refuses connections: the outage of the broker that left survived", outage)
+		if o := dialGate(t, addr); o == closedInOrder || o == resetByPeer {
+			t.Fatalf("%v: the re-added broker refuses connections (%v): the outage of the broker that left survived", outage, o)
 		}
 		before := h.connectionStats(t, 0)
 		cl := newProducer(t, []string{addr})
@@ -189,8 +235,15 @@ func TestACrashedBrokerThatStaysAMemberKeepsRefusingConnections(t *testing.T) {
 	if err := h.setAvailability(t, 1, wire.BrokerAvailability_BROKER_AVAILABILITY_CRASHED); err != nil {
 		t.Fatal(err)
 	}
-	if !refusedByTheGate(t, started.BootstrapAddresses[1]) {
-		t.Fatal("a crashed member still refuses")
+	before := h.connectionStats(t, 1)
+	// A crash is a reset, not an orderly close, and it can surface in the dial or in the read. The broker's own statistics say that
+	// the gate refused the connection (it was counted as Rejected before the reset was sent) and that it never admitted it.
+	if o := dialGate(t, started.BootstrapAddresses[1]); o != resetByPeer {
+		t.Fatalf("a crashed member still refuses, with a reset: %v", o)
+	}
+	after := h.connectionStats(t, 1)
+	if after.rejected != before.rejected+1 || after.accepted != before.accepted || after.open != 0 {
+		t.Fatalf("the crash gate rejected one connection and admitted none: before %+v after %+v", before, after)
 	}
 }
 
