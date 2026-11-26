@@ -11,6 +11,10 @@ none, and publishes this section as the release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Wire layout of the request details, incompatible with development pin 23.** `RequestObserved` carries the acknowledgement mode of a Produce as the typed `optional int32 produce_acks = 13` (accepted, #245) and the typed request details as `optional RequestDetails details = 14`; `RequestDetails` has no acknowledgement mode and its field 4 is `reserved`. Development pin 23 (and any earlier build of this branch) put `details` at field 13 and an acknowledgement mode inside `RequestDetails` at field 4: a reader of one layout reads the other's field 13 as the wrong type (a message where an int32 is expected), so a consumer must be generated from the schema of the pin it runs against, and a pin before this change is not a valid counterpart of a host after it. Both are `kestrel.remote.v1` and `kestrel.control.v1`; neither is a published release (ADR-0017 amendment "Proposed amendments since the acceptance", ADR-0006).
+
 ### Added
 
 - The residual capabilities of the ORKA integration (#56, ADR-0015 amendment "the residual capabilities"): a fetch-session error 106 as the answer's top-level error (defect fix), the incarnation of a broker id (a removed broker takes its outage with it so a replaced broker serves; removing the controller selects the lowest surviving broker and records `ControllerMoved`; `AddBroker.newEndpoint` re-homes a broker), `ResponsePatch.SetControllerId` for Metadata and DescribeCluster, connection rules scoped to a broker (`fault.connection.match.broker`) and `ConnectionSelector.includingOpen()` for a stop-reading on open connections (`fault.connection.match.open`, released by disarming), and `CorruptFrame.truncateKeeping(n)`; remote rows C213 to C216 and the additive fields `keep_bytes`, `set_controller_id`, `include_open`, `new_endpoint` and the event `controller_moved`.
