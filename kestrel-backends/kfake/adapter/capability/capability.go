@@ -159,6 +159,10 @@ const (
 	// ControllerMoved is the record of the native controller moving because it was removed (a deterministic selection of the lowest
 	// surviving broker, not an election).
 	ControllerMoved = "observation.event.controller-moved"
+	// ConnectionMatchBroker scopes a connection rule to the connections of one broker; ConnectionMatchOpen makes a stop-reading rule also act on
+	// the connections that broker (or every broker) already has open, and be released by disarming it.
+	ConnectionMatchBroker = "fault.connection.match.broker"
+	ConnectionMatchOpen   = "fault.connection.match.open"
 	// ResponseSnapshotAcquired is the record of an explicit capture: the snapshot, and what it answers.
 	ResponseSnapshotAcquired = "observation.event.response-snapshot-acquired"
 
@@ -510,7 +514,7 @@ func Advertised() []string {
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, CoordinatorKeys, RequestGroups, RequestTopics, ProduceAcks, ProduceCompression, EndTxnCommit,
 		ResponseErrors, RequestBytes, ResponseBytes,

@@ -339,6 +339,7 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 		b := r.GetBrokerId()
 		rule.Broker = &b
 	}
+	rule.IncludeOpen = r.GetIncludeOpen()
 	cursor, err := sess.ArmConnection(rule)
 	if err != nil {
 		var m *session.MissingError

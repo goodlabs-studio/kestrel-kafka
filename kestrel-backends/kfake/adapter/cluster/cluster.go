@@ -440,6 +440,9 @@ func (c *Cluster) SetController(id int32) error {
 	return nil
 }
 
+// PortOf is the port the listener of broker id is bound to; an unknown broker is ErrNotFound.
+func (c *Cluster) PortOf(id int32) (string, error) { return c.portOf(id) }
+
 // portOf is the port the listener of broker id is bound to.
 func (c *Cluster) portOf(id int32) (string, error) {
 	c.mu.Lock()
