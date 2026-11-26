@@ -215,7 +215,7 @@ func TestC158_aCoordinatorErrorAndAFetchWatermarkChangeOnlyWhatOneAnswerReportsW
 		t.Fatalf("the wait returns the patch at the before-send phase: %v", fired)
 	}
 	for _, rule := range []string{"coordinator", "watermarks", "replica", "replicas"} {
-		life := lifeOf(eventsOf(finished), rule)
+		life := lifeOf(eventsOf(t, finished), rule)
 		if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 			t.Fatalf("the trace shows %s armed, matched and applied once: %+v", rule, life)
 		}

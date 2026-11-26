@@ -104,7 +104,7 @@ func (f *fixture) awaitClose(t *testing.T, id string) {
 	if err != nil || !isMatch(got) {
 		var seen []string
 		if op, ferr := f.clients.sessions.FinishSession(as(f.sess), &remotev1.FinishSessionRequest{SessionId: id, IdempotencyKey: "diagnose"}); ferr == nil {
-			for _, e := range eventsOf(op) {
+			for _, e := range eventsOf(t, op) {
 				seen = append(seen, e.GetType())
 			}
 		}
@@ -253,7 +253,7 @@ func TestC207_aReleaseOfARetainedResponseReportsWhatBecameOfItsWriteAndNothingIs
 	if again.GetReleaseHold().GetHolds()[0].String() != hold.String() {
 		t.Fatalf("a repeated release returns the established outcome with its delivery: %v %v", hold, again)
 	}
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 	released1 := eventsWhere(events, func(e *remotev1.ObservedEvent) bool { return e.GetResponseReleased() != nil })
 	if len(released1) != 1 || released1[0].GetResponseReleased().GetDelivery().String() != hold.GetDelivery().String() ||
 		!hasResponseWritten(events, hold.GetRequestId()) {
@@ -303,7 +303,7 @@ func TestC207_aReleaseOfARetainedResponseReportsWhatBecameOfItsWriteAndNothingIs
 				t.Logf("a half-closed peer may read what was written to it; this one did not")
 			}
 		}
-		events := eventsOf(f.finish(t, id, "f"))
+		events := eventsOf(t, f.finish(t, id, "f"))
 		if hasResponseWritten(events, hold.GetRequestId()) {
 			t.Fatalf("%s: no delivery is claimed on a terminated connection: no ResponseWritten", tc.name)
 		}
@@ -318,7 +318,7 @@ func TestC207_aReleaseOfARetainedResponseReportsWhatBecameOfItsWriteAndNothingIs
 		d.GetAttempt() != remotev1.WriteAttempt_WRITE_ATTEMPT_FAILED {
 		t.Fatalf("no close of the peer was ever observed: %v", hold)
 	}
-	noDeliveryAfterAClose(t, eventsOf(f.finish(t, id, "f")))
+	noDeliveryAfterAClose(t, eventsOf(t, f.finish(t, id, "f")))
 
 	// The bound drops the response: a discard with no delivery, and a later release returns the same.
 	id, peer, _ = f.retained(t, "bounded", 600)

@@ -263,6 +263,8 @@ func (t *Transport) drainWrites() int {
 // frame is one request frame the transport has read from a connection.
 type frame struct {
 	conn *tconn
+	// writing is set while the response of the frame is being written and recorded (tconn.beginWriting); guarded by conn.mu.
+	writing bool
 	// seq is the position of the request among the requests read from its connection, from 0: the number kfake gives the same
 	// request (kfake.RequestInfo.Seq), which is what ties the frame to the request kfake is handling.
 	seq        uint32
@@ -695,8 +697,11 @@ type tconn struct {
 	// writingRetained is set from the write attempt of a retained response to the end of its recording, so that the close of the
 	// connection is never recorded between them: a response written is never followed by a close that precedes it in the trace.
 	writingRetained bool
-	deferredEmit    func()
-	probe           *writeProbe
+	// writing counts the responses of this connection being written and recorded (Write, from its first byte to the end of its
+	// record). A close that no write of this connection caused is recorded after them, for the same reason as writingRetained.
+	writing      int
+	deferredEmit func()
+	probe        *writeProbe
 }
 
 // KestrelTrusted tells the patched kfake (third_party/kfake/PATCHES.md, patch 1) that the connection is the backend's own and
@@ -900,6 +905,9 @@ func (c *tconn) Write(p []byte) (int, error) {
 	}
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
 	f := c.answered(corr)
+	if f != nil {
+		defer c.endWriting(f)
+	}
 	if f == nil || f.requestID == "" {
 		// A response nothing can be attributed to. On an observed connection its ResponseWritten
 		// cannot be recorded, so the trace would silently be incomplete: the session fails instead.
@@ -987,6 +995,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 					f.responseCause = f.partial.applied()
 				}
 			}
+			c.beginWriting(f)
 			n, werr := c.writeThrough(replaced)
 			if werr == nil && n == len(replaced) {
 				n = len(wire) // the caller wrote what kfake gave it, whole
@@ -1025,6 +1034,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		p = answer
 		closeAfter = true
 	}
+	c.beginWriting(f)
 	n, err := c.writeThrough(p)
 	if err == nil && n == len(p) && len(p) != len(orig) {
 		n = len(orig) // the caller wrote what kfake gave it, whole
@@ -1047,6 +1057,39 @@ func (c *tconn) Write(p []byte) (int, error) {
 		_ = c.Close()
 	}
 	return n, err
+}
+
+// beginWriting marks the socket write of the response of f, whose record follows it: from here to endWriting a close that nothing of
+// this connection's own caused is recorded after the response. A response held, retained or stalled is not being written, and a close
+// of its connection is recorded when seen.
+func (c *tconn) beginWriting(f *frame) {
+	c.mu.Lock()
+	if c.observed && !f.writing {
+		f.writing = true
+		c.writing++
+	}
+	c.mu.Unlock()
+}
+
+// endWriting ends the write of the response of f, recorded or not (a frame whose write began is ended once). The close that was
+// deferred while it lasted is recorded now, unless a retained response is still being written: its end records it (retained.go).
+func (c *tconn) endWriting(f *frame) {
+	c.mu.Lock()
+	if !f.writing {
+		c.mu.Unlock()
+		return
+	}
+	f.writing = false
+	c.writing--
+	var emit func()
+	if c.writing == 0 && !c.writingRetained {
+		emit = c.deferredEmit
+		c.deferredEmit = nil
+	}
+	c.mu.Unlock()
+	if emit != nil {
+		emit()
+	}
 }
 
 // answered pops the frame the response with corr answers, and the unanswerable frames before it.
@@ -1167,8 +1210,9 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 			}
 		}
 		c.mu.Lock()
-		if c.writingRetained {
-			// A retained response is being written: the close is recorded when its write and its record have ended.
+		if c.writingRetained || (cause == nil && c.writing > 0) {
+			// A response is being written: the close is recorded when its write and its record have ended. A close that a write of
+			// this connection causes itself (a fault, a withheld acknowledgment) is recorded where it happens.
 			c.deferredEmit = emit
 			c.mu.Unlock()
 			return err

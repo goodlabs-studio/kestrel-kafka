@@ -46,7 +46,7 @@ func TestC171_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentC
 	if finished.GetFinishSession().GetComplete() == nil {
 		t.Fatalf("the finished trace must be complete: %v", finished)
 	}
-	events := eventsOf(finished)
+	events := eventsOf(t, finished)
 
 	// Two Produce requests of one producer carrying the same batch, and the first one's response is the substituted
 	// answer: written, and attributed to the fault.

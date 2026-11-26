@@ -120,8 +120,12 @@ func (c *tconn) endRetained() {
 	c.mu.Lock()
 	c.retained--
 	c.writingRetained = false
-	emit := c.deferredEmit
-	c.deferredEmit = nil
+	var emit func()
+	if c.writing == 0 {
+		// A write of an ordinary response of the connection is still being recorded: its end records the close.
+		emit = c.deferredEmit
+		c.deferredEmit = nil
+	}
 	closeRaw := c.retained == 0 && c.rawClosePending
 	if closeRaw {
 		c.rawClosePending = false

@@ -202,7 +202,7 @@ func TestC142_anAvailabilityChangeIsWitnessedByTheConnectionStatsAndTheFinishedT
 		t.Fatalf("the finished trace must be complete: %v", finished)
 	}
 	closedByOutage, ids := 0, map[string]bool{}
-	for _, e := range eventsOf(finished) {
+	for _, e := range eventsOf(t, finished) {
 		c := e.GetConnectionClosed()
 		if c == nil {
 			continue
@@ -374,7 +374,7 @@ func TestC167_closingABrokersConnectionsIsWitnessedByTheConnectionStatsAndTheFin
 		t.Fatalf("the finished trace must be complete: %v", finished)
 	}
 	byMutation, ids := 0, map[string]bool{}
-	for _, e := range eventsOf(finished) {
+	for _, e := range eventsOf(t, finished) {
 		c := e.GetConnectionClosed()
 		if c == nil {
 			continue

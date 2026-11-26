@@ -68,7 +68,7 @@ func TestC160_aReplayedFetchAnswerIsStaleWhileTheLogMovesOnAndTheCaptureAndRepla
 	cleaned := f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
 	for _, rule := range []string{"capture", "replay"} {
-		life := lifeOf(eventsOf(finished), rule)
+		life := lifeOf(eventsOf(t, finished), rule)
 		if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 			t.Fatalf("the trace shows %s armed, matched and applied once: %+v", rule, life)
 		}

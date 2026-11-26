@@ -9,7 +9,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
-import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
@@ -126,8 +125,10 @@ public interface FrameCorruptionContract extends ObservationFixture {
                 FaultRule rule = new FaultRule(new RuleId("corrupt-" + mode.kind()), selector, RequestPhase.BEFORE_SEND,
                         new RuleAction.PatchResponse(List.of(keep ? ResponsePatch.CorruptFrame.truncateKeeping(KEEP) : new ResponsePatch.CorruptFrame(mode))));
                 assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
-                ArmedRule armed = session.faults().arm(rule);
-                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+                session.faults().arm(rule);
+                // From the start of the session: the order and causality of the whole trace is asserted below, and a response
+                // recorded after the arming can answer a request that was recorded before it (the genuine request above).
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
                 Answer spoiled = traffic.request(session, api);
                 switch (mode) {

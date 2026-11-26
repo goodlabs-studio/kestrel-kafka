@@ -587,3 +587,81 @@ func TestTheFrameOfAClosingConnectionIsNeverInNeitherRegistry(t *testing.T) {
 		}
 	}
 }
+
+// orderObserver keeps the order in which a response and the close of its connection are recorded, and holds the response's
+// recording until the test releases it.
+type orderObserver struct {
+	defects
+	mu      sync.Mutex
+	order   []string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (o *orderObserver) ResponseWritten(requestID, conn string, _ *int16, _ *ResponseErrors, _ int, _ uint64) {
+	close(o.entered) // the socket write has returned: the peer could read the response and close
+	<-o.release
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.order = append(o.order, "written "+requestID)
+}
+
+func (o *orderObserver) ConnectionClosed(requestID, conn string, _ CloseReason, _ uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.order = append(o.order, "closed "+conn)
+}
+
+func (o *orderObserver) recorded() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.order...)
+}
+
+// A peer that closes between the successful socket write of a response and the recording of that response must not be recorded
+// as having closed first: the trace would say a response was written to a connection already closed, which no event order may
+// claim (a recorded response is always followed by the close that follows it, exactly once).
+func TestAPeerCloseBetweenTheSocketWriteAndTheRecordingOfAResponseIsRecordedAfterIt(t *testing.T) {
+	tr := newTransport()
+	obs := &orderObserver{entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() {
+		select {
+		case <-obs.release:
+		default:
+			close(obs.release)
+		}
+	})
+	tr.Observe(obs)
+	c := observedConn(t, tr)
+	c.collect(apiVersionsFrame(1))
+	stageAny(tr, apiVersionsRequest())
+	tr.bind("req-1")
+
+	written := make(chan struct{})
+	go func() { _, _ = c.Write(apiVersionsResponse(1)); close(written) }()
+	select {
+	case <-obs.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the response was never written")
+	}
+
+	_ = c.Close() // the peer's close arrives while the recording is suspended
+	if got := obs.recorded(); len(got) != 0 {
+		t.Fatalf("nothing is recorded while the response's recording is pending, got %v", got)
+	}
+
+	close(obs.release)
+	select {
+	case <-written:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write never finished")
+	}
+	got := obs.recorded()
+	if len(got) != 2 || got[0] != "written req-1" || got[1] != "closed "+c.id {
+		t.Fatalf("the response is recorded, then the close, once: %v", got)
+	}
+	_ = c.Close()
+	if again := obs.recorded(); len(again) != 2 {
+		t.Fatalf("a second close records nothing: %v", again)
+	}
+}

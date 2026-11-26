@@ -123,7 +123,7 @@ func TestC202_aMutationIsARulesActionArmedBeforeApplyAndTheNthProduceCompletesAL
 	if finished.GetFinishSession().GetComplete() == nil {
 		t.Fatalf("the finished trace must be complete: %v", finished)
 	}
-	life := lifeOf(eventsOf(finished), "move-on-second")
+	life := lifeOf(eventsOf(t, finished), "move-on-second")
 	if len(life.armed) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the trace shows the rule armed once and applied once: %+v", life)
 	}
@@ -262,7 +262,7 @@ func TestC204_aTypedErrorBeforeApplyAndAThrottlePatchBeforeSendComposeOnOneReque
 	f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
 	for _, rule := range []string{"quota", "throttle"} {
-		life := lifeOf(eventsOf(finished), rule)
+		life := lifeOf(eventsOf(t, finished), rule)
 		if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 			t.Fatalf("%s: armed, matched and applied once: %+v", rule, life)
 		}
@@ -335,7 +335,7 @@ func TestC205_aSelectorMayNameTheBrokerThatReceivedARequestARuleOnTheLeaderActsO
 	f.waitFault(t, id, "leader-only", waitFired, 20000)
 	f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
-	life := lifeOf(eventsOf(finished), "leader-only")
+	life := lifeOf(eventsOf(t, finished), "leader-only")
 	if len(life.matched) != 1 || len(life.applied) != 1 {
 		t.Fatalf("only the leader's Fetch was matched, and applied: %+v", life)
 	}

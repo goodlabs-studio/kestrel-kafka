@@ -108,7 +108,7 @@ func TestC162_aSnapshotIsAcquiredOncePerKeyAndAHeldMetadataRequestIsAnsweredWith
 
 	finished := f.finish(t, id, "f")
 	var acquired bool
-	for _, ev := range eventsOf(finished) {
+	for _, ev := range eventsOf(t, finished) {
 		if a := ev.GetResponseSnapshotAcquired(); a != nil && a.GetSnapshot() == name && a.GetApiKey() == 3 {
 			acquired = true
 		}

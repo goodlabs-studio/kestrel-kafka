@@ -62,6 +62,7 @@ func (c *tconn) writeCorrupted(f *frame, p []byte) (int, error) {
 			q[i] = garbage[i%len(garbage)]
 		}
 	}
+	c.beginWriting(f)
 	n, err := c.writeThrough(q)
 	if err == nil && n == len(q) {
 		n = len(p)

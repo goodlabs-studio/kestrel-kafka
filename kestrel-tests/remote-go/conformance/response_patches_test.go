@@ -316,11 +316,11 @@ func TestC200_theMetadataPatchesChangeOnlyWhatOneAnswerReportsAMetadataRuleThatN
 		t.Fatalf("once disarmed the answer is the cluster's own: %v", got)
 	}
 	finished := f.finish(t, id, "f")
-	if n := len(lifeOf(eventsOf(finished), "every").applied); n != 3 {
+	if n := len(lifeOf(eventsOf(t, finished), "every").applied); n != 3 {
 		t.Fatalf("the persistent rule was applied to exactly the three answers it was armed for: %d", n)
 	}
 	for _, rule := range []string{"fields", "named"} {
-		life := lifeOf(eventsOf(finished), rule)
+		life := lifeOf(eventsOf(t, finished), rule)
 		if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 			t.Fatalf("the trace shows %s armed, matched and applied once: %+v", rule, life)
 		}
@@ -405,7 +405,7 @@ func TestC201_theFetchProduceAndAdminPatchesChangeOnlyWhatOneAnswerReportsATrunc
 	cleaned := f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
 	for _, rule := range []string{"election", "entity", "admin"} {
-		life := lifeOf(eventsOf(finished), rule)
+		life := lifeOf(eventsOf(t, finished), rule)
 		if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 			t.Fatalf("the trace shows %s armed, matched and applied once: %+v", rule, life)
 		}

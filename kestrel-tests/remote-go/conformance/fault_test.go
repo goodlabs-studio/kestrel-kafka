@@ -146,8 +146,16 @@ func produceOnce(t *testing.T, bootstrap string) error {
 	return cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr()
 }
 
-func eventsOf(op *remotev1.Operation) []*remotev1.ObservedEvent {
-	return op.GetFinishSession().GetComplete().GetEvents()
+// eventsOf is the events of a complete trace. An incomplete one is not an empty one: the test fails with its reason and the prefix the
+// host kept, instead of reading the absence of events as the absence of what they would have recorded.
+func eventsOf(t *testing.T, op *remotev1.Operation) []*remotev1.ObservedEvent {
+	t.Helper()
+	fin := op.GetFinishSession()
+	if fin.GetComplete() == nil {
+		inc := fin.GetIncomplete()
+		t.Fatalf("the trace is not complete (state %v): %v (reason %v, prefix of %d events: %v)", op.GetState(), op, inc.GetReason(), len(inc.GetPrefix()), inc.GetPrefix())
+	}
+	return fin.GetComplete().GetEvents()
 }
 
 // lifeOf collects what a complete trace holds of one rule.
@@ -291,7 +299,7 @@ func TestC38_aWaitThatTimesOutIsATypedTimeoutNeverAFireAndOnlyTheCompleteTraceSh
 	if f.faultStatus(t, id, "r1").GetState() != remotev1.FaultState_FAULT_STATE_ARMED {
 		t.Fatalf("nothing was seen, which is not 'never'")
 	}
-	life := lifeOf(eventsOf(f.finish(t, id, "f")), "r1")
+	life := lifeOf(eventsOf(t, f.finish(t, id, "f")), "r1")
 	if len(life.armed) != 1 || len(life.matched) != 0 || len(life.applied) != 0 {
 		t.Fatalf("the complete trace must show the rule armed and never matched: %+v", life)
 	}
@@ -413,7 +421,7 @@ func TestC42_aBeforeApplyFaultIsArmedFiresIsWitnessedAsNotAppliedAndTheFinishedT
 	if finished.GetFinishSession().GetComplete() == nil {
 		t.Fatalf("the finished trace must be complete: %v", finished)
 	}
-	life := lifeOf(eventsOf(finished), "r1")
+	life := lifeOf(eventsOf(t, finished), "r1")
 	if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the trace must show the rule armed, matched and applied once each: %+v", life)
 	}
@@ -453,7 +461,7 @@ func TestC43_anAfterApplyLossOfTheAcknowledgmentIsWitnessedAsAppliedAndTheFinish
 	if len(cleaned.GetDisarmAllFaults().GetResidual()) != 0 || len(stillArmed) != 0 {
 		t.Fatalf("nothing may stay armed: %v", cleaned)
 	}
-	life := lifeOf(eventsOf(finished), "r1")
+	life := lifeOf(eventsOf(t, finished), "r1")
 	if finished.GetFinishSession().GetComplete() == nil || len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the complete trace must show the rule armed, matched and applied once each: %+v", life)
 	}
@@ -461,7 +469,7 @@ func TestC43_anAfterApplyLossOfTheAcknowledgmentIsWitnessedAsAppliedAndTheFinish
 		t.Fatalf("the trace shows the wrong phase: %v", life.applied[0])
 	}
 	closedByFault := false
-	for _, e := range eventsOf(finished) {
+	for _, e := range eventsOf(t, finished) {
 		if c := e.GetConnectionClosed(); c != nil && c.GetReason() == remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_FAULT {
 			closedByFault = true
 		}

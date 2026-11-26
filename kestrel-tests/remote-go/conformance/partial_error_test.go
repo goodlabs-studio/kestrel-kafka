@@ -125,7 +125,7 @@ func TestC146_aPartialErrorFailsOnlyTheSelectedPartitionOfOneRequestAWitnessShow
 	if finished.GetFinishSession().GetComplete() == nil {
 		t.Fatalf("the finished trace must be complete: %v", finished)
 	}
-	life := lifeOf(eventsOf(finished), "p1")
+	life := lifeOf(eventsOf(t, finished), "p1")
 	if len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 ||
 		life.applied[0].GetFaultApplied().GetPhase() != phaseBeforeApply {
 		t.Fatalf("the trace shows the rule armed, matched and applied once at before-apply: %+v", life)

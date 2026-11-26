@@ -66,7 +66,7 @@ func TestC163_controllerForwardingIsSwitchedByAMutationAndADelegatedRequestIsAnE
 
 	finished := f.finish(t, id, "f")
 	var delegations int
-	for _, ev := range eventsOf(finished) {
+	for _, ev := range eventsOf(t, finished) {
 		if d := ev.GetControllerRequestDelegated(); d != nil {
 			delegations++
 			if d.GetApiKey() != 19 || d.GetFromBroker() != 0 || d.GetToBroker() != 2 || d.GetRequestId() == "" {

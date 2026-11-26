@@ -478,7 +478,7 @@ func (c *remoteConsumer) Finish(key string) ([]string, error) {
 		return nil, fmt.Errorf("the finish did not return a complete trace: %v", op)
 	}
 	var events []string
-	for _, e := range eventsOf(op) {
+	for _, e := range op.GetFinishSession().GetComplete().GetEvents() {
 		if s, ok := ruleEvent(e); ok {
 			events = append(events, s)
 		}

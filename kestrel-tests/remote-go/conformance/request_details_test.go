@@ -90,7 +90,7 @@ func TestC169_theTypedDetailsOfRequestsReachTheRemoteConsumerExactlyAsTheWireCar
 	}
 	group.Close()
 
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 	requests := requestsOf(events)
 
 	var acksOne, gzip, commits, aborts, groupLookups, txnLookups, fetches, leaves, metadata int

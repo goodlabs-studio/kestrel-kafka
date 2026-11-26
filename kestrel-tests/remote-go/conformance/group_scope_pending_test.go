@@ -140,11 +140,11 @@ func TestC209_aGroupSelectorSelectsABatchedOffsetFetchByAnyOfItsGroupsAndAPerGro
 	f.waitFault(t, id, "per-group", waitFired, 20000)
 	f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
-	life := lifeOf(eventsOf(finished), "per-group")
+	life := lifeOf(eventsOf(t, finished), "per-group")
 	if len(life.matched) != 1 || len(life.applied) != 1 || life.applied[0].GetFaultApplied().GetPhase() != phaseBeforeApply {
 		t.Fatalf("the request counted once and the fault is recorded at before-apply: %+v", life)
 	}
-	if never := lifeOf(eventsOf(finished), "never"); len(never.matched) != 0 || len(never.applied) != 0 {
+	if never := lifeOf(eventsOf(t, finished), "never"); len(never.matched) != 0 || len(never.applied) != 0 {
 		t.Fatalf("a group the request does not name never matched: %+v", never)
 	}
 }
@@ -170,7 +170,7 @@ func TestC210_aPartialErrorOfCodeMinusOneFailsOnlyTheSelectedPartitionOfAnOffset
 		t.Fatalf("the other partition WAS applied: %v", witness)
 	}
 	f.disarmAll(t, id, "x1")
-	if life := lifeOf(eventsOf(f.finish(t, id, "f")), "p1"); len(life.matched) != 1 || len(life.applied) != 1 {
+	if life := lifeOf(eventsOf(t, f.finish(t, id, "f")), "p1"); len(life.matched) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the rule matched and applied once: %+v", life)
 	}
 }
@@ -257,18 +257,18 @@ func TestC211_aRuleThatAsksForARequestAlreadyPendingAnswersAParkedFetchWhenDataA
 	f.waitFault(t, id, "not-asking", waitFired, 20000)
 	f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
-	asking := lifeOf(eventsOf(finished), "asking")
+	asking := lifeOf(eventsOf(t, finished), "asking")
 	if len(asking.matched) != 1 || len(asking.applied) != 1 || asking.applied[0].GetFaultApplied().GetPhase() != phaseBeforeApply {
 		t.Fatalf("the rule that asked matched and applied once, at before-apply: %+v", asking)
 	}
 	if asking.applied[0].GetFaultApplied().GetRequestId() != asking.matched[0].GetRuleMatched().GetRequestId() {
 		t.Fatalf("it applied to the request it matched: %+v", asking)
 	}
-	if notAsking := lifeOf(eventsOf(finished), "not-asking"); len(notAsking.matched) != 1 {
+	if notAsking := lifeOf(eventsOf(t, finished), "not-asking"); len(notAsking.matched) != 1 {
 		t.Fatalf("the rule that did not ask matched only the later request: %+v", notAsking)
 	}
 	observed := 0
-	for _, e := range eventsOf(finished) {
+	for _, e := range eventsOf(t, finished) {
 		if ro := e.GetRequestObserved(); ro != nil && ro.GetRequestId() == asking.matched[0].GetRuleMatched().GetRequestId() {
 			observed++
 		}
@@ -314,11 +314,11 @@ func TestC212_aHoldMayAnswerWithAnErrorWhenReleasedTheRequestIsNeverAppliedAndTh
 	}
 	f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
-	if res := eventsWhere(eventsOf(finished), isResolution); len(res) != 1 ||
+	if res := eventsWhere(eventsOf(t, finished), isResolution); len(res) != 1 ||
 		res[0].GetRequestHoldResolved().GetState() != remotev1.HoldState_HOLD_STATE_RELEASED {
 		t.Fatalf("exactly one resolution, released: %v", res)
 	}
-	if life := lifeOf(eventsOf(finished), "h1"); len(life.matched) != 1 || len(life.applied) != 1 {
+	if life := lifeOf(eventsOf(t, finished), "h1"); len(life.matched) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the hold matched and applied once: %+v", life)
 	}
 }

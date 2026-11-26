@@ -310,7 +310,7 @@ func TestC216_aControllerThatIsRemovedMovesToTheLowestSurvivingBrokerAndTheMoveI
 	}
 	finished := f.finish(t, id, "f")
 	var moves []*remotev1.ObservedEvent_ControllerMoved
-	for _, ev := range eventsOf(finished) {
+	for _, ev := range eventsOf(t, finished) {
 		if m := ev.GetControllerMoved(); m != nil {
 			moves = append(moves, m)
 		}

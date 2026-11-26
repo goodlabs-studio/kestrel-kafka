@@ -37,7 +37,7 @@ func TestC113_aHoldCanCarryABoundThatReleasesItByItselfAndABoundOutOfRangeIsRefu
 	if end := f.logEnd(t, id); end != 1 {
 		t.Fatalf("the held request was applied once when its bound expired: end %d", end)
 	}
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 	resolutions := eventsWhere(events, isResolution)
 	if len(resolutions) != 1 || resolutions[0].GetRequestHoldResolved().GetState() != remotev1.HoldState_HOLD_STATE_RELEASED ||
 		resolutions[0].GetRequestHoldResolved().GetCause() != remotev1.HoldCause_HOLD_CAUSE_BOUND_EXPIRED {
@@ -91,7 +91,7 @@ func TestC114_aConnectionResetIsArmedLikeADisconnectAndTheClientRecoversOnANewCo
 	if end := f.logEnd(t, id); end != 1 {
 		t.Fatalf("a reset before apply applied nothing, and the retry applied the record once: end %d", end)
 	}
-	l := lifeOf(eventsOf(f.finish(t, id, "f")), "r1")
+	l := lifeOf(eventsOf(t, f.finish(t, id, "f")), "r1")
 	if len(l.applied) != 1 {
 		t.Fatalf("exactly one FaultApplied for the reset: %v", l.applied)
 	}

@@ -59,7 +59,7 @@ func TestC149_aRuleLifetimeIsArmedAsStatedFiresForTheRequestsItNamesAndAZeroOrNe
 	f.waitFault(t, id, "counted", waitFired, 20000)
 	cleaned := f.disarmAll(t, id, "x1")
 	finished := f.finish(t, id, "f")
-	life := lifeOf(eventsOf(finished), "counted")
+	life := lifeOf(eventsOf(t, finished), "counted")
 	if len(cleaned.GetDisarmAllFaults().GetResidual()) != 0 || len(life.matched) != 2 || len(life.applied) != 2 {
 		t.Fatalf("the rule was matched and applied exactly twice and nothing stays armed: %+v", life)
 	}

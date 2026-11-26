@@ -68,7 +68,7 @@ func TestC152_aFrameCorruptionIsArmedOnlyAtBeforeSendAsTheOnlyPatchAndSpoilsOneA
 	if fired.GetFired().GetFaultApplied().GetPhase() != remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
 		t.Fatalf("the wait returns the corruption at the before-send phase: %v", fired)
 	}
-	life := lifeOf(eventsOf(finished), "p5")
+	life := lifeOf(eventsOf(t, finished), "p5")
 	if len(cleaned.GetDisarmAllFaults().GetResidual()) != 0 || len(life.armed) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the trace shows the rule armed and applied once and nothing stays armed: %+v", life)
 	}
@@ -137,7 +137,7 @@ func TestC150_aResponsePatchChangesOnlyWhatOneAnswerReportsIsArmedOnlyAtBeforeSe
 	if fired.GetFired().GetFaultApplied().GetPhase() != remotev1.RequestPhase_REQUEST_PHASE_BEFORE_SEND || fired.GetFired().GetFaultApplied().GetActionKind() != "patch-response" {
 		t.Fatalf("the wait returns the patch at the before-send phase: %v", fired)
 	}
-	life := lifeOf(eventsOf(finished), "p5")
+	life := lifeOf(eventsOf(t, finished), "p5")
 	if len(cleaned.GetDisarmAllFaults().GetResidual()) != 0 || len(life.armed) != 1 || len(life.matched) != 1 || len(life.applied) != 1 {
 		t.Fatalf("the trace shows the rule armed, matched and applied once and nothing stays armed: %+v", life)
 	}

@@ -114,7 +114,9 @@ public final class HostMain {
             try {
                 registry.close();
             } catch (RuntimeException e) {
+                // The suppressed exceptions are what could not be released; a one-line message would drop them.
                 System.err.println("kestrel-host: the registry could not release everything: " + e);
+                e.printStackTrace();
                 status = 1;
             }
         }
