@@ -234,3 +234,7 @@ Accepting this ADR does not by itself approve any of the above.
 ## Amendment: patch 6, a connection its owner opens for a principal that already authenticated (2026-11-26, pre-merge review R01, #56)
 
 **Status:** Accepted with this change; within the fork discipline above. `RequestInfo` gains `Authenticated`, `User` and `Host`, and a connection that has the method `KestrelPrincipal` is served as that principal and authorised by every ACL check (`PATCHES.md`, patch 6), so that controller delegation (ADR-0015 amendment) hands the controller the client's identity instead of the backend's trusted one. Why not a wrapper: checking the ACLs of the four delegated APIs in the sidecar would be a second copy of kfake's authorisation, with its own drift; the instrumentation lets the controller's own handlers decide. Regression: `adapter/cluster/delegation_auth_test.go`. Not offered upstream; nobody has been asked.
+
+## Amendment: patch 7, the protocol kfake holds for a group (2026-11-26, pre-merge review R03, #56)
+
+**Status:** Accepted with this change; within the fork discipline above. `GroupInfo.Type` (`PATCHES.md`, patch 7) exposes the protocol kfake itself holds for a group, so the state witness `state.field.group-state.protocol` reads it instead of inferring it from observed requests. A rejected ConsumerGroupHeartbeat therefore changes nothing in the witness. Regression: `adapter/cluster/group_protocol_native_test.go`. Not offered upstream; nobody has been asked.

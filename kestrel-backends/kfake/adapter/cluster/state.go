@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
-	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
 )
 
 // ErrUnavailable is returned when the cluster could not answer a state read in time: the state exists and
@@ -99,45 +97,9 @@ type Group struct {
 	State   string
 	Epoch   int64
 	Members []GroupMember
-	// Protocol is "classic" or "consumer", from the join requests this cluster saw for the group; empty when none was seen,
-	// which is not a default: kfake does not say which protocol a group uses, so it is learned only from traffic.
+	// Protocol is "classic" or "consumer", as kfake holds it for the group (GroupInfo.Type, KESTREL patch 7), never inferred from
+	// the requests that reached the cluster; empty for a group of another kind, and for a group kfake does not have.
 	Protocol string
-}
-
-// groupProtocols learns which protocol a group uses from the requests that reach the cluster, because kfake does not
-// say. A request that carries a member epoch (ConsumerGroupHeartbeat) is the consumer protocol; JoinGroup, SyncGroup,
-// Heartbeat and LeaveGroup are the classic one. The latest wins, since an empty group may change protocol; a group
-// no member ever joined has none, and that is reported as unknown.
-type groupProtocols struct {
-	mu sync.Mutex
-	m  map[string]string
-}
-
-func (g *groupProtocols) note(r requestmatch.Request) {
-	if r.Group == nil || r.Group.Group == "" {
-		return
-	}
-	var protocol string
-	switch kmsg.Key(r.API) {
-	case kmsg.ConsumerGroupHeartbeat:
-		protocol = "consumer"
-	case kmsg.JoinGroup, kmsg.SyncGroup, kmsg.Heartbeat, kmsg.LeaveGroup:
-		protocol = "classic"
-	default:
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.m == nil {
-		g.m = map[string]string{}
-	}
-	g.m[r.Group.Group] = protocol
-}
-
-func (g *groupProtocols) of(group string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.m[group]
 }
 
 // GroupState reads the state of a group. A group kfake does not know is Exists == false, never an empty group.
@@ -148,7 +110,10 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		if gi == nil {
 			return
 		}
-		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch), Protocol: c.protocols.of(group)}
+		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch)}
+		if gi.Type == "classic" || gi.Type == "consumer" {
+			out.Protocol = gi.Type
+		}
 		for _, m := range gi.Members {
 			out.Members = append(out.Members, GroupMember{MemberID: m.MemberID, InstanceID: m.InstanceID, Assignment: m.Assignment})
 		}

@@ -102,6 +102,20 @@ changes nothing for a principal that may not. Regression tests `adapter/cluster/
 
 **Upstream.** Not offered: an acting-principal connection is specific to a framework that puts requests to its own cluster.
 
+
+## Patch 7: the protocol kfake holds for a group (`group_info.go`)
+
+**Why.** `GroupInfo` did not say whether a group is classic or consumer-protocol (KIP-848), so the state witness inferred it from the
+requests that reached the cluster, and a ConsumerGroupHeartbeat kfake rejected (a classic group with active members) was taken for a
+change of protocol (pre-merge review R03, 2026-11-26). A witness that guesses is not a witness.
+
+**What.** `GroupInfo.Type` is `g.typ` (`classic` or `consumer`; a share group is `share`), the field kfake itself switches on.
+
+**Used by.** `adapter/cluster/state.go` `GroupState`; the inference (`groupProtocols`) is deleted. Regression test
+`adapter/cluster/group_protocol_native_test.go` (a rejected heartbeat leaves a classic group classic).
+
+**Upstream.** A natural small proposal (a field of an exported snapshot); not offered, nobody has been asked.
+
 ## Provenance, licence and maintenance
 
 **Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),
@@ -131,5 +145,5 @@ the regression test of the patch in the same change. Never edit an unmarked line
 **What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
 tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,
 `adapter/control/transport_test.go` (`TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly`, with its negative control)
-and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`.
+and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`; patch 7, `adapter/cluster/group_protocol_native_test.go`.
 

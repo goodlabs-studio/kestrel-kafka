@@ -100,8 +100,8 @@ const (
 	StateTopology    = "state.read.topology"
 	StateLeaderEpoch = "state.field.topology.leader-epoch"
 
-	// StateGroupProtocol says which protocol a group uses, classic or consumer, learned from the joins the cluster
-	// saw (D4-16). A group no member ever joined has none, reported as unknown.
+	// StateGroupProtocol says which protocol a group uses, classic or consumer, as kfake holds it for the group (D4-16, KESTREL
+	// patch 7): never inferred from requests. A group kfake does not have has none, reported as unknown.
 	StateGroupProtocol    = "state.field.group-state.protocol"
 	StateAtLeastFrontier  = "state.guarantee.at-least-frontier"
 	StateAtomicAtFrontier = "state.guarantee.atomic-at-frontier"

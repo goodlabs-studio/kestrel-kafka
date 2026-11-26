@@ -142,7 +142,6 @@ type Cluster struct {
 	c         *kfake.Cluster
 	eng       *requestmatch.Engine
 	tr        *Transport
-	protocols *groupProtocols
 	ep        Endpoints
 	major     int
 	minor     int
@@ -223,13 +222,12 @@ func Start(spec Spec) (*Cluster, error) {
 	}
 	tr.install(c)
 	eng := requestmatch.Install(c)
-	protocols := &groupProtocols{}
-	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID); protocols.note(r) })
+	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID) })
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
-	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	cl := &Cluster{c: c, eng: eng, tr: tr, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	cl.deleg.controller.Store(int32(spec.Brokers - 1))
 	if spec.TLS != nil {
 		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener

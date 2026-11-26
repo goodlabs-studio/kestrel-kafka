@@ -14,6 +14,8 @@ type GroupInfo struct {
 	Group   string        // Group is the group this info is for.
 	State   string        // State is the group's state: Empty, Stable, ...
 	Epoch   int32         // Epoch is the group epoch, or the generation for a classic group.
+	// Type is the protocol kfake holds for the group: "classic" or "consumer" (a share group is "share"). KESTREL patch 7.
+	Type string
 	Members []GroupMember // Members contains the group's current members, sorted by member ID.
 
 	// Commits contains the group's committed offsets, by topic and
@@ -74,7 +76,7 @@ func (c *Cluster) GroupInfo(group string) *GroupInfo {
 }
 
 func (g *group) info(id2t map[uuid]string) *GroupInfo {
-	i := &GroupInfo{Group: g.name}
+	i := &GroupInfo{Group: g.name, Type: g.typ}
 	i.State = g.state.String()
 	i.Epoch = g.generation
 	if g.typ == "consumer" {
@@ -99,7 +101,7 @@ func (g *group) info(id2t map[uuid]string) *GroupInfo {
 }
 
 func (g *shareGroup) info(id2t map[uuid]string) *GroupInfo {
-	i := &GroupInfo{Group: g.name}
+	i := &GroupInfo{Group: g.name, Type: "share"}
 	i.State = groupStable.String()
 	if len(g.members) == 0 {
 		i.State = groupEmpty.String()
