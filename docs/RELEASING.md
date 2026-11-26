@@ -35,15 +35,18 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
 
 ### Versions
 
-`release-please-config.json` uses the `simple` strategy (one version for the whole distribution, Java, Go and the rest) and the `prerelease` versioning. The stage changes by editing that file in a reviewed PR; a one-off version is forced with a `Release-As: <version>` footer.
+`release-please-config.json` uses the `simple` strategy (one version for the whole distribution, Java, Go and the rest) and the `prerelease` versioning. The proposals below were checked against Release Please's own versioning code (release-please 16.18), not assumed:
 
 | Current version | Next release | How |
 | --- | --- | --- |
-| none (`0.0.0`) | `0.1.0-alpha.1` | the first release: `Release-As: 0.1.0-alpha.1` in the commit that introduced Release Please |
-| `0.1.0-alpha.N` | `0.1.0-alpha.N+1` | nothing to do (`"prerelease-type": "alpha"`) |
-| `0.1.0-alpha.N` | `0.1.0-beta.1` | set `"prerelease-type": "beta"` in `release-please-config.json` |
-| `0.1.0-beta.N` | `0.1.0` | set `"prerelease": false` and `"versioning": "default"` in the same file |
-| `0.1.0` | normal semantic versioning | pre-1.0 a breaking change bumps the minor version |
+| none (`0.0.0`) | `0.1.0-alpha.1` | the first release. Without help Release Please proposes `0.1.0-alpha` (no number), so the commit that introduced it carries `Release-As: 0.1.0-alpha.1` |
+| `0.1.0-alpha.N` | `0.1.0-alpha.N+1` | nothing to do, whatever the commits are (`feat`, `fix` or a break) |
+| `0.1.0-alpha.N` | `0.1.0-beta.1` | a commit with a `Release-As: 0.1.0-beta.1` footer. Changing `prerelease-type` does not do it: it applies only when a stable version starts a new prerelease, and `alpha.N` would go to `alpha.N+1` |
+| `0.1.0-beta.N` | `0.1.0-beta.N+1` | nothing to do |
+| `0.1.0-beta.N` | `0.1.0` | **one commit** with a `Release-As: 0.1.0` footer that also sets `"versioning": "default"` and `"prerelease": false` in `release-please-config.json`. The footer alone leaves the prerelease strategy, which would then propose `0.1.1-alpha` after the next fix; the config alone would propose `0.2.0-beta.N` |
+| `0.1.0` | normal semantic versioning | `fix` is a patch, `feat` and a break are a minor (pre-1.0) |
+
+The footer must reach `main`: with a merge commit it is in the commit body; with a squash merge it must be in the squashed message. A `Release-As` is consumed by the next release PR, so it is never repeated.
 
 A development build is `<version.txt>-SNAPSHOT` (for example `0.1.0-alpha.1-SNAPSHOT` after `0.1.0-alpha.1`, which Maven orders below the release); there are no bump or reset commits. `-Pkestrel.release` builds exactly `version.txt`, and `-Pkestrel.version=<version>` overrides both (a pin uses `0.1.0-pin.1`).
 
