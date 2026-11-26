@@ -10,9 +10,7 @@ import (
 	"testing"
 
 	"github.com/twmb/franz-go/pkg/kmsg"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control"
@@ -201,18 +199,16 @@ func TestAConnectionRuleSharesTheRuleIdNamespaceAndRefusesWhatItCannotHonour(t *
 		t.Errorf("a rule with no action is invalid: %v", err)
 	}
 
-	// a broker-scoped selector is refused naming the exact id, never narrowed to any broker
-	broker := int32(0)
-	var trailer metadata.MD
+	// a broker-scoped selector names a broker of the cluster (fault.connection.match.broker is advertised): one that is not there is
+	// not found and arms nothing, never narrowed to any broker
+	unknown := int32(9)
 	_, err = h.client.ArmConnectionRule(context.Background(), &wire.ArmConnectionRuleRequest{SessionId: "s1", Rule: &wire.ConnectionRule{
-		RuleId: "scoped", Count: 1, BrokerId: &broker,
-		Action: &wire.ConnectionRule_Refuse_{Refuse: &wire.ConnectionRule_Refuse{}}}}, grpc.Trailer(&trailer))
-	if err == nil {
-		t.Fatal("a broker-scoped refusal is armed, but nothing proves it")
+		RuleId: "scoped", Count: 1, BrokerId: &unknown,
+		Action: &wire.ConnectionRule_Refuse_{Refuse: &wire.ConnectionRule_Refuse{}}}})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("a rule scoped to a broker the cluster does not have is not found: %v", err)
 	}
-	detail := typed(t, err, trailer)
-	if detail.Kind != wire.ControlError_KIND_CAPABILITY_MISSING || len(detail.MissingCapabilityIds) != 1 ||
-		detail.MissingCapabilityIds[0] != "fault.connection.match.broker" {
-		t.Fatalf("want the single missing id fault.connection.match.broker, got %v", detail)
+	if err := h.armConnection("s1", "scoped", 1, true); err != nil {
+		t.Fatalf("nothing was armed under that id: %v", err)
 	}
 }
