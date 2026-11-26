@@ -40,34 +40,30 @@ The scenario is data. It is the same definition that the Java suite runs with an
 --8<-- "kestrel-tests/remote-go/contracts/cross-client.textproto:remote-scenario-definition"
 ```
 
-The test loads it, which also checks that it parses as a `kestrel.remote.v1` `ScenarioDefinition`:
-
-```go title="crossclient_test.go (excerpt): load the definition"
---8<-- "kestrel-tests/remote-go/conformance/crossclient_test.go:remote-load-scenario"
-```
-
 The application under test is an unmodified franz-go producer that retries:
 
-```go title="group_tx_test.go (excerpt): the workload"
---8<-- "kestrel-tests/remote-go/conformance/group_tx_test.go:remote-franz-go-workload"
+```go title="quickstart_test.go (excerpt): the workload"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-workload"
 ```
 
-The test creates the run, runs the workload against the bootstrap servers the host publishes, signals the workload,
-and reads the outcome:
+The test loads the definition (which also checks that it parses as a `kestrel.remote.v1` `ScenarioDefinition`),
+creates the run, runs the workload against the bootstrap servers the host publishes, signals the workload, and waits
+for the outcome:
 
-```go title="crossclient_test.go (excerpt): the test"
---8<-- "kestrel-tests/remote-go/conformance/crossclient_test.go:remote-run-test"
+```go title="quickstart_test.go (excerpt): create the run, produce, signal, wait"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-run"
 ```
 
-```go title="scenario_test.go (excerpt): the four calls to the host"
---8<-- "kestrel-tests/remote-go/conformance/scenario_test.go:remote-run-helpers"
+```go title="quickstart_test.go (excerpt): the verdict"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-verdict"
 ```
 
-These are excerpts of a test in the conformance package, whose complete source is
-[`crossclient_test.go`](../../../kestrel-tests/remote-go/conformance/crossclient_test.go). To run it:
+The host lifecycle (start, credential, ready line, stop) is the first excerpt of the
+[quickstart](../getting-started/remote.md#run-the-complete-scenario), and the complete file is
+[`quickstart_test.go`](../../../kestrel-tests/remote-go/quickstart/quickstart_test.go). To run it:
 
 ```sh
-./gradlew :kestrel-tests:remote-go:goTest -Pkestrel.goRun='TestCrossClient'
+./gradlew :kestrel-tests:remote-go:goTest -Pkestrel.goRun='TestQuickstart'
 ```
 
 ## Verification
@@ -79,12 +75,13 @@ The test establishes three independent things, and a pass needs all of them:
 2. **Client behaviour on the wire.** `request_observed` (`api_key: 0`, `at_least: 2`) requires the host to have
    observed at least two Produce requests, so the client **sent again** after the error, and `recovery` requires a clean
    response to a Produce after the fault within `within_millis: 30000`.
-3. **The application's own result.** The test fails if `produceRetrying` returns an error, so what the application saw
+3. **The application's own result.** The test fails if `produceWithRetries` returns an error, so what the application saw
    agrees with what the host recorded.
 
 The final check in the test is the rule that only `PASSED` is success: the run must be terminal, its outcome kind
-`PASSED`, with at least one assertion, **every** assertion passed. The test also requires the host to have judged
-exactly the three assertions of the definition.
+`PASSED`, with at least one assertion, **every** assertion passed. A pass that judged nothing is not a pass. (The
+conformance suite's [`crossclient_test.go`](../../../kestrel-tests/remote-go/conformance/crossclient_test.go), which runs
+the same definition, additionally requires exactly the three assertions of the definition to have been judged.)
 
 ## Expected result
 

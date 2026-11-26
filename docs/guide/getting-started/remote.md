@@ -66,13 +66,7 @@ The host is a child process with a small, fixed protocol. The test owns it:
 A host that is killed hard cannot clean up, and a run that was in flight never becomes a pass (the conformance suite
 proves this). A JVM that hangs but stays alive does not close the pipe: that is a stated limit of this model.
 
-The complete implementation of this lifecycle in Go is the excerpt below. It is an **excerpt** of
-[`harness_test.go`](../../../kestrel-tests/remote-go/conformance/harness_test.go), the harness that every test of the
-suite uses.
-
-```go title="harness_test.go (excerpt): start the host, hand it the credential verifier, wait for ready, stop it"
---8<-- "kestrel-tests/remote-go/conformance/harness_test.go:remote-host-lifecycle"
-```
+The Go implementation of this lifecycle is the first excerpt of the quickstart test below.
 
 ## Generated gRPC bindings
 
@@ -81,19 +75,20 @@ The schema is one file,
 `kestrel.remote.v1`; reference: [remote consumer API schema](../../generated/proto/remote-v1/remote-v1.md)). It defines
 the services `Host`, `Operations`, `Sessions`, `Events`, `State`, `Faults` and `Scenarios`.
 
-- **In this repository** the Go stubs are committed in
-  [`kestrel-tests/remote-go/remotev1`](../../../kestrel-tests/remote-go/remotev1), so a Go consumer builds with `go build` and no
-  code generation. After a schema change, regenerate them and commit the result:
+**In this repository** the Go stubs are committed in
+[`kestrel-tests/remote-go/remotev1`](../../../kestrel-tests/remote-go/remotev1), so a Go consumer builds with `go build`
+and no code generation. After a schema change, regenerate them and commit the result:
 
-  ```sh
-  ./gradlew :kestrel-tests:remote-go:generateRemoteBindings
-  ```
+```sh
+./gradlew :kestrel-tests:remote-go:generateRemoteBindings
+```
 
-  `./gradlew :kestrel-tests:remote-go:checkRemoteBindings` fails the build if the committed stubs differ from what the
-  schema generates (it is part of `check`).
-- **In another language**, generate bindings from the same `remote.proto` with that language's protobuf and gRPC
-  plugins. The schema is also served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`).
-  This repository verifies the Go bindings only; other languages are not covered by a conformance suite.
+`./gradlew :kestrel-tests:remote-go:checkRemoteBindings` fails the build if the committed stubs differ from what the
+schema generates (it is part of `check`).
+
+**In another language**, generate bindings from the same `remote.proto` with that language's protobuf and gRPC
+plugins. The schema is also served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`).
+This repository verifies the Go bindings only; other languages are not covered by a conformance suite.
 
 ## Run the complete scenario
 
@@ -101,32 +96,45 @@ The scenario is a single **definition** that is data, not code. It arms one faul
 partition 0 is answered with `NOT_LEADER_OR_FOLLOWER`, a retriable error) and states three assertions about what the
 host must have recorded:
 
-```textproto title="cross-client.textproto: the scenario definition (complete)"
+```textproto title="cross-client.textproto: the scenario definition (excerpt: the whole definition)"
 --8<-- "kestrel-tests/remote-go/contracts/cross-client.textproto:remote-scenario-definition"
 ```
 
-The test then creates a run, produces with an ordinary franz-go client, signals the workload and reads the outcome.
-The first excerpt is the Kafka client (the application under test, unmodified, with retries enabled); the second is
-the test; the third is the four calls it makes to the host.
+The test is **one complete file**,
+[`quickstart_test.go`](../../../kestrel-tests/remote-go/quickstart/quickstart_test.go). It uses only the generated
+`kestrel.remote.v1` bindings, gRPC and franz-go, no fixture of the conformance suite, so you can copy it into a Go
+module of your own (import the bindings you generated from `remote.proto` instead of `remotev1`, and keep the
+definition file where the test reads it). It starts the host, creates the run, runs an ordinary franz-go producer
+against the bootstrap servers the run publishes, signals the workload and judges the verdict.
 
-```go title="group_tx_test.go (excerpt): the application under test, an unmodified franz-go producer"
---8<-- "kestrel-tests/remote-go/conformance/group_tx_test.go:remote-franz-go-workload"
+??? example "Complete file: quickstart_test.go"
+
+    ```go title="quickstart_test.go (complete file)"
+    --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go"
+    ```
+
+The parts of it, as excerpts:
+
+```go title="quickstart_test.go (excerpt): start the host, hand it the credential verifier, wait for ready, stop it"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-start-host"
 ```
 
-```go title="crossclient_test.go (excerpt): the test"
---8<-- "kestrel-tests/remote-go/conformance/crossclient_test.go:remote-run-test"
+```go title="quickstart_test.go (excerpt): the application under test, an unmodified franz-go producer"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-workload"
 ```
 
-```go title="scenario_test.go (excerpt): create the run, wait for bootstrap servers, signal the workload, wait for the outcome"
---8<-- "kestrel-tests/remote-go/conformance/scenario_test.go:remote-run-helpers"
+```go title="quickstart_test.go (excerpt): create the run, produce, signal the workload, wait for the outcome"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-run"
 ```
 
-These are **excerpts of a test the build runs**, not a program you can paste into an empty directory: they use the
-fixture of the conformance package (`newFixture`, which starts the host as above). The complete runnable test is
-[`crossclient_test.go`](../../../kestrel-tests/remote-go/conformance/crossclient_test.go) with the helpers it names; it
-is executed in CI, so these excerpts cannot drift from working code. The same definition is run by an unmodified Apache
-Kafka producer in the Java suite
-([`CrossClientScenarioTest`](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/CrossClientScenarioTest.java)).
+```go title="quickstart_test.go (excerpt): the verdict"
+--8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-verdict"
+```
+
+The same definition is run by an unmodified Apache Kafka producer in the Java suite
+([`CrossClientScenarioTest`](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/CrossClientScenarioTest.java))
+and by the conformance suite
+([`crossclient_test.go`](../../../kestrel-tests/remote-go/conformance/crossclient_test.go)).
 
 ### Run it
 
@@ -134,11 +142,11 @@ From this repository (Go on the `PATH`, Java 17, a C compiler for `-race`). Grad
 host classpath and sets `KESTREL_JAVA`, `KESTREL_HOST_CLASSPATH` and `KESTREL_SIDECAR_EXECUTABLE` for the test:
 
 ```sh
-./gradlew :kestrel-tests:remote-go:goTest -Pkestrel.goRun='TestCrossClient'
+./gradlew :kestrel-tests:remote-go:goTest -Pkestrel.goRun='TestQuickstart'
 ```
 
-`-Pkestrel.goRun` is a regular expression passed to `go test -run`; without it the whole suite runs. On Windows, a
-`-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe` may be needed for pin-related tasks.
+`-Pkestrel.goRun` is a regular expression passed to `go test -run`; without it the whole suite runs, including this
+test. On Windows, a `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe` may be needed for pin-related tasks.
 
 Against the **pinned artifacts** (the host, the core, the backend and the sidecar come only from a verified pin, with
 `go` removed from the host's `PATH` so the packaged sidecar is the only possible one):
@@ -147,23 +155,23 @@ Against the **pinned artifacts** (the host, the core, the backend and the sideca
 ./gradlew :kestrel-dist:acceptPinnedRemote
 ```
 
-Without Gradle, set the variables the harness documents and run the test from `kestrel-tests/remote-go`:
+From a pin, without Gradle, set the two variables the test reads and run it with `go test`:
 
 ```sh
 export KESTREL_JAVA=/path/to/java
-export KESTREL_HOST_CLASSPATH=/path/to/kestrel-host-all.jar:/path/to/kestrel-core.jar:/path/to/kestrel-backend-kfake.jar:/path/to/sidecar-jar-for-your-platform.jar
-cd kestrel-tests/remote-go
-go test -count=1 -run 'TestCrossClient' ./conformance/
+export KESTREL_HOST_CLASSPATH=/path/to/kestrel-host-<version>-all.jar:/path/to/kestrel-core-<version>.jar:/path/to/kestrel-backend-kfake-<version>.jar:/path/to/kestrel-backend-kfake-sidecar-<version>-<platform>.jar
+go test -count=1 -run TestQuickstart ./quickstart/
 ```
 
 (`KESTREL_SIDECAR_EXECUTABLE` is optional: without it the host extracts the packaged sidecar. Use `;` instead of `:`
-in the classpath on Windows. A missing `KESTREL_JAVA` or `KESTREL_HOST_CLASSPATH` makes the suite fail, never skip.)
+in the classpath on Windows. A missing `KESTREL_JAVA` or `KESTREL_HOST_CLASSPATH` makes the test fail, never skip. The
+exact jar names are in your pin's `repo/` directory; see
+[pinned consumption](../../development/pinned-consumption.md#the-remote-host-in-a-pin-b1-54).)
 
 ### What you should see
 
 ```text
-ok  	github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/conformance	...s
-BUILD SUCCESSFUL
+ok  	github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/quickstart	...s
 ```
 
 The test passes only if the run is **terminal**, its outcome kind is `PASSED`, it carries at least one assertion, and

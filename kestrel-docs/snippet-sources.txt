@@ -9,3 +9,4 @@ kestrel-tests/remote-go/conformance/group_tx_test.go
 kestrel-tests/remote-go/conformance/harness_test.go
 kestrel-tests/remote-go/contracts/cross-client.textproto
 kestrel-consumer-acceptance/settings.gradle.kts
+kestrel-tests/remote-go/quickstart/quickstart_test.go
