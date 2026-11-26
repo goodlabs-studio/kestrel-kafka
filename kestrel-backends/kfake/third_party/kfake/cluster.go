@@ -920,6 +920,22 @@ func (c *Cluster) Woken() bool {
 	return c.currentReq != nil && c.currentReq.woken
 }
 
+// WokenPeerGone is solely valid from within a control function; it reports whether the request the function was given is a parked
+// Fetch whose client connection has ended, so that nobody is left to be answered. KESTREL patch 5.
+func (c *Cluster) WokenPeerGone() bool {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
+	if c.currentReq == nil || c.currentReq.cc == nil {
+		return false
+	}
+	select {
+	case <-c.currentReq.cc.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // KeepControl marks the currently running control function to be kept even if
 // you handle the request and return true. This can be used to continuously
 // control requests without needing to re-add control functions manually.

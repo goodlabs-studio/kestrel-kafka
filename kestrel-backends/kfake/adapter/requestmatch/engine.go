@@ -386,10 +386,12 @@ func (e *Engine) matchLocked(req Request, include func(*armed) bool) []fire {
 // (Selector.IncludePending). The request is the one already observed: the same id, and no new observation event, so a rule counts
 // it once, here. A rule armed before it arrived has already counted it and is not given it again.
 func (e *Engine) observeWake(r kmsg.Request) {
+	// A Fetch whose client has gone is answered to nobody: a rule must not spend its fire on it.
+	gone := e.c.WokenPeerGone()
 	e.mu.Lock()
 	p := e.pend[r]
 	delete(e.pend, r)
-	if p == nil {
+	if p == nil || gone {
 		e.mu.Unlock()
 		return
 	}

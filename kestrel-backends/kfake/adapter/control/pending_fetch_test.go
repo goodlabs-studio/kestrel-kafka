@@ -198,3 +198,32 @@ func TestIncludePendingIsRefusedWhereItCannotBeHonoured(t *testing.T) {
 		t.Fatal("a disconnect of a pending request is not proven: the rule must be refused")
 	}
 }
+
+// A parked Fetch whose client has gone is answered to nobody. A rule that asks for pending requests does not spend its single fire on
+// it: the Fetch that arrives afterwards is the one it acts on.
+func TestAPendingRuleIsNotSpentOnAFetchWhoseClientHasGone(t *testing.T) {
+	h, _, addrs := pendingHarness(t)
+	gone, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RequestRetries(0), kgo.MaxVersions(kversion.V3_0_0()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = parkedFetch(gone)
+	h.collectUntil("s1", isFetchObserved)
+	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+		Rule: pendingFetchRule("late", 70, true, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY)}); err != nil {
+		t.Fatal(err)
+	}
+	gone.Close()
+	time.Sleep(500 * time.Millisecond) // the broker notices the closed connection
+	produceToT(t, addrs)
+	time.Sleep(500 * time.Millisecond) // the parked Fetch wakes
+
+	live, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RequestRetries(0), kgo.MaxVersions(kversion.V3_0_0()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if next := <-parkedFetch(live); next.err != nil || next.topLevel != 70 {
+		t.Fatalf("the rule was spent on a Fetch nobody was waiting for: %+v", next)
+	}
+}
