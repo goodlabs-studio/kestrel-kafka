@@ -88,6 +88,12 @@ func (s *connStall) readLimit(want int) (limit int, atBoundary bool) {
 
 // writeThrough writes p to the socket, stopping at the output boundary of a stall until it is released.
 func (c *tconn) writeThrough(p []byte) (int, error) {
+	n, err := c.writeStalled(p)
+	c.recordWrite(len(p), n, err)
+	return n, err
+}
+
+func (c *tconn) writeStalled(p []byte) (int, error) {
 	s := c.stall
 	if s != nil && s.spec.paced() && !s.isReleased() {
 		return c.writePaced(p)

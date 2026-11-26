@@ -137,8 +137,8 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 	}
 	for id := range got {
 		held := strings.Contains(id, ".hold.") || strings.Contains(id, ".withhold.")
-		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") {
-			t.Errorf("%s: only release on signal or after a bound is proven", id)
+		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") && !strings.HasSuffix(id, ".survive-peer-close") {
+			t.Errorf("%s: only release on signal, after a bound or retention across a peer close is proven", id)
 		}
 	}
 }

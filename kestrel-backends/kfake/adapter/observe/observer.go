@@ -285,12 +285,19 @@ func (o *Observer) RecordResponseWithheld(holdID, ruleID, requestID string, appl
 // RecordResponseReleased records that a withheld response was released (to be written) or dropped, caused by its
 // ResponseWithheld. It returns the sequence of the event, or 0.
 func (o *Observer) RecordResponseReleased(holdID, requestID, state, cause string, withheld uint64) uint64 {
+	return o.RecordResponseReleasedDelivery(holdID, requestID, state, cause, withheld, "", "", "", "")
+}
+
+// RecordResponseReleasedDelivery is RecordResponseReleased for a released response that was retained across the peer's close: it
+// carries what became of the write (outcome, the peer close observed before it, the attempt and the class of its error), all empty
+// for a response that was not retained.
+func (o *Observer) RecordResponseReleasedDelivery(holdID, requestID, state, cause string, withheld uint64, outcome, peerClose, attempt, errorClass string) uint64 {
 	if withheld == 0 {
 		return 0
 	}
 	ev, _ := o.record(recorder.Event{
 		Kind: recorder.KindResponseReleased, RequestID: requestID, HoldID: holdID, HoldState: state, HoldCause: cause,
-		CausedBy: withheld,
+		CausedBy: withheld, DeliveryOutcome: outcome, DeliveryPeerClose: peerClose, DeliveryAttempt: attempt, DeliveryErrorClass: errorClass,
 	})
 	return ev.Seq
 }

@@ -742,6 +742,13 @@ message RuleAction {
     // the cluster changed is answered with what the cluster said before (a snapshot acquired or captured earlier). Needs the replay
     // capability of the API as well as the withhold cell. Not set is the genuine response.
     optional string replace_with_snapshot = 2;
+    // Retain the response across the peer's close (ADR-0015 amendment, "retention across a peer close"): a close of the peer's end
+    // does not resolve the hold, the transport records the close and keeps its own end open, and a release attempts the write and
+    // records what became of it (ResponseDelivery). The bound is required (1 to 60000 ms): when it passes with the hold unresolved
+    // the response is dropped (HOLD_CAUSE_RETENTION_EXPIRED). Not set is the default of section 3a: a lost connection discards the
+    // hold. Additive within version 2; capability fault.before-send.withhold.api-N.survive-peer-close, advertised per API with the
+    // observation field observation.field.response-released.delivery. Excludes release_after_millis and replace_with_snapshot.
+    optional uint32 retain_on_peer_close_millis = 3;
   }
   // Close the connection of the matched request with a TCP reset (RST) instead of an orderly close, so the peer
   // sees "connection reset" and never a clean end of stream (D2-03). Same phases as Disconnect; additive within
@@ -844,6 +851,47 @@ enum HoldCause {
   HOLD_CAUSE_SESSION_CLOSED = 3;
   // The release bound of a timed hold passed first (D2-09, D2-10): a release, never a discard.
   HOLD_CAUSE_BOUND_EXPIRED = 4;
+  // The retention bound of a response retained across the peer's close passed first: a discard, nothing is written.
+  HOLD_CAUSE_RETENTION_EXPIRED = 5;
+}
+
+// What became of the write of a retained response that was released. A claim about the socket, never about the peer: the peer's own
+// receipt is the only witness of receipt, and nothing is ever claimed on a connection whose close was observed first.
+enum ResponseDeliveryOutcome {
+  RESPONSE_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  // No peer close had been observed when the write began and every byte was accepted by the socket.
+  RESPONSE_DELIVERY_OUTCOME_WRITTEN = 1;
+  // No peer close had been observed when the write began and the socket write failed (error_class).
+  RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED = 2;
+  // A peer close had been observed before the write began (peer_close). No delivery is claimed, whatever the attempt.
+  RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED = 3;
+}
+
+enum PeerCloseKind {
+  PEER_CLOSE_KIND_UNSPECIFIED = 0;
+  // End of stream: an orderly close or a half close (the transport cannot tell them apart).
+  PEER_CLOSE_KIND_FIN = 1;
+  PEER_CLOSE_KIND_RST = 2;
+  // Any other failure of the read that ended the stream.
+  PEER_CLOSE_KIND_READ_ERROR = 3;
+}
+
+enum WriteAttempt {
+  WRITE_ATTEMPT_UNSPECIFIED = 0;
+  // Nothing was written (a reset peer is never written to).
+  WRITE_ATTEMPT_NOT_ATTEMPTED = 1;
+  // The socket accepted every byte: a hand-off, not receipt.
+  WRITE_ATTEMPT_ACCEPTED = 2;
+  WRITE_ATTEMPT_FAILED = 3;
+}
+
+message ResponseDelivery {
+  ResponseDeliveryOutcome outcome = 1;
+  // Set for PEER_CLOSED only.
+  optional PeerCloseKind peer_close = 2;
+  WriteAttempt attempt = 3;
+  // A coarse class of the error of a failed attempt (closed, reset, timeout, broken-pipe, short-write, other); never the error text.
+  optional string error_class = 4;
 }
 
 message HoldResolution {
@@ -851,6 +899,8 @@ message HoldResolution {
   string request_id = 2;
   HoldState state = 3;
   HoldCause cause = 4;
+  // Set for a released retained response (capability observation.field.response-released.delivery); not set means no retention.
+  optional ResponseDelivery delivery = 5;
 }
 
 message ReleaseHoldRequest {
@@ -1205,6 +1255,9 @@ message ScenarioEvent {
     string request_id = 2;
     HoldState state = 3;
     HoldCause cause = 4;
+    // Set for a released retained response, recorded when its write attempt has ended (capability
+    // observation.field.response-released.delivery). Not set means the response was not retained: its release is recorded before its write.
+    optional ResponseDelivery delivery = 5;
   }
   oneof body {
     RuleArmed rule_armed = 10;

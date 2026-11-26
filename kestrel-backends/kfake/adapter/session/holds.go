@@ -99,15 +99,67 @@ func startBound(h *hold.Hold, after time.Duration) {
 	}()
 }
 
-// holdResolved records a resolution, once, before the hold's waiters wake.
+// holdResolved records a resolution, once, before the hold's waiters wake. The resolution of a retained response that was released is
+// recorded when its write attempt has ended, with the delivery (hold.Hold.Complete).
 func (s *Session) holdResolved(h *hold.Hold, res hold.Resolution) {
 	state, cause := res.State.String(), string(res.Cause)
 	switch h.Kind() {
 	case hold.KindRequest:
 		s.obs.RecordRequestHoldResolved(h.ID(), h.Rule(), h.Request(), h.Connection(), state, cause, h.Cause(), h.Gen())
 	case hold.KindResponse:
+		if d := h.Delivery(); d != nil {
+			s.obs.RecordResponseReleasedDelivery(h.ID(), h.Request(), state, cause, h.Cause(), d.Outcome, d.PeerClose, d.Attempt, d.ErrorClass)
+			return
+		}
 		s.obs.RecordResponseReleased(h.ID(), h.Request(), state, cause, h.Cause())
 	}
+}
+
+// withholdRetained is the response hold of a rule that asks for retention across the peer's close (ADR-0015 amendment). It runs in
+// the writer of the connection of the request, with the response about to be written. The close of the peer does not resolve it: the
+// hold ends by release, by the retention bound (a discard, cause RETENTION_EXPIRED) or by the close of the session. A response
+// retained is recorded released only once its write attempt has ended, with what became of it.
+func (s *Session) withholdRetained(p *pendingFault, conn string, size int, closedAlready bool) (bool, func(hold.Delivery)) {
+	s.retainFired(p.rule)
+	if closedAlready {
+		// The peer's close was observed before the response could be retained, so the transport had already closed its end: nothing
+		// is written and the hold is born lost, exactly as a hold without retention (section 3a). Retention applies from the moment a
+		// hold exists, which a scenario establishes by waiting for the rule's FaultApplied before it drops the client.
+		lost := make(chan struct{})
+		close(lost)
+		return s.withholdResponse(p, lost, conn), nil
+	}
+	h, err := s.holds.BeginRetained(p.rule, p.gen, p.request, conn, size)
+	if err != nil {
+		// Never a silent drop: the session fails, and the genuine response is written as it is, recorded as a response written.
+		s.obs.Fail(fmt.Errorf("rule %s: the response cannot be retained: %w", p.rule, err))
+		return true, nil
+	}
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
+	p.appliedSeq = applied
+	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
+	h.Establish(withheld)
+	startRetention(h, p.retain)
+	<-h.Decided()
+	if res, _ := h.Current(); res.State != hold.Released {
+		<-h.Done()
+		return false, nil
+	}
+	return true, h.Complete
+}
+
+// startRetention discards a retained response by itself once its retention bound has passed, unless something else resolved it first
+// (a racer of the compare-and-set like a release).
+func startRetention(h *hold.Hold, bound time.Duration) {
+	timer := time.NewTimer(bound)
+	go func() {
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			h.Resolve(hold.Discarded, hold.CauseRetentionExpired)
+		case <-h.Done():
+		}
+	}()
 }
 
 // Release releases what the rule holds now and returns the established resolution of every hold the rule has made,

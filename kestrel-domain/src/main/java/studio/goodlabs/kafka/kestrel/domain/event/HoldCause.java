@@ -14,5 +14,10 @@ public enum HoldCause {
     /** The session closed with the hold unresolved. */
     SESSION_CLOSED,
     /** The release bound of a timed hold passed first (D2-09, D2-10): a release, never a discard. */
-    BOUND_EXPIRED
+    BOUND_EXPIRED,
+    /**
+     * The retention bound of a response retained across the peer's close passed first (ADR-0015 amendment): a discard, nothing
+     * is written. Only a hold that asked for retention ends this way.
+     */
+    RETENTION_EXPIRED
 }

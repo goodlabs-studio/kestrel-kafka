@@ -604,6 +604,11 @@ public sealed interface ScenarioEvent {
      * a {@code ResponseWritten} follows) or {@link HoldState#DISCARDED} (dropped because the connection was lost or the
      * session closed; no {@code ResponseWritten} follows, and the effect of the request is never undone). Caused by its
      * {@code ResponseWithheld}.
+     *
+     * <p>{@code delivery} is present only for a response retained across the peer's close and released (capability
+     * {@code observation.field.response-released.delivery}). That resolution is recorded when the write attempt has ended,
+     * so it describes it; a {@code ResponseWritten} exists only for {@link ResponseDelivery.Outcome#WRITTEN}. Absent means
+     * the response was not retained and nothing is claimed about its write.
      */
     record ResponseReleased(
             EventId eventId,
@@ -613,14 +618,25 @@ public sealed interface ScenarioEvent {
             RequestId requestId,
             HoldState state,
             HoldCause cause,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            Optional<ResponseDelivery> delivery)
             implements ScenarioEvent {
+        public ResponseReleased(
+                EventId eventId, long sequence, Instant timestamp, HoldId holdId, RequestId requestId, HoldState state,
+                HoldCause cause, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, holdId, requestId, state, cause, causedBy, Optional.empty());
+        }
+
         public ResponseReleased {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "ResponseReleased", "ResponseWithheld");
             Objects.requireNonNull(holdId, "holdId");
             Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(delivery, "delivery");
             HoldOutcome.checkResolution(state, cause);
+            if (delivery.isPresent() && state != HoldState.RELEASED) {
+                throw new IllegalArgumentException("only a released response was written to: a discard has no delivery");
+            }
         }
     }
 }

@@ -43,6 +43,13 @@ public final class ObservationCapabilities {
     public static final CapabilityId RESPONSE_ERRORS = field("response-written.errors");
     public static final CapabilityId REQUEST_BYTES = field("request-observed.bytes");
     public static final CapabilityId RESPONSE_BYTES = field("response-written.bytes");
+    /**
+     * What became of the write of a retained response that was released ({@code ResponseReleased.delivery},
+     * {@code HoldOutcome.delivery}; ADR-0015 amendment, "retention across a peer close"): written, failed, or not claimed
+     * because the peer's close had been observed first. Advertised only with a retention cell, and read from the transport's own
+     * attempt, never inferred.
+     */
+    public static final CapabilityId RESPONSE_RELEASED_DELIVERY = field("response-released.delivery");
 
     /**
      * The details of a request that its API and version carry (ADR-0006, amendment of #56), one capability each, read from

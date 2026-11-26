@@ -162,6 +162,8 @@ const (
 	RequestHoldResolved = "observation.event.request-hold-resolved"
 	ResponseWithheld    = "observation.event.response-withheld"
 	ResponseReleased    = "observation.event.response-released"
+	// ResponseReleasedDelivery is the field of ResponseReleased that says what became of the write of a retained response.
+	ResponseReleasedDelivery = "observation.field.response-released.delivery"
 
 	// ProducerIdentity is a typed field of RequestObserved, advertised with its contract
 	// (ADR-0006).
@@ -216,6 +218,11 @@ var SignalHoldAPIs = []int16{
 	MetadataAPI, ListOffsetsAPI, OffsetFetchAPI, FindCoordinatorAPI, ApiVersionsAPI,
 	FetchAPI, JoinGroupAPI, HeartbeatAPI, CreateTopicsAPI, DeleteTopicsAPI, InitProducerIdAPI, AddPartitionsToTxnAPI, TxnOffsetCommitAPI,
 }
+
+// SurvivePeerCloseAPIs are the APIs whose withheld response can be retained across the close of the peer's end: the ones the
+// retained response contract drives with a raw client (Produce, Metadata, OffsetCommit and FindCoordinator). The mechanism is the
+// transport's, the same for every API; a cell is advertised only where it is proven.
+var SurvivePeerCloseAPIs = []int16{ProduceAPI, MetadataAPI, OffsetCommitAPI, FindCoordinatorAPI}
 
 // ProduceAPI and OffsetCommitAPI are the APIs whose faults are advertised.
 const (
@@ -515,6 +522,10 @@ func Advertised() []string {
 	for _, api := range SignalHoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
+	for _, api := range SurvivePeerCloseAPIs {
+		ids = append(ids, SurvivePeerCloseID(api))
+	}
+	ids = append(ids, ResponseReleasedDelivery)
 	for _, code := range ErrorCodes {
 		ids = append(ids, ErrorID(PhaseBeforeApply, ProduceAPI, code))
 	}
@@ -650,6 +661,14 @@ func HoldBoundID(api int16) string {
 // signal or a bound has passed (D2-09, D2-10).
 func WithholdBoundID(api int16) string {
 	return fmt.Sprintf("fault.%s.withhold.api-%d.bound", PhaseBeforeSend, api)
+}
+
+// SurvivePeerCloseID is the capability to retain the genuine response of a request of api across the close of the peer's end, so
+// that a release attempts the write and records what became of it (ADR-0015 amendment, "retention across a peer close"). It is
+// advertised only together with the hold cell of the same API and the observation it needs, and is proven by the retained
+// response contract.
+func SurvivePeerCloseID(api int16) string {
+	return fmt.Sprintf("fault.%s.withhold.api-%d.survive-peer-close", PhaseBeforeSend, api)
 }
 
 // MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.

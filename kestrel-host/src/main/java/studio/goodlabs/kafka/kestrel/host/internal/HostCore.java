@@ -108,7 +108,8 @@ public final class HostCore {
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
     /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
-    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1");
+    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1",
+            "fault.hold.retain.v1");
     /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
     /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */
@@ -931,11 +932,13 @@ public final class HostCore {
                     List<HoldOutcome> outcomes = faultOf(session, ruleId).release();
                     RemoteProto.ReleaseHoldResult.Builder result = RemoteProto.ReleaseHoldResult.newBuilder().setRuleId(ruleId);
                     for (HoldOutcome outcome : outcomes) {
-                        result.addHolds(RemoteProto.HoldOutcome.newBuilder()
+                        RemoteProto.HoldOutcome.Builder holdOutcome = RemoteProto.HoldOutcome.newBuilder()
                                 .setHoldId(outcome.hold().value())
                                 .setRequestId(outcome.request().value())
                                 .setState(RemoteFaults.toWire(outcome.state()))
-                                .setCause(RemoteFaults.toWire(outcome.cause())));
+                                .setCause(RemoteFaults.toWire(outcome.cause()));
+                        outcome.delivery().ifPresent(d -> holdOutcome.setDelivery(RemoteFaults.toWire(d)));
+                        result.addHolds(holdOutcome);
                     }
                     return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                             .setState(RemoteProto.OperationState.SUCCEEDED).setReleaseHold(result);

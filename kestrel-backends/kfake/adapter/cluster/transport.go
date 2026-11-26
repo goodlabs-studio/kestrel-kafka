@@ -302,6 +302,11 @@ type frame struct {
 	// until the hold is resolved, and says whether the response is to be written (released) or dropped. lost is
 	// closed when the connection is lost, so a hold can resolve on it; conn is the connection's id.
 	holdResponse func(lost <-chan struct{}, conn string) (release bool)
+	// holdRetained retains the response across the peer's close (retained.go).
+	holdRetained RetainedResponse
+	// noDelivery is set when a peer close was observed before the retained response's write began: the write is attempted and
+	// recorded as an attempt, and no ResponseWritten is recorded, because no delivery is claimed on a terminated connection.
+	noDelivery bool
 }
 
 func (t *Transport) observer() TransportObserver {
@@ -618,6 +623,18 @@ type tconn struct {
 	peerGone bool
 	closed   bool
 	cause    *closeCause
+
+	// peerClose is how the peer's end was seen to close, when the read that ended the stream said so (retained.go); guarded by mu.
+	peerClose string
+	// retained counts the responses of this connection retained across a peer close that are still unresolved or being written. While
+	// it is above zero the close that follows a peer close is recorded at once but the socket is closed only when the last ends.
+	retained        int
+	rawClosePending bool
+	// writingRetained is set from the write attempt of a retained response to the end of its recording, so that the close of the
+	// connection is never recorded between them: a response written is never followed by a close that precedes it in the trace.
+	writingRetained bool
+	deferredEmit    func()
+	probe           *writeProbe
 }
 
 // KestrelTrusted tells the patched kfake (third_party/kfake/PATCHES.md, patch 1) that the connection is the backend's own and
@@ -701,6 +718,9 @@ func (c *tconn) countHandshake() {
 func (c *tconn) noteReadError(err error) {
 	c.mu.Lock()
 	c.peerGone = true
+	if c.peerClose == "" {
+		c.peerClose = classifyPeerClose(err)
+	}
 	c.mu.Unlock()
 	var ne net.Error
 	if !(errors.As(err, &ne) && ne.Timeout()) {
@@ -812,6 +832,15 @@ func (c *tconn) Write(p []byte) (int, error) {
 			return 0, net.ErrClosed
 		}
 	}
+	if f.holdRetained != nil {
+		proceed, done := c.retainResponse(f, len(p))
+		if !proceed {
+			return 0, net.ErrClosed
+		}
+		if done != nil {
+			defer done()
+		}
+	}
 	if f.withhold != nil {
 		// The request is applied; the acknowledgment is not written, and the connection is lost.
 		seq := f.withhold()
@@ -876,7 +905,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 			n, werr := c.writeThrough(replaced)
 			if werr == nil && n == len(replaced) {
 				n = len(wire) // the caller wrote what kfake gave it, whole
-				if c.observed {
+				if c.observed && !f.noDelivery {
 					if obs := c.t.observer(); obs != nil {
 						errs, derr := decodeResponse(f.api, f.version, replaced[4:], c.t.resolve)
 						if derr != nil {
@@ -914,7 +943,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 	if err == nil && n == len(p) && len(p) != len(orig) {
 		n = len(orig) // the caller wrote what kfake gave it, whole
 	}
-	if err == nil && n == len(orig) && c.observed {
+	if err == nil && n == len(orig) && c.observed && !f.noDelivery {
 		if obs := c.t.observer(); obs != nil {
 			errs, derr := decodeResponse(f.api, f.version, p[4:], c.t.resolve)
 			if derr != nil {
@@ -971,6 +1000,17 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	if cause == nil && !gone {
 		refusedAuthentication = c.authenticationFailure()
 	}
+	// A peer close while a response is retained across it is recorded now, and the socket stays open until the last retained
+	// response ends: a half-closed peer can still be written to, and an attempt is then an attempt and not a write to a socket the
+	// transport itself closed (ADR-0015 amendment, retention across a peer close). Any other close, and a cluster that is being
+	// released, closes the socket at once.
+	deferRaw := false
+	if cause == nil && c.peerClose != "" && c.retained > 0 {
+		c.t.mu.Lock()
+		deferRaw = !c.t.shutdown
+		c.t.mu.Unlock()
+		c.rawClosePending = deferRaw
+	}
 	var inFlight []*frame
 	for _, f := range c.queue {
 		// A request already bound whose connection closes is kept, in the same step, for a hold that has not asked yet:
@@ -1001,7 +1041,10 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 			obs.Defect(errors.New("transport: the connection cannot be reset (no SO_LINGER); it was closed in order"))
 		}
 	}
-	err := c.Conn.Close()
+	var err error
+	if !deferRaw {
+		err = c.Conn.Close()
+	}
 
 	c.t.mu.Lock()
 	// Leaving the live connections and entering the orphans is one step: a request kfake starts handling
@@ -1022,16 +1065,27 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	}
 
 	if obs != nil && c.observed {
-		switch {
-		case cause != nil && cause.reason != 0:
-			obs.ConnectionClosed(cause.requestID, c.id, cause.reason, cause.seq)
-		case cause != nil:
-			obs.ConnectionClosed(cause.requestID, c.id, CloseFault, cause.seq)
-		case shutdown && !gone:
-			obs.ConnectionClosed("", c.id, CloseShutdown, 0)
-		default:
-			obs.ConnectionClosed("", c.id, ClosePeer, 0)
+		emit := func() {
+			switch {
+			case cause != nil && cause.reason != 0:
+				obs.ConnectionClosed(cause.requestID, c.id, cause.reason, cause.seq)
+			case cause != nil:
+				obs.ConnectionClosed(cause.requestID, c.id, CloseFault, cause.seq)
+			case shutdown && !gone:
+				obs.ConnectionClosed("", c.id, CloseShutdown, 0)
+			default:
+				obs.ConnectionClosed("", c.id, ClosePeer, 0)
+			}
 		}
+		c.mu.Lock()
+		if c.writingRetained {
+			// A retained response is being written: the close is recorded when its write and its record have ended.
+			c.deferredEmit = emit
+			c.mu.Unlock()
+			return err
+		}
+		c.mu.Unlock()
+		emit()
 	}
 	return err
 }
