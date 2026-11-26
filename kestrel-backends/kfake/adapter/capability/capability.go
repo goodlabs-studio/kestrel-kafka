@@ -327,7 +327,10 @@ var MutationTriggerKinds = map[string][]int16{
 // Each is driven through the response read exactly as encoded and through a state witness by the partial-error contract.
 var PartialErrorCodes = map[int16][]int16{
 	ProduceAPI:      {3, 6, 7, 10},
-	OffsetCommitAPI: {12, 15, 16},
+	OffsetCommitAPI: {-1, 12, 15, 16},
+	// A batched OffsetFetch (version 8 and later) fails the entry of the group the rule selects and fetches the others (the codes are
+	// those a group's entry can report; OffsetFetchErrorCodes lists what a whole request can carry).
+	OffsetFetchAPI: {14, 15, 16},
 }
 
 // PartialErrorID is the capability of a rule that reports code for only the selected partitions of api at phase.

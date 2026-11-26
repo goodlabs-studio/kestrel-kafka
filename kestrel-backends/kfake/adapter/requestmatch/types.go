@@ -92,6 +92,10 @@ type Request struct {
 	// GroupID is the consumer group the request addresses, empty for a request that carries none. Unlike
 	// Group it is present in every version of the request kind (OffsetCommit version 0 has no member).
 	GroupID string
+	// GroupIDs are all the consumer groups the request names, in wire order: one for a request of one group, several for a batched
+	// OffsetFetch (version 8 and later) or a FindCoordinator that asks for several groups at once. A rule that selects a group matches
+	// a request when the group is GroupID or is among GroupIDs (ADR-0015 amendment, "group scope of a batched request").
+	GroupIDs []string
 	// Bytes is the size of the request frame without its 4-byte length prefix, nil when the
 	// transport could not attribute a frame to the request. It is read from the wire, not computed.
 	Bytes *int
@@ -108,6 +112,7 @@ type Request struct {
 func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
 	r.Topics = append([]string(nil), r.Topics...)
+	r.GroupIDs = append([]string(nil), r.GroupIDs...)
 	r.Producer = r.Producer.clone()
 	r.Group = r.Group.clone()
 	r.Details = r.Details.clone()

@@ -15,16 +15,24 @@ import (
 
 // PartialSpec selects what fails: the partition of topic, any partition when Partition is negative, any topic when Topic is
 // empty.
+//
+// For a request whose entities are consumer groups, a batched OffsetFetch (version 8 and later), Group selects the group: the
+// selected group's entry is answered with Code and the other groups are fetched normally.
 type PartialSpec struct {
 	Topic     string
 	Partition int32
 	Code      int16
+	Group     string
 }
 
 type removedEntry struct {
 	Topic     string
 	TopicID   [16]byte
 	Partition int32
+	// Group and Index name a removed group of a batched OffsetFetch and its position in the request, so the entry that answers
+	// it takes the same place in the response.
+	Group string
+	Index int
 }
 
 // PartialResult is what rewriting a request for a partial error did.
@@ -58,6 +66,9 @@ func (s PartialSpec) selects(topic string, partition int32) bool {
 
 // rewritePartial removes the selected partitions from r in place, so kfake never applies them.
 func (c *Cluster) rewritePartial(r kmsg.Request, spec PartialSpec) PartialResult {
+	if of, ok := r.(*kmsg.OffsetFetchRequest); ok {
+		return rewriteOffsetFetchGroups(of, spec.Group)
+	}
 	return c.rewriteWhere(r, func(topic string, partition int32, _ int) bool { return spec.selects(topic, partition) })
 }
 
@@ -118,6 +129,39 @@ func (c *Cluster) rewriteWhere(r kmsg.Request, selected func(topic string, parti
 		return PartialResult{OK: true, Removed: removed}
 	}
 	return PartialResult{}
+}
+
+// rewriteOffsetFetchGroups removes the entries of group from a batched OffsetFetch (version 8 and later), in place, so kfake never
+// answers them. A request of one group, or one that names no such group, has nothing to remove: it is answered as a whole when
+// its only group is the selected one, and fails closed otherwise.
+func rewriteOffsetFetchGroups(req *kmsg.OffsetFetchRequest, group string) PartialResult {
+	if group == "" {
+		return PartialResult{}
+	}
+	if req.Version < 8 {
+		// One group in the request: the selected group is all of it.
+		if req.Group == group {
+			return PartialResult{OK: true, Whole: true, Removed: []removedEntry{{Group: group}}}
+		}
+		return PartialResult{}
+	}
+	var kept []kmsg.OffsetFetchRequestGroup
+	var removed []removedEntry
+	for i, g := range req.Groups {
+		if g.Group == group {
+			removed = append(removed, removedEntry{Group: g.Group, Index: i})
+		} else {
+			kept = append(kept, g)
+		}
+	}
+	if len(removed) == 0 {
+		return PartialResult{}
+	}
+	if len(kept) == 0 {
+		return PartialResult{OK: true, Whole: true, Removed: removed}
+	}
+	req.Groups = kept
+	return PartialResult{OK: true, Removed: removed}
 }
 
 // rewriteResponse decodes the response frame p (size, correlation id, [tagged fields], body), lets edit change it and encodes
@@ -189,8 +233,17 @@ func mergePartial(api, version int16, p []byte, removed []removedEntry, code int
 				part.Partition, part.ErrorCode = e.Partition, code
 				rr.Topics[idx].Partitions = append(rr.Topics[idx].Partitions, part)
 			}
+		case *kmsg.OffsetFetchResponse:
+			for _, e := range removed {
+				entry := kmsg.NewOffsetFetchResponseGroup()
+				entry.Group, entry.ErrorCode = e.Group, code
+				at := min(e.Index, len(rr.Groups))
+				rr.Groups = append(rr.Groups, kmsg.OffsetFetchResponseGroup{})
+				copy(rr.Groups[at+1:], rr.Groups[at:])
+				rr.Groups[at] = entry
+			}
 		default:
-			return fmt.Errorf("transport: api %d has no partitions a partial error can be merged into", api)
+			return fmt.Errorf("transport: api %d has no entities a partial error can be merged into", api)
 		}
 		return nil
 	})

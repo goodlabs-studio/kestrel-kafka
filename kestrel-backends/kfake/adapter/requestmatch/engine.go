@@ -3,6 +3,7 @@ package requestmatch
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -259,6 +260,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	group := groupMemberOf(r)
 	details := detailsOf(e.c, r)
 	groupID, _ := groupIDOf(r)
+	groupIDs := groupIDsOf(r)
 	node := e.c.CurrentNode()
 	var bytes *int
 	e.mu.Lock()
@@ -293,6 +295,7 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 		Group:        group,
 		Details:      details,
 		GroupID:      groupID,
+		GroupIDs:     groupIDs,
 		Bytes:        bytes,
 		Connection:   connection,
 
@@ -353,7 +356,7 @@ type fire struct {
 // topic-partition for topic-partition scope.
 func (a *armed) keysFor(req Request) []string {
 	sel := a.rule.Selector
-	if sel.Group != "" && req.GroupID != sel.Group {
+	if sel.Group != "" && req.GroupID != sel.Group && !slices.Contains(req.GroupIDs, sel.Group) {
 		return nil
 	}
 	if sel.Broker != nil && req.Node != *sel.Broker {

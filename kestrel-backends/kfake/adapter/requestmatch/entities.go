@@ -72,8 +72,8 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 		// The consumer group whose offsets the transaction commits (the transactional id is another key).
 		return req.Group, true
 	case *kmsg.OffsetFetchRequest:
-		// One group before version 8, a list from it; a request for several groups names no single one a rule could
-		// select by, so it is never matched by group.
+		// One group before version 8, a list from it. A request for several groups has no single GroupID; a rule that selects
+		// one of them matches it through groupIDsOf.
 		if req.Version >= 8 {
 			if len(req.Groups) != 1 {
 				return "", false
@@ -83,8 +83,7 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 		return req.Group, true
 	case *kmsg.FindCoordinatorRequest:
 		// A group lookup names its group in the key (one key before version 4, a list from it). A request for a
-		// transactional id, or for several keys at once, names no single group a rule could select by, so it is
-		// never matched by group: it is not guessed at.
+		// transactional id names no group, and one for several keys has no single GroupID (groupIDsOf lists them).
 		if req.CoordinatorType != 0 {
 			return "", false
 		}
@@ -97,6 +96,33 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 		return req.CoordinatorKey, true
 	}
 	return "", false
+}
+
+// groupIDsOf is every consumer group a request names, in wire order, for the APIs a rule can select by group: the group of a request
+// of one group, the groups of a batched OffsetFetch (version 8 and later), the group keys of a FindCoordinator (a transactional id
+// key is no group).
+func groupIDsOf(r kmsg.Request) []string {
+	switch req := r.(type) {
+	case *kmsg.OffsetFetchRequest:
+		if req.Version >= 8 {
+			groups := make([]string, 0, len(req.Groups))
+			for _, g := range req.Groups {
+				groups = append(groups, g.Group)
+			}
+			return groups
+		}
+	case *kmsg.FindCoordinatorRequest:
+		if req.CoordinatorType != 0 {
+			return nil
+		}
+		if req.Version >= 4 {
+			return append([]string(nil), req.CoordinatorKeys...)
+		}
+	}
+	if g, ok := groupIDOf(r); ok {
+		return []string{g}
+	}
+	return nil
 }
 
 // hasGroup reports whether requests of this API can be selected by group.

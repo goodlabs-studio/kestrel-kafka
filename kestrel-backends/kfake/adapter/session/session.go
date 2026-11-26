@@ -207,6 +207,7 @@ type pendingFault struct {
 	appliedSeq  uint64
 	topic       string // what an ActionReturnPartitionError selects: the topic ("" for any) and the partition (-1 for any)
 	part        int32
+	group       string // what an ActionReturnPartitionError selects in a batched request of consumer groups: the group
 	matched     uint64 // sequence of the RuleMatched event
 	gen         uint64 // the arming of the rule that matched (a hold belongs to it)
 }
@@ -536,7 +537,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, retain: r.RetainOnPeerClose, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, retain: r.RetainOnPeerClose, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition), group: r.Group}
 	switch {
 	case s.pending == nil:
 		s.pending = p
@@ -619,7 +620,7 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			s.obs.Fail(fmt.Errorf("rule %s: a ReturnPartitionError cannot be executed on a request that has no response (a Produce with acks=0): the fault was not applied", p.rule))
 			return cluster.Decision{Kind: cluster.Disconnect}
 		}
-		res := req.Rewrite(cluster.PartialSpec{Topic: p.topic, Partition: p.part, Code: p.code})
+		res := req.Rewrite(cluster.PartialSpec{Topic: p.topic, Partition: p.part, Code: p.code, Group: p.group})
 		switch {
 		case !res.OK:
 			// Nothing in the request is selected, or the API cannot be rewritten: the requested fault cannot be executed. It is

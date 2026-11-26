@@ -139,3 +139,39 @@ func TestAPartialErrorThatSelectsEveryPartitionIsTheFullError(t *testing.T) {
 		t.Fatalf("no partition was applied")
 	}
 }
+
+// Given a rule that fails partition 0 of an OffsetCommit with UNKNOWN_SERVER_ERROR (-1) before it is applied, when one request
+// commits partitions 0 and 1, then the answer carries -1 for partition 0 as encoded on the wire (read by hand, no client
+// interprets it), the state witness shows partition 0 not stored and partition 1 stored, and the next commit is untouched.
+// This is the original stimulus of TestPartialOffsetCommitUpdatesOnlySuccesses: a code that is not one of the offset-specific
+// ones, and a whole-request error would fail both partitions.
+func TestAPartialErrorOfCodeMinusOneFailsOnlyTheSelectedPartition(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	started := h.start("s1", &wire.ClusterSpec{
+		Brokers: 1, Topics: []*wire.TopicSpec{{Name: "t", Partitions: 2}}, KafkaRelease: &wire.KafkaRelease{Major: 3, Minor: 7}})
+	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+		Rule: offsetCommitRule("partial-neg1", "g1", 1, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, partialErrorAction(-1))}); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := kgo.NewClient(kgo.SeedBrokers(started.BootstrapAddresses...), kgo.RequestRetries(0), kgo.MaxVersions(kversion.V3_0_0()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+
+	zero, one := commitTwo(t, cl, "g1", 5, 7)
+
+	if zero != -1 || one != 0 {
+		t.Fatalf("partition 0 reports -1 and partition 1 none: got %d and %d", zero, one)
+	}
+	if got := committedOf(t, cl, "g1", 0); got != -1 {
+		t.Fatalf("the failed partition was NOT applied: committed %d, want none (-1)", got)
+	}
+	if got := committedOf(t, cl, "g1", 1); got != 7 {
+		t.Fatalf("the other partition was applied normally: committed %d, want 7", got)
+	}
+	zero, one = commitTwo(t, cl, "g1", 6, 8)
+	if zero != 0 || one != 0 {
+		t.Fatalf("the rule fired once, so the next commit is untouched: %d and %d", zero, one)
+	}
+}
