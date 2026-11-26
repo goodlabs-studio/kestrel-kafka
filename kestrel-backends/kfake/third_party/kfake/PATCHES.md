@@ -79,6 +79,29 @@ RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; it
 
 **Upstream.** A natural small proposal (a registration beside `ControlKey` and a predicate beside `CurrentNode`); not offered, nobody has been asked.
 
+
+## Patch 6: a connection its owner opens for a principal that already authenticated (`acl.go`, `client_conn.go`, `cluster.go`)
+
+**Why.** A control function runs before kfake's SASL admission and the ACL checks, and a request a control answers is never checked
+by either. The backend's controller delegation (ADR-0015 amendment) answers a controller request that reached a broker that is not
+the controller by putting a copy to the controller on its own trusted connection (patch 1), so any client, authenticated or not,
+authorised or not, changed the cluster through any broker but the controller (pre-merge review R01, 2026-11-26). A broker that
+forwards a request (KIP-590) forwards the client's principal, and the controller authorises it; kfake had no way to say whose request
+a connection carried.
+
+**What.** `RequestInfo` (patch 3) gains `Authenticated` (SASL is off, or the connection completed it), `User` and `Host` (the principal
+and the client host its ACLs are checked against). An accepted `net.Conn` that has the method `KestrelPrincipal() (user, host string,
+ok bool)` and returns ok starts with SASL complete, with that user, and its ACL checks use that host; it is **not** trusted, so every ACL
+check (and the superuser rule) applies to it exactly as to the principal's own connection. A connection from a socket never has the
+method: only the sidecar's wrapper does, and only for a connection it created itself in process, from the identity a client's
+connection had completed.
+
+**Used by.** `adapter/cluster/delegation.go`: a request of a connection that has not authenticated is left to kfake's admission (it is
+not delegated); the delegated copy acts for the client's principal, so the controller answers its genuine authorisation error and
+changes nothing for a principal that may not. Regression tests `adapter/cluster/delegation_auth_test.go`.
+
+**Upstream.** Not offered: an acting-principal connection is specific to a framework that puts requests to its own cluster.
+
 ## Provenance, licence and maintenance
 
 **Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),
@@ -108,5 +131,5 @@ the regression test of the patch in the same change. Never edit an unmarked line
 **What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
 tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,
 `adapter/control/transport_test.go` (`TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly`, with its negative control)
-and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`.
+and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`.
 

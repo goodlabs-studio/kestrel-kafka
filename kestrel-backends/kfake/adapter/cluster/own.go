@@ -53,6 +53,26 @@ var ownCorrelation atomic.Int32
 // ownRequest puts req to the broker listening at index (in the order the cluster has them) and returns its answer. The
 // request must be flexible, so that it can carry the tag.
 func (c *Cluster) ownRequest(ctx context.Context, listener int, req kmsg.Request) (kmsg.Response, error) {
+	return c.ownRequestFor(ctx, listener, req, nil)
+}
+
+// Principal is who a request of the backend's own acts for: a client that has already authenticated on its own connection. The
+// backend does not authenticate anyone: it carries the identity the client's connection completed, so the cluster authorises the
+// request exactly as it would the client's, and never as the backend's own.
+type Principal struct {
+	User string
+	Host string
+}
+
+// actingConn is the server side of a connection of the backend's own that acts for a principal; the listener reads it back when it
+// admits the connection (admitOwn).
+type actingConn struct {
+	net.Conn
+	principal Principal
+}
+
+// ownRequestFor is ownRequest on a connection that acts for the principal, or for nobody (the backend's own authority) when nil.
+func (c *Cluster) ownRequestFor(ctx context.Context, listener int, req kmsg.Request, acting *Principal) (kmsg.Response, error) {
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
@@ -76,7 +96,11 @@ func (c *Cluster) ownRequest(ctx context.Context, listener int, req kmsg.Request
 	}
 	_ = client.SetDeadline(deadline)
 	defer client.Close()
-	if err := c.tr.handOver(ctx, listener, server, deadline); err != nil {
+	var handed net.Conn = server
+	if acting != nil {
+		handed = &actingConn{Conn: server, principal: *acting}
+	}
+	if err := c.tr.handOver(ctx, listener, handed, deadline); err != nil {
 		_ = server.Close()
 		return nil, err
 	}

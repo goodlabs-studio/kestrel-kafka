@@ -60,6 +60,17 @@ func (c *Cluster) InstallControllerDelegation(requestID func() string, report fu
 			if !ok || info.Node < 0 || info.Node == to {
 				return nil, nil, false // served natively: the controller itself
 			}
+			if !info.Authenticated {
+				// A client that has not authenticated is not served by the broker it asked, so no other broker serves it in its
+				// place: the request goes on to kfake's own admission, which refuses it as it refuses every request of such a client.
+				return nil, nil, false
+			}
+			var acting *Principal
+			if info.User != "" {
+				// The delegated copy is the client's request, so the controller authorises it as the client: the principal that
+				// authenticated here, and the host its ACLs are checked against.
+				acting = &Principal{User: info.User, Host: info.Host}
+			}
 			id := requestID()
 			var resp kmsg.Response
 			var err error
@@ -67,7 +78,7 @@ func (c *Cluster) InstallControllerDelegation(requestID func() string, report fu
 			c.c.SleepControl(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				resp, err = c.delegate(ctx, r, to)
+				resp, err = c.delegate(ctx, r, to, acting)
 			})
 			if err != nil {
 				// Never a guess: the client is not answered with an error the cluster did not give, the connection ends.
@@ -80,8 +91,9 @@ func (c *Cluster) InstallControllerDelegation(requestID func() string, report fu
 	}
 }
 
-// delegate puts a copy of r to the broker to, as a request of the backend's own, and returns its answer.
-func (c *Cluster) delegate(ctx context.Context, r kmsg.Request, to int32) (kmsg.Response, error) {
+// delegate puts a copy of r to the broker to, as a request of the backend's own that acts for the client's principal (nil when the
+// cluster has no principals), and returns its answer.
+func (c *Cluster) delegate(ctx context.Context, r kmsg.Request, to int32, acting *Principal) (kmsg.Response, error) {
 	version := r.GetVersion()
 	if !r.IsFlexible() {
 		v, ok := delegationVersion[r.Key()]
@@ -106,7 +118,7 @@ func (c *Cluster) delegate(ctx context.Context, r kmsg.Request, to int32) (kmsg.
 	if index < 0 {
 		return nil, errors.New("the controller has no listener")
 	}
-	return c.ownRequest(ctx, index, cp)
+	return c.ownRequestFor(ctx, index, cp, acting)
 }
 
 // listenerIndex is the position of the listener bound to the port of local, or -1. The port is what identifies a broker's listener: the

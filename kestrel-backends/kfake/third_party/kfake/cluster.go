@@ -451,6 +451,14 @@ func (b *broker) listen() {
 		if t, ok := conn.(interface{ KestrelTrusted() bool }); ok && t.KestrelTrusted() {
 			cc.trusted = true
 			cc.saslStage = saslStageComplete
+		} else if p, ok := conn.(interface{ KestrelPrincipal() (user, host string, ok bool) }); ok {
+			// KESTREL patch 6 (see PATCHES.md): a connection its owner opens for a principal that already authenticated elsewhere is that
+			// principal's, and every ACL check is made as it. It is not trusted.
+			if user, host, ok := p.KestrelPrincipal(); ok {
+				cc.user = user
+				cc.actingFor = host
+				cc.saslStage = saslStageComplete
+			}
 		}
 		go cc.read()
 		go cc.write()
@@ -1035,6 +1043,11 @@ type RequestInfo struct {
 	ClientID      string
 	// Node is the broker that received the request.
 	Node int32
+	// Authenticated is whether the connection may be served: SASL is off, or the connection has completed it. KESTREL patch 6.
+	Authenticated bool
+	// User and Host are the authenticated principal's name and the client host its ACLs are checked against, empty when there is no
+	// user (SASL is off, or the connection is the owner's own). KESTREL patch 6.
+	User, Host string
 }
 
 // CurrentRequest is solely valid from within a control function; it returns the identity of the request the control function
@@ -1047,6 +1060,9 @@ func (c *Cluster) CurrentRequest() (info RequestInfo, ok bool) {
 		return RequestInfo{}, false
 	}
 	info = RequestInfo{Conn: creq.cc.conn, Seq: creq.seq, CorrelationID: creq.corr, ClientID: creq.cid, Node: -1}
+	// KESTREL patch 6.
+	info.Authenticated = !c.cfg.enableSASL || creq.cc.saslStage == saslStageComplete
+	info.User, info.Host = creq.cc.user, creq.clientHost()
 	if creq.cc.b != nil {
 		info.Node = creq.cc.b.node
 	}

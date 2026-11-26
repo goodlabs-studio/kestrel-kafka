@@ -28,6 +28,7 @@ type (
 		s0        *scramServer0
 		user      string // authenticated user, set after SASL completes
 		trusted   bool   // KESTREL patch 1: the connection of the cluster's owner; it needs no SASL and no ACL, and has no user
+		actingFor string // KESTREL patch 6: the client host of the principal a connection of the cluster's owner acts for; empty for any other
 
 		// hasSessionExpiry is set at authenticate time when
 		// connections.max.reauth.ms is positive. Re-authentication is

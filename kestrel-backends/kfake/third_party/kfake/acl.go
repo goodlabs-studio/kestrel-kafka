@@ -213,6 +213,9 @@ func principal(user string) string {
 }
 
 func (creq *clientReq) clientHost() string {
+	if creq.cc.actingFor != "" { // KESTREL patch 6
+		return creq.cc.actingFor
+	}
 	addr := creq.cc.conn.RemoteAddr()
 	if tcpAddr, ok := addr.(*net.TCPAddr); ok {
 		return tcpAddr.IP.String()
