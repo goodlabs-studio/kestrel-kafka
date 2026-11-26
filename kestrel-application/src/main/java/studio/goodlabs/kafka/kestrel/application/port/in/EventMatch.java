@@ -36,7 +36,11 @@ public record EventMatch(
         RULE_MATCHED,
         FAULT_APPLIED,
         RESPONSE_WRITTEN,
-        CONNECTION_CLOSED
+        CONNECTION_CLOSED,
+        CONNECTION_STALLED,
+        RESPONSE_SNAPSHOT_ACQUIRED,
+        CONTROLLER_REQUEST_DELEGATED,
+        CONTROLLER_MOVED
     }
 
     public EventMatch {
@@ -101,12 +105,39 @@ public record EventMatch(
         if (event instanceof ScenarioEvent.ConnectionClosed) {
             return Type.CONNECTION_CLOSED;
         }
+        if (event instanceof ScenarioEvent.ConnectionStalled) {
+            return Type.CONNECTION_STALLED;
+        }
+        if (event instanceof ScenarioEvent.ControllerRequestDelegated) {
+            return Type.CONTROLLER_REQUEST_DELEGATED;
+        }
+        if (event instanceof ScenarioEvent.ControllerMoved) {
+            return Type.CONTROLLER_MOVED;
+        }
+        if (event instanceof ScenarioEvent.ResponseSnapshotAcquired) {
+            return Type.RESPONSE_SNAPSHOT_ACQUIRED;
+        }
         throw new IllegalArgumentException("an event type EventMatch does not know: " + event.getClass().getName());
+    }
+
+    /**
+     * Whether {@code event} is of {@code wanted}. The hold events (a request hold's resolution, a withheld response and its release)
+     * are outside this closed vocabulary: they are waited for through {@code FaultHandle.waitResolved}, and they simply are not any of
+     * its types, so a type filter never matches one and never fails on one (a wait for a connection close in a session that holds
+     * responses must not be defeated by the holds it also contains).
+     */
+    private static boolean isOfType(ScenarioEvent event, Type wanted) {
+        if (event instanceof ScenarioEvent.RequestHoldResolved
+                || event instanceof ScenarioEvent.ResponseWithheld
+                || event instanceof ScenarioEvent.ResponseReleased) {
+            return false;
+        }
+        return typeOf(event) == wanted;
     }
 
     /** Whether {@code event} satisfies every filter present. */
     public boolean matches(ScenarioEvent event) {
-        if (type.isPresent() && type.get() != typeOf(event)) {
+        if (type.isPresent() && !isOfType(event, type.get())) {
             return false;
         }
         if (request.isPresent() && !request.equals(requestOf(event))) {
@@ -151,6 +182,9 @@ public record EventMatch(
             return Optional.of(e.ruleId());
         }
         if (event instanceof ScenarioEvent.FaultApplied e) {
+            return Optional.of(e.ruleId());
+        }
+        if (event instanceof ScenarioEvent.ConnectionStalled e) {
             return Optional.of(e.ruleId());
         }
         return Optional.empty();

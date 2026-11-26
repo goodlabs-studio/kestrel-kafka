@@ -63,6 +63,43 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             ObservationCapabilities.RULE_ARMING,
             new CapabilityId("fault.before-apply.error.api-0.code-10"),
             new CapabilityId("fault.after-apply-before-response.disconnect.api-0"),
+            new CapabilityId("fault.after-apply-before-response.error.api-0.code-20"),
+            new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
+            new CapabilityId("fault.before-send.patch.api-3.drop-broker"),
+            new CapabilityId("fault.before-send.patch.api-3.truncate"),
+            new CapabilityId("fault.before-send.patch.api-3.truncate.keep-bytes"),
+            new CapabilityId("fault.before-send.patch.api-3.set-controller-id"),
+            new CapabilityId("fault.before-send.patch.api-60.set-controller-id"),
+            new CapabilityId("fault.before-send.patch.api-3.set-partition-replicas"),
+            new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
+            new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
+            new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"),
+            new CapabilityId("fault.before-send.patch.api-3.set-topic-error"),
+            new CapabilityId("fault.before-send.patch.api-3.set-leader-epoch"),
+            new CapabilityId("fault.before-send.patch.api-3.append-partition-replicas"),
+            new CapabilityId("fault.before-send.patch.api-3.set-offline-replicas"),
+            new CapabilityId("fault.match.api-3.topic"),
+            new CapabilityId("fault.before-send.patch.api-1.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-1.set-log-start-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.strip-records"),
+            new CapabilityId("fault.before-send.patch.api-1.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-0.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-19.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-1.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-1.replay-response"),
+            new CapabilityId("fault.before-apply.mutation.api-0.move-leader"),
+            new CapabilityId("fault.before-apply.mutation.api-12.move-group-coordinator"),
+            new CapabilityId("fault.match.api-12.group"),
+            new CapabilityId("fault.match.api-0.broker"),
+            new CapabilityId("fault.match.api-9.group"),
+            new CapabilityId("fault.before-apply.partial-error.api-9.code-14"),
+            new CapabilityId("fault.before-apply.partial-error.api-8.code-neg1"),
+            new CapabilityId("fault.match.api-1.pending"),
+            new CapabilityId("fault.before-apply.error.api-1.code-70"),
+            new CapabilityId("fault.lifetime.counted"),
+            new CapabilityId("fault.lifetime.persistent"),
+            new CapabilityId("fault.before-apply.error.api-18.code-35"),
             new CapabilityId("fault.before-apply.reset.api-0"),
             new CapabilityId("fault.observe.api-0"));
 
@@ -71,10 +108,13 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-apply.hold.api-0.signal"),
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
             new CapabilityId("fault.before-apply.hold.api-0.bound"),
+            new CapabilityId("fault.before-apply.hold.api-0.answer-error"),
             new CapabilityId("fault.before-send.withhold.api-0.bound"),
+            new CapabilityId("fault.before-send.withhold.api-0.survive-peer-close"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
-            ObservationCapabilities.RESPONSE_RELEASED);
+            ObservationCapabilities.RESPONSE_RELEASED,
+            ObservationCapabilities.RESPONSE_RELEASED_DELIVERY);
 
     /** What a backend that honours connection rules advertises on top of the faults (ADR-0017, connection rules): the five actions and the broker selector. */
     static final Set<CapabilityId> CONNECTION_FAULTS = Set.of(
@@ -83,7 +123,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.connection.stall-input"),
             new CapabilityId("fault.connection.stall-output"),
             new CapabilityId("fault.connection.blackhole"),
-            new CapabilityId("fault.connection.match.broker"));
+            new CapabilityId("fault.connection.fragment-output"),
+            new CapabilityId("fault.connection.throttle-output"),
+            new CapabilityId("fault.connection.match.broker"),
+            new CapabilityId("fault.connection.match.open"));
 
     /** What a backend that protects the data plane advertises (S7): TLS, the three SASL mechanisms and authorisation. */
     static final Set<CapabilityId> SECURITY = Set.of(
@@ -150,6 +193,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile boolean failStart;
     /** Whether the backend advertises the mutation capability and creating a topic (the one kind this double applies). */
     volatile boolean mutationsAdvertised;
+    /** When set, a mutation throws this instead of being applied: a call that cannot say whether it took effect. */
+    volatile java.util.function.Supplier<RuntimeException> mutationFailure;
     /** The mutations a session applied, in order. */
     final java.util.List<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation> mutationsApplied =
             new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -214,6 +259,25 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (mutationsAdvertised) {
             all.add(CoreCapabilities.CLUSTER_MUTATION);
             all.add(new CapabilityId("cluster.mutation.create-topic"));
+            all.add(new CapabilityId("cluster.mutation.add-broker"));
+            all.add(new CapabilityId("cluster.mutation.add-broker.new-endpoint"));
+            all.add(new CapabilityId("cluster.mutation.set-broker-availability"));
+            all.add(new CapabilityId("cluster.mutation.close-broker-connections"));
+            all.add(new CapabilityId("cluster.mutation.set-api-version-ceiling"));
+            all.add(new CapabilityId("cluster.mutation.set-advertised-host"));
+            all.add(new CapabilityId("cluster.mutation.set-followers"));
+            all.add(new CapabilityId("cluster.mutation.compact-logs"));
+            all.add(new CapabilityId("cluster.mutation.set-controller"));
+            all.add(new CapabilityId("cluster.mutation.acquire-response-snapshot"));
+            all.add(new CapabilityId("observation.event.response-snapshot-acquired"));
+            all.add(new CapabilityId("cluster.mutation.set-controller-forwarding"));
+            all.add(new CapabilityId("cluster.mutation.change-scram-credential"));
+            all.add(new CapabilityId("cluster.mutation.replace-tls-certificate"));
+            all.add(studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_256.capability());
+            all.add(CoreCapabilities.CLUSTER_TLS);
+            all.add(new CapabilityId("observation.event.controller-request-delegated"));
+            all.add(new CapabilityId("state.read.connection-stats"));
+            all.add(new CapabilityId("state.read.transaction-state"));
         }
         if (statesAdvertised) {
             all.add(CoreCapabilities.STATE_INSPECTION);
@@ -302,6 +366,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             final int arming;
             EventId cause;
             HoldOutcome outcome;
+            /** What the scripted backend reports became of a retained response when it is released; null for a hold that is not retained. */
+            studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery deliveryOnRelease;
 
             Held(RuleId rule, RequestId request, boolean response) {
                 this.rule = rule;
@@ -351,11 +417,42 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
-        /** The data-plane connection of every held request is lost: each unresolved hold is discarded. */
+        /**
+         * The workload's Produce was applied and its response is retained across the peer's close: a release reports {@code onRelease}.
+         * Returns the request.
+         */
+        RequestId retainResponse(String rule, studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery onRelease) {
+            RequestId request = withholdResponse(rule);
+            synchronized (lock) {
+                for (Held held : holds) {
+                    if (held.request.equals(request)) {
+                        held.deliveryOnRelease = onRelease;
+                    }
+                }
+            }
+            return request;
+        }
+
+        /** The data-plane connection of every held request is lost: each unresolved hold is discarded, but a retained response is not. */
         void loseConnections() {
             synchronized (lock) {
                 for (Held held : holds) {
+                    if (held.deliveryOnRelease != null) {
+                        continue; // a close of the peer resolves nothing for a retained response
+                    }
                     resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+                lock.notifyAll();
+            }
+        }
+
+        /** The retention bound of every retained response passes: each unresolved one is dropped. */
+        void expireRetention() {
+            synchronized (lock) {
+                for (Held held : holds) {
+                    if (held.deliveryOnRelease != null) {
+                        resolve(held, HoldState.DISCARDED, HoldCause.RETENTION_EXPIRED);
+                    }
                 }
                 lock.notifyAll();
             }
@@ -366,11 +463,14 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             if (held.outcome != null) {
                 return held.outcome;
             }
-            held.outcome = new HoldOutcome(held.id, held.request, state, cause);
+            Optional<studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery> delivery =
+                    held.response && state == HoldState.RELEASED && held.deliveryOnRelease != null
+                            ? Optional.of(held.deliveryOnRelease) : Optional.empty();
+            held.outcome = new HoldOutcome(held.id, held.request, state, cause, delivery);
             long seq = log.size() + 1;
             if (held.response) {
                 log.add(new ScenarioEvent.ResponseReleased(
-                        new EventId("e" + seq), seq, Instant.now(), held.id, held.request, state, cause, Optional.of(held.cause)));
+                        new EventId("e" + seq), seq, Instant.now(), held.id, held.request, state, cause, Optional.of(held.cause), delivery));
             } else {
                 log.add(new ScenarioEvent.RequestHoldResolved(
                         new EventId("e" + seq), seq, Instant.now(), held.id, held.rule, held.request,
@@ -396,6 +496,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
+        /** The backend closes one admitted connection because of an availability transition: one close with the reason of the outage. */
+        void outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason reason, String connection) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ConnectionClosed(
+                        new EventId("e" + seq), seq, Instant.now(), reason,
+                        Optional.empty(), Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId(connection)),
+                        Optional.empty()));
+                lock.notifyAll();
+            }
+        }
+
         /** The connection rule as the backend received it, or null. */
         studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule connectionRuleOf(String rule) {
             synchronized (lock) {
@@ -411,6 +523,19 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 log.add(new ScenarioEvent.ConnectionClosed(
                         new EventId("e" + seq), seq, Instant.now(), studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED,
                         Optional.empty(), Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("refused-" + seq)),
+                        Optional.of(armedEvent)));
+                lock.notifyAll();
+            }
+        }
+
+        /** The backend stalls one connection for the rule: a ConnectionStalled caused by the arming. */
+        void stalled(String rule) {
+            synchronized (lock) {
+                EventId armedEvent = connectionArmedEvents.get(new RuleId(rule));
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ConnectionStalled(
+                        new EventId("e" + seq), seq, Instant.now(), new RuleId(rule),
+                        Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("stalled-" + seq)),
                         Optional.of(armedEvent)));
                 lock.notifyAll();
             }
@@ -469,6 +594,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         /** One request reaches the cluster and is observed, with no typed field reported. */
         void request() {
             record(false);
+        }
+
+        /** One request of {@code api} that reports {@code details}, so a detail is present on exactly this event. */
+        void requestWithDetails(int api, int version, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails details) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.RequestObserved(
+                        new EventId("e" + seq), seq, Instant.now(), new RequestId("r" + (++requests)), KafkaApiKey.of(api),
+                        (short) version, 1, List.of(), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), false, Optional.empty(), details, Optional.empty()));
+                lock.notifyAll();
+            }
         }
 
         /** One request that also carries a producer identity, so a typed field is present on exactly this event. */
@@ -678,6 +815,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             return mutation -> {
                 if (!capabilities.supports(new CapabilityId("cluster.mutation." + mutation.kind()))) {
                     throw new BackendError.CapabilityMissing(mutation.requiredCapabilities(), "this double applies create-topic only");
+                }
+                java.util.function.Supplier<RuntimeException> failure = mutationFailure;
+                if (failure != null) {
+                    throw failure.get();
                 }
                 mutationsApplied.add(mutation);
             };

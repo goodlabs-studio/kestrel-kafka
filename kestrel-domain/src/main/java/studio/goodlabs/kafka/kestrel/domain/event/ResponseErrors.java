@@ -80,6 +80,16 @@ public record ResponseErrors(Optional<KafkaErrorCode> topLevel, List<EntityError
             }
         }
 
+        /**
+         * A configuration resource a DescribeConfigs response reported on, by the type the wire names it with (2 topic,
+         * 4 broker, ...) and its name, so that two resources of the same name and different types stay two.
+         */
+        record ConfigResource(int resourceType, String name) implements Entity {
+            public ConfigResource {
+                Objects.requireNonNull(name, "name");
+            }
+        }
+
         /** The key a coordinator lookup was for (a group or a transactional id). */
         record CoordinatorKey(String key) implements Entity {
             public CoordinatorKey {

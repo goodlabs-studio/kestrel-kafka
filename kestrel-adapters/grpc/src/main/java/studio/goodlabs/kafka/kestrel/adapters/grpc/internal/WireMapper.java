@@ -36,14 +36,20 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
+import studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestDetails;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestGroups;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
@@ -54,6 +60,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
 import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
@@ -610,6 +617,32 @@ public final class WireMapper {
         }
     }
 
+    private static ControlProto.BrokerAvailability toWire(studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability a) {
+        switch (a) {
+            case AVAILABLE:
+                return ControlProto.BrokerAvailability.BROKER_AVAILABILITY_AVAILABLE;
+            case UNAVAILABLE:
+                return ControlProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE;
+            case CRASHED:
+                return ControlProto.BrokerAvailability.BROKER_AVAILABILITY_CRASHED;
+            default:
+                throw new IllegalStateException("unmapped broker availability " + a);
+        }
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability fromWire(ControlProto.BrokerAvailability a) {
+        switch (a) {
+            case BROKER_AVAILABILITY_AVAILABLE:
+                return studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
+            case BROKER_AVAILABILITY_UNAVAILABLE:
+                return studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+            case BROKER_AVAILABILITY_CRASHED:
+                return studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED;
+            default:
+                throw new IllegalArgumentException("broker availability is not a known value: " + a);
+        }
+    }
+
     public static ControlProto.ClusterMutation toWire(ClusterMutation mutation) {
         if (mutation instanceof ClusterMutation.MoveLeader move) {
             return ControlProto.ClusterMutation.newBuilder()
@@ -638,6 +671,7 @@ public final class WireMapper {
         if (mutation instanceof ClusterMutation.AddBroker add) {
             ControlProto.ClusterMutation.AddBroker.Builder builder = ControlProto.ClusterMutation.AddBroker.newBuilder();
             add.brokerId().ifPresent(builder::setBrokerId);
+            builder.setNewEndpoint(add.newEndpoint());
             return ControlProto.ClusterMutation.newBuilder().setAddBroker(builder).build();
         }
         if (mutation instanceof ClusterMutation.RemoveBroker remove) {
@@ -654,6 +688,92 @@ public final class WireMapper {
                                     .setPartition(advance.partition().partition()))
                             .setOffset(advance.offset()))
                     .build();
+        }
+        if (mutation instanceof ClusterMutation.SetFollowers set) {
+            ControlProto.ClusterMutation.SetFollowers.Builder builder = ControlProto.ClusterMutation.SetFollowers.newBuilder()
+                    .setPartition(ControlProto.TopicPartition.newBuilder()
+                            .setTopic(set.partition().topic())
+                            .setPartition(set.partition().partition()));
+            set.followers().forEach(follower -> builder.addFollowerIds(follower.value()));
+            return ControlProto.ClusterMutation.newBuilder().setSetFollowers(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.CompactLogs) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setCompactLogs(ControlProto.ClusterMutation.CompactLogs.getDefaultInstance())
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.SetAdvertisedHost set) {
+            ControlProto.ClusterMutation.SetAdvertisedHost.Builder builder =
+                    ControlProto.ClusterMutation.SetAdvertisedHost.newBuilder().setBrokerId(set.broker().value());
+            set.host().ifPresent(builder::setHost);
+            return ControlProto.ClusterMutation.newBuilder().setSetAdvertisedHost(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.SetController set) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setSetController(ControlProto.ClusterMutation.SetController.newBuilder().setBrokerId(set.broker().value()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.SetControllerForwarding forwarding) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setSetControllerForwarding(ControlProto.ClusterMutation.SetControllerForwarding.newBuilder().setEnabled(forwarding.enabled()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.AcquireResponseSnapshot acquire) {
+            ControlProto.ClusterMutation.AcquireResponseSnapshot.Builder out =
+                    ControlProto.ClusterMutation.AcquireResponseSnapshot.newBuilder().setSnapshot(acquire.snapshot());
+            if (acquire.source() instanceof ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf md) {
+                out.setMetadata(ControlProto.ClusterMutation.AcquireResponseSnapshot.MetadataOf.newBuilder().setTopic(md.topic()));
+            } else if (acquire.source() instanceof ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf co) {
+                out.setCoordinator(ControlProto.ClusterMutation.AcquireResponseSnapshot.CoordinatorOf.newBuilder().setGroup(co.group()));
+            }
+            return ControlProto.ClusterMutation.newBuilder().setAcquireResponseSnapshot(out).build();
+        }
+        if (mutation instanceof ClusterMutation.ReplaceTlsCertificate swap) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setReplaceTlsCertificate(ControlProto.ClusterMutation.ReplaceTlsCertificate.newBuilder()
+                            .setCertificateChainPem(swap.certificateChainPem())
+                            .setPrivateKeyPem(swap.privateKeyPem()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.ChangeScramCredential change) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setChangeScramCredential(ControlProto.ClusterMutation.ChangeScramCredential.newBuilder()
+                            .setMechanism(toWire(change.mechanism()))
+                            .setUser(change.user())
+                            .setPassword(change.password()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.SetApiVersionCeiling set) {
+            ControlProto.ClusterMutation.SetApiVersionCeiling.Builder builder =
+                    ControlProto.ClusterMutation.SetApiVersionCeiling.newBuilder().setApiKey(set.api().value());
+            set.broker().ifPresent(b -> builder.setBrokerId(b.value()));
+            set.maxVersion().ifPresent(builder::setMaxVersion);
+            return ControlProto.ClusterMutation.newBuilder().setSetApiVersionCeiling(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.SetBrokerAvailability set) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setSetBrokerAvailability(ControlProto.ClusterMutation.SetBrokerAvailability.newBuilder()
+                            .setBrokerId(set.brokerId().value())
+                            .setAvailability(toWire(set.availability())))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.CloseBrokerConnections close) {
+            return ControlProto.ClusterMutation.newBuilder()
+                    .setCloseBrokerConnections(ControlProto.ClusterMutation.CloseBrokerConnections.newBuilder()
+                            .setBrokerId(close.brokerId().value()))
+                    .build();
+        }
+        if (mutation instanceof ClusterMutation.MoveGroupCoordinator move) {
+            ControlProto.ClusterMutation.MoveGroupCoordinator.Builder builder =
+                    ControlProto.ClusterMutation.MoveGroupCoordinator.newBuilder().setGroup(move.group());
+            move.destination().ifPresent(b -> builder.setBrokerId(b.value()));
+            return ControlProto.ClusterMutation.newBuilder().setMoveGroupCoordinator(builder).build();
+        }
+        if (mutation instanceof ClusterMutation.MoveTransactionCoordinator move) {
+            ControlProto.ClusterMutation.MoveTransactionCoordinator.Builder builder =
+                    ControlProto.ClusterMutation.MoveTransactionCoordinator.newBuilder().setTransactionalId(move.transactionalId());
+            move.destination().ifPresent(b -> builder.setBrokerId(b.value()));
+            return ControlProto.ClusterMutation.newBuilder().setMoveTransactionCoordinator(builder).build();
         }
         if (mutation instanceof ClusterMutation.RehashCoordinators) {
             return ControlProto.ClusterMutation.newBuilder()
@@ -679,9 +799,11 @@ public final class WireMapper {
                 case CREATE_TOPIC:
                     return new ClusterMutation.CreateTopic(fromWire(mutation.getCreateTopic()));
                 case ADD_BROKER:
-                    return mutation.getAddBroker().hasBrokerId()
-                            ? ClusterMutation.AddBroker.withId(mutation.getAddBroker().getBrokerId())
-                            : ClusterMutation.AddBroker.next();
+                    return new ClusterMutation.AddBroker(
+                            mutation.getAddBroker().hasBrokerId()
+                                    ? java.util.OptionalInt.of(mutation.getAddBroker().getBrokerId())
+                                    : java.util.OptionalInt.empty(),
+                            mutation.getAddBroker().getNewEndpoint());
                 case REMOVE_BROKER:
                     return new ClusterMutation.RemoveBroker(new BrokerId(mutation.getRemoveBroker().getBrokerId()));
                 case ADVANCE_LOG_START:
@@ -695,6 +817,71 @@ public final class WireMapper {
                             mutation.getAdvanceLogStart().getOffset());
                 case REHASH_COORDINATORS:
                     return new ClusterMutation.RehashCoordinators();
+                case MOVE_GROUP_COORDINATOR: {
+                    ControlProto.ClusterMutation.MoveGroupCoordinator move = mutation.getMoveGroupCoordinator();
+                    return new ClusterMutation.MoveGroupCoordinator(move.getGroup(),
+                            move.hasBrokerId() ? Optional.of(new BrokerId(move.getBrokerId())) : Optional.empty());
+                }
+                case MOVE_TRANSACTION_COORDINATOR: {
+                    ControlProto.ClusterMutation.MoveTransactionCoordinator move = mutation.getMoveTransactionCoordinator();
+                    return new ClusterMutation.MoveTransactionCoordinator(move.getTransactionalId(),
+                            move.hasBrokerId() ? Optional.of(new BrokerId(move.getBrokerId())) : Optional.empty());
+                }
+                case SET_FOLLOWERS: {
+                    ControlProto.ClusterMutation.SetFollowers set = mutation.getSetFollowers();
+                    if (!set.hasPartition()) {
+                        throw new IllegalArgumentException("a follower change names no partition");
+                    }
+                    return new ClusterMutation.SetFollowers(
+                            new TopicPartition(set.getPartition().getTopic(), set.getPartition().getPartition()),
+                            set.getFollowerIdsList().stream().map(BrokerId::new).toList());
+                }
+                case COMPACT_LOGS:
+                    return new ClusterMutation.CompactLogs();
+                case SET_ADVERTISED_HOST: {
+                    ControlProto.ClusterMutation.SetAdvertisedHost set = mutation.getSetAdvertisedHost();
+                    return new ClusterMutation.SetAdvertisedHost(
+                            new BrokerId(set.getBrokerId()), set.hasHost() ? Optional.of(set.getHost()) : Optional.empty());
+                }
+                case SET_CONTROLLER:
+                    return new ClusterMutation.SetController(new BrokerId(mutation.getSetController().getBrokerId()));
+                case SET_CONTROLLER_FORWARDING:
+                    return new ClusterMutation.SetControllerForwarding(mutation.getSetControllerForwarding().getEnabled());
+                case ACQUIRE_RESPONSE_SNAPSHOT: {
+                    ControlProto.ClusterMutation.AcquireResponseSnapshot acquire = mutation.getAcquireResponseSnapshot();
+                    switch (acquire.getSourceCase()) {
+                        case METADATA:
+                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
+                                    new ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf(acquire.getMetadata().getTopic()));
+                        case COORDINATOR:
+                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
+                                    new ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf(acquire.getCoordinator().getGroup()));
+                        default:
+                            throw new IllegalArgumentException("an acquisition names no source, or one not known to this version");
+                    }
+                }
+                case REPLACE_TLS_CERTIFICATE: {
+                    ControlProto.ClusterMutation.ReplaceTlsCertificate swap = mutation.getReplaceTlsCertificate();
+                    return new ClusterMutation.ReplaceTlsCertificate(swap.getCertificateChainPem(), swap.getPrivateKeyPem());
+                }
+                case CHANGE_SCRAM_CREDENTIAL: {
+                    ControlProto.ClusterMutation.ChangeScramCredential change = mutation.getChangeScramCredential();
+                    return new ClusterMutation.ChangeScramCredential(fromWire(change.getMechanism()), change.getUser(), change.getPassword());
+                }
+                case SET_API_VERSION_CEILING: {
+                    ControlProto.ClusterMutation.SetApiVersionCeiling set = mutation.getSetApiVersionCeiling();
+                    return new ClusterMutation.SetApiVersionCeiling(
+                            set.hasBrokerId() ? Optional.of(new BrokerId(set.getBrokerId())) : Optional.empty(),
+                            KafkaApiKey.of(set.getApiKey()),
+                            set.hasMaxVersion() ? java.util.OptionalInt.of(set.getMaxVersion()) : java.util.OptionalInt.empty());
+                }
+                case SET_BROKER_AVAILABILITY:
+                    return new ClusterMutation.SetBrokerAvailability(
+                            new BrokerId(mutation.getSetBrokerAvailability().getBrokerId()),
+                            fromWire(mutation.getSetBrokerAvailability().getAvailability()));
+                case CLOSE_BROKER_CONNECTIONS:
+                    return new ClusterMutation.CloseBrokerConnections(
+                            new BrokerId(mutation.getCloseBrokerConnections().getBrokerId()));
                 case DELETE_TOPIC:
                     return new ClusterMutation.DeleteTopic(mutation.getDeleteTopic().getTopic());
                 case EXPAND_PARTITIONS:
@@ -711,6 +898,7 @@ public final class WireMapper {
                 .setRuleId(rule.id().value())
                 .setCount(rule.selector().count());
         rule.selector().broker().ifPresent(b -> builder.setBrokerId(b.value()));
+        builder.setIncludeOpen(rule.selector().includeOpen());
         if (rule.action() instanceof ConnectionAction.Refuse) {
             builder.setRefuse(ControlProto.ConnectionRule.Refuse.getDefaultInstance());
         } else if (rule.action() instanceof ConnectionAction.StopReading a) {
@@ -719,6 +907,15 @@ public final class WireMapper {
             builder.setStall(stall(a.afterBytes(), null, a.releaseAfter()));
         } else if (rule.action() instanceof ConnectionAction.StallOutput a) {
             builder.setStall(stall(null, a.afterBytes(), a.releaseAfter()));
+        } else if (rule.action() instanceof ConnectionAction.FragmentOutput a) {
+            builder.setPace(ControlProto.ConnectionRule.Pace.newBuilder()
+                    .setChunkBytes(a.chunkBytes())
+                    .setGapMillis((int) a.gap().toMillis())
+                    .setReleaseAfterMillis((int) a.releaseAfter().toMillis()));
+        } else if (rule.action() instanceof ConnectionAction.ThrottleOutput a) {
+            builder.setPace(ControlProto.ConnectionRule.Pace.newBuilder()
+                    .setBytesPerSecond(a.bytesPerSecond())
+                    .setReleaseAfterMillis((int) a.releaseAfter().toMillis()));
         } else if (rule.action() instanceof ConnectionAction.Blackhole a) {
             builder.setStall(stall(a.inputAfterBytes(), a.outputAfterBytes(), a.releaseAfter()));
         } else {
@@ -765,6 +962,23 @@ public final class WireMapper {
                 case STALL:
                     action = stallFromWire(rule.getStall());
                     break;
+                case PACE: {
+                    ControlProto.ConnectionRule.Pace pace = rule.getPace();
+                    java.time.Duration bound = java.time.Duration.ofMillis(Integer.toUnsignedLong(pace.getReleaseAfterMillis()));
+                    if (pace.hasBytesPerSecond() == (pace.hasChunkBytes() || pace.hasGapMillis())) {
+                        throw new IllegalArgumentException("a pace is either fragments (chunk and gap) or a throttle (bytes per second)");
+                    }
+                    if (pace.hasBytesPerSecond()) {
+                        action = new ConnectionAction.ThrottleOutput(pace.getBytesPerSecond(), bound);
+                    } else {
+                        if (!pace.hasChunkBytes() || !pace.hasGapMillis()) {
+                            throw new IllegalArgumentException("fragments state both the chunk and the gap");
+                        }
+                        action = new ConnectionAction.FragmentOutput(pace.getChunkBytes(),
+                                java.time.Duration.ofMillis(Integer.toUnsignedLong(pace.getGapMillis())), bound);
+                    }
+                    break;
+                }
                 default:
                     throw new IllegalArgumentException("the connection rule names no action known to this version");
             }
@@ -772,7 +986,7 @@ public final class WireMapper {
                     rule.hasBrokerId()
                             ? java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(rule.getBrokerId()))
                             : java.util.Optional.empty(),
-                    rule.getCount());
+                    rule.getCount(), rule.getIncludeOpen());
             return new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule(new RuleId(rule.getRuleId()), selector, action);
         });
     }
@@ -786,6 +1000,13 @@ public final class WireMapper {
         selector.topic().ifPresent(wireSelector::setTopic);
         selector.partition().ifPresent(wireSelector::setPartition);
         selector.group().ifPresent(wireSelector::setGroup);
+        selector.broker().ifPresent(wireSelector::setBrokerId);
+        if (selector.includePending()) {
+            wireSelector.setIncludePending(true);
+        }
+        if (selector.occurrence().times() != 1) {
+            wireSelector.setOccurrenceTimes(selector.occurrence().times());
+        }
         return ControlProto.FaultRule.newBuilder()
                 .setRuleId(rule.id().value())
                 .setSelector(wireSelector)
@@ -798,6 +1019,15 @@ public final class WireMapper {
         ControlProto.RuleAction.Builder builder = ControlProto.RuleAction.newBuilder();
         if (action instanceof RuleAction.ReturnError e) {
             builder.setReturnError(ControlProto.RuleAction.ReturnError.newBuilder().setErrorCode(e.error().value()));
+        } else if (action instanceof RuleAction.PatchResponse patch) {
+            ControlProto.RuleAction.PatchResponse.Builder out = ControlProto.RuleAction.PatchResponse.newBuilder();
+            for (ResponsePatch p : patch.patches()) {
+                out.addPatches(toWire(p));
+            }
+            builder.setPatchResponse(out);
+        } else if (action instanceof RuleAction.ReturnPartitionError e) {
+            builder.setReturnPartitionError(
+                    ControlProto.RuleAction.ReturnPartitionError.newBuilder().setErrorCode(e.error().value()));
         } else if (action instanceof RuleAction.DisconnectConnection) {
             builder.setDisconnect(ControlProto.RuleAction.Disconnect.getDefaultInstance());
         } else if (action instanceof RuleAction.ResetConnection) {
@@ -809,16 +1039,175 @@ public final class WireMapper {
         } else if (action instanceof RuleAction.HoldRequest) {
             ControlProto.RuleAction.HoldRequest.Builder hold = ControlProto.RuleAction.HoldRequest.newBuilder();
             ((RuleAction.HoldRequest) action).releaseAfter().ifPresent(d -> hold.setReleaseAfterMillis((int) d.toMillis()));
+            ((RuleAction.HoldRequest) action).answerOnRelease().ifPresent(e -> hold.setAnswerOnReleaseErrorCode(e.value()));
             builder.setHoldRequest(hold);
         } else if (action instanceof RuleAction.WithholdResponse) {
             ControlProto.RuleAction.WithholdResponse.Builder withhold = ControlProto.RuleAction.WithholdResponse.newBuilder();
             ((RuleAction.WithholdResponse) action).releaseAfter().ifPresent(d -> withhold.setReleaseAfterMillis((int) d.toMillis()));
+            ((RuleAction.WithholdResponse) action).replaceWithSnapshot().ifPresent(withhold::setReplaceWithSnapshot);
+            ((RuleAction.WithholdResponse) action).retainOnPeerClose().ifPresent(d -> withhold.setRetainOnPeerCloseMillis((int) d.toMillis()));
             builder.setWithholdResponse(withhold);
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
         }
         return builder.build();
+    }
+
+    private static ControlProto.RuleAction.PatchResponse.Patch toWire(ResponsePatch patch) {
+        ControlProto.RuleAction.PatchResponse.Patch.Builder out = ControlProto.RuleAction.PatchResponse.Patch.newBuilder();
+        if (patch instanceof ResponsePatch.DropBroker p) {
+            out.setDropBroker(ControlProto.RuleAction.PatchResponse.DropBroker.newBuilder().setBrokerId(p.broker()));
+        } else if (patch instanceof ResponsePatch.RewriteBroker p) {
+            out.setRewriteBroker(ControlProto.RuleAction.PatchResponse.RewriteBroker.newBuilder()
+                    .setBrokerId(p.broker()).setHost(p.host()).setPort(p.port()));
+        } else if (patch instanceof ResponsePatch.SetPartitionLeader p) {
+            out.setSetPartitionLeader(ControlProto.RuleAction.PatchResponse.SetPartitionLeader.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setLeader(p.leader()));
+        } else if (patch instanceof ResponsePatch.SetPartitionError p) {
+            out.setSetPartitionError(ControlProto.RuleAction.PatchResponse.SetPartitionError.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetCoordinatorError p) {
+            out.setSetCoordinatorError(ControlProto.RuleAction.PatchResponse.SetCoordinatorError.newBuilder()
+                    .setKey(p.key()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetHighWatermark p) {
+            out.setSetHighWatermark(ControlProto.RuleAction.PatchResponse.SetHighWatermark.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.SetLastStableOffset p) {
+            out.setSetLastStableOffset(ControlProto.RuleAction.PatchResponse.SetLastStableOffset.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.SetPartitionReplicas p) {
+            out.setSetPartitionReplicas(ControlProto.RuleAction.PatchResponse.SetPartitionReplicas.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()).addAllIsr(p.isr()));
+        } else if (patch instanceof ResponsePatch.SetPreferredReadReplica p) {
+            out.setSetPreferredReadReplica(ControlProto.RuleAction.PatchResponse.SetPreferredReadReplica.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setReplica(p.replica()));
+        } else if (patch instanceof ResponsePatch.SetTopicError p) {
+            out.setSetTopicError(ControlProto.RuleAction.PatchResponse.SetTopicError.newBuilder()
+                    .setTopic(p.topic()).setErrorCode(p.error().value()));
+        } else if (patch instanceof ResponsePatch.SetLeaderEpoch p) {
+            out.setSetLeaderEpoch(ControlProto.RuleAction.PatchResponse.SetLeaderEpoch.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setEpoch(p.epoch()));
+        } else if (patch instanceof ResponsePatch.AppendPartitionReplicas p) {
+            out.setAppendPartitionReplicas(ControlProto.RuleAction.PatchResponse.AppendPartitionReplicas.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()));
+        } else if (patch instanceof ResponsePatch.SetOfflineReplicas p) {
+            out.setSetOfflineReplicas(ControlProto.RuleAction.PatchResponse.SetOfflineReplicas.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()));
+        } else if (patch instanceof ResponsePatch.SetLogStartOffset p) {
+            out.setSetLogStartOffset(ControlProto.RuleAction.PatchResponse.SetLogStartOffset.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setOffset(p.offset()));
+        } else if (patch instanceof ResponsePatch.StripRecords p) {
+            out.setStripRecords(ControlProto.RuleAction.PatchResponse.StripRecords.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()));
+        } else if (patch instanceof ResponsePatch.SetThrottle p) {
+            out.setSetThrottle(ControlProto.RuleAction.PatchResponse.SetThrottle.newBuilder().setMillis(p.millis()));
+        } else if (patch instanceof ResponsePatch.CaptureResponse p) {
+            out.setCaptureResponse(ControlProto.RuleAction.PatchResponse.CaptureResponse.newBuilder().setSnapshot(p.snapshot()));
+        } else if (patch instanceof ResponsePatch.ReplayResponse p) {
+            out.setReplayResponse(ControlProto.RuleAction.PatchResponse.ReplayResponse.newBuilder().setSnapshot(p.snapshot()));
+        } else if (patch instanceof ResponsePatch.CorruptFrame p) {
+            ControlProto.RuleAction.PatchResponse.CorruptFrame.Builder corrupt =
+                    ControlProto.RuleAction.PatchResponse.CorruptFrame.newBuilder().setMode(toWire(p.mode()));
+            p.keepBytes().ifPresent(corrupt::setKeepBytes);
+            out.setCorruptFrame(corrupt);
+        } else if (patch instanceof ResponsePatch.SetControllerId p) {
+            out.setSetControllerId(ControlProto.RuleAction.PatchResponse.SetControllerId.newBuilder().setBrokerId(p.broker()));
+        } else {
+            throw new IllegalStateException("no wire mapping for response patch " + patch.getClass().getName()
+                    + ": add it to the control protocol and to WireMapper");
+        }
+        return out.build();
+    }
+
+    private static ControlProto.RuleAction.PatchResponse.FrameCorruption toWire(ResponsePatch.CorruptFrame.Mode mode) {
+        switch (mode) {
+            case WRONG_CORRELATION_ID:
+                return ControlProto.RuleAction.PatchResponse.FrameCorruption.FRAME_CORRUPTION_WRONG_CORRELATION_ID;
+            case GARBAGE_BODY:
+                return ControlProto.RuleAction.PatchResponse.FrameCorruption.FRAME_CORRUPTION_GARBAGE_BODY;
+            case TRUNCATE:
+                return ControlProto.RuleAction.PatchResponse.FrameCorruption.FRAME_CORRUPTION_TRUNCATE;
+            default:
+                throw new IllegalStateException("no wire mapping for frame corruption " + mode);
+        }
+    }
+
+    private static ResponsePatch.CorruptFrame.Mode fromWire(ControlProto.RuleAction.PatchResponse.FrameCorruption mode) {
+        switch (mode) {
+            case FRAME_CORRUPTION_WRONG_CORRELATION_ID:
+                return ResponsePatch.CorruptFrame.Mode.WRONG_CORRELATION_ID;
+            case FRAME_CORRUPTION_GARBAGE_BODY:
+                return ResponsePatch.CorruptFrame.Mode.GARBAGE_BODY;
+            case FRAME_CORRUPTION_TRUNCATE:
+                return ResponsePatch.CorruptFrame.Mode.TRUNCATE;
+            default:
+                throw new IllegalArgumentException("a frame corruption names no mode, or one not known to this version");
+        }
+    }
+
+    private static ResponsePatch fromWire(ControlProto.RuleAction.PatchResponse.Patch patch) {
+        switch (patch.getPatchCase()) {
+            case DROP_BROKER:
+                return new ResponsePatch.DropBroker(patch.getDropBroker().getBrokerId());
+            case REWRITE_BROKER:
+                return new ResponsePatch.RewriteBroker(patch.getRewriteBroker().getBrokerId(),
+                        patch.getRewriteBroker().getHost(), patch.getRewriteBroker().getPort());
+            case SET_PARTITION_LEADER:
+                return new ResponsePatch.SetPartitionLeader(patch.getSetPartitionLeader().getTopic(),
+                        patch.getSetPartitionLeader().getPartition(), patch.getSetPartitionLeader().getLeader());
+            case SET_PARTITION_ERROR:
+                return new ResponsePatch.SetPartitionError(patch.getSetPartitionError().getTopic(),
+                        patch.getSetPartitionError().getPartition(), KafkaErrorCode.of(patch.getSetPartitionError().getErrorCode()));
+            case SET_COORDINATOR_ERROR:
+                return new ResponsePatch.SetCoordinatorError(patch.getSetCoordinatorError().getKey(),
+                        KafkaErrorCode.of(patch.getSetCoordinatorError().getErrorCode()));
+            case SET_HIGH_WATERMARK:
+                return new ResponsePatch.SetHighWatermark(patch.getSetHighWatermark().getTopic(),
+                        patch.getSetHighWatermark().getPartition(), patch.getSetHighWatermark().getOffset());
+            case SET_LAST_STABLE_OFFSET:
+                return new ResponsePatch.SetLastStableOffset(patch.getSetLastStableOffset().getTopic(),
+                        patch.getSetLastStableOffset().getPartition(), patch.getSetLastStableOffset().getOffset());
+            case SET_PARTITION_REPLICAS:
+                return new ResponsePatch.SetPartitionReplicas(patch.getSetPartitionReplicas().getTopic(),
+                        patch.getSetPartitionReplicas().getPartition(), patch.getSetPartitionReplicas().getReplicasList(),
+                        patch.getSetPartitionReplicas().getIsrList());
+            case SET_PREFERRED_READ_REPLICA:
+                return new ResponsePatch.SetPreferredReadReplica(patch.getSetPreferredReadReplica().getTopic(),
+                        patch.getSetPreferredReadReplica().getPartition(), patch.getSetPreferredReadReplica().getReplica());
+            case SET_TOPIC_ERROR:
+                return new ResponsePatch.SetTopicError(patch.getSetTopicError().getTopic(),
+                        KafkaErrorCode.of(patch.getSetTopicError().getErrorCode()));
+            case SET_LEADER_EPOCH:
+                return new ResponsePatch.SetLeaderEpoch(patch.getSetLeaderEpoch().getTopic(),
+                        patch.getSetLeaderEpoch().getPartition(), patch.getSetLeaderEpoch().getEpoch());
+            case APPEND_PARTITION_REPLICAS:
+                return new ResponsePatch.AppendPartitionReplicas(patch.getAppendPartitionReplicas().getTopic(),
+                        patch.getAppendPartitionReplicas().getPartition(), patch.getAppendPartitionReplicas().getReplicasList());
+            case SET_OFFLINE_REPLICAS:
+                return new ResponsePatch.SetOfflineReplicas(patch.getSetOfflineReplicas().getTopic(),
+                        patch.getSetOfflineReplicas().getPartition(), patch.getSetOfflineReplicas().getReplicasList());
+            case SET_LOG_START_OFFSET:
+                return new ResponsePatch.SetLogStartOffset(patch.getSetLogStartOffset().getTopic(),
+                        patch.getSetLogStartOffset().getPartition(), patch.getSetLogStartOffset().getOffset());
+            case STRIP_RECORDS:
+                return new ResponsePatch.StripRecords(patch.getStripRecords().getTopic(), patch.getStripRecords().getPartition());
+            case SET_THROTTLE:
+                return new ResponsePatch.SetThrottle(patch.getSetThrottle().getMillis());
+            case CAPTURE_RESPONSE:
+                return new ResponsePatch.CaptureResponse(patch.getCaptureResponse().getSnapshot());
+            case REPLAY_RESPONSE:
+                return new ResponsePatch.ReplayResponse(patch.getReplayResponse().getSnapshot());
+            case CORRUPT_FRAME:
+                return new ResponsePatch.CorruptFrame(fromWire(patch.getCorruptFrame().getMode()),
+                        patch.getCorruptFrame().hasKeepBytes()
+                                ? java.util.OptionalInt.of(bytesFromWire(patch.getCorruptFrame().getKeepBytes()))
+                                : java.util.OptionalInt.empty());
+            case SET_CONTROLLER_ID:
+                return new ResponsePatch.SetControllerId(patch.getSetControllerId().getBrokerId());
+            default:
+                throw new IllegalArgumentException("a patch names no operation, or one not known to this version");
+        }
     }
 
     public static FaultRule fromWire(ControlProto.FaultRule rule) {
@@ -832,7 +1221,10 @@ public final class WireMapper {
                     selector.hasTopic() ? Optional.of(selector.getTopic()) : Optional.empty(),
                     selector.hasPartition() ? Optional.of(selector.getPartition()) : Optional.empty(),
                     selector.hasGroup() ? Optional.of(selector.getGroup()) : Optional.empty(),
-                    new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope())));
+                    new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope()),
+                            selector.hasOccurrenceTimes() ? selector.getOccurrenceTimes() : 1),
+                    selector.hasBrokerId() ? Optional.of(selector.getBrokerId()) : Optional.empty(),
+                    selector.getIncludePending());
             return new FaultRule(
                     new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
         });
@@ -846,6 +1238,15 @@ public final class WireMapper {
         switch (action.getActionCase()) {
             case RETURN_ERROR:
                 return new RuleAction.ReturnError(KafkaErrorCode.of(action.getReturnError().getErrorCode()));
+            case PATCH_RESPONSE: {
+                java.util.List<ResponsePatch> patches = new java.util.ArrayList<>();
+                for (ControlProto.RuleAction.PatchResponse.Patch patch : action.getPatchResponse().getPatchesList()) {
+                    patches.add(fromWire(patch));
+                }
+                return new RuleAction.PatchResponse(patches);
+            }
+            case RETURN_PARTITION_ERROR:
+                return new RuleAction.ReturnPartitionError(KafkaErrorCode.of(action.getReturnPartitionError().getErrorCode()));
             case DISCONNECT:
                 return new RuleAction.DisconnectConnection();
             case RESET:
@@ -855,13 +1256,19 @@ public final class WireMapper {
             case APPLY_MUTATION:
                 return new RuleAction.ApplyMutation(fromWire(action.getApplyMutation().getMutation()));
             case HOLD_REQUEST:
-                return action.getHoldRequest().hasReleaseAfterMillis()
-                        ? RuleAction.HoldRequest.after(bound(action.getHoldRequest().getReleaseAfterMillis()))
-                        : new RuleAction.HoldRequest();
+                return new RuleAction.HoldRequest(
+                        action.getHoldRequest().hasReleaseAfterMillis()
+                                ? Optional.of(bound(action.getHoldRequest().getReleaseAfterMillis())) : Optional.empty(),
+                        action.getHoldRequest().hasAnswerOnReleaseErrorCode()
+                                ? Optional.of(KafkaErrorCode.of(action.getHoldRequest().getAnswerOnReleaseErrorCode())) : Optional.empty());
             case WITHHOLD_RESPONSE:
-                return action.getWithholdResponse().hasReleaseAfterMillis()
-                        ? RuleAction.WithholdResponse.after(bound(action.getWithholdResponse().getReleaseAfterMillis()))
-                        : new RuleAction.WithholdResponse();
+                return new RuleAction.WithholdResponse(
+                        action.getWithholdResponse().hasReleaseAfterMillis()
+                                ? Optional.of(bound(action.getWithholdResponse().getReleaseAfterMillis())) : Optional.empty(),
+                        action.getWithholdResponse().hasReplaceWithSnapshot()
+                                ? Optional.of(action.getWithholdResponse().getReplaceWithSnapshot()) : Optional.empty(),
+                        action.getWithholdResponse().hasRetainOnPeerCloseMillis()
+                                ? Optional.of(bound(action.getWithholdResponse().getRetainOnPeerCloseMillis())) : Optional.empty());
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -885,6 +1292,12 @@ public final class WireMapper {
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_REMOVED;
             case REFUSED:
                 return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED;
+            case BROKER_UNAVAILABLE:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE;
+            case BROKER_CRASHED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED;
+            case CONNECTIONS_CLOSED:
+                return ControlProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -902,6 +1315,12 @@ public final class WireMapper {
                 return ConnectionCloseReason.BROKER_REMOVED;
             case CONNECTION_CLOSE_REASON_REFUSED:
                 return ConnectionCloseReason.REFUSED;
+            case CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE:
+                return ConnectionCloseReason.BROKER_UNAVAILABLE;
+            case CONNECTION_CLOSE_REASON_BROKER_CRASHED:
+                return ConnectionCloseReason.BROKER_CRASHED;
+            case CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED:
+                return ConnectionCloseReason.CONNECTIONS_CLOSED;
             default:
                 throw new IllegalArgumentException("connection close reason is not a known value: " + reason);
         }
@@ -939,6 +1358,9 @@ public final class WireMapper {
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
             e.produceAcks().ifPresent(observed::setProduceAcks);
+            if (!e.details().isEmpty()) {
+                observed.setDetails(toWire(e.details()));
+            }
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             ControlProto.ScenarioEvent.RuleMatched.Builder matched = ControlProto.ScenarioEvent.RuleMatched.newBuilder()
@@ -963,6 +1385,20 @@ public final class WireMapper {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ControllerRequestDelegated e) {
+            builder.setControllerRequestDelegated(ControlProto.ScenarioEvent.ControllerRequestDelegated.newBuilder()
+                    .setRequestId(e.requestId().value()).setApiKey(e.apiKey()).setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
+        } else if (event instanceof ScenarioEvent.ControllerMoved e) {
+            builder.setControllerMoved(ControlProto.ScenarioEvent.ControllerMoved.newBuilder()
+                    .setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
+        } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
+            builder.setResponseSnapshotAcquired(ControlProto.ScenarioEvent.ResponseSnapshotAcquired.newBuilder()
+                    .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));
+        } else if (event instanceof ScenarioEvent.ConnectionStalled e) {
+            ControlProto.ScenarioEvent.ConnectionStalled.Builder stalled =
+                    ControlProto.ScenarioEvent.ConnectionStalled.newBuilder().setRuleId(e.ruleId().value());
+            e.connection().ifPresent(connection -> stalled.setConnectionId(connection.value()));
+            builder.setConnectionStalled(stalled);
         } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
             ControlProto.ScenarioEvent.ConnectionClosed.Builder closed =
                     ControlProto.ScenarioEvent.ConnectionClosed.newBuilder().setReason(toWire(e.reason()));
@@ -988,11 +1424,13 @@ public final class WireMapper {
             e.arming().ifPresent(withheld::setArming);
             builder.setResponseWithheld(withheld);
         } else if (event instanceof ScenarioEvent.ResponseReleased e) {
-            builder.setResponseReleased(ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
+            ControlProto.ScenarioEvent.ResponseReleased.Builder released = ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
                     .setHoldId(e.holdId().value())
                     .setRequestId(e.requestId().value())
                     .setState(toWire(e.state()))
-                    .setCause(toWire(e.cause())));
+                    .setCause(toWire(e.cause()));
+            e.delivery().ifPresent(d -> released.setDelivery(toWire(d)));
+            builder.setResponseReleased(released);
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -1025,6 +1463,100 @@ public final class WireMapper {
                     .setBaseSequence(batch.baseSequence()));
         }
         return wire.build();
+    }
+
+    /** The wire form of the details of a request: a member is set exactly when the domain reports it. */
+    private static ControlProto.RequestDetails toWire(RequestDetails details) {
+        ControlProto.RequestDetails.Builder wire = ControlProto.RequestDetails.newBuilder();
+        details.coordinatorKeys().ifPresent(keys -> {
+            ControlProto.CoordinatorKeys.Builder out =
+                    ControlProto.CoordinatorKeys.newBuilder().addAllKeys(keys.keys()).setTruncated(keys.truncated());
+            keys.keyType().ifPresent(out::setKeyType);
+            wire.setCoordinatorKeys(out);
+        });
+        details.groups().ifPresent(groups -> wire.setGroups(
+                ControlProto.RequestGroups.newBuilder().addAllGroups(groups.groups()).setTruncated(groups.truncated())));
+        details.topics().ifPresent(topics -> {
+            ControlProto.RequestTopics.Builder out =
+                    ControlProto.RequestTopics.newBuilder().setAllTopics(topics.allTopics()).setTruncated(topics.truncated());
+            for (RequestTopics.Target target : topics.targets()) {
+                ControlProto.RequestTopics.Target.Builder t = ControlProto.RequestTopics.Target.newBuilder();
+                if (target.topic() instanceof TopicReference.Resolved resolved) {
+                    t.setTopicName(resolved.name());
+                } else if (target.topic() instanceof TopicReference.Unresolved unresolved) {
+                    t.setTopicId(unresolved.id());
+                } else {
+                    throw new IllegalStateException("unmapped topic reference " + target.topic());
+                }
+                target.partition().ifPresent(t::setPartition);
+                out.addTargets(t);
+            }
+            wire.setTopics(out);
+        });
+        details.produceCompression().ifPresent(compression -> {
+            ControlProto.ProduceCompression.Builder out =
+                    ControlProto.ProduceCompression.newBuilder().setTruncated(compression.truncated());
+            for (ProduceCompression.BatchCodec batch : compression.batches()) {
+                out.addBatches(ControlProto.ProduceCompression.BatchCodec.newBuilder()
+                        .setPartition(toWire(batch.partition()))
+                        .setCodec(batch.codec()));
+            }
+            wire.setProduceCompression(out);
+        });
+        details.endTxnCommit().ifPresent(wire::setEndTxnCommit);
+        return wire.build();
+    }
+
+    /** The domain form of the details of a request; a malformed member is a protocol violation, never a default. */
+    private static RequestDetails detailsFromWire(ControlProto.RequestDetails details) {
+        Optional<CoordinatorKeys> keys = Optional.empty();
+        if (details.hasCoordinatorKeys()) {
+            ControlProto.CoordinatorKeys wire = details.getCoordinatorKeys();
+            if (wire.hasKeyType() && (wire.getKeyType() < Byte.MIN_VALUE || wire.getKeyType() > Byte.MAX_VALUE)) {
+                throw new IllegalArgumentException("coordinator key type out of range: " + wire.getKeyType());
+            }
+            keys = Optional.of(new CoordinatorKeys(
+                    wire.hasKeyType() ? java.util.OptionalInt.of(wire.getKeyType()) : java.util.OptionalInt.empty(),
+                    wire.getKeysList(),
+                    wire.getTruncated()));
+        }
+        Optional<RequestGroups> groups = details.hasGroups()
+                ? Optional.of(new RequestGroups(details.getGroups().getGroupsList(), details.getGroups().getTruncated()))
+                : Optional.empty();
+        Optional<RequestTopics> topics = Optional.empty();
+        if (details.hasTopics()) {
+            List<RequestTopics.Target> targets = new ArrayList<>();
+            for (ControlProto.RequestTopics.Target target : details.getTopics().getTargetsList()) {
+                TopicReference topic;
+                if (target.getTopicCase() == ControlProto.RequestTopics.Target.TopicCase.TOPIC_NAME) {
+                    topic = new TopicReference.Resolved(target.getTopicName());
+                } else if (target.getTopicCase() == ControlProto.RequestTopics.Target.TopicCase.TOPIC_ID) {
+                    topic = new TopicReference.Unresolved(target.getTopicId());
+                } else {
+                    throw new IllegalArgumentException("a topic target names no topic");
+                }
+                targets.add(new RequestTopics.Target(
+                        topic, target.hasPartition() ? java.util.OptionalInt.of(target.getPartition()) : java.util.OptionalInt.empty()));
+            }
+            topics = Optional.of(new RequestTopics(details.getTopics().getAllTopics(), targets, details.getTopics().getTruncated()));
+        }
+        Optional<ProduceCompression> compression = Optional.empty();
+        if (details.hasProduceCompression()) {
+            List<ProduceCompression.BatchCodec> batches = new ArrayList<>();
+            for (ControlProto.ProduceCompression.BatchCodec batch : details.getProduceCompression().getBatchesList()) {
+                if (!batch.hasPartition()) {
+                    throw new IllegalArgumentException("a batch codec names no partition");
+                }
+                batches.add(new ProduceCompression.BatchCodec(partitionFromWire(batch.getPartition()), batch.getCodec()));
+            }
+            compression = Optional.of(new ProduceCompression(batches, details.getProduceCompression().getTruncated()));
+        }
+        return new RequestDetails(
+                keys,
+                groups,
+                topics,
+                compression,
+                details.hasEndTxnCommit() ? Optional.of(details.getEndTxnCommit()) : Optional.empty());
     }
 
     private static ControlProto.GroupMember toWire(GroupMember group) {
@@ -1087,6 +1619,9 @@ public final class WireMapper {
                 out.setGroupId(g.groupId());
             } else if (entity.entity() instanceof ResponseErrors.Entity.CoordinatorKey k) {
                 out.setCoordinatorKey(k.key());
+            } else if (entity.entity() instanceof ResponseErrors.Entity.ConfigResource r) {
+                out.setConfigResource(ControlProto.ResponseErrors.ConfigResource.newBuilder()
+                        .setResourceType(r.resourceType()).setName(r.name()));
             } else {
                 throw new IllegalStateException("unmapped response entity " + entity.entity());
             }
@@ -1119,6 +1654,10 @@ public final class WireMapper {
                     break;
                 case COORDINATOR_KEY:
                     mapped = new ResponseErrors.Entity.CoordinatorKey(entity.getCoordinatorKey());
+                    break;
+                case CONFIG_RESOURCE:
+                    mapped = new ResponseErrors.Entity.ConfigResource(
+                            entity.getConfigResource().getResourceType(), entity.getConfigResource().getName());
                     break;
                 default:
                     throw new IllegalArgumentException("a response error names no entity");
@@ -1207,6 +1746,7 @@ public final class WireMapper {
                             e.getResponseAttributionUnknown(),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             e.hasProduceAcks() ? java.util.OptionalInt.of(e.getProduceAcks()) : java.util.OptionalInt.empty(),
+                            e.hasDetails() ? detailsFromWire(e.getDetails()) : RequestDetails.NONE,
                             causedBy);
                 }
                 case RULE_MATCHED: {
@@ -1244,6 +1784,30 @@ public final class WireMapper {
                             e.hasErrorCode() ? Optional.of(KafkaErrorCode.of(e.getErrorCode())) : Optional.empty(),
                             e.hasErrors() ? Optional.of(responseErrorsFromWire(e.getErrors())) : Optional.empty(),
                             e.hasResponseBytes() ? java.util.OptionalInt.of(bytesFromWire(e.getResponseBytes())) : java.util.OptionalInt.empty(),
+                            e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
+                            causedBy);
+                }
+                case CONTROLLER_REQUEST_DELEGATED: {
+                    ControlProto.ScenarioEvent.ControllerRequestDelegated e = event.getControllerRequestDelegated();
+                    return new ScenarioEvent.ControllerRequestDelegated(
+                            id, sequence, timestamp, new RequestId(e.getRequestId()), e.getApiKey(), e.getFromBroker(), e.getToBroker(), causedBy);
+                }
+                case CONTROLLER_MOVED: {
+                    ControlProto.ScenarioEvent.ControllerMoved e = event.getControllerMoved();
+                    return new ScenarioEvent.ControllerMoved(id, sequence, timestamp, e.getFromBroker(), e.getToBroker(), causedBy);
+                }
+                case RESPONSE_SNAPSHOT_ACQUIRED: {
+                    ControlProto.ScenarioEvent.ResponseSnapshotAcquired e = event.getResponseSnapshotAcquired();
+                    return new ScenarioEvent.ResponseSnapshotAcquired(
+                            id, sequence, timestamp, e.getSnapshot(), e.getApiKey(), e.getApiVersion(), causedBy);
+                }
+                case CONNECTION_STALLED: {
+                    ControlProto.ScenarioEvent.ConnectionStalled e = event.getConnectionStalled();
+                    return new ScenarioEvent.ConnectionStalled(
+                            id,
+                            sequence,
+                            timestamp,
+                            new RuleId(e.getRuleId()),
                             e.hasConnectionId() ? Optional.of(new ConnectionId(e.getConnectionId())) : Optional.empty(),
                             causedBy);
                 }
@@ -1297,7 +1861,8 @@ public final class WireMapper {
                             new RequestId(e.getRequestId()),
                             fromWire(e.getState()),
                             fromWire(e.getCause()),
-                            causedBy);
+                            causedBy,
+                            e.hasDelivery() ? Optional.of(fromWire(e.getDelivery())) : Optional.empty());
                 }
                 default:
                     throw new IllegalArgumentException("the event has no body or one this version does not know");
@@ -1339,6 +1904,8 @@ public final class WireMapper {
                 return ControlProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
             case BOUND_EXPIRED:
                 return ControlProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
+            case RETENTION_EXPIRED:
+                return ControlProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }
@@ -1354,18 +1921,21 @@ public final class WireMapper {
                 return HoldCause.SESSION_CLOSED;
             case HOLD_CAUSE_BOUND_EXPIRED:
                 return HoldCause.BOUND_EXPIRED;
+            case HOLD_CAUSE_RETENTION_EXPIRED:
+                return HoldCause.RETENTION_EXPIRED;
             default:
                 throw new IllegalArgumentException("the hold cause is not a known value: " + cause);
         }
     }
 
     public static ControlProto.HoldResolution toWire(HoldOutcome outcome) {
-        return ControlProto.HoldResolution.newBuilder()
+        ControlProto.HoldResolution.Builder out = ControlProto.HoldResolution.newBuilder()
                 .setHoldId(outcome.hold().value())
                 .setRequestId(outcome.request().value())
                 .setState(toWire(outcome.state()))
-                .setCause(toWire(outcome.cause()))
-                .build();
+                .setCause(toWire(outcome.cause()));
+        outcome.delivery().ifPresent(d -> out.setDelivery(toWire(d)));
+        return out.build();
     }
 
     public static HoldOutcome fromWire(ControlProto.HoldResolution resolution) {
@@ -1373,7 +1943,78 @@ public final class WireMapper {
                 new HoldId(resolution.getHoldId()),
                 new RequestId(resolution.getRequestId()),
                 fromWire(resolution.getState()),
-                fromWire(resolution.getCause())));
+                fromWire(resolution.getCause()),
+                resolution.hasDelivery() ? Optional.of(fromWire(resolution.getDelivery())) : Optional.empty()));
+    }
+
+    private static ControlProto.ResponseDelivery toWire(ResponseDelivery delivery) {
+        ControlProto.ResponseDelivery.Builder out = ControlProto.ResponseDelivery.newBuilder()
+                .setOutcome(switch (delivery.outcome()) {
+                    case WRITTEN -> ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN;
+                    case WRITE_FAILED -> ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED;
+                    case PEER_CLOSED -> ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED;
+                })
+                .setAttempt(switch (delivery.attempt()) {
+                    case NOT_ATTEMPTED -> ControlProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED;
+                    case ACCEPTED -> ControlProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED;
+                    case FAILED -> ControlProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+                });
+        delivery.peerClose().ifPresent(p -> out.setPeerClose(switch (p) {
+            case FIN -> ControlProto.PeerCloseKind.PEER_CLOSE_KIND_FIN;
+            case RST -> ControlProto.PeerCloseKind.PEER_CLOSE_KIND_RST;
+            case READ_ERROR -> ControlProto.PeerCloseKind.PEER_CLOSE_KIND_READ_ERROR;
+        }));
+        delivery.errorClass().ifPresent(out::setErrorClass);
+        return out.build();
+    }
+
+    private static ResponseDelivery fromWire(ControlProto.ResponseDelivery delivery) {
+        ResponseDelivery.Outcome outcome;
+        switch (delivery.getOutcome()) {
+            case RESPONSE_DELIVERY_OUTCOME_WRITTEN:
+                outcome = ResponseDelivery.Outcome.WRITTEN;
+                break;
+            case RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED:
+                outcome = ResponseDelivery.Outcome.WRITE_FAILED;
+                break;
+            case RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED:
+                outcome = ResponseDelivery.Outcome.PEER_CLOSED;
+                break;
+            default:
+                throw new IllegalArgumentException("the delivery outcome is not a known value: " + delivery.getOutcome());
+        }
+        ResponseDelivery.Attempt attempt;
+        switch (delivery.getAttempt()) {
+            case WRITE_ATTEMPT_NOT_ATTEMPTED:
+                attempt = ResponseDelivery.Attempt.NOT_ATTEMPTED;
+                break;
+            case WRITE_ATTEMPT_ACCEPTED:
+                attempt = ResponseDelivery.Attempt.ACCEPTED;
+                break;
+            case WRITE_ATTEMPT_FAILED:
+                attempt = ResponseDelivery.Attempt.FAILED;
+                break;
+            default:
+                throw new IllegalArgumentException("the write attempt is not a known value: " + delivery.getAttempt());
+        }
+        Optional<ResponseDelivery.PeerClose> peerClose = Optional.empty();
+        if (delivery.hasPeerClose()) {
+            switch (delivery.getPeerClose()) {
+                case PEER_CLOSE_KIND_FIN:
+                    peerClose = Optional.of(ResponseDelivery.PeerClose.FIN);
+                    break;
+                case PEER_CLOSE_KIND_RST:
+                    peerClose = Optional.of(ResponseDelivery.PeerClose.RST);
+                    break;
+                case PEER_CLOSE_KIND_READ_ERROR:
+                    peerClose = Optional.of(ResponseDelivery.PeerClose.READ_ERROR);
+                    break;
+                default:
+                    throw new IllegalArgumentException("the peer close is not a known value: " + delivery.getPeerClose());
+            }
+        }
+        return new ResponseDelivery(
+                outcome, peerClose, attempt, delivery.hasErrorClass() ? Optional.of(delivery.getErrorClass()) : Optional.empty());
     }
 
     // --- state witnesses (protocol version 2, #62) ---
@@ -1448,10 +2089,20 @@ public final class WireMapper {
         if (query instanceof StateQuery.GroupState group) {
             return wire.setGroupState(ControlProto.GroupStateQuery.newBuilder().setGroup(group.group())).build();
         }
+        if (query instanceof StateQuery.TransactionState transaction) {
+            return wire.setTransactionState(ControlProto.TransactionStateQuery.newBuilder()
+                            .setTransactionalId(transaction.transactionalId()))
+                    .build();
+        }
         if (query instanceof StateQuery.Topology topology) {
             return wire.setTopology(ControlProto.TopologyQuery.newBuilder()
                             .addAllTopics(new java.util.TreeSet<>(topology.topics()))
                             .addAllGroups(new java.util.TreeSet<>(topology.groups())))
+                    .build();
+        }
+        if (query instanceof StateQuery.ConnectionStats stats) {
+            return wire.setConnectionStats(ControlProto.ConnectionStatsQuery.newBuilder()
+                            .addAllBrokers(new java.util.TreeSet<>(stats.brokers())))
                     .build();
         }
         throw new IllegalStateException("no wire mapping for state query " + query.getClass().getName()
@@ -1470,6 +2121,15 @@ public final class WireMapper {
                         throw new IllegalArgumentException("a topology query names a topic or group twice");
                     }
                     return new StateQuery.Topology(topics, groups);
+                }
+                case TRANSACTION_STATE:
+                    return new StateQuery.TransactionState(query.getTransactionState().getTransactionalId());
+                case CONNECTION_STATS: {
+                    java.util.Set<Integer> brokers = new java.util.HashSet<>(query.getConnectionStats().getBrokersList());
+                    if (brokers.size() != query.getConnectionStats().getBrokersCount()) {
+                        throw new IllegalArgumentException("a connection stats query names a broker twice");
+                    }
+                    return new StateQuery.ConnectionStats(brokers);
                 }
                 case COMMITTED_OFFSETS:
                     return new StateQuery.CommittedOffsets(
@@ -1551,6 +2211,28 @@ public final class WireMapper {
                 body.addOffsets(entry);
             });
             return wire.setPartitionOffsets(body).build();
+        }
+        if (value instanceof StateValue.ConnectionStatsValue stats) {
+            ControlProto.ConnectionStatsValue.Builder body = ControlProto.ConnectionStatsValue.newBuilder();
+            new java.util.TreeMap<>(stats.brokers()).forEach((broker, counts) -> body.addBrokers(
+                    ControlProto.ConnectionStatsValue.Broker.newBuilder()
+                            .setBrokerId(broker)
+                            .setAccepted(counts.accepted())
+                            .setRejected(counts.rejected())
+                            .setOpen(counts.open())));
+            return wire.setConnectionStats(body).build();
+        }
+        if (value instanceof StateValue.TransactionStateValue transaction) {
+            ControlProto.TransactionStateValue.Builder body = ControlProto.TransactionStateValue.newBuilder()
+                    .setTransactionalId(transaction.transactionalId())
+                    .setExists(transaction.exists())
+                    .setState(transaction.state())
+                    .setProducerId(transaction.producerId())
+                    .setProducerEpoch(transaction.producerEpoch())
+                    .setTimeoutMs(transaction.timeoutMs());
+            transaction.startMs().ifPresent(body::setStartMs);
+            transaction.partitions().forEach(partition -> body.addPartitions(toWire(partition)));
+            return wire.setTransactionState(body).build();
         }
         if (value instanceof StateValue.TopologyValue topology) {
             ControlProto.TopologyValue.Builder body = ControlProto.TopologyValue.newBuilder().addAllBrokers(topology.brokers());
@@ -1672,6 +2354,38 @@ public final class WireMapper {
                     }
                 }
                 return new StateValue.PartitionOffsetsValue(offsets);
+            }
+            case TRANSACTION_STATE: {
+                ControlProto.TransactionStateValue transaction = value.getTransactionState();
+                List<TopicPartition> partitions = new java.util.ArrayList<>();
+                for (ControlProto.PartitionRef partition : transaction.getPartitionsList()) {
+                    TopicPartition added = fromWire(partition);
+                    if (partitions.contains(added)) {
+                        throw new IllegalArgumentException("a partition is added twice in one answer");
+                    }
+                    partitions.add(added);
+                }
+                return new StateValue.TransactionStateValue(
+                        transaction.getTransactionalId(),
+                        transaction.getExists(),
+                        transaction.getState(),
+                        transaction.getProducerId(),
+                        transaction.getProducerEpoch(),
+                        transaction.getTimeoutMs(),
+                        transaction.hasStartMs() ? java.util.OptionalLong.of(transaction.getStartMs()) : java.util.OptionalLong.empty(),
+                        partitions);
+            }
+            case CONNECTION_STATS: {
+                Map<Integer, StateValue.ConnectionCounts> brokers = new java.util.LinkedHashMap<>();
+                for (ControlProto.ConnectionStatsValue.Broker entry : value.getConnectionStats().getBrokersList()) {
+                    if (brokers.put(entry.getBrokerId(),
+                            new StateValue.ConnectionCounts(entry.getAccepted(), entry.getRejected(), entry.getOpen(),
+                                    entry.hasTlsHandshakesCompleted() ? java.util.OptionalLong.of(entry.getTlsHandshakesCompleted()) : java.util.OptionalLong.empty(),
+                                    entry.hasTlsHandshakesFailed() ? java.util.OptionalLong.of(entry.getTlsHandshakesFailed()) : java.util.OptionalLong.empty())) != null) {
+                        throw new IllegalArgumentException("a broker is reported twice in one answer");
+                    }
+                }
+                return new StateValue.ConnectionStatsValue(brokers);
             }
             case TOPOLOGY: {
                 ControlProto.TopologyValue topology = value.getTopology();

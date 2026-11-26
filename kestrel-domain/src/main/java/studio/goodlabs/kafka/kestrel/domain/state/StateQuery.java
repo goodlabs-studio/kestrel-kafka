@@ -112,6 +112,51 @@ public sealed interface StateQuery {
     }
 
     /**
+     * The connection accounting of brokers: how many connections each admitted into normal handling over the life of the
+     * session ({@code accepted}), how many its availability gate refused ({@code rejected}) and how many admitted ones
+     * are still live ({@code open}). An empty {@code brokers} asks for every broker the cluster has. The counters are
+     * cumulative and restoring a broker never resets them; a connection the gate refused is never also counted as
+     * accepted.
+     */
+    record ConnectionStats(Set<Integer> brokers) implements StateQuery {
+        public ConnectionStats {
+            brokers = Set.copyOf(brokers);
+            if (brokers.stream().anyMatch(b -> b < 0)) {
+                throw new IllegalArgumentException("a broker id is not negative");
+            }
+        }
+
+        public static ConnectionStats allBrokers() {
+            return new ConnectionStats(Set.of());
+        }
+
+        @Override
+        public String kind() {
+            return "connection-stats";
+        }
+    }
+
+    /**
+     * The state of one transactional id as the backend holds it: whether the cluster has a producer for it, the state of
+     * its transaction (open or not), the producer and its epoch, the timeout it asked for, when the open transaction began
+     * and the partitions it has added. An id the cluster never saw is a different answer from an id with no transaction
+     * open, so the answer says which.
+     */
+    record TransactionState(String transactionalId) implements StateQuery {
+        public TransactionState {
+            Objects.requireNonNull(transactionalId, "transactionalId");
+            if (transactionalId.isBlank()) {
+                throw new IllegalArgumentException("transactionalId must not be blank");
+            }
+        }
+
+        @Override
+        public String kind() {
+            return "transaction-state";
+        }
+    }
+
+    /**
      * The state of one consumer group as the backend holds it (D4-02, D4-16): its state, its generation (a classic
      * group) or epoch (a Consumer-protocol group), its members and what each is assigned. A group that does not
      * exist is a different answer from an empty one (a group with no members), so the answer says which.

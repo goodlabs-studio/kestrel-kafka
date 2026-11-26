@@ -141,6 +141,7 @@ func TestARemovedBrokerIsGoneForClientsAndItsConnectionsEnd(t *testing.T) {
 type closeRecorder func(CloseReason)
 
 func (closeRecorder) ResponseWritten(string, string, *int16, *ResponseErrors, int, uint64) {}
+func (f closeRecorder) ConnectionStalled(string, string, uint64)                           {}
 func (f closeRecorder) ConnectionClosed(_, _ string, r CloseReason, _ uint64)              { f(r) }
 func (closeRecorder) Defect(error)                                                         {}
 
@@ -148,9 +149,6 @@ func TestARemovalThatCannotHappenIsAnErrorAndChangesNothing(t *testing.T) {
 	c := start(t, 3, Endpoints{})
 	if err := c.RemoveBroker(7); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removing a broker that is not in the cluster: %v, want ErrNotFound", err)
-	}
-	if err := c.RemoveBroker(c.Controller()); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("removing the controller: %v, want ErrInvalid (kfake would go on naming it)", err)
 	}
 	if _, err := c.AddBroker(1); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("adding a broker id in use: %v, want ErrAlreadyExists", err)
@@ -186,10 +184,15 @@ func TestTheControllerIsAlwaysABrokerThereIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a removal")
-	if err := c.RemoveBroker(c.Controller()); err == nil {
-		t.Fatal("removing the controller succeeded")
+	removed := c.Controller()
+	moved, err := c.RemoveBrokerMoving(removed)
+	if err != nil {
+		t.Fatalf("removing the controller: %v", err)
 	}
-	check("a refused removal")
+	if moved == nil || moved.From != removed || moved.To == removed || c.Controller() != moved.To {
+		t.Fatalf("the controller moved to a surviving broker: %+v, now %d", moved, c.Controller())
+	}
+	check("the removal of the controller")
 }
 
 func TestTheProfileOfAClusterThatChangedCoversTheBrokersItHasNow(t *testing.T) {

@@ -420,6 +420,10 @@ message ClusterMutation {
   message AddBroker {
     // Absent: the backend picks the next id.
     optional uint32 broker_id = 1;
+    // The broker listens on a port the backend chooses afresh, never the one its id maps to under a base port, so a broker added
+    // again under an id it had before is a new endpoint (a broker re-homed; additive within version 2, #56). Needs
+    // cluster.mutation.add-broker.new-endpoint: a backend that does not advertise it refuses the mutation and never rebinds the old port.
+    bool new_endpoint = 2;
   }
   message RemoveBroker {
     uint32 broker_id = 1;
@@ -430,7 +434,108 @@ message ClusterMutation {
   }
   // Global: every group and transactional id (D1-07). Not a targeted move.
   message RehashCoordinators {}
+  // A member broker admits connections or not; membership, endpoint, logs and metadata are untouched. The call returns
+  // once the connections the broker had admitted are closed locally.
+  message SetBrokerAvailability {
+    uint32 broker_id = 1;
+    BrokerAvailability availability = 2;
+  }
+  // Closes, in order, every connection the broker has already admitted; the broker stays a member and available (a connection
+  // dialled afterwards is admitted and served). Each closed connection reports one close with CONNECTIONS_CLOSED. The call
+  // returns once they are closed locally.
+  message CloseBrokerConnections {
+    uint32 broker_id = 1;
+  }
+  // Lowers the maximum version of an API that a broker (every broker when broker_id is not set) ADVERTISES in ApiVersions, or
+  // restores the native maximum when max_version is not set. It never raises, closes nothing and enforces nothing.
+  message SetApiVersionCeiling {
+    optional uint32 broker_id = 1;
+    int32 api_key = 2;
+    optional int32 max_version = 3;
+  }
+  // Changes the host a live broker ADVERTISES (Metadata, FindCoordinator, DescribeCluster), or restores it when host is not set.
+  // The listener, the open connections and the advertised port are untouched.
+  message SetAdvertisedHost {
+    uint32 broker_id = 1;
+    optional string host = 2;
+  }
+  // Names the brokers, besides the leader, that can serve Fetch for a partition; empty restores the leader alone.
+  message SetFollowers {
+    TopicPartition partition = 1;
+    repeated uint32 follower_ids = 2;
+  }
+  // Makes another broker the coordinator of one group, natively, and of no other group or transactional id: broker_id, or when it is not
+  // set the next broker (by id, wrapping) after the current coordinator. The group's state is untouched; a request that reaches the old
+  // broker is answered NOT_COORDINATOR. A broker that is not a member is not found, and a broker that already coordinates the group, or a
+  // cluster of one, is invalid: nothing would move. Capability cluster.mutation.move-group-coordinator.
+  message MoveGroupCoordinator {
+    string group = 1;
+    optional uint32 broker_id = 2;
+  }
+  // The same for the coordinator of one transactional id. Capability cluster.mutation.move-transaction-coordinator.
+  message MoveTransactionCoordinator {
+    string transactional_id = 1;
+    optional uint32 broker_id = 2;
+  }
+  // Global: compacts every compact topic once and applies retention to every topic, now.
+  message CompactLogs {}
+  // Replaces the password of a principal the cluster already authenticates with a SCRAM mechanism, in the cluster's own
+  // credential store, for new authentications only (a connection already authenticated stays so). It never creates a
+  // principal and adds no credential a client could use. The password is write-only: it is in no event, error or capability.
+  message ChangeScramCredential {
+    SaslMechanism mechanism = 1;
+    string user = 2;
+    string password = 3;
+  }
+  // Chooses which broker is the controller, natively: Metadata and DescribeCluster report it and it alone serves the controller-only
+  // requests. No election is simulated; an unknown broker is an error, never a no-op.
+  message SetController {
+    uint32 broker_id = 1;
+  }
+  // Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions, AlterUserScramCredentials): a
+  // broker that is not the controller executes one by delegating it to the controller. Off, it answers NOT_CONTROLLER (kfake's own
+  // behaviour). Capability cluster.mutation.set-controller-forwarding.
+  message SetControllerForwarding {
+    bool enabled = 1;
+  }
+  // Makes the TLS endpoints present another certificate to every connection accepted from then on (a connection already accepted
+  // keeps the one it handshook with). The private key is write-only: it is in no event, error, capability or witness. Its capability
+  // is cluster.mutation.replace-tls-certificate.
+  // Keeps the cluster's answer to a Metadata or FindCoordinator request, right now, under a name, by a request of the backend's own to
+  // its own cluster (no rule matches it, no recorder observes it). It is the explicit form of a capture: the caller chooses the
+  // moment, and the acquisition is recorded as an event of its own (observation.event.response-snapshot-acquired). The snapshot is
+  // replayed by a rule, as any other. Capability cluster.mutation.acquire-response-snapshot.
+  message AcquireResponseSnapshot {
+    message MetadataOf {
+      string topic = 1;
+    }
+    message CoordinatorOf {
+      string group = 1;
+    }
+    string snapshot = 1;
+    oneof source {
+      MetadataOf metadata = 2;
+      CoordinatorOf coordinator = 3;
+    }
+  }
+  message ReplaceTlsCertificate {
+    string certificate_chain_pem = 1;
+    string private_key_pem = 2;
+  }
   oneof mutation {
+    MoveGroupCoordinator move_group_coordinator = 20;
+    MoveTransactionCoordinator move_transaction_coordinator = 21;
+    ReplaceTlsCertificate replace_tls_certificate = 16;
+    AcquireResponseSnapshot acquire_response_snapshot = 17;
+    SetControllerForwarding set_controller_forwarding = 18;
+    CloseBrokerConnections close_broker_connections = 19;
+    SetController set_controller = 15;
+    ChangeScramCredential change_scram_credential = 14;
+    SetFollowers set_followers = 12;
+    CompactLogs compact_logs = 13;
+    SetAdvertisedHost set_advertised_host = 11;
+    SetApiVersionCeiling set_api_version_ceiling = 10;
+    SetBrokerAvailability set_broker_availability = 9;
     AdvanceLogStart advance_log_start = 7;
     RehashCoordinators rehash_coordinators = 8;
     AddBroker add_broker = 5;
@@ -440,6 +545,13 @@ message ClusterMutation {
     DeleteTopic delete_topic = 3;
     ExpandPartitions expand_partitions = 4;
   }
+}
+
+enum BrokerAvailability {
+  BROKER_AVAILABILITY_UNSPECIFIED = 0;
+  BROKER_AVAILABILITY_AVAILABLE = 1;
+  BROKER_AVAILABILITY_UNAVAILABLE = 2;
+  BROKER_AVAILABILITY_CRASHED = 3;
 }
 
 message RequestSelector {
@@ -456,11 +568,173 @@ message RequestSelector {
   // fault.match.api-N.group, so a backend that predates the field is refused at preflight and can never
   // ignore it and match every group.
   optional string group = 6;
+  // How long the rule goes on firing from the nth matching request: not set is once; N > 1 is the next N matching requests (capability
+  // fault.lifetime.counted); -1 is every matching request until the rule is disarmed (fault.lifetime.persistent). Additive within
+  // version 2 (#56): a backend that does not advertise the capability is refused at arming and can never fire the rule once instead.
+  optional int32 occurrence_times = 7;
+  // Selects only the requests the broker with this id received (any API; additive within version 2, #56). A rule that sets it requires the
+  // capability fault.match.api-N.broker, so a backend that predates the field is refused at preflight and never matches every broker.
+  optional uint32 broker_id = 8;
+  // Also selects a request that was already pending when the rule was armed (a long-poll Fetch parked at the broker), when the broker completes it
+  // (additive within version 2, #56). A rule that sets it requires the capability fault.match.api-N.pending, so a backend that predates the field is
+  // refused at preflight and never leaves the parked request unfaulted while claiming to act on it. False is the previous behaviour: only requests
+  // that arrive after the arming.
+  bool include_pending = 9;
 }
 
 message RuleAction {
   message ReturnError {
     int32 error_code = 1;
+  }
+  // Respond with error_code for the selected partitions only; the others execute normally (ADR-0015 amendment, scoped
+  // errors). Its capability is fault.<phase>.partial-error.api-N.code-M.
+  message ReturnPartitionError {
+    int32 error_code = 1;
+  }
+  // Change what the genuine response of the matched request REPORTS, after it was handled natively, and nothing of the cluster.
+  // A closed set of typed operations (ADR-0015 amendment, typed response patches); only at REQUEST_PHASE_BEFORE_SEND. Its
+  // capabilities are fault.before-send.patch.api-N.<op>.
+  message PatchResponse {
+    message DropBroker {
+      int32 broker_id = 1;
+    }
+    message RewriteBroker {
+      int32 broker_id = 1;
+      string host = 2;
+      int32 port = 3;
+    }
+    message SetPartitionLeader {
+      string topic = 1;
+      int32 partition = 2;
+      int32 leader = 3;
+    }
+    message SetPartitionError {
+      string topic = 1;
+      int32 partition = 2;
+      int32 error_code = 3;
+    }
+    // Metadata: the replicas and in-sync replicas reported for one partition. The leader, the log and the brokers are untouched.
+    message SetPartitionReplicas {
+      string topic = 1;
+      int32 partition = 2;
+      repeated int32 replicas = 3;
+      repeated int32 isr = 4;
+    }
+    message SetThrottle {
+      int32 millis = 1;
+    }
+    // Metadata (from version 1) and DescribeCluster: the controller the answer names. Only what the answer REPORTS changes: the native
+    // controller, which broker serves controller requests and every other answer are untouched (additive within version 2, #56).
+    message SetControllerId {
+      int32 broker_id = 1;
+    }
+    // Metadata: an error for one topic, with the partitions left out of its entry (#56, G12). The cluster is untouched.
+    message SetTopicError {
+      string topic = 1;
+      int32 error_code = 2;
+    }
+    // Metadata (from version 7): the leader epoch reported for one partition.
+    message SetLeaderEpoch {
+      string topic = 1;
+      int32 partition = 2;
+      int32 epoch = 3;
+    }
+    // Metadata: replicas appended to the replica list reported for one partition (SetPartitionReplicas replaces it).
+    message AppendPartitionReplicas {
+      string topic = 1;
+      int32 partition = 2;
+      repeated int32 replicas = 3;
+    }
+    // Metadata (from version 5): the offline replicas reported for one partition.
+    message SetOfflineReplicas {
+      string topic = 1;
+      int32 partition = 2;
+      repeated int32 replicas = 3;
+    }
+    // Fetch (from version 5): the log start offset reported for one partition (G13).
+    message SetLogStartOffset {
+      string topic = 1;
+      int32 partition = 2;
+      int64 offset = 3;
+    }
+    // Fetch: the records are left out of the answer for one partition; its watermarks are as they were.
+    message StripRecords {
+      string topic = 1;
+      int32 partition = 2;
+    }
+    // FindCoordinator: the error reported for one coordinator key (from version 4 an answer has one entry per key and only that
+    // entry changes; before it the one answer carries the error).
+    message SetCoordinatorError {
+      string key = 1;
+      int32 error_code = 2;
+    }
+    // Fetch: the high watermark, or the last stable offset, reported for one partition. The records and the cluster are untouched.
+    message SetHighWatermark {
+      string topic = 1;
+      int32 partition = 2;
+      int64 offset = 3;
+    }
+    // Fetch (from version 11): the replica a client is told to read from for one partition. The log and the leader are untouched.
+    message SetPreferredReadReplica {
+      string topic = 1;
+      int32 partition = 2;
+      int32 replica = 3;
+    }
+    message SetLastStableOffset {
+      string topic = 1;
+      int32 partition = 2;
+      int64 offset = 3;
+    }
+    enum FrameCorruption {
+      FRAME_CORRUPTION_UNSPECIFIED = 0;
+      FRAME_CORRUPTION_WRONG_CORRELATION_ID = 1;
+      FRAME_CORRUPTION_GARBAGE_BODY = 2;
+      FRAME_CORRUPTION_TRUNCATE = 3;
+    }
+    // Spoils the encoded frame instead of editing the decoded response; the only patch of its rule.
+    message CorruptFrame {
+      FrameCorruption mode = 1;
+      // TRUNCATE only (additive within version 2, #56): the number of bytes of the frame, its 4-byte length prefix included, that are
+      // written before the connection is lost (1 to 1048576). Not set is the first half of the frame. A value at or beyond the frame
+      // length cuts it one byte short: a truncated frame is never whole. A backend that does not advertise
+      // fault.before-send.patch.api-N.truncate.keep-bytes refuses it at arming and never cuts at its own boundary instead.
+      optional uint32 keep_bytes = 2;
+    }
+    // Keeps the genuine response of the matched request under a name, whole as encoded, and delivers it unchanged. Explicit: nothing
+    // is captured unless a rule says so. The only patch of its rule (ADR-0015 amendment, response capture and replay).
+    message CaptureResponse {
+      string snapshot = 1;
+    }
+    // Answers the matched request with the snapshot of that name instead of its genuine response (under the request's own
+    // correlation id). The request is handled natively first. A snapshot never captured, or of another API or version, is a defect.
+    message ReplayResponse {
+      string snapshot = 1;
+    }
+    message Patch {
+      oneof patch {
+        CaptureResponse capture_response = 10;
+        ReplayResponse replay_response = 11;
+        DropBroker drop_broker = 1;
+        RewriteBroker rewrite_broker = 2;
+        SetPartitionLeader set_partition_leader = 3;
+        SetPartitionError set_partition_error = 4;
+        SetThrottle set_throttle = 5;
+        CorruptFrame corrupt_frame = 6;
+        SetCoordinatorError set_coordinator_error = 7;
+        SetHighWatermark set_high_watermark = 8;
+        SetLastStableOffset set_last_stable_offset = 9;
+        SetPreferredReadReplica set_preferred_read_replica = 12;
+        SetPartitionReplicas set_partition_replicas = 13;
+        SetTopicError set_topic_error = 14;
+        SetLeaderEpoch set_leader_epoch = 15;
+        AppendPartitionReplicas append_partition_replicas = 16;
+        SetOfflineReplicas set_offline_replicas = 17;
+        SetLogStartOffset set_log_start_offset = 18;
+        StripRecords strip_records = 19;
+        SetControllerId set_controller_id = 20;
+      }
+    }
+    repeated Patch patches = 1;
   }
   message Disconnect {}
   message Observe {}
@@ -475,6 +749,11 @@ message RuleAction {
   // (D2-09, D2-10). Not set is a hold released only on signal. 0 is not a bound.
   message HoldRequest {
     optional uint32 release_after_millis = 1;
+    // Additive within version 2 (#56): when the hold is released the request is not processed but answered with this error code, decided
+    // from the request alone (the typed error of a return_error rule), so what changed in the cluster while it was held does not reach the
+    // answer. Its capabilities are fault.before-apply.hold.api-N.answer-error and fault.before-apply.error.api-N.code-M; a backend without
+    // them is refused at preflight and never processes a request that was to be answered with an error. Not set is the previous behaviour.
+    optional int32 answer_on_release_error_code = 2;
   }
   // Retain the genuine response of the matched request, after it was processed, until it is released (release on
   // signal) or its connection is lost (it is then dropped; the effect is never undone). Only at
@@ -484,6 +763,17 @@ message RuleAction {
   // was withheld (cause HOLD_CAUSE_BOUND_EXPIRED); capability fault.before-send.withhold.api-N.bound.
   message WithholdResponse {
     optional uint32 release_after_millis = 1;
+    // When released, the response written is the snapshot of this name instead of the genuine one: a request held in flight while
+    // the cluster changed is answered with what the cluster said before (a snapshot acquired or captured earlier). Needs the replay
+    // capability of the API as well as the withhold cell. Not set is the genuine response.
+    optional string replace_with_snapshot = 2;
+    // Retain the response across the peer's close (ADR-0015 amendment, "retention across a peer close"): a close of the peer's end
+    // does not resolve the hold, the transport records the close and keeps its own end open, and a release attempts the write and
+    // records what became of it (ResponseDelivery). The bound is required (1 to 60000 ms): when it passes with the hold unresolved
+    // the response is dropped (HOLD_CAUSE_RETENTION_EXPIRED). Not set is the default of section 3a: a lost connection discards the
+    // hold. Additive within version 2; capability fault.before-send.withhold.api-N.survive-peer-close, advertised per API with the
+    // observation field observation.field.response-released.delivery. Excludes release_after_millis and replace_with_snapshot.
+    optional uint32 retain_on_peer_close_millis = 3;
   }
   // Close the connection of the matched request with a TCP reset (RST) instead of an orderly close, so the peer
   // sees "connection reset" and never a clean end of stream (D2-03). Same phases as Disconnect; additive within
@@ -497,6 +787,8 @@ message RuleAction {
     ApplyMutation apply_mutation = 4;
     HoldRequest hold_request = 5;
     WithholdResponse withhold_response = 6;
+    ReturnPartitionError return_partition_error = 8;
+    PatchResponse patch_response = 9;
   }
 }
 
@@ -530,10 +822,27 @@ message ConnectionRule {
     optional uint64 output_after_bytes = 2;
     uint32 release_after_millis = 3;
   }
+  // Writes the broker's responses whole and in order, but shaped: in pieces of chunk_bytes with gap_millis between them
+  // (capability fault.connection.fragment-output), or no faster than bytes_per_second (fault.connection.throttle-output); exactly
+  // one of the two shapes. Released after release_after_millis since the first shaped write, or by the close of the session.
+  message Pace {
+    optional uint32 chunk_bytes = 1;
+    optional uint32 gap_millis = 2;
+    optional uint64 bytes_per_second = 3;
+    uint32 release_after_millis = 4;
+  }
+  // Also acts on the connections the selected broker (every broker when broker_id is not set) already has open when the rule is armed,
+  // not only on those accepted afterwards (additive within version 2, #56; like RequestSelector.include_pending). Only for a stall that
+  // stops reading from the start (input boundary 0, no output boundary): a boundary counted from accept has no meaning for a connection
+  // that is already open. A stalled open connection is recorded as ConnectionStalled caused by the rule's arming, and disarming the rule
+  // releases what it holds back (within the bound that every stall has). Needs fault.connection.match.open: a backend that does not
+  // advertise it refuses the rule at arming and never stalls only the future connections.
+  bool include_open = 7;
   oneof action {
     // Close at accept with a reset, before any byte is read. Capability fault.connection.refuse.
     Refuse refuse = 4;
     Stall stall = 5;
+    Pace pace = 6;
   }
 }
 
@@ -574,6 +883,47 @@ enum HoldCause {
   HOLD_CAUSE_SESSION_CLOSED = 3;
   // The release bound of a timed hold passed first (D2-09, D2-10): a release, never a discard.
   HOLD_CAUSE_BOUND_EXPIRED = 4;
+  // The retention bound of a response retained across the peer's close passed first: a discard, nothing is written.
+  HOLD_CAUSE_RETENTION_EXPIRED = 5;
+}
+
+// What became of the write of a retained response that was released. A claim about the socket, never about the peer: the peer's own
+// receipt is the only witness of receipt, and nothing is ever claimed on a connection whose close was observed first.
+enum ResponseDeliveryOutcome {
+  RESPONSE_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  // No peer close had been observed when the write began and every byte was accepted by the socket.
+  RESPONSE_DELIVERY_OUTCOME_WRITTEN = 1;
+  // No peer close had been observed when the write began and the socket write failed (error_class).
+  RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED = 2;
+  // A peer close had been observed before the write began (peer_close). No delivery is claimed, whatever the attempt.
+  RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED = 3;
+}
+
+enum PeerCloseKind {
+  PEER_CLOSE_KIND_UNSPECIFIED = 0;
+  // End of stream: an orderly close or a half close (the transport cannot tell them apart).
+  PEER_CLOSE_KIND_FIN = 1;
+  PEER_CLOSE_KIND_RST = 2;
+  // Any other failure of the read that ended the stream.
+  PEER_CLOSE_KIND_READ_ERROR = 3;
+}
+
+enum WriteAttempt {
+  WRITE_ATTEMPT_UNSPECIFIED = 0;
+  // Nothing was written (a reset peer is never written to).
+  WRITE_ATTEMPT_NOT_ATTEMPTED = 1;
+  // The socket accepted every byte: a hand-off, not receipt.
+  WRITE_ATTEMPT_ACCEPTED = 2;
+  WRITE_ATTEMPT_FAILED = 3;
+}
+
+message ResponseDelivery {
+  ResponseDeliveryOutcome outcome = 1;
+  // Set for PEER_CLOSED only.
+  optional PeerCloseKind peer_close = 2;
+  WriteAttempt attempt = 3;
+  // A coarse class of the error of a failed attempt (closed, reset, timeout, broken-pipe, short-write, other); never the error text.
+  optional string error_class = 4;
 }
 
 message HoldResolution {
@@ -581,6 +931,8 @@ message HoldResolution {
   string request_id = 2;
   HoldState state = 3;
   HoldCause cause = 4;
+  // Set for a released retained response (capability observation.field.response-released.delivery); not set means no retention.
+  optional ResponseDelivery delivery = 5;
 }
 
 message ReleaseHoldRequest {
@@ -642,6 +994,12 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
   // A connection rule closed it at accept, before any byte was read (ADR-0015 amendment, D2-01). Names no request.
   CONNECTION_CLOSE_REASON_REFUSED = 5;
+  // The broker stayed a member of the cluster but an explicit availability transition closed the connection in order.
+  CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE = 6;
+  // An explicit simulated crash reset the connection (RST). A reset the backend did not cause is never this.
+  CONNECTION_CLOSE_REASON_BROKER_CRASHED = 7;
+  // An explicit mutation closed the broker's connections in order; the broker stayed a member and available. Not an outage.
+  CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED = 8;
 }
 
 message PartitionReference {
@@ -679,6 +1037,7 @@ message ResponseErrors {
       TopicEntity topic = 2;             // a whole topic
       string group_id = 3;               // a consumer group
       string coordinator_key = 4;        // the key a coordinator lookup was for
+      ConfigResource config_resource = 5;  // a configuration resource (DescribeConfigs)
     }
     int32 error_code = 10;
     // The group an entity of an OffsetFetch v8+ response belongs to; unset when it belongs to none.
@@ -689,6 +1048,11 @@ message ResponseErrors {
       string topic_name = 1;
       string topic_id = 2;  // hex, only when the backend could not resolve the id
     }
+  }
+  // A configuration resource as the wire names it: its type (2 topic, 4 broker, ...) and its name.
+  message ConfigResource {
+    int32 resource_type = 1;
+    string name = 2;
   }
   optional int32 top_level_error_code = 1;
   repeated EntityError entities = 2;
@@ -719,6 +1083,66 @@ message GroupMember {
   // member epoch under the consumer protocol. The request does not say which, so it is carried as
   // what it is and neither generation nor member_epoch is set for it.
   optional int32 generation_or_member_epoch = 6;
+}
+
+// The details of a request that its API and version carry (ADR-0006, amendment of #56), one optional member for each
+// capability observation.field.request-observed.<name>: read from the frame, never defaulted. A member that is not set was
+// not reported (the API or version has none, or the backend does not advertise the capability); a set one is what the wire
+// carried, including the values that look like defaults (acks 0, a commit flag of false, key type 0).
+message RequestDetails {
+  // FindCoordinator (coordinator-keys).
+  optional CoordinatorKeys coordinator_keys = 1;
+  // OffsetFetch and LeaveGroup (groups).
+  optional RequestGroups groups = 2;
+  // Metadata and ListOffsets (topics).
+  optional RequestTopics topics = 3;
+  reserved 4; // produce_acks: carried by the typed RequestObserved.produce_acks (field 13), not here.
+  // Produce (produce-compression).
+  optional ProduceCompression produce_compression = 5;
+  // EndTxn (end-txn-commit): true for a commit, false for an abort.
+  optional bool end_txn_commit = 6;
+}
+
+// The keys of a FindCoordinator, in wire order. key_type is the byte the wire holds from version 1 (0 group, 1 transactional
+// id, 2 share group) and is not set for version 0, which has none. truncated says keys is a prefix.
+message CoordinatorKeys {
+  optional int32 key_type = 1;
+  repeated string keys = 2;
+  bool truncated = 3;
+}
+
+// The group ids an OffsetFetch or a LeaveGroup named, in wire order. truncated says groups is a prefix.
+message RequestGroups {
+  repeated string groups = 1;
+  bool truncated = 2;
+}
+
+// The topics a Metadata or ListOffsets named. all_topics is a Metadata for every topic (then there are no targets); an empty
+// list from Metadata version 1 asks for none. truncated says targets is a prefix.
+message RequestTopics {
+  message Target {
+    // The name the request carried, or, for a version that names topics by id, the name the backend resolved the id to, or the
+    // id itself when it could not.
+    oneof topic {
+      string topic_name = 1;
+      string topic_id = 2;
+    }
+    // Set for a ListOffsets target, not for a Metadata one.
+    optional uint32 partition = 3;
+  }
+  bool all_topics = 1;
+  repeated Target targets = 2;
+  bool truncated = 3;
+}
+
+// The codec of each record batch of a Produce, in wire order: the low three bits of the batch attributes, as they are.
+message ProduceCompression {
+  message BatchCodec {
+    PartitionReference partition = 1;
+    int32 codec = 2;
+  }
+  repeated BatchCodec batches = 1;
+  bool truncated = 2;
 }
 
 // One recorded observation. event_id, rule_id and request_id are distinct; sequence records
@@ -767,6 +1191,10 @@ message ScenarioEvent {
     // client configuration. Set only for a Produce from a backend that advertises the capability; unset means NOT
     // OBSERVED, never 0 (0 is a real value: acks=0). Additive to version 1.
     optional int32 produce_acks = 13;
+    // The details its API and version carry (RequestDetails: capabilities observation.field.request-observed.coordinator-keys,
+    // groups, topics, produce-compression and end-txn-commit). Unset when none was reported. Additive to
+    // version 1: a client that does not know the field ignores it, and a backend that advertises none never sets it.
+    optional RequestDetails details = 14;
   }
   message RuleMatched {
     string rule_id = 1;
@@ -807,6 +1235,35 @@ message ScenarioEvent {
     // backend that sets it sends exactly one close per connection, with the reason, whatever the cause.
     optional string connection_id = 3;
   }
+  // A connection rule held an accepted connection back: it is accepted and then silent (a stall). Caused by the RuleArmed of the
+  // rule. Capability observation.event.connection-stalled.
+  message ConnectionStalled {
+    string rule_id = 1;
+    optional string connection_id = 2;
+  }
+  // A broker that was not the controller executed a controller request by delegating it to the controller. The request is the one
+  // the client made (request_id), and the event is caused by its RequestObserved. Capability observation.event.controller-request-delegated.
+  message ControllerRequestDelegated {
+    string request_id = 1;
+    int32 api_key = 2;
+    uint32 from_broker = 3;
+    uint32 to_broker = 4;
+  }
+  // The broker the cluster natively treats as its controller changed because the controller was removed: the broker that left (from_broker)
+  // and the surviving broker chosen in its place, the lowest id (to_broker). A deterministic selection, not an election: nothing else
+  // moved. It carries no cause event: the removal that made it is a mutation, and the ConnectionClosed events of the removed broker
+  // (reason BROKER_REMOVED) are its other record. A controller chosen by set-controller is not recorded. Capability
+  // observation.event.controller-moved.
+  message ControllerMoved {
+    uint32 from_broker = 1;
+    uint32 to_broker = 2;
+  }
+  // A response snapshot was acquired on purpose. Capability observation.event.response-snapshot-acquired.
+  message ResponseSnapshotAcquired {
+    string snapshot = 1;
+    int32 api_key = 2;
+    int32 api_version = 3;
+  }
   string event_id = 1;
   int64 sequence = 2;
   google.protobuf.Timestamp timestamp = 3;
@@ -843,6 +1300,9 @@ message ScenarioEvent {
     string request_id = 2;
     HoldState state = 3;
     HoldCause cause = 4;
+    // Set for a released retained response, recorded when its write attempt has ended (capability
+    // observation.field.response-released.delivery). Not set means the response was not retained: its release is recorded before its write.
+    optional ResponseDelivery delivery = 5;
   }
   oneof body {
     RuleArmed rule_armed = 10;
@@ -854,6 +1314,10 @@ message ScenarioEvent {
     RequestHoldResolved request_hold_resolved = 16;
     ResponseWithheld response_withheld = 17;
     ResponseReleased response_released = 18;
+    ConnectionStalled connection_stalled = 19;
+    ResponseSnapshotAcquired response_snapshot_acquired = 20;
+    ControllerRequestDelegated controller_request_delegated = 21;
+    ControllerMoved controller_moved = 22;
   }
 }
 
@@ -909,7 +1373,19 @@ message StateQuery {
     LogReadQuery log_read = 3;
     GroupStateQuery group_state = 4;
     TopologyQuery topology = 5;
+    ConnectionStatsQuery connection_stats = 6;
+    TransactionStateQuery transaction_state = 7;
   }
+}
+
+// The state of one transactional id (capability state.read.transaction-state).
+message TransactionStateQuery {
+  string transactional_id = 1;
+}
+
+// The connection accounting of the named brokers; none named is every broker (capability state.read.connection-stats).
+message ConnectionStatsQuery {
+  repeated int32 brokers = 1;
 }
 
 // No partitions: every partition the group has a commit for.
@@ -981,7 +1457,41 @@ message StateValue {
     LogValue log = 3;
     GroupStateValue group_state = 4;
     TopologyValue topology = 5;
+    ConnectionStatsValue connection_stats = 6;
+    TransactionStateValue transaction_state = 7;
   }
+}
+
+// The state of a transactional id as the cluster reports it.
+message TransactionStateValue {
+  string transactional_id = 1;
+  // False: the cluster has no producer for the id. Then every other field is unset; this is not an empty transaction.
+  bool exists = 2;
+  // The cluster's own name of the state (for example Ongoing, or Empty when no transaction is open).
+  string state = 3;
+  int64 producer_id = 4;
+  int32 producer_epoch = 5;
+  // The timeout the producer asked for, in milliseconds.
+  int32 timeout_ms = 6;
+  // When the open transaction began, epoch milliseconds. Not set when none is open (never -1, never 0).
+  optional int64 start_ms = 7;
+  // The partitions the open transaction has added, in topic and partition order.
+  repeated PartitionRef partitions = 8;
+}
+
+// One entry per broker, in id order. accepted counts connections admitted into normal handling, rejected those the
+// availability gate refused (never also counted as accepted), open the admitted ones still live; cumulative over the session.
+message ConnectionStatsValue {
+  message Broker {
+    int32 broker_id = 1;
+    int64 accepted = 2;
+    int64 rejected = 3;
+    int64 open = 4;
+    // Capability state.field.connection-stats.tls-handshakes. Not set is not reported, never 0.
+    optional int64 tls_handshakes_completed = 5;
+    optional int64 tls_handshakes_failed = 6;
+  }
+  repeated Broker brokers = 1;
 }
 
 message TopologyValue {

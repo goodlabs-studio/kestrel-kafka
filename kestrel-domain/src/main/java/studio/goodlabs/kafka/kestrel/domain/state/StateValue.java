@@ -168,6 +168,78 @@ public sealed interface StateValue {
         }
     }
 
+    /** The accounting of one broker's connections (see {@link StateQuery.ConnectionStats}). */
+    record ConnectionCounts(long accepted, long rejected, long open, OptionalLong tlsHandshakesCompleted, OptionalLong tlsHandshakesFailed) {
+        public ConnectionCounts {
+            if (accepted < 0 || rejected < 0 || open < 0 || open > accepted) {
+                throw new IllegalArgumentException("connection counts are not an accounting: accepted " + accepted
+                        + ", rejected " + rejected + ", open " + open);
+            }
+            if (tlsHandshakesCompleted.orElse(0) < 0 || tlsHandshakesFailed.orElse(0) < 0
+                    || tlsHandshakesCompleted.orElse(0) + tlsHandshakesFailed.orElse(0) > accepted) {
+                throw new IllegalArgumentException("TLS handshakes are counted once per admitted connection: completed "
+                        + tlsHandshakesCompleted + ", failed " + tlsHandshakesFailed + ", accepted " + accepted);
+            }
+        }
+
+        /** Counts of a backend that does not report TLS handshakes: absent is not reported, never zero. */
+        public ConnectionCounts(long accepted, long rejected, long open) {
+            this(accepted, rejected, open, OptionalLong.empty(), OptionalLong.empty());
+        }
+    }
+
+    /** The accounting of each broker asked for, by broker id. */
+    record ConnectionStatsValue(Map<Integer, ConnectionCounts> brokers) implements StateValue {
+        public ConnectionStatsValue {
+            brokers = Map.copyOf(brokers);
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.ConnectionStats asked
+                    && (asked.brokers().isEmpty() || asked.brokers().equals(brokers.keySet()));
+        }
+    }
+
+    /**
+     * A transactional id as the backend holds it. {@code exists} is false for an id the cluster has no producer for, and
+     * then nothing else is set; it is not a producer with no transaction. {@code state} is the backend's own name for the
+     * state of the transaction (for example {@code Ongoing}, or {@code Empty} when none is open). {@code startMs} is when
+     * the open transaction began, in epoch milliseconds, and is absent when none is open: never zero, never negative.
+     * {@code partitions} are the partitions the open transaction has added, in topic and partition order.
+     */
+    record TransactionStateValue(
+            String transactionalId,
+            boolean exists,
+            String state,
+            long producerId,
+            int producerEpoch,
+            int timeoutMs,
+            OptionalLong startMs,
+            List<TopicPartition> partitions)
+            implements StateValue {
+        public TransactionStateValue {
+            Objects.requireNonNull(transactionalId, "transactionalId");
+            Objects.requireNonNull(state, "state");
+            Objects.requireNonNull(startMs, "startMs");
+            partitions = List.copyOf(partitions);
+            if (!exists && (!state.isEmpty() || producerId != 0 || producerEpoch != 0 || timeoutMs != 0 || startMs.isPresent() || !partitions.isEmpty())) {
+                throw new IllegalArgumentException("an id the cluster has no producer for has no state, producer, timeout or partitions");
+            }
+            if (exists && state.isEmpty()) {
+                throw new IllegalArgumentException("a transactional id that exists has a state");
+            }
+            if (startMs.isPresent() && startMs.getAsLong() <= 0) {
+                throw new IllegalArgumentException("a transaction start is a positive epoch time, or absent: " + startMs.getAsLong());
+            }
+        }
+
+        @Override
+        public boolean answers(StateQuery query) {
+            return query instanceof StateQuery.TransactionState asked && asked.transactionalId().equals(transactionalId);
+        }
+    }
+
     /**
      * One member of a group: the id the broker gave it, its static instance id if it has one, and the partitions
      * it is assigned, by topic. The assignment is what the broker holds, which is not necessarily what the member

@@ -18,7 +18,15 @@ type StallSpec struct {
 	InputAfter  int64         // bytes the broker reads before it stops reading (0: it reads nothing)
 	OutputAfter int64         // bytes the broker writes before it stops writing (0: it writes nothing)
 	Bound       time.Duration // the release bound, counted from the moment the stall first holds something back
+
+	// Pacing shapes the broker's output without holding any of it back: Chunk bytes at a time with Gap between pieces, or no
+	// faster than BytesPerSecond. Both zero is no pacing. The bound is counted from the first shaped write.
+	Chunk          int
+	Gap            time.Duration
+	BytesPerSecond int64
 }
+
+func (s StallSpec) paced() bool { return s.Chunk > 0 || s.BytesPerSecond > 0 }
 
 // connStall is the state of one stalled connection.
 type connStall struct {
@@ -80,7 +88,16 @@ func (s *connStall) readLimit(want int) (limit int, atBoundary bool) {
 
 // writeThrough writes p to the socket, stopping at the output boundary of a stall until it is released.
 func (c *tconn) writeThrough(p []byte) (int, error) {
-	s := c.stall
+	n, err := c.writeStalled(p)
+	c.recordWrite(len(p), n, err)
+	return n, err
+}
+
+func (c *tconn) writeStalled(p []byte) (int, error) {
+	s := c.stall.Load()
+	if s != nil && s.spec.paced() && !s.isReleased() {
+		return c.writePaced(p)
+	}
 	if s == nil || s.spec.OutputAfter < 0 || s.isReleased() {
 		n, err := c.Conn.Write(p)
 		if s != nil {
@@ -115,11 +132,54 @@ func (c *tconn) writeThrough(p []byte) (int, error) {
 	return total + n, err
 }
 
+// writePaced writes p whole and in order, but in pieces with a pause between them (fragments) or at a rate (throttle), until the
+// pacing is released by its bound or the connection is lost; what is left is then written at once. Nothing is held back for ever,
+// so a paced write always ends.
+func (c *tconn) writePaced(p []byte) (int, error) {
+	s := c.stall.Load()
+	s.engage()
+	chunk, gap := s.spec.Chunk, s.spec.Gap
+	if s.spec.BytesPerSecond > 0 {
+		chunk = int(s.spec.BytesPerSecond / 20) // twenty pieces a second
+		if chunk < 1 {
+			chunk = 1
+		}
+		gap = time.Duration(float64(chunk) / float64(s.spec.BytesPerSecond) * float64(time.Second))
+	}
+	total := 0
+	for len(p) > 0 {
+		n := len(p)
+		if n > chunk && !s.isReleased() {
+			n = chunk
+		}
+		w, err := c.Conn.Write(p[:n])
+		total += w
+		s.written.Add(int64(w))
+		if err != nil {
+			return total, err
+		}
+		p = p[n:]
+		if len(p) == 0 {
+			break
+		}
+		timer := time.NewTimer(gap)
+		select {
+		case <-timer.C:
+		case <-s.released:
+			timer.Stop()
+		case <-c.lost:
+			timer.Stop()
+			return total, net.ErrClosed
+		}
+	}
+	return total, nil
+}
+
 // holdInput is a read at the input boundary. It waits until a byte of input is actually pending (it takes one byte
 // off the socket to know), engages the bound at that moment, and holds the byte until the stall is released or the
 // connection lost; it then hands the byte on first. A stall with nothing to hold back never starts its bound.
 func (c *tconn) holdInput(p []byte) (int, error) {
-	s := c.stall
+	s := c.stall.Load()
 	if len(s.held) == 0 {
 		var one [1]byte
 		n, err := c.Conn.Read(one[:])

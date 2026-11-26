@@ -28,6 +28,14 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  */
 public interface TlsContract extends ObservationFixture {
 
+    /** Replacing the certificate the TLS endpoints present, at runtime (ask 11). */
+    studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId REPLACE_TLS_CERTIFICATE =
+            new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("cluster.mutation.replace-tls-certificate");
+
+    /** The TLS handshake counters of the connection stats witness (ask 11). */
+    studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId TLS_HANDSHAKES =
+            new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("state.field.connection-stats.tls-handshakes");
+
     /** What a client saw when it tried to produce one record over a connection it set up as described. */
     record TlsAttempt(boolean succeeded, boolean handshakeFailure, String detail) {
         public static TlsAttempt ok() {
@@ -178,6 +186,114 @@ public interface TlsContract extends ObservationFixture {
 
             assertThat(attempt.succeeded()).as("plaintext on a TLS endpoint is never served").isFalse();
             assertNoProduce(session, probe, client);
+        }
+    }
+
+    /** The handshakes of every broker, summed: completed, failed and accepted, as the connection stats witness reports them. */
+    private long[] handshakes(ClusterSession session) {
+        var snapshot = session.state().snapshot(new studio.goodlabs.kafka.kestrel.domain.state.StateRequest(
+                new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.ConnectionStats(java.util.Set.of()),
+                studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.UNORDERED));
+        assertThat(snapshot.answer()).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present.class);
+        var value = (studio.goodlabs.kafka.kestrel.domain.state.StateValue.ConnectionStatsValue)
+                ((studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present) snapshot.answer()).value();
+        long completed = 0;
+        long failed = 0;
+        long accepted = 0;
+        for (var counts : value.brokers().values()) {
+            completed += counts.tlsHandshakesCompleted().orElseThrow(() -> new AssertionError(
+                    "the backend advertises the TLS handshake counters but does not report them"));
+            failed += counts.tlsHandshakesFailed().orElseThrow(() -> new AssertionError(
+                    "the backend advertises the TLS handshake counters but does not report them"));
+            accepted += counts.accepted();
+        }
+        assertThat(completed + failed).as("a handshake is counted once per admitted connection").isLessThanOrEqualTo(accepted);
+        return new long[] {completed, failed, accepted};
+    }
+
+    /** The counters once {@code condition} holds, read again until it does (the broker counts a handshake when its read returns). */
+    private long[] handshakesWhen(ClusterSession session, java.util.function.Predicate<long[]> condition) {
+        long deadline = System.nanoTime() + observationTimeout().toNanos();
+        long[] seen = handshakes(session);
+        while (!condition.test(seen) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while waiting for the handshake counters", e);
+            }
+            seen = handshakes(session);
+        }
+        return seen;
+    }
+
+    /**
+     * The TLS handshakes a broker's connections made (ask 11), witnessed as fields of its connection stats: a client that trusts the
+     * certificate completes one, and a client that distrusts it, and one that speaks plaintext to the endpoint, each fail one and
+     * never complete it. A failure is never counted as a completion, and a handshake is counted once per admitted connection.
+     */
+    @Test
+    default void theTlsHandshakesAreCountedAsCompletedOrFailedAndAFailureIsNeverACompletion() {
+        assumeTlsAdvertised();
+        Assumptions.assumeTrue(createBackend().capabilities().supports(TLS_HANDSHAKES), TLS_HANDSHAKES + " is not advertised");
+        TlsClient client = requireClient();
+        try (ClusterSession session = createBackend().start(tlsSpec("good"))) {
+            long[] none = handshakes(session);
+            assertThat(none[0] + none[1]).as("nothing has connected, so no handshake is counted").isZero();
+
+            assertThat(client.produce(session, TlsFixtures.certificate("good"), true).succeeded()).isTrue();
+            long[] served = handshakesWhen(session, c -> c[0] >= 1);
+            assertThat(served[0]).as("a client that trusts the certificate completes a handshake").isGreaterThanOrEqualTo(1);
+            assertThat(served[1]).as("and none failed").isZero();
+
+            assertThat(client.produce(session, TlsFixtures.certificate("other"), true).handshakeFailure()).isTrue();
+            long[] distrusted = handshakesWhen(session, c -> c[1] >= 1);
+            assertThat(distrusted[1]).as("a client that distrusts the certificate fails a handshake").isGreaterThanOrEqualTo(1);
+            assertThat(distrusted[0]).as("and no completion is added for it").isEqualTo(served[0]);
+
+            client.producePlaintext(session);
+            long[] plaintext = handshakesWhen(session, c -> c[1] > distrusted[1]);
+            assertThat(plaintext[1]).as("plaintext on a TLS endpoint is a failed handshake").isGreaterThan(distrusted[1]);
+            assertThat(plaintext[0]).as("and never a completed one").isEqualTo(served[0]);
+        }
+    }
+
+    /**
+     * A runtime certificate replacement (ask 11): the endpoints present the new certificate to every connection accepted from then
+     * on, so a client that trusted the old one is refused at the handshake and one that trusts the new one is served, with the cluster
+     * otherwise untouched (the same topic is produced to). The private key is write-only: the mutation's text holds neither key nor
+     * certificate. On a cluster that does not terminate TLS there is no certificate to replace, and that is an error, never a no-op.
+     */
+    @Test
+    default void aReplacedCertificateIsPresentedToNewConnectionsAndAClusterWithoutTlsHasNoneToReplace() {
+        assumeTlsAdvertised();
+        Assumptions.assumeTrue(createBackend().capabilities().supports(REPLACE_TLS_CERTIFICATE), REPLACE_TLS_CERTIFICATE + " is not advertised");
+        TlsClient client = requireClient();
+        studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings other = TlsFixtures.settings("other");
+        var swap = new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ReplaceTlsCertificate(
+                other.certificateChainPem(), other.privateKeyPem());
+        assertThat(swap.toString()).as("the key is write-only").doesNotContain("PRIVATE KEY").doesNotContain(other.privateKeyPem());
+        assertThat(swap.requiredCapabilities()).contains(REPLACE_TLS_CERTIFICATE, CoreCapabilities.CLUSTER_TLS);
+
+        try (ClusterSession session = createBackend().start(tlsSpec("good"))) {
+            assertThat(client.produce(session, TlsFixtures.certificate("good"), true).succeeded())
+                    .as("before the replacement the endpoint presents the certificate it started with").isTrue();
+            assertThat(client.produce(session, TlsFixtures.certificate("other"), true).handshakeFailure()).isTrue();
+
+            session.mutations().execute(swap);
+
+            TlsAttempt trustsNew = client.produce(session, TlsFixtures.certificate("other"), true);
+            assertThat(trustsNew.succeeded())
+                    .as("a client that trusts the new certificate is served by a connection accepted after the replacement: %s", trustsNew.detail())
+                    .isTrue();
+            TlsAttempt trustsOld = client.produce(session, TlsFixtures.certificate("good"), true);
+            assertThat(trustsOld.succeeded()).as("the old certificate is no longer presented").isFalse();
+            assertThat(trustsOld.handshakeFailure()).as(trustsOld.detail()).isTrue();
+        }
+        try (ClusterSession plain = createBackend().start(sampleSpec())) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> plain.mutations().execute(swap))
+                    .as("a cluster that does not terminate TLS has no certificate to replace")
+                    .isInstanceOf(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.class);
         }
     }
 

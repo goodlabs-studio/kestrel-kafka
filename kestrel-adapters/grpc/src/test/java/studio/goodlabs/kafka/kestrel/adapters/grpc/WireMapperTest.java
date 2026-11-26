@@ -33,6 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
@@ -99,10 +100,50 @@ class WireMapperTest {
     }
 
     @Test
+    void aResponsePatchWithEveryOperationSurvivesTheTripAtTheOnePhaseItHas() {
+        RuleAction patch = new RuleAction.PatchResponse(java.util.List.of(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker(1),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker(0, "h", 9092),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionLeader("t", 0, 7),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError("t", 0, KafkaErrorCode.of(5)),
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(250)));
+        FaultRule rule = new FaultRule(
+                new RuleId("patch"),
+                new RequestSelector(KafkaApiKey.of(3), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_SEND,
+                patch);
+
+        assertThat(WireMapper.fromWire(WireMapper.toWire(rule))).isEqualTo(rule);
+        for (RequestPhase other : new RequestPhase[] {RequestPhase.BEFORE_APPLY, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE}) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> new FaultRule(rule.id(), rule.selector(), other, patch))
+                    .as("a response is patched only where one exists").isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void everyFrameCorruptionSurvivesTheTripAndIsTheOnlyPatchOfItsRule() {
+        for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode mode
+                : studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.values()) {
+            FaultRule rule = new FaultRule(
+                    new RuleId("corrupt-" + mode.kind()),
+                    new RequestSelector(KafkaApiKey.of(3), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
+                    RequestPhase.BEFORE_SEND,
+                    new RuleAction.PatchResponse(java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(mode))));
+            assertThat(WireMapper.fromWire(WireMapper.toWire(rule))).isEqualTo(rule);
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new RuleAction.PatchResponse(java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void everyRuleActionAndSelectorShapeSurvivesTheTrip() {
         List<RuleAction> actions = List.of(
                 new RuleAction.ReturnError(KafkaErrorCode.of(7)),
                 new RuleAction.ReturnError(KafkaErrorCode.of(-1)),
+                new RuleAction.ReturnPartitionError(KafkaErrorCode.of(12)),
                 new RuleAction.DisconnectConnection(),
                 new RuleAction.ResetConnection(),
                 new RuleAction.Observe(),
@@ -249,6 +290,54 @@ class WireMapperTest {
     }
 
     @Test
+    void aRetentionAcrossThePeersCloseItsDeliveryAndItsExpirySurviveTheTripAndAContradictoryDeliveryIsAProtocolViolation() {
+        RequestSelector selector = RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER));
+        FaultRule retaining = new FaultRule(new RuleId("retain"), selector, RequestPhase.BEFORE_SEND,
+                RuleAction.WithholdResponse.retainingOnPeerClose(java.time.Duration.ofSeconds(5)));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(retaining))).isEqualTo(retaining);
+        assertThat(WireMapper.toWire(retaining).getAction().getWithholdResponse().hasRetainOnPeerCloseMillis()).isTrue();
+        assertThat(WireMapper.toWire(new FaultRule(new RuleId("plain"), selector, RequestPhase.BEFORE_SEND,
+                        new RuleAction.WithholdResponse())).getAction().getWithholdResponse().hasRetainOnPeerCloseMillis())
+                .as("not set is the default policy").isFalse();
+
+        RequestId request = new RequestId("req-1");
+        for (ResponseDelivery delivery : List.of(
+                new ResponseDelivery(ResponseDelivery.Outcome.WRITTEN, Optional.empty(), ResponseDelivery.Attempt.ACCEPTED, Optional.empty()),
+                new ResponseDelivery(ResponseDelivery.Outcome.WRITE_FAILED, Optional.empty(), ResponseDelivery.Attempt.FAILED, Optional.of("closed")),
+                new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.FIN),
+                        ResponseDelivery.Attempt.ACCEPTED, Optional.empty()),
+                new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.RST),
+                        ResponseDelivery.Attempt.NOT_ATTEMPTED, Optional.empty()),
+                new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.READ_ERROR),
+                        ResponseDelivery.Attempt.FAILED, Optional.of("reset")))) {
+            ScenarioEvent released = new ScenarioEvent.ResponseReleased(new EventId("e6"), 7, WHEN, new HoldId("hold-2"), request,
+                    HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(new EventId("e4")), Optional.of(delivery));
+            assertThat(WireMapper.fromWire(WireMapper.toWire(released))).as("%s", delivery).isEqualTo(released);
+            HoldOutcome outcome = new HoldOutcome(new HoldId("hold-2"), request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(delivery));
+            assertThat(WireMapper.fromWire(WireMapper.toWire(outcome))).as("%s", delivery).isEqualTo(outcome);
+        }
+        ScenarioEvent expired = new ScenarioEvent.ResponseReleased(new EventId("e6"), 7, WHEN, new HoldId("hold-2"), request,
+                HoldState.DISCARDED, HoldCause.RETENTION_EXPIRED, Optional.of(new EventId("e4")));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(expired))).isEqualTo(expired);
+        assertThat(WireMapper.toWire(expired).getResponseReleased().hasDelivery()).as("nothing written, nothing claimed").isFalse();
+
+        ControlProto.ScenarioEvent good = WireMapper.toWire(new ScenarioEvent.ResponseReleased(new EventId("e6"), 7, WHEN, new HoldId("hold-2"),
+                request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(new EventId("e4")),
+                Optional.of(new ResponseDelivery(ResponseDelivery.Outcome.WRITTEN, Optional.empty(), ResponseDelivery.Attempt.ACCEPTED, Optional.empty()))));
+        ControlProto.ResponseDelivery delivery = good.getResponseReleased().getDelivery();
+        for (ControlProto.ResponseDelivery bad : List.of(
+                delivery.toBuilder().clearOutcome().build(),
+                delivery.toBuilder().clearAttempt().build(),
+                delivery.toBuilder().setPeerClose(ControlProto.PeerCloseKind.PEER_CLOSE_KIND_FIN).build(),
+                delivery.toBuilder().setOutcomeValue(77).build(),
+                delivery.toBuilder().setOutcome(ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED).build())) {
+            assertThatThrownBy(() -> WireMapper.fromWire(good.toBuilder()
+                            .setResponseReleased(good.getResponseReleased().toBuilder().setDelivery(bad)).build()))
+                    .as("%s", bad).isInstanceOf(BackendError.TransportFailure.class);
+        }
+    }
+
+    @Test
     void anUnknownApiKeyAndErrorCodeStayRepresentable() {
         FaultRule rule = new FaultRule(
                 new RuleId("x"),
@@ -324,6 +413,16 @@ class WireMapperTest {
                                         new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("t"), 0)),
                                         KafkaErrorCode.of(0))), false)),
                         Optional.of(cause)),
+                new ScenarioEvent.ResponseWritten(
+                        new EventId("e5e"), 6, WHEN, request, Optional.empty(),
+                        Optional.of(new ResponseErrors(Optional.empty(), List.of(
+                                new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(2, "t"), KafkaErrorCode.of(0)),
+                                new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(4, "t"), KafkaErrorCode.of(3))), false)),
+                        Optional.of(cause)),
+                new ScenarioEvent.ResponseWritten(
+                        new EventId("e5f"), 6, WHEN, request, Optional.empty(),
+                        Optional.of(new ResponseErrors(Optional.of(KafkaErrorCode.of(33)), List.of(), false)),
+                        Optional.of(cause)),
                 new ScenarioEvent.RequestObserved(
                         new EventId("e2g"), 3, WHEN, request, KafkaApiKey.of(18), (short) 3, 0, List.of(), false,
                         Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), true,
@@ -364,6 +463,36 @@ class WireMapperTest {
         assertThat(WireMapper.toWire(without).getRequestObserved().hasConnectionId()).isFalse();
         assertThat(WireMapper.toWire(closed).getConnectionClosed().hasConnectionId()).isFalse();
         assertThat(((ScenarioEvent.RequestObserved) WireMapper.fromWire(WireMapper.toWire(without))).connection()).isEmpty();
+    }
+
+    @Test
+    void requestDetailsRoundTripAndAnAbsentMemberStaysAbsent() {
+        var d = studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofCoordinatorKeys(
+                        new studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys(OptionalInt.empty(), List.of("b", "a"), true))
+                .withGroups(new studio.goodlabs.kafka.kestrel.domain.event.RequestGroups(List.of("g"), false))
+                .withTopics(new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
+                        studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("t", 0),
+                        new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target(
+                                new TopicReference.Unresolved("ab"), OptionalInt.empty())), false));
+        var full = new studio.goodlabs.kafka.kestrel.domain.event.RequestDetails(
+                d.coordinatorKeys(), d.groups(), d.topics(),
+                Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression(List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec(
+                                new PartitionReference(new TopicReference.Resolved("t"), 1), 1)), false)),
+                Optional.of(false));
+        ScenarioEvent event = new ScenarioEvent.RequestObserved(
+                new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                Optional.empty(), Optional.empty(), Optional.empty(), OptionalInt.empty(), false, Optional.empty(),
+                OptionalInt.of(0), full, Optional.empty());
+        assertThat(WireMapper.fromWire(WireMapper.toWire(event))).isEqualTo(event);
+        ControlProto.RequestDetails wire = WireMapper.toWire(event).getRequestObserved().getDetails();
+        assertThat(wire.getCoordinatorKeys().hasKeyType()).isFalse();
+
+        ScenarioEvent none = new ScenarioEvent.RequestObserved(
+                new EventId("e"), 1, WHEN, new RequestId("req"), KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                Optional.empty());
+        assertThat(WireMapper.toWire(none).getRequestObserved().hasDetails()).isFalse();
+        assertThat(((ScenarioEvent.RequestObserved) WireMapper.fromWire(WireMapper.toWire(none))).details().isEmpty()).isTrue();
     }
 
     @Test
@@ -464,7 +593,23 @@ class WireMapperTest {
                 ClusterMutation.AddBroker.withId(0),
                 new ClusterMutation.RemoveBroker(new BrokerId(2)),
                 new ClusterMutation.AdvanceLogStart(new TopicPartition("t", 3), 7),
-                new ClusterMutation.RehashCoordinators());
+                new ClusterMutation.RehashCoordinators(),
+                new ClusterMutation.SetBrokerAvailability(
+                        new BrokerId(1), studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED),
+                new ClusterMutation.SetFollowers(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("orders", 0), java.util.List.of(new BrokerId(1), new BrokerId(2))),
+                new ClusterMutation.SetFollowers(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("orders", 0), java.util.List.of()),
+                new ClusterMutation.CompactLogs(),
+                new ClusterMutation.SetAdvertisedHost(new BrokerId(1), Optional.of("rotated.example")),
+                new ClusterMutation.SetAdvertisedHost(new BrokerId(1), Optional.empty()),
+                new ClusterMutation.SetApiVersionCeiling(
+                        java.util.Optional.of(new BrokerId(0)),
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),
+                        java.util.OptionalInt.of(5)),
+                new ClusterMutation.SetApiVersionCeiling(
+                        java.util.Optional.empty(),
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(3),
+                        java.util.OptionalInt.empty()));
 
         for (ClusterMutation mutation : mutations) {
             assertThat(WireMapper.fromWire(WireMapper.toWire(mutation))).isEqualTo(mutation);

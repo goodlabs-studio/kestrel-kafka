@@ -53,8 +53,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 public interface FetchFaultContract extends ObservationFixture {
 
     int FETCH_RECORDS = 3;
-    /** The errors a Kafka consumer retries by itself on a Fetch: it refreshes its metadata and asks again. */
-    Set<Integer> FETCH_RETRIED = Set.of(3, 5, 6);
+    /**
+     * The errors a Kafka consumer retries by itself on a Fetch: it refreshes its metadata and asks again, or, for the session
+     * errors 70, 71 and 106 that an answer carries as its own, drops its fetch session and fetches again.
+     */
+    Set<Integer> FETCH_RETRIED = Set.of(3, 6, 70, 71, 74, 100, 103, 106);
 
     Pattern FETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-1\\.code-(neg)?(\\d+)");
 
@@ -104,7 +107,7 @@ public interface FetchFaultContract extends ObservationFixture {
                 .sorted(Comparator.naturalOrder())
                 .forEach(id -> {
                     Matcher m = FETCH_ERROR.matcher(id);
-                    if (m.matches() && m.group(1).equals("before-apply")) {
+                    if (m.matches() && m.group(1).equals("before-apply") && !RawErrorCodeContract.isRawErrorId(new CapabilityId(id))) {
                         codes.add((m.group(2) == null ? 1 : -1) * Integer.parseInt(m.group(3)));
                     }
                 });
@@ -127,7 +130,8 @@ public interface FetchFaultContract extends ObservationFixture {
     private List<ScenarioEvent> settled(FetchTraffic traffic, ClusterSession session, ObservationProbe probe) {
         long boundary = traffic.lastRecordedSequence(session);
         assertThat(probe.awaitSequence(boundary, observationTimeout()))
-                .as("the trace is delivered up to the last event of the traffic (%d)", boundary)
+                .as("the trace is delivered up to the last event of the traffic (%d); subscription error: %s; delivered so far: %d events",
+                        boundary, probe.error(), probe.events().size())
                 .isTrue();
         return probe.events();
     }
@@ -141,7 +145,7 @@ public interface FetchFaultContract extends ObservationFixture {
         FetchTraffic traffic = requireFetchTraffic();
 
         for (int code : codes) {
-            String id = "fault.before-apply.error.api-1.code-" + code;
+            String id = "fault.before-apply.error.api-1.code-" + (code < 0 ? "neg" + -code : String.valueOf(code));
             FaultRule rule = failing("fetch-" + code, 1, code, RequestPhase.BEFORE_APPLY);
             assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
                     .as("the rule built for %s must need that capability", id).contains(id);

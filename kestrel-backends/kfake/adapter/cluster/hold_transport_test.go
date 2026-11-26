@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -32,8 +33,78 @@ func awaitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func stageAndBind(tr *Transport, req kmsg.Request, id string) {
+// stageOn stages req the way kfake names a request: by the connection it was read from and its position there. The request is the
+// oldest frame of c that nothing has claimed. A test names the connection because the transport infers nothing from bytes.
+func stageOn(tr *Transport, c *tconn, req kmsg.Request) {
+	c.mu.Lock()
+	var info kfake.RequestInfo
+	found := false
+	for _, f := range c.queue {
+		if !f.claimed {
+			info, found = kfake.RequestInfo{Conn: c, Seq: f.seq, CorrelationID: f.corr}, true
+			break
+		}
+	}
+	c.mu.Unlock()
+	if !found {
+		tr.mu.Lock()
+		for _, f := range tr.orphans {
+			if f.conn == c && !f.orphanTaken {
+				info, found = kfake.RequestInfo{Conn: c, Seq: f.seq, CorrelationID: f.corr}, true
+				break
+			}
+		}
+		tr.mu.Unlock()
+	}
+	tr.identify = func() (kfake.RequestInfo, bool) { return info, found }
 	tr.stage(req)
+	tr.identify = nil
+}
+
+// stageAny stages req on the one connection that has a frame nothing has claimed, or on the oldest closed connection's frame when
+// there are some. A test with two live connections holding frames must name one with stageOn: nothing here guesses.
+func stageAny(tr *Transport, req kmsg.Request) {
+	tr.mu.Lock()
+	var live []*tconn
+	for c := range tr.conns {
+		c.mu.Lock()
+		for _, f := range c.queue {
+			if !f.claimed {
+				live = append(live, c)
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+	var orphan *tconn
+	for _, f := range tr.orphans {
+		if !f.orphanTaken {
+			orphan = f.conn
+			break
+		}
+	}
+	tr.mu.Unlock()
+	switch {
+	case orphan != nil && len(live) == 0:
+		stageOn(tr, orphan, req)
+	case orphan == nil && len(live) == 1:
+		stageOn(tr, live[0], req)
+	case orphan == nil && len(live) == 0:
+		tr.identify = func() (kfake.RequestInfo, bool) { return kfake.RequestInfo{}, false }
+		tr.stage(req)
+		tr.identify = nil
+	default:
+		panic("stageAny: more than one connection holds an unclaimed frame; name one with stageOn")
+	}
+}
+
+func stageAndBind(tr *Transport, req kmsg.Request, id string) {
+	stageAny(tr, req)
+	tr.bind(id)
+}
+
+func stageOnAndBind(tr *Transport, c *tconn, req kmsg.Request, id string) {
+	stageOn(tr, c, req)
 	tr.bind(id)
 }
 
@@ -46,7 +117,7 @@ func TestAHoldTargetIsTheConnectionOfABoundRequestAndItsLossSignalClosesWithIt(t
 	a.lost, b.lost = make(chan struct{}), make(chan struct{})
 	a.collect(produceFrame(1, "from-a"))
 	b.collect(produceFrame(1, "from-b"))
-	stageAndBind(tr, produceRequest("from-b"), "req-1")
+	stageOnAndBind(tr, b, produceRequest("from-b"), "req-1")
 
 	target, err := tr.HoldTarget("req-1")
 	if err != nil {
@@ -95,23 +166,13 @@ func TestAFailedReadIsALostConnectionButATimeoutIsNot(t *testing.T) {
 func TestAHoldIsRefusedForARequestWithoutABinding(t *testing.T) {
 	tr := newTransport()
 	tr.Observe(&defects{})
-	a, b := observedConn(t, tr), observedConn(t, tr)
 	req := kmsg.NewPtrMetadataRequest()
 	req.SetVersion(8)
-	frame := func(corr int32) []byte {
-		header := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
-		header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
-		header = binary.BigEndian.AppendUint32(header, uint32(corr))
-		header = binary.BigEndian.AppendUint16(header, 0xffff)
-		body := req.AppendTo(nil)
-		return append(binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body))), append(header, body...)...)
-	}
-	a.collect(frame(1))
-	b.collect(frame(1))
+	// kfake gave the request no identity the transport can find a frame by (no connection holds it): it is bound to nothing.
 	stageAndBind(tr, req, "req-1")
 
 	if _, err := tr.HoldTarget("req-1"); !errors.Is(err, ErrNotBound) {
-		t.Fatalf("a request that could be on either connection is never held: %v", err)
+		t.Fatalf("a request no frame can be named for is never held: %v", err)
 	}
 	if _, err := tr.HoldTarget("req-never-seen"); !errors.Is(err, ErrNotBound) {
 		t.Fatalf("a request nothing holds is never held: %v", err)

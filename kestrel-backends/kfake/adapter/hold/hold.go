@@ -70,7 +70,59 @@ const (
 	CauseSessionClosed Cause = "session-closed"
 	// CauseBoundExpired is the release bound of a timed hold passing first (D2-09, D2-10). It is a release.
 	CauseBoundExpired Cause = "bound-expired"
+	// CauseRetentionExpired is the retention bound of a response retained across the peer's close passing first
+	// (ADR-0015 amendment, "retention across a peer close"). It is a discard: nothing is written.
+	CauseRetentionExpired Cause = "retention-expired"
 )
+
+// Delivery is what became of the write of a retained response that was released: the one record of the transport's
+// own attempt. It is a claim about the socket and never about the peer: the peer's own receipt is the only witness of
+// receipt.
+type Delivery struct {
+	// Outcome is DeliveryWritten, DeliveryWriteFailed or DeliveryPeerClosed.
+	Outcome string
+	// PeerClose is the close the transport had observed when the write began, for DeliveryPeerClosed only.
+	PeerClose string
+	// Attempt is whether the write was attempted and how it ended.
+	Attempt string
+	// ErrorClass classifies the error of a failed attempt, empty otherwise.
+	ErrorClass string
+}
+
+// The outcomes, peer closes and attempts of a Delivery.
+const (
+	// DeliveryWritten: no peer close had been observed when the write began and every byte was accepted by the socket. A
+	// hand-off to the socket, never receipt.
+	DeliveryWritten = "written"
+	// DeliveryWriteFailed: no peer close had been observed when the write began and the socket write returned an error.
+	DeliveryWriteFailed = "write-failed"
+	// DeliveryPeerClosed: a peer close had been observed before the write began. No delivery is claimed, whatever the attempt.
+	DeliveryPeerClosed = "peer-closed"
+
+	// PeerFIN is an orderly close (or a half close: the transport reads end of stream either way).
+	PeerFIN = "fin"
+	// PeerRST is a reset.
+	PeerRST = "rst"
+	// PeerReadError is any other failure of the read that ended the stream.
+	PeerReadError = "read-error"
+
+	// AttemptNone: nothing was written (a reset is never written to).
+	AttemptNone = "not-attempted"
+	// AttemptAccepted: the socket accepted every byte.
+	AttemptAccepted = "accepted"
+	// AttemptFailed: the socket write returned an error or took fewer bytes.
+	AttemptFailed = "failed"
+)
+
+// Limits of response retention across a peer close, per session. Arming past either is refused naming it, and a response
+// that would pass the byte limit fails the session's observation: nothing is ever dropped silently.
+const (
+	MaxRetained      = 64
+	MaxRetainedBytes = 16 << 20
+)
+
+// ErrRetentionLimit is the refusal of a retention past one of the limits above.
+var ErrRetentionLimit = errors.New("retention limit")
 
 // Resolution is the terminal state of a hold and why.
 type Resolution struct {
@@ -98,6 +150,16 @@ type Hold struct {
 	established chan struct{} // closed by Establish
 	done        chan struct{} // closed once the resolution was recorded
 
+	// retained marks a response held across the peer's close (BeginRetained): it has no loss signal, so a peer close
+	// never resolves it, and a released one is recorded only when its write attempt has ended (Complete), because
+	// the record carries the delivery. decided is closed as soon as the compare-and-set has decided; the writer of a
+	// retained response waits on it, and a release waits on done.
+	retained bool
+	size     int
+	decided  chan struct{}
+	delivery *Delivery
+	freed    sync.Once
+
 	mu    sync.Mutex
 	cause uint64 // the event that established the hold, set by Establish
 	state State
@@ -121,6 +183,50 @@ func (h *Hold) Connection() string { return h.connection }
 
 // Kind says what is held.
 func (h *Hold) Kind() Kind { return h.kind }
+
+// Retained reports whether the hold retains a response across the peer's close.
+func (h *Hold) Retained() bool { return h.retained }
+
+// Decided is closed as soon as the hold has a terminal state, before it was recorded. The writer of a retained response waits
+// on it: a released one is recorded only after its write attempt.
+func (h *Hold) Decided() <-chan struct{} { return h.decided }
+
+// Delivery is the delivery of a retained response that was released and whose write attempt has ended, nil otherwise.
+func (h *Hold) Delivery() *Delivery {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.delivery
+}
+
+// Complete ends a retained, released hold: the write attempt has ended with d, which is recorded with the resolution before
+// whoever waits on the hold wakes. It is a no-op for any other hold, and for a retained one that was discarded.
+func (h *Hold) Complete(d Delivery) {
+	h.mu.Lock()
+	if !h.retained || h.state != Released || h.delivery != nil {
+		h.mu.Unlock()
+		return
+	}
+	h.delivery = &d
+	res := h.res
+	h.mu.Unlock()
+	h.free()
+	if h.reg != nil && h.reg.onResolved != nil {
+		h.reg.onResolved(h, res)
+	}
+	close(h.done)
+}
+
+func (h *Hold) free() {
+	if !h.retained || h.reg == nil {
+		return
+	}
+	h.freed.Do(func() {
+		h.reg.mu.Lock()
+		h.reg.retained--
+		h.reg.retainedBytes -= int64(h.size)
+		h.reg.mu.Unlock()
+	})
+}
 
 // Cause is the sequence of the event that established the hold (the one a resolution is caused by), 0 until
 // Establish.
@@ -198,10 +304,18 @@ func (h *Hold) Resolve(state State, cause Cause) (Resolution, bool) {
 	// The resolution is decided. It is recorded after the hold was established and before anything waiting on
 	// the hold wakes.
 	<-h.established
+	if h.retained && state == Released {
+		// A retained response that is released is recorded by Complete, once its write attempt has ended: the record
+		// carries the delivery. The writer wakes on the decision and writes; whoever released waits for the record.
+		close(h.decided)
+		return res, true
+	}
+	h.free()
 	if h.reg != nil && h.reg.onResolved != nil {
 		h.reg.onResolved(h, res)
 	}
 	close(h.done)
+	close(h.decided)
 	return res, true
 }
 
@@ -215,6 +329,9 @@ type Registry struct {
 	gens   map[string]uint64 // the latest arming of each rule that took effect
 	all    []*Hold
 	closed atomic.Bool // set by DiscardAll; read at every resolution, under the hold's lock
+
+	retained      int   // retained responses not yet resolved
+	retainedBytes int64 // their size
 }
 
 // NewRegistry returns a registry. onResolved, if set, is called exactly once per hold, by the racer that won, with
@@ -259,11 +376,16 @@ func (r *Registry) Begin(rule string, gen uint64, request, connection string, ki
 // The signal is consulted at the compare-and-set itself, so there is no window between the loss and the watcher
 // noticing it in which a release can win.
 func (r *Registry) BeginLost(rule string, gen uint64, request, connection string, kind Kind, lost <-chan struct{}) *Hold {
+	return r.beginLost(rule, gen, request, connection, kind, lost, false, 0)
+}
+
+func (r *Registry) beginLost(rule string, gen uint64, request, connection string, kind Kind, lost <-chan struct{}, retained bool, size int) *Hold {
 	r.mu.Lock()
 	r.next++
 	h := &Hold{
 		id: fmt.Sprintf("hold-%d", r.next), rule: rule, gen: gen, request: request, connection: connection, kind: kind,
-		reg: r, established: make(chan struct{}), done: make(chan struct{}),
+		reg: r, established: make(chan struct{}), done: make(chan struct{}), decided: make(chan struct{}),
+		retained: retained, size: size,
 	}
 	h.lost = lost
 	r.byRule[rule] = append(r.byRule[rule], h)
@@ -272,10 +394,38 @@ func (r *Registry) BeginLost(rule string, gen uint64, request, connection string
 	return h
 }
 
+// RetainedOutstanding is how many retained responses have not been resolved.
+func (r *Registry) RetainedOutstanding() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.retained
+}
+
+// BeginRetained starts a hold on a response of size bytes that is retained across the peer's close: it has no loss
+// signal, so the close of the peer's end never resolves it. It fails with ErrRetentionLimit, naming the limit, when the hold
+// would pass the count or the byte limit; nothing is retained then and the caller must not drop the response silently.
+func (r *Registry) BeginRetained(rule string, gen uint64, request, connection string, size int) (*Hold, error) {
+	r.mu.Lock()
+	if r.retained+1 > MaxRetained {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("%w: at most %d responses are retained per session", ErrRetentionLimit, MaxRetained)
+	}
+	if r.retainedBytes+int64(size) > MaxRetainedBytes {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("%w: at most %d bytes of responses are retained per session", ErrRetentionLimit, MaxRetainedBytes)
+	}
+	r.retained++
+	r.retainedBytes += int64(size)
+	r.mu.Unlock()
+	return r.beginLost(rule, gen, request, connection, KindResponse, nil, true, size), nil
+}
+
 // Resolved is one hold with the terminal state it reached.
 type Resolved struct {
 	Hold       *Hold
 	Resolution Resolution
+	// Delivery is the delivery of a retained response that was released, nil for every other hold.
+	Delivery *Delivery
 }
 
 // Release releases every hold the latest arming of the rule made that is still held and returns, in the order the
@@ -298,7 +448,11 @@ func (r *Registry) Release(rule string) ([]Resolved, error) {
 	out := make([]Resolved, 0, len(holds))
 	for _, h := range holds {
 		res, _ := h.Resolve(Released, CauseRelease)
-		out = append(out, Resolved{Hold: h, Resolution: res})
+		if h.retained {
+			// The release of a retained response returns once its write attempt has ended and was recorded.
+			<-h.done
+		}
+		out = append(out, Resolved{Hold: h, Resolution: res, Delivery: h.Delivery()})
 	}
 	return out, nil
 }

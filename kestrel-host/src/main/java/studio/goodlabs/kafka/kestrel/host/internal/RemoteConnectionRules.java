@@ -22,7 +22,8 @@ final class RemoteConnectionRules {
     /** The wire feature of each action kind, in the order the schema lists them. */
     static final java.util.List<String> ACTION_FEATURES = java.util.List.of(
             "fault.connection.refuse.v1", "fault.connection.stop-reading.v1", "fault.connection.stall-input.v1",
-            "fault.connection.stall-output.v1", "fault.connection.blackhole.v1");
+            "fault.connection.stall-output.v1", "fault.connection.blackhole.v1",
+            "fault.connection.fragment-output.v1", "fault.connection.throttle-output.v1", "fault.connection.selector.open.v1");
 
     private RemoteConnectionRules() {}
 
@@ -44,7 +45,7 @@ final class RemoteConnectionRules {
             if (count < 1 || count > ConnectionSelector.MAX_COUNT) {
                 throw new IllegalArgumentException("a connection rule acts on 1 to " + ConnectionSelector.MAX_COUNT + " connections: " + count);
             }
-            return new ConnectionRule(new RuleId(spec.getRuleId()), new ConnectionSelector(broker, (int) count), action(spec.getAction()));
+            return new ConnectionRule(new RuleId(spec.getRuleId()), new ConnectionSelector(broker, (int) count, wire.getIncludeOpen()), action(spec.getAction()));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, String.valueOf(bad.getMessage()));
         }
@@ -81,6 +82,20 @@ final class RemoteConnectionRules {
                 RemoteProto.StallOutputAction out = wire.getStallOutput();
                 return new ConnectionAction.StallOutput(bytes(out.hasAfterBytes(), out.getAfterBytes(), "after_bytes"),
                         bound(out.hasReleaseAfterMillis(), out.getReleaseAfterMillis()));
+            case FRAGMENT_OUTPUT: {
+                RemoteProto.FragmentOutputAction fragment = wire.getFragmentOutput();
+                if (!fragment.hasChunkBytes() || !fragment.hasGapMillis()) {
+                    throw new IllegalArgumentException("fragments state both chunk_bytes and gap_millis");
+                }
+                return new ConnectionAction.FragmentOutput(fragment.getChunkBytes(),
+                        Duration.ofMillis(Integer.toUnsignedLong(fragment.getGapMillis())),
+                        bound(fragment.hasReleaseAfterMillis(), fragment.getReleaseAfterMillis()));
+            }
+            case THROTTLE_OUTPUT: {
+                RemoteProto.ThrottleOutputAction throttle = wire.getThrottleOutput();
+                return new ConnectionAction.ThrottleOutput(bytes(throttle.hasBytesPerSecond(), throttle.getBytesPerSecond(), "bytes_per_second"),
+                        bound(throttle.hasReleaseAfterMillis(), throttle.getReleaseAfterMillis()));
+            }
             case BLACKHOLE:
                 RemoteProto.BlackholeAction hole = wire.getBlackhole();
                 return new ConnectionAction.Blackhole(bytes(hole.hasInputAfterBytes(), hole.getInputAfterBytes(), "input_after_bytes"),

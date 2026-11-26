@@ -41,8 +41,13 @@ import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
-import studio.goodlabs.kafka.kestrel.contract.ProduceAcksContract;
+import studio.goodlabs.kafka.kestrel.contract.CoordinatorKeysContract;
+import studio.goodlabs.kafka.kestrel.contract.EndTxnCommitContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
+import studio.goodlabs.kafka.kestrel.contract.ProduceAcksContract;
+import studio.goodlabs.kafka.kestrel.contract.ProduceCompressionContract;
+import studio.goodlabs.kafka.kestrel.contract.RequestGroupsContract;
+import studio.goodlabs.kafka.kestrel.contract.RequestTopicsContract;
 import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
 import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
 import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
@@ -71,6 +76,19 @@ class KfakeBackendContractTest
                 FaultExecutionContract,
                 MutationCapabilityContract,
                 BrokerLifecycleContract,
+                studio.goodlabs.kafka.kestrel.contract.BrokerAvailabilityContract,
+                studio.goodlabs.kafka.kestrel.contract.CloseBrokerConnectionsContract,
+                studio.goodlabs.kafka.kestrel.contract.MutationTriggerContract,
+                studio.goodlabs.kafka.kestrel.contract.PartialErrorContract,
+                studio.goodlabs.kafka.kestrel.contract.ApiCeilingContract,
+                studio.goodlabs.kafka.kestrel.contract.AdvertisedHostContract,
+                studio.goodlabs.kafka.kestrel.contract.ScramRotationContract,
+                studio.goodlabs.kafka.kestrel.contract.ControllerContract,
+                studio.goodlabs.kafka.kestrel.contract.RuleLifetimeContract,
+                studio.goodlabs.kafka.kestrel.contract.TopicLimitContract,
+                studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract,
+                studio.goodlabs.kafka.kestrel.contract.ResponseSnapshotContract,
+                studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract,
                 ClusterMutationContract,
                 LogStartContract,
                 GroupStateContract,
@@ -82,8 +100,13 @@ class KfakeBackendContractTest
                 InitProducerIdFaultContract,
                 TransactionFaultContract,
                 FetchFaultContract,
+                studio.goodlabs.kafka.kestrel.contract.AdminFaultContract,
                 TopicIncarnationContract,
                 CoordinatorRehashContract,
+                studio.goodlabs.kafka.kestrel.contract.CoordinatorMoveContract,
+                studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract,
+                studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract,
+                studio.goodlabs.kafka.kestrel.contract.PendingRequestContract,
                 EndpointsContract,
                 TopicsContract,
                 ObservationContract,
@@ -97,15 +120,25 @@ class KfakeBackendContractTest
                 ProducerIdentityContract,
                 FetchSessionContract,
                 GroupMemberContract,
+                CoordinatorKeysContract,
+                RequestGroupsContract,
+                RequestTopicsContract,
+                ProduceAcksContract,
+                ProduceCompressionContract,
+                EndTxnCommitContract,
                 ResponseErrorsContract,
                 FrameBytesContract,
-                ProduceAcksContract,
                 ConnectionIdentityContract,
                 AfterApplyFaultContract,
                 OffsetCommitFaultContract,
                 HoldContract,
+                studio.goodlabs.kafka.kestrel.contract.RetainedResponseContract,
+                studio.goodlabs.kafka.kestrel.contract.ReadHoldContract,
+                studio.goodlabs.kafka.kestrel.contract.FollowerFetchContract,
+                studio.goodlabs.kafka.kestrel.contract.CompactionContract,
                 ConnectionFaultContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract,
+                studio.goodlabs.kafka.kestrel.contract.TransactionStateContract,
                 studio.goodlabs.kafka.kestrel.contract.TlsContract,
                 studio.goodlabs.kafka.kestrel.contract.TransactionAmbiguityContract,
                 studio.goodlabs.kafka.kestrel.contract.GroupLifecycleContract,
@@ -114,7 +147,7 @@ class KfakeBackendContractTest
                 StateWitnessContract {
 
     /** The observation contracts evict events to prove strict replay, so the retention is small. */
-    private static final int RETENTION = 16;
+    private static final int RETENTION = 64; // above the events any one contract produces, so a lagging subscriber is a defect and not the test's premise
 
     private static SidecarProcess sidecar;
 
@@ -180,6 +213,11 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic> adminTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<TransactionFaultContract.TransactionTraffic> transactionTraffic() {
         return Optional.of(traffic());
     }
@@ -215,6 +253,11 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.TransactionStateContract.TransactionStateTraffic> transactionStateTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<GroupStateContract.GroupMembershipTraffic> groupMembershipTraffic() {
         return Optional.of(traffic());
     }
@@ -225,8 +268,119 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> moveCoordinatorView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.RawErrorTraffic> rawErrorTraffic() {
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.RawErrorTraffic() {
+            @Override
+            public int joinGroup(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, String group) {
+                return NativeProduceProbe.joinGroupError(session.bootstrapEndpoints().addresses().get(0), group);
+            }
+
+            @Override
+            public int offsetCommit(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, String group) {
+                return NativeProduceProbe.commitCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", group, 7L).get(0);
+            }
+
+            @Override
+            public int fetch(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return NativeProduceProbe.fetchError(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+            }
+
+            @Override
+            public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return traffic().lastRecordedSequence(session);
+            }
+        });
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract.BrokerTraffic> brokerTraffic() {
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract.BrokerTraffic() {
+            @Override
+            public int fetch(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativeProduceProbe.fetchError(session.bootstrapEndpoints().addresses().get(broker), "contract-topic", 0);
+            }
+
+            @Override
+            public int produce(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativeProduceProbe.errorCode(session.bootstrapEndpoints().addresses().get(broker), "contract-topic", 0).orElse(0);
+            }
+
+            @Override
+            public int findCoordinator(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativePatchProbe.findCoordinatorError(session.bootstrapEndpoints().addresses().get(broker), "contract-group");
+            }
+
+            @Override
+            public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return traffic().lastRecordedSequence(session);
+            }
+        });
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.PendingTraffic> pendingTraffic() {
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.PendingTraffic() {
+            @Override
+            public studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.PendingFetch startFetch(
+                    studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                var answer = NativeProduceProbe.startFetch(session.bootstrapEndpoints().addresses().get(0), "contract-topic");
+                return timeout -> {
+                    try {
+                        return answer.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+                        throw new AssertionError("the Fetch was not answered", e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                };
+            }
+
+            @Override
+            public void produceOne(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                NativeProduceProbe.produceCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+            }
+        });
+    }
+
+    @Override
+    public boolean composesErrorAndPatch() {
+        return true;
+    }
+
+    @Override
     public Optional<OffsetCommitTraffic> offsetCommitTraffic() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.FollowerFetchContract.FollowerView> followerView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.CompactionContract.CompactionTraffic> compactionTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic> readHoldTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.RetentionTraffic> retentionTraffic() {
+        return Optional.of(new RawRetentionTraffic());
+    }
+
+    @Override
+    public int retentionRaceRounds() {
+        return 200;
     }
 
     @Override
@@ -260,6 +414,31 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic> triggerTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ControllerTraffic> controllerTraffic() {
+        return Optional.of(new ControllerTraffic() {
+            @Override
+            public int controllerReportedBy(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativePatchProbe.controllerReportedBy(session.bootstrapEndpoints().addresses().get(broker));
+            }
+
+            @Override
+            public int createTopicError(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker, String topic) {
+                return NativePatchProbe.createTopicError(session.bootstrapEndpoints().addresses().get(broker), topic);
+            }
+        });
+    }
+
+    @Override
+    public Optional<ScramTraffic> scramTraffic() {
+        return Optional.of(new ScramKafkaTraffic());
+    }
+
+    @Override
     public Optional<TlsClient> tlsClient() {
         return Optional.of(new TlsKafkaClient());
     }
@@ -290,13 +469,76 @@ class KfakeBackendContractTest
     }
 
     @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.CorruptionTraffic> corruptionTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<PatchTraffic> patchTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> snapshotCoordinatorView() {
+        // A request written by hand, whose answer no client follows or repairs.
+        return Optional.of((session, group) ->
+                NativePatchProbe.findCoordinatorNode(session.bootstrapEndpoints().addresses().get(0), group));
+    }
+
+    @Override
+    public Optional<CoordinatorRehashContract.CoordinatorView> snapshotRepairingClientView() {
+        // An unmodified admin client, which follows a stale coordinator, is told it is not one, and asks again.
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<PatchTraffic> snapshotTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.PatchTraffic> advertisedHostTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ApiVersionsTraffic> advertisedHostLiveness() {
+        return Optional.of(new RawApiVersionsTraffic());
+    }
+
+    @Override
+    public Optional<ApiVersionsTraffic> apiVersionsTraffic() {
+        return Optional.of(new RawApiVersionsTraffic());
+    }
+
+    @Override
+    public Optional<PartialErrorTraffic> partialErrorTraffic() {
+        return Optional.of(traffic());
+    }
+
+    @Override
     public Optional<MembershipView> membershipView() {
         return Optional.of(traffic());
     }
 
+    @Override
+    public Optional<MembershipView> availabilityMembershipView() {
+        return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<ConnectionTraffic> closeConnectionsTraffic() {
+        return Optional.of(new RawConnectionTraffic());
+    }
+
+    @Override
+    public Optional<MembershipView> closeConnectionsMembershipView() {
+        return Optional.of(traffic());
+    }
+
     /**
-     * kfake cannot grow a topic, elect another controller or make a broker unavailable or restart it with its
-     * state (#90, #91, #121): the sidecar says so and a scenario that needs one is refused, never simulated.
+     * kfake cannot grow a topic, elect another controller or restart a broker with its state (#90, #91, #121); the
+     * sidecar makes a member broker unavailable or crashes it through its listener wrapper, and says so and a scenario that needs one is refused, never simulated.
      * {@code TopicsContract} and {@code BrokerLifecycleContract} prove the refusal; this keeps the
      * advertisement honest from the other side.
      */
@@ -410,6 +652,17 @@ class KfakeBackendContractTest
                         "state.read.log",
                         "state.guarantee.atomic-at-frontier",
                         "fault.before-send.disconnect.api-0",
-                        "fault.after-apply-before-response.error.api-0.code-7");
+                        "fault.after-apply-before-response.error.api-0.code-3");
+    }
+
+    @org.junit.jupiter.api.Test
+    void theBackendAdvertisesExactlyTheAmbiguousOutcomesItAnswersAfterApply() {
+        org.assertj.core.api.Assertions.assertThat(createBackend().capabilities().supported().stream()
+                        .map(c -> c.value())
+                        .filter(id -> id.startsWith("fault.after-apply-before-response.error.")))
+                .containsExactlyInAnyOrder(
+                        "fault.after-apply-before-response.error.api-0.code-7",
+                        "fault.after-apply-before-response.error.api-0.code-20",
+                        "fault.after-apply-before-response.error.api-8.code-7");
     }
 }

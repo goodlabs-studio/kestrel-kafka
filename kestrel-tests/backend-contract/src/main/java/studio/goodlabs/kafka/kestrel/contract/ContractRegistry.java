@@ -24,16 +24,36 @@ public final class ContractRegistry {
         contracts.put(GroupStateContract.GROUP_STATE, GroupStateContract.class);
         contracts.put(LogStartContract.ADVANCE_LOG_START, LogStartContract.class);
         contracts.put(CoordinatorRehashContract.REHASH_COORDINATORS, CoordinatorRehashContract.class);
+        contracts.put(CoordinatorMoveContract.MOVE_GROUP_COORDINATOR, CoordinatorMoveContract.class);
+        contracts.put(CoordinatorMoveContract.MOVE_TRANSACTION_COORDINATOR, CoordinatorMoveContract.class);
+        contracts.put(FollowerFetchContract.SET_FOLLOWERS, FollowerFetchContract.class);
+        contracts.put(CompactionContract.COMPACT_LOGS, CompactionContract.class);
         contracts.put(CoreCapabilities.CLUSTER_ENDPOINTS, EndpointsContract.class);
         contracts.put(CoreCapabilities.CLUSTER_TLS, TlsContract.class);
         contracts.put(GroupLifecycleContract.PROTOCOL, GroupLifecycleContract.class);
+        contracts.put(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.TOPIC_MAX_MESSAGE_BYTES, TopicLimitContract.class);
+        contracts.put(RuleLifetimeContract.COUNTED, RuleLifetimeContract.class);
+        contracts.put(RuleLifetimeContract.PERSISTENT, RuleLifetimeContract.class);
+        contracts.put(ApiCeilingContract.SET_CEILING, ApiCeilingContract.class);
+        contracts.put(AdvertisedHostContract.SET_ADVERTISED_HOST, AdvertisedHostContract.class);
+        contracts.put(ScramRotationContract.CHANGE_SCRAM_CREDENTIAL, ScramRotationContract.class);
+        contracts.put(ControllerContract.SET_CONTROLLER, ControllerContract.class);
+        contracts.put(BrokerAvailabilityContract.SET_AVAILABILITY, BrokerAvailabilityContract.class);
+        contracts.put(BrokerAvailabilityContract.CRASHED, BrokerAvailabilityContract.class);
+        contracts.put(BrokerAvailabilityContract.CONNECTION_STATS, BrokerAvailabilityContract.class);
+        contracts.put(CloseBrokerConnectionsContract.CLOSE_CONNECTIONS, CloseBrokerConnectionsContract.class);
+        contracts.put(TransactionStateContract.TRANSACTION_STATE, TransactionStateContract.class);
         contracts.put(TopologyContract.TOPOLOGY, TopologyContract.class);
         contracts.put(TopologyContract.LEADER_EPOCH, TopologyContract.class);
+        contracts.put(TlsContract.TLS_HANDSHAKES, TlsContract.class);
+        contracts.put(TlsContract.REPLACE_TLS_CERTIFICATE, TlsContract.class);
         for (studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism mechanism : studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.values()) {
             contracts.put(mechanism.capability(), SecurityContract.class);
         }
         contracts.put(CoreCapabilities.CLUSTER_AUTHORISATION, SecurityContract.class);
         contracts.put(BrokerLifecycleContract.ADD_BROKER, BrokerLifecycleContract.class);
+        contracts.put(BrokerLifecycleContract.ADD_BROKER_NEW_ENDPOINT, BrokerLifecycleContract.class);
+        contracts.put(ObservationCapabilities.CONTROLLER_MOVED, BrokerLifecycleContract.class);
         contracts.put(BrokerLifecycleContract.REMOVE_BROKER, BrokerLifecycleContract.class);
         contracts.put(CoreCapabilities.TOPIC_CONFIG, TopicsContract.class);
         contracts.put(CoreCapabilities.TOPIC_AUTO_CREATE, TopicsContract.class);
@@ -54,16 +74,26 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.FAULT_APPLIED, FaultAppliedEventContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class);
         contracts.put(ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
+        contracts.put(ObservationCapabilities.CONNECTION_STALLED, ConnectionFaultContract.class);
+        contracts.put(ObservationCapabilities.RESPONSE_SNAPSHOT_ACQUIRED, ResponseSnapshotContract.class);
+        contracts.put(ObservationCapabilities.CONTROLLER_REQUEST_DELEGATED, ControllerContract.class);
+        contracts.put(ControllerContract.SET_FORWARDING, ControllerContract.class);
+        contracts.put(ResponseSnapshotContract.ACQUIRE, ResponseSnapshotContract.class);
         contracts.put(ObservationCapabilities.REQUEST_HOLD_RESOLVED, HoldContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_WITHHELD, HoldContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_RELEASED, HoldContract.class);
         contracts.put(ObservationCapabilities.PRODUCER_IDENTITY, ProducerIdentityContract.class);
         contracts.put(ObservationCapabilities.FETCH_SESSION, FetchSessionContract.class);
         contracts.put(ObservationCapabilities.GROUP_MEMBER, GroupMemberContract.class);
+        contracts.put(ObservationCapabilities.COORDINATOR_KEYS, CoordinatorKeysContract.class);
+        contracts.put(ObservationCapabilities.GROUPS, RequestGroupsContract.class);
+        contracts.put(ObservationCapabilities.TOPICS, RequestTopicsContract.class);
+        contracts.put(ObservationCapabilities.PRODUCE_ACKS, ProduceAcksContract.class);
+        contracts.put(ObservationCapabilities.PRODUCE_COMPRESSION, ProduceCompressionContract.class);
+        contracts.put(ObservationCapabilities.END_TXN_COMMIT, EndTxnCommitContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_ERRORS, ResponseErrorsContract.class);
         contracts.put(ObservationCapabilities.REQUEST_BYTES, FrameBytesContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_BYTES, FrameBytesContract.class);
-        contracts.put(ObservationCapabilities.PRODUCE_ACKS, ProduceAcksContract.class);
         contracts.put(ObservationCapabilities.RULE_ARMING, RuleArmingContract.class);
         contracts.put(ObservationCapabilities.REQUEST_CONNECTION, ConnectionIdentityContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_CONNECTION, ConnectionIdentityContract.class);
@@ -81,6 +111,39 @@ public final class ContractRegistry {
      * rule from or cannot drive.
      */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (RetainedResponseContract.isRetentionId(capability)) {
+            return Optional.of(RetainedResponseContract.class);
+        }
+        if (PendingRequestContract.isPendingMatchId(capability)) {
+            return Optional.of(PendingRequestContract.class);
+        }
+        if (BrokerPredicateContract.isBrokerMatchId(capability)) {
+            return Optional.of(BrokerPredicateContract.class);
+        }
+        if (RawErrorCodeContract.isRawErrorId(capability)) {
+            return Optional.of(RawErrorCodeContract.class);
+        }
+        if (ApiCeilingContract.HANDSHAKE_FAULT.matcher(capability.value()).matches()) {
+            return Optional.of(ApiCeilingContract.class);
+        }
+        if (FrameCorruptionContract.isCorruptionId(capability)) {
+            return Optional.of(FrameCorruptionContract.class);
+        }
+        if (ResponseSnapshotContract.isSnapshotId(capability)) {
+            return Optional.of(ResponseSnapshotContract.class);
+        }
+        if (ResponsePatchContract.isPatchId(capability)) {
+            return Optional.of(ResponsePatchContract.class);
+        }
+        if (PartialErrorContract.isPartialErrorId(capability)) {
+            return Optional.of(PartialErrorContract.class);
+        }
+        if (MutationTriggerContract.isTriggerContractId(capability)) {
+            return Optional.of(MutationTriggerContract.class);
+        }
+        if (ReadHoldContract.isReadHoldId(capability)) {
+            return Optional.of(ReadHoldContract.class);
+        }
         if (HoldContract.isHoldId(capability)) {
             return Optional.of(HoldContract.class);
         }
@@ -89,6 +152,9 @@ public final class ContractRegistry {
         }
         if (FetchFaultContract.isFetchId(capability)) {
             return Optional.of(FetchFaultContract.class);
+        }
+        if (AdminFaultContract.isAdminId(capability)) {
+            return Optional.of(AdminFaultContract.class);
         }
         if (TransactionFaultContract.isTransactionId(capability)) {
             return Optional.of(TransactionFaultContract.class);
@@ -117,7 +183,7 @@ public final class ContractRegistry {
         if (TransactionAmbiguityContract.isEndTxnAfterApplyId(capability)) {
             return Optional.of(TransactionAmbiguityContract.class);
         }
-        if (AfterApplyFaultContract.isAfterApplyId(capability)) {
+        if (AfterApplyFaultContract.isAfterApplyId(capability) || AfterApplyFaultContract.isAfterApplyErrorId(capability)) {
             return Optional.of(AfterApplyFaultContract.class);
         }
         if (FaultExecutionContract.isFaultExecutionId(capability)) {

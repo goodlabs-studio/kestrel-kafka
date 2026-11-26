@@ -81,6 +81,11 @@ func (f *fixture) waitConnRaw(id, rule string, millis uint32) (*remotev1.WaitCon
 		SessionId: id, RuleId: rule, Kind: remotev1.ConnectionRuleWaitKind_CONNECTION_RULE_WAIT_KIND_REFUSED, TimeoutMillis: millis})
 }
 
+func (f *fixture) waitConnStalled(id, rule string, millis uint32) (*remotev1.WaitConnectionRuleResponse, error) {
+	return f.connClient().WaitConnectionRule(as(f.sess), &remotev1.WaitConnectionRuleRequest{
+		SessionId: id, RuleId: rule, Kind: remotev1.ConnectionRuleWaitKind_CONNECTION_RULE_WAIT_KIND_STALLED, TimeoutMillis: millis})
+}
+
 func kindOf(t *testing.T, err error) remotev1.ErrorKind {
 	t.Helper()
 	kind, ok := errorKind(err)
@@ -96,6 +101,11 @@ func readConnectionWait(r *remotev1.WaitConnectionRuleResponse) string {
 	case *remotev1.WaitConnectionRuleResponse_Refused:
 		if cc := res.Refused.GetConnectionClosed(); cc != nil && cc.GetReason() == remotev1.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED {
 			return "refused"
+		}
+		return "unrecognised"
+	case *remotev1.WaitConnectionRuleResponse_Stalled:
+		if res.Stalled.GetConnectionStalled() != nil {
+			return "stalled"
 		}
 		return "unrecognised"
 	case *remotev1.WaitConnectionRuleResponse_TimedOut:
@@ -193,15 +203,19 @@ func TestC115_aConnectionRuleIsArmedLikeARequestRuleForAKnownActionAndABoundedCo
 		f.assertNoRecord(t, id, key)
 	}
 
-	// The real sidecar refuses a broker-scoped selector: the host names the capability and arms nothing.
-	broker := int32(0)
+	// The real sidecar advertises the broker scope (#56): a broker of the cluster is armed, one it does not have is refused not-found and
+	// arms nothing, never narrowed to any broker.
+	broker, unknown := int32(0), int32(9)
 	scoped := connRule("c6", 1, refuseAction())
 	scoped.Selector.BrokerId = &broker
-	_, err = f.armConnRaw(id, "a6", scoped)
-	if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED || !contains(errorDetail(err).GetMissingCapabilityIds(), "fault.connection.match.broker") {
-		t.Fatalf("a broker selector the backend lacks is refused unsupported naming it: %v", err)
+	if op, err := f.armConnRaw(id, "a6", scoped); err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("a rule scoped to a broker of the cluster is armed: %v %v", op, err)
 	}
-	f.assertNoRecord(t, id, "a6")
+	missing := connRule("c7", 1, refuseAction())
+	missing.Selector.BrokerId = &unknown
+	if op, err := f.armConnRaw(id, "a7", missing); err == nil && op.GetState() == remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("a rule scoped to a broker the cluster does not have is not armed: %v", op)
+	}
 }
 
 func TestC116_aConnectionRuleSharesTheRuleIdNamespaceAndBoundaryWithRequestRulesHasALedgerOfItsOwnAndIsNeverActedOnThroughTheRequestRuleCalls(t *testing.T) {

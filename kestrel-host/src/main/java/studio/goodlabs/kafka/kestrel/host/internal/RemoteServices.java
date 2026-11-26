@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.host.wire.EventsGrpc;
+import studio.goodlabs.kafka.kestrel.host.wire.ClusterGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.FaultsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
@@ -56,6 +57,7 @@ public final class RemoteServices {
                 List.of(new HostService(core), new SessionsService(core), new OperationsService(core), new EventsService(core)));
         if (core.faults()) {
             services.add(new FaultsService(core));
+            services.add(new ClusterService(core));
         }
         if (core.witnesses()) {
             services.add(new StateService(core));
@@ -342,6 +344,25 @@ public final class RemoteServices {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
                 // The wait for the run to end is released by the client's cancellation like any other bounded wait.
                 return cancellable(() -> core.cancelRun(request.getRunId()));
+            });
+        }
+    }
+
+    /** Proposed: the remote projection of the cluster mutation port. Same admission as the other session calls. */
+    private static final class ClusterService extends ClusterGrpc.ClusterImplBase {
+        private final HostCore core;
+
+        ClusterService(HostCore core) {
+            this.core = core;
+        }
+
+        @Override
+        public void executeMutation(RemoteProto.ExecuteMutationRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                core.checkFeatures(request.getRequiredFeaturesList());
+                return core.executeMutation(core.authorised(request.getSessionId(), secret()), request);
             });
         }
     }

@@ -26,7 +26,7 @@ func TestIdsFollowTheJavaSchemeWithNumericKafkaIds(t *testing.T) {
 		ErrorID(PhaseBeforeApply, 0, 7):   "fault.before-apply.error.api-0.code-7",
 		ErrorID(PhaseBeforeApply, 0, -1):  "fault.before-apply.error.api-0.code-neg1",
 		DisconnectID(PhaseBeforeApply, 0): "fault.before-apply.disconnect.api-0",
-		ResetID(PhaseAfterApply, 0):     "fault.after-apply-before-response.reset.api-0",
+		ResetID(PhaseAfterApply, 0):       "fault.after-apply-before-response.reset.api-0",
 		ObserveID(0):                      "fault.observe.api-0",
 	}
 	for got, want := range cases {
@@ -48,13 +48,18 @@ func TestOnlyTheAfterApplyFaultTheTransportProvesIsAdvertised(t *testing.T) {
 	for _, id := range Advertised() {
 		got[id] = true
 	}
-	for _, id := range []string{ResponseWritten, ConnectionClosed, DisconnectID(PhaseAfterApply, ProduceAPI)} {
+	for _, id := range []string{
+		ResponseWritten, ConnectionClosed, DisconnectID(PhaseAfterApply, ProduceAPI),
+		// Typed outcomes after apply: the ambiguous results of a write, proven by the after-apply error contract.
+		ErrorID(PhaseAfterApply, ProduceAPI, 7), ErrorID(PhaseAfterApply, ProduceAPI, 20), ErrorID(PhaseAfterApply, OffsetCommitAPI, 7),
+	} {
 		if !got[id] {
 			t.Errorf("%s is proven by the transport contracts and must be advertised", id)
 		}
 	}
 	for _, id := range []string{
-		ErrorID(PhaseAfterApply, ProduceAPI, 7), // answering after apply is not proven
+		ErrorID(PhaseAfterApply, ProduceAPI, 3), // only the proven ambiguous outcomes are answered after apply
+		ErrorID(PhaseAfterApply, FetchAPI, 6),   // and only for the APIs whose effect a witness reads
 		DisconnectID("before-send", ProduceAPI),
 	} {
 		if got[id] {
@@ -102,10 +107,18 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 	if HoldID(0) != "fault.before-apply.hold.api-0.signal" || WithholdID(8) != "fault.before-send.withhold.api-8.signal" {
 		t.Errorf("the ids follow the scheme of ADR-0015 section 3: %s %s", HoldID(0), WithholdID(8))
 	}
-	for _, api := range []int16{18 /* ApiVersions */, 3 /* Metadata */, 1 /* Fetch */, 2 /* ListOffsets */} {
+	for _, api := range []int16{37 /* CreatePartitions */} {
 		for _, id := range []string{HoldID(api), WithholdID(api)} {
 			if got[id] {
 				t.Errorf("%s has no contract and must not be advertised", id)
+			}
+		}
+	}
+	// These APIs are held on signal or by a bound, and proven by the read hold contract, the client being the witness.
+	for _, api := range SignalHoldAPIs {
+		for _, id := range []string{HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api)} {
+			if !got[id] {
+				t.Errorf("%s is proven by the read hold contract and must be advertised", id)
 			}
 		}
 	}
@@ -122,10 +135,16 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 			}
 		}
 	}
+	// A held request answered with an error on release is proven for the APIs whose answer the hold contract reads (ADR-0015 amendment of #56).
+	for _, api := range HoldAnswerAPIs {
+		if !got[HoldAnswerErrorID(api)] {
+			t.Errorf("%s is proven by the hold contract and must be advertised", HoldAnswerErrorID(api))
+		}
+	}
 	for id := range got {
 		held := strings.Contains(id, ".hold.") || strings.Contains(id, ".withhold.")
-		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") {
-			t.Errorf("%s: only release on signal or after a bound is proven", id)
+		if held && !strings.HasSuffix(id, ".signal") && !strings.HasSuffix(id, ".bound") && !strings.HasSuffix(id, ".survive-peer-close") && !strings.HasSuffix(id, ".answer-error") {
+			t.Errorf("%s: only release on signal, after a bound, retention across a peer close or an answer with an error is proven", id)
 		}
 	}
 }

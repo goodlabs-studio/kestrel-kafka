@@ -116,6 +116,11 @@ public sealed interface ScenarioEvent {
      * candidate connection held the request, and is then immutable: no later event changes it. A
      * request marked {@code responseAttributionUnknown} has none, and so does one from a backend that
      * cannot say; absent means "not reported", never a default.
+     *
+     * <p>{@code details} are the typed details its API and version carry beyond the above (the coordinator keys of a
+     * FindCoordinator, the groups of an OffsetFetch or LeaveGroup, the topics of a Metadata or ListOffsets, the
+     * compression of a Produce, the commit flag of an EndTxn), each under its own capability
+     * ({@link RequestDetails}); {@link RequestDetails#NONE} is "nothing reported", never a request without details.
      */
     record RequestObserved(
             EventId eventId,
@@ -134,9 +139,11 @@ public sealed interface ScenarioEvent {
             boolean responseAttributionUnknown,
             Optional<ConnectionId> connection,
             OptionalInt produceAcks,
+            RequestDetails details,
             Optional<EventId> causedBy)
             implements ScenarioEvent {
         public RequestObserved {
+            Objects.requireNonNull(details, "details");
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireNoCause(causedBy, "RequestObserved");
             Objects.requireNonNull(requestId, "requestId");
@@ -166,7 +173,7 @@ public sealed interface ScenarioEvent {
             partitions = List.copyOf(partitions);
         }
 
-        /** A request that reports no acknowledgment mode: the shape of every event before {@code produceAcks} existed. */
+        /** A request that reports neither an acknowledgment mode nor request details: the shape of every event before either existed. */
         public RequestObserved(
                 EventId eventId,
                 long sequence,
@@ -186,7 +193,55 @@ public sealed interface ScenarioEvent {
                 Optional<EventId> causedBy) {
             this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
                     producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
-                    OptionalInt.empty(), causedBy);
+                    OptionalInt.empty(), RequestDetails.NONE, causedBy);
+        }
+
+        /** A request that reports an acknowledgment mode but no other request details. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                boolean responseAttributionUnknown,
+                Optional<ConnectionId> connection,
+                OptionalInt produceAcks,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
+                    produceAcks, RequestDetails.NONE, causedBy);
+        }
+
+        /** A request that reports request details but no acknowledgment mode. */
+        public RequestObserved(
+                EventId eventId,
+                long sequence,
+                Instant timestamp,
+                RequestId requestId,
+                KafkaApiKey api,
+                short version,
+                int broker,
+                List<PartitionReference> partitions,
+                boolean partitionsTruncated,
+                Optional<ProducerIdentity> producer,
+                Optional<FetchSession> fetchSession,
+                Optional<GroupMember> groupMember,
+                OptionalInt requestBytes,
+                boolean responseAttributionUnknown,
+                Optional<ConnectionId> connection,
+                RequestDetails details,
+                Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, requestId, api, version, broker, partitions, partitionsTruncated,
+                    producer, fetchSession, groupMember, requestBytes, responseAttributionUnknown, connection,
+                    OptionalInt.empty(), details, causedBy);
         }
 
         /** A request that names no connection: the shape every backend without connection identity reports. */
@@ -431,6 +486,91 @@ public sealed interface ScenarioEvent {
     }
 
     /**
+     * A broker that was not the controller executed a controller request by delegating it to the controller. {@code requestId} is the
+     * request the client made, to the broker {@code fromBroker}; {@code toBroker} is the controller that executed it. The event is
+     * caused by that request's {@code RequestObserved}, and recorded only for a delegation that ran: it says nothing of a broker-to-broker
+     * protocol exchange, and the backend's own copy of the request is never a request of the system under test.
+     */
+    record ControllerRequestDelegated(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            RequestId requestId,
+            int apiKey,
+            int fromBroker,
+            int toBroker,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ControllerRequestDelegated {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            EventChecks.requireCause(causedBy, "ControllerRequestDelegated", "RequestObserved");
+            Objects.requireNonNull(requestId, "requestId");
+        }
+    }
+
+    /**
+     * The broker the cluster natively treats as its controller changed because the controller was removed: {@code fromBroker} left and
+     * {@code toBroker}, the lowest surviving id, took its place. It is a deterministic selection, never an election: nothing else moved.
+     * It has no cause event (the removal is a mutation; the {@code ConnectionClosed(BROKER_REMOVED)} events of the broker that left are
+     * its other record). A controller chosen by {@code set-controller} is not recorded.
+     */
+    record ControllerMoved(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            int fromBroker,
+            int toBroker,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ControllerMoved {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            if (fromBroker < 0 || toBroker < 0 || fromBroker == toBroker) {
+                throw new IllegalArgumentException("a controller moves from one broker to another: " + fromBroker + " to " + toBroker);
+            }
+        }
+    }
+
+    /**
+     * A response snapshot was acquired on purpose: the backend put the request to its own cluster at the moment a caller chose and kept
+     * the answer under {@code snapshot}, to be replayed later by a rule. It is the explicit form of a capture, so it is an event of
+     * its own and never a side effect of arming. {@code apiKey} and {@code apiVersion} say what the snapshot answers.
+     */
+    record ResponseSnapshotAcquired(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            String snapshot,
+            int apiKey,
+            int apiVersion,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ResponseSnapshotAcquired {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            Objects.requireNonNull(snapshot, "snapshot");
+        }
+    }
+
+    /**
+     * A connection rule held an accepted connection back: it is accepted and then silent (accept-then-silence). It is the effect of
+     * the rule, so it is caused by the rule's {@code RuleArmed}; {@code connection} is the connection that was stalled, from a backend
+     * that advertises {@code observation.field.connection-closed.connection}.
+     */
+    record ConnectionStalled(
+            EventId eventId,
+            long sequence,
+            Instant timestamp,
+            RuleId ruleId,
+            Optional<ConnectionId> connection,
+            Optional<EventId> causedBy)
+            implements ScenarioEvent {
+        public ConnectionStalled {
+            EventChecks.common(eventId, sequence, timestamp, causedBy);
+            Objects.requireNonNull(ruleId, "ruleId");
+            Objects.requireNonNull(connection, "connection");
+        }
+    }
+
+    /**
      * A connection closed. {@code requestId} is present when the close is tied to a specific request.
      *
      * <p>{@code connection} is the connection that closed, from a backend that advertises
@@ -549,6 +689,11 @@ public sealed interface ScenarioEvent {
      * a {@code ResponseWritten} follows) or {@link HoldState#DISCARDED} (dropped because the connection was lost or the
      * session closed; no {@code ResponseWritten} follows, and the effect of the request is never undone). Caused by its
      * {@code ResponseWithheld}.
+     *
+     * <p>{@code delivery} is present only for a response retained across the peer's close and released (capability
+     * {@code observation.field.response-released.delivery}). That resolution is recorded when the write attempt has ended,
+     * so it describes it; a {@code ResponseWritten} exists only for {@link ResponseDelivery.Outcome#WRITTEN}. Absent means
+     * the response was not retained and nothing is claimed about its write.
      */
     record ResponseReleased(
             EventId eventId,
@@ -558,14 +703,25 @@ public sealed interface ScenarioEvent {
             RequestId requestId,
             HoldState state,
             HoldCause cause,
-            Optional<EventId> causedBy)
+            Optional<EventId> causedBy,
+            Optional<ResponseDelivery> delivery)
             implements ScenarioEvent {
+        public ResponseReleased(
+                EventId eventId, long sequence, Instant timestamp, HoldId holdId, RequestId requestId, HoldState state,
+                HoldCause cause, Optional<EventId> causedBy) {
+            this(eventId, sequence, timestamp, holdId, requestId, state, cause, causedBy, Optional.empty());
+        }
+
         public ResponseReleased {
             EventChecks.common(eventId, sequence, timestamp, causedBy);
             EventChecks.requireCause(causedBy, "ResponseReleased", "ResponseWithheld");
             Objects.requireNonNull(holdId, "holdId");
             Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(delivery, "delivery");
             HoldOutcome.checkResolution(state, cause);
+            if (delivery.isPresent() && state != HoldState.RELEASED) {
+                throw new IllegalArgumentException("only a released response was written to: a discard has no delivery");
+            }
         }
     }
 }

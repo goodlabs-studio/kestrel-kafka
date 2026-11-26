@@ -152,6 +152,13 @@ final class RemoteReader {
                     ? group.hasState()
                     : !group.hasState() && !group.hasEpoch() && !group.hasProtocol() && group.getMembersCount() == 0;
         }
+        if (value.getValueCase() == RemoteProto.StateValue.ValueCase.TRANSACTION_STATE) {
+            RemoteProto.TransactionStateValue transaction = value.getTransactionState();
+            return transaction.getExists()
+                    ? transaction.hasState()
+                    : !transaction.hasState() && !transaction.hasProducerId() && !transaction.hasProducerEpoch() && !transaction.hasTimeoutMs()
+                            && !transaction.hasStartMs() && transaction.getPartitionsCount() == 0;
+        }
         if (value.getValueCase() == RemoteProto.StateValue.ValueCase.TOPOLOGY) {
             for (RemoteProto.TopologyValue.Topic topic : value.getTopology().getTopicsList()) {
                 boolean ok = topic.getExists()
@@ -206,6 +213,7 @@ final class RemoteReader {
     /** What a consumer concludes from a wait on a connection rule: only a refused connection recorded is a refusal. */
     enum ConnectionWaitReading {
         REFUSED,
+        STALLED,
         TIMED_OUT,
         RELEASED,
         OBSERVATION_FAILED,
@@ -224,6 +232,10 @@ final class RemoteReader {
                                 && event.getConnectionClosed().getReason() == RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED
                         ? ConnectionWaitReading.REFUSED
                         : ConnectionWaitReading.UNRECOGNISED;
+            case STALLED:
+                return response.getStalled().getBodyCase() == RemoteProto.ObservedEvent.BodyCase.CONNECTION_STALLED
+                        ? ConnectionWaitReading.STALLED
+                        : ConnectionWaitReading.UNRECOGNISED;
             case TIMED_OUT:
                 return ConnectionWaitReading.TIMED_OUT;
             case RELEASED:
@@ -233,6 +245,80 @@ final class RemoteReader {
             default:
                 return ConnectionWaitReading.UNRECOGNISED;
         }
+    }
+
+    /** What a consumer concludes from the reason of a connection close. */
+    enum CloseReading {
+        FAULT,
+        PEER,
+        SHUTDOWN,
+        BROKER_REMOVED,
+        REFUSED,
+        BROKER_UNAVAILABLE,
+        BROKER_CRASHED,
+        CONNECTIONS_CLOSED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only a reason this reader knows is a reading. An unspecified one, and one of a newer schema (which protobuf
+     * delivers as UNRECOGNIZED), is unrecognised, never a peer close, an outage or a crash: a consumer must not take a
+     * cause it cannot name for one it can.
+     */
+    CloseReading closeReading(RemoteProto.ConnectionCloseReason reason) {
+        switch (reason) {
+            case CONNECTION_CLOSE_REASON_FAULT:
+                return CloseReading.FAULT;
+            case CONNECTION_CLOSE_REASON_PEER:
+                return CloseReading.PEER;
+            case CONNECTION_CLOSE_REASON_SHUTDOWN:
+                return CloseReading.SHUTDOWN;
+            case CONNECTION_CLOSE_REASON_BROKER_REMOVED:
+                return CloseReading.BROKER_REMOVED;
+            case CONNECTION_CLOSE_REASON_REFUSED:
+                return CloseReading.REFUSED;
+            case CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE:
+                return CloseReading.BROKER_UNAVAILABLE;
+            case CONNECTION_CLOSE_REASON_BROKER_CRASHED:
+                return CloseReading.BROKER_CRASHED;
+            case CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED:
+                return CloseReading.CONNECTIONS_CLOSED;
+            default:
+                return CloseReading.UNRECOGNISED;
+        }
+    }
+
+    enum KeyTypeReading {
+        NOT_REPORTED,
+        GROUP,
+        TRANSACTION,
+        SHARE,
+        UNRECOGNISED
+    }
+
+    /**
+     * How a coordinator key type is read: not set is no key type (version 0 has none), 0, 1 and 2 are what they name, and any
+     * other number is a value of a newer schema that is kept as unrecognised and never read as a group.
+     */
+    KeyTypeReading keyType(RemoteProto.CoordinatorKeys keys) {
+        if (!keys.hasKeyType()) {
+            return KeyTypeReading.NOT_REPORTED;
+        }
+        switch (keys.getKeyType()) {
+            case 0:
+                return KeyTypeReading.GROUP;
+            case 1:
+                return KeyTypeReading.TRANSACTION;
+            case 2:
+                return KeyTypeReading.SHARE;
+            default:
+                return KeyTypeReading.UNRECOGNISED;
+        }
+    }
+
+    /** A list of a request's details is whole only when it was not cut: a reader never concludes "not named" from a prefix. */
+    boolean isWhole(boolean truncated) {
+        return !truncated;
     }
 
     enum ConnectionRuleReading {
@@ -332,7 +418,8 @@ final class RemoteReader {
     HoldReading holdReading(RemoteProto.HoldState state, RemoteProto.HoldCause cause) {
         boolean knownCause = cause == RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED
                 || cause == RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST
-                || cause == RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED;
         if (!knownCause) {
             return HoldReading.UNRECOGNISED;
         }
@@ -344,6 +431,60 @@ final class RemoteReader {
             return HoldReading.DISCARDED;
         }
         return HoldReading.UNRECOGNISED;
+    }
+
+    /** What a consumer concludes about the delivery of a retained response that was released. */
+    enum DeliveryReading {
+        /** The backend's socket accepted every byte and no close of the peer was observed first. A hand-off, never receipt. */
+        WRITTEN,
+        /** No close of the peer was observed first and the write failed. */
+        WRITE_FAILED,
+        /** A close of the peer (a FIN or an RST) was observed before the write began: no delivery is claimed. */
+        PEER_CLOSED,
+        /** The response was not retained: nothing is claimed about its write. */
+        NOT_RETAINED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only an outcome this reader knows, whose attempt and peer close agree with it, is a reading. An unset or newer
+     * value, a written outcome that names a peer close, a peer close that names none, a failed write without the class of its
+     * error and an attempt that contradicts its outcome are unrecognised, never read as written.
+     */
+    DeliveryReading deliveryReading(boolean present, RemoteProto.ResponseDelivery delivery) {
+        if (!present) {
+            return DeliveryReading.NOT_RETAINED;
+        }
+        boolean knownAttempt = delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED
+                || delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED
+                || delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+        if (!knownAttempt) {
+            return DeliveryReading.UNRECOGNISED;
+        }
+        boolean failed = delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+        switch (delivery.getOutcome()) {
+            case RESPONSE_DELIVERY_OUTCOME_WRITTEN:
+                return !delivery.hasPeerClose() && delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED
+                                && !delivery.hasErrorClass()
+                        ? DeliveryReading.WRITTEN : DeliveryReading.UNRECOGNISED;
+            case RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED:
+                return !delivery.hasPeerClose() && !delivery.getAttempt().equals(RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED)
+                                && delivery.hasErrorClass() && !delivery.getErrorClass().isEmpty()
+                        ? DeliveryReading.WRITE_FAILED : DeliveryReading.UNRECOGNISED;
+            case RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED:
+                boolean knownClose = delivery.hasPeerClose()
+                        && (delivery.getPeerClose() == RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN
+                                || delivery.getPeerClose() == RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST
+                                || delivery.getPeerClose() == RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_READ_ERROR);
+                return knownClose && failed == delivery.hasErrorClass() ? DeliveryReading.PEER_CLOSED : DeliveryReading.UNRECOGNISED;
+            default:
+                return DeliveryReading.UNRECOGNISED;
+        }
+    }
+
+    /** Whether a reader may say the backend claims the response was handed to its socket: only a consistent written outcome. */
+    boolean claimsWrite(boolean present, RemoteProto.ResponseDelivery delivery) {
+        return deliveryReading(present, delivery) == DeliveryReading.WRITTEN;
     }
 
     /** The resolution a hold event states, or unrecognised when it is not a well formed one. */

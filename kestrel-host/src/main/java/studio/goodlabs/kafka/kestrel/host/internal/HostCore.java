@@ -72,11 +72,34 @@ public final class HostCore {
     /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
-            "witness.query.group-state.v1", "witness.query.topology.v1");
+            "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1",
+            "witness.query.transaction-state.v1");
+    /**
+     * What a host that serves cluster mutations adds (Proposed): the service and one feature per kind, so a consumer states
+     * the one it needs. Served with the fault API: a host started without faults is exactly the surface before it.
+     */
+    static final List<String> CLUSTER_FEATURES = List.of(
+            "cluster.mutation.v1", "cluster.mutation.create-topic.v1", "cluster.mutation.delete-topic.v1",
+            "cluster.mutation.expand-partitions.v1", "cluster.mutation.add-broker.v1", "cluster.mutation.remove-broker.v1",
+            "cluster.mutation.move-leader.v1", "cluster.mutation.advance-log-start.v1", "cluster.mutation.rehash-coordinators.v1",
+            "cluster.mutation.set-broker-availability.v1", "cluster.mutation.set-api-version-ceiling.v1",
+            "cluster.mutation.set-advertised-host.v1", "cluster.mutation.set-followers.v1", "cluster.mutation.compact-logs.v1", "cluster.mutation.set-controller.v1",
+            "cluster.mutation.acquire-response-snapshot.v1", "cluster.mutation.set-controller-forwarding.v1",
+            "cluster.mutation.change-scram-credential.v1", "cluster.mutation.replace-tls-certificate.v1",
+            "cluster.mutation.close-broker-connections.v1", "cluster.mutation.move-group-coordinator.v1",
+            "cluster.mutation.move-transaction-coordinator.v1", "cluster.mutation.add-broker.new-endpoint.v1");
+    /**
+     * The one conflict boundary of every cluster mutation of a session. It starts with a control character, which no rule id a
+     * caller can name is made of, so it never collides with the boundary of a rule.
+     */
+    private static final String CLUSTER_BOUNDARY = "\u0000cluster-mutation";
     /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
-            "fault.action.reset-connection.v1");
+            "fault.action.reset-connection.v1", "fault.action.return-partition-error.v1",
+            "fault.lifetime.counted.v1", "fault.lifetime.persistent.v1", "fault.action.patch-response.v1",
+            "fault.action.apply-mutation.v1", "fault.selector.group.v1", "fault.selector.broker.v1",
+            "fault.selector.pending.v1", "fault.patch.keep-bytes.v1");
     /** What a host that serves the fault API adds for connection rules (ADR-0017, Proposed): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
             java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
@@ -86,7 +109,8 @@ public final class HostCore {
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
     /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
-    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1");
+    static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1",
+            "fault.hold.retain.v1", "fault.hold.answer-error.v1");
     /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
     /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */
@@ -163,6 +187,9 @@ public final class HostCore {
         }
         if (faults) {
             all.addAll(CONNECTION_FEATURES);
+        }
+        if (faults) {
+            all.addAll(CLUSTER_FEATURES);
         }
         if (holds) {
             all.addAll(HOLD_FEATURES);
@@ -906,11 +933,13 @@ public final class HostCore {
                     List<HoldOutcome> outcomes = faultOf(session, ruleId).release();
                     RemoteProto.ReleaseHoldResult.Builder result = RemoteProto.ReleaseHoldResult.newBuilder().setRuleId(ruleId);
                     for (HoldOutcome outcome : outcomes) {
-                        result.addHolds(RemoteProto.HoldOutcome.newBuilder()
+                        RemoteProto.HoldOutcome.Builder holdOutcome = RemoteProto.HoldOutcome.newBuilder()
                                 .setHoldId(outcome.hold().value())
                                 .setRequestId(outcome.request().value())
                                 .setState(RemoteFaults.toWire(outcome.state()))
-                                .setCause(RemoteFaults.toWire(outcome.cause())));
+                                .setCause(RemoteFaults.toWire(outcome.cause()));
+                        outcome.delivery().ifPresent(d -> holdOutcome.setDelivery(RemoteFaults.toWire(d)));
+                        result.addHolds(holdOutcome);
                     }
                     return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                             .setState(RemoteProto.OperationState.SUCCEEDED).setReleaseHold(result);
@@ -1106,6 +1135,40 @@ public final class HostCore {
                 });
     }
 
+    /**
+     * Executes one cluster mutation, once per key. A mutation the session cannot honour is refused UNSUPPORTED naming what it
+     * lacks, before any record and before the backend is called; every other outcome is the operation's.
+     */
+    public RemoteProto.Operation executeMutation(HostSession session, RemoteProto.ExecuteMutationRequest request) {
+        if (!faults) {
+            throw RemoteErrors.unsupportedFeatures(List.of("cluster.mutation.v1"));
+        }
+        studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation = RemoteScenarios.mutation("mutation", request.getMutation(), true);
+        String key = request.getIdempotencyKey();
+        return mutate(session, key, Fingerprint.ofMutation(session.id(), mutation), CLUSTER_BOUNDARY, true,
+                () -> {
+                    java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+                    for (CapabilityId needed : mutation.requiredCapabilities()) {
+                        if (!session.handle().capabilities().supports(needed)) {
+                            missing.add(needed.value());
+                        }
+                    }
+                    if (!missing.isEmpty()) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                                .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                                .setHint("this session does not advertise what the mutation needs; nothing was changed")
+                                .addAllMissingCapabilityIds(missing)
+                                .build());
+                    }
+                },
+                () -> {
+                    session.handle().mutations().execute(mutation);
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED)
+                            .setExecuteMutation(RemoteProto.ExecuteMutationResult.newBuilder().setKind(mutation.kind()));
+                });
+    }
+
     public RemoteProto.Operation disarmConnection(HostSession session, RemoteProto.DisarmConnectionRuleRequest request) {
         requireConnectionFaults();
         String ruleId = request.getRuleId();
@@ -1164,18 +1227,21 @@ public final class HostCore {
         requireConnectionFaults();
         requireOpen(session);
         HostSession.ConnectionEntry entry = connectionEntry(session, request.getRuleId(), false);
-        if (request.getKind() != RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED) {
+        boolean stalled = request.getKind() == RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_STALLED;
+        if (!stalled && request.getKind() != RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                    "a wait states what it waits for (refused), got " + request.getKind());
+                    "a wait states what it waits for (refused or stalled), got " + request.getKind());
         }
         if (request.getTimeoutMillis() == 0 || request.getTimeoutMillis() > limits.maxAwaitMillis()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "timeout_millis must be between 1 and " + limits.maxAwaitMillis() + " (the host's limit)");
         }
-        if (!(entry.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
+        boolean refuses = entry.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse;
+        if (stalled == refuses) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                    "rule '" + request.getRuleId() + "' is not a refuse rule: nothing is recorded when a stall or a blackhole acts, so there "
-                            + "is no event to wait for and silence would read as absence");
+                    "rule '" + request.getRuleId() + "' is " + (refuses ? "a refuse rule, whose evidence is a refused connection"
+                            : "not a refuse rule, whose evidence is a stalled connection") + ": wait for "
+                            + (refuses ? "refused" : "stalled") + ", never for the other, since silence would read as absence");
         }
         if (entry.cursor().isEmpty()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
@@ -1193,6 +1259,19 @@ public final class HostCore {
                     new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.RULE_ARMED).withRule(rule)), remaining(deadline));
             if (!(armed instanceof Awaited.Matched armedEvent)) {
                 return connectionWaitEnded(response, armed);
+            }
+            if (stalled) {
+                Awaited held = session.handle().events().await(
+                        new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.CONNECTION_STALLED).withCausedBy(armedEvent.event().eventId())),
+                        remaining(deadline));
+                if (held instanceof Awaited.Matched matched) {
+                    if (!(matched.event() instanceof ScenarioEvent.ConnectionStalled)) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                                "an event caused by the arming of rule '" + request.getRuleId() + "' is not a stalled connection; nothing is passed on");
+                    }
+                    return response.setStalled(RemoteEvents.toWire(matched.event())).build();
+                }
+                return connectionWaitEnded(response, held);
             }
             Awaited closed = session.handle().events().await(
                     new AwaitQuery(from, EventMatch.ofType(EventMatch.Type.CONNECTION_CLOSED).withCausedBy(armedEvent.event().eventId())),

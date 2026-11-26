@@ -118,6 +118,26 @@ class StateWireTest {
     }
 
     @Test
+    void aTransactionStateSurvivesTheTripAndAnIdleOrNonexistentIdKeepsWhatItDoesNotState() {
+        StateQuery query = new StateQuery.TransactionState("tx-1");
+        StateValue open = new StateValue.TransactionStateValue("tx-1", true, "Ongoing", 7, 2, 45_000,
+                OptionalLong.of(1_700_000_000_000L), List.of(TP, new TopicPartition("other", 3)));
+        StateValue idle = new StateValue.TransactionStateValue("tx-1", true, "Empty", 7, 2, 45_000, OptionalLong.empty(), List.of());
+        StateValue absent = new StateValue.TransactionStateValue("tx-1", false, "", 0, 0, 0, OptionalLong.empty(), List.of());
+        for (StateValue value : List.of(open, idle, absent)) {
+            StateSnapshot snapshot = new StateSnapshot(
+                    query, new StateAnswer.Present(value), OptionalLong.of(7), ConsistencyGuarantee.AT_LEAST_FRONTIER, "t");
+
+            assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
+        }
+        assertThat(WireMapper.fromWire(WireMapper.toWire(new StateSnapshot(
+                        query, new StateAnswer.Present(idle), OptionalLong.of(7), ConsistencyGuarantee.AT_LEAST_FRONTIER, "t")))
+                .answer().equals(new StateAnswer.Present(new StateValue.TransactionStateValue(
+                        "tx-1", true, "Empty", 7, 2, 45_000, OptionalLong.of(1), List.of()))))
+                .as("no start is invented for an idle producer").isFalse();
+    }
+
+    @Test
     void aGroupsProtocolSurvivesTheTripAndAbsentStaysAbsent() {
         StateQuery query = new StateQuery.GroupState("g");
         for (java.util.Optional<String> protocol : List.of(

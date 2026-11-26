@@ -1264,6 +1264,124 @@ var Faults_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
+	Cluster_ExecuteMutation_FullMethodName = "/kestrel.remote.v1.Cluster/ExecuteMutation"
+)
+
+// ClusterClient is the client API for Cluster service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Proposed (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
+// of the Java ClusterMutationPort. A mutation takes effect on the cluster outside the request path of any rule, so it is never
+// observed or counted by one; what it did is read through a witness and the trace.
+type ClusterClient interface {
+	// Executes one mutation. A mutation of the session: key, retained result, and ONE conflict boundary shared by every
+	// cluster mutation of the session (they are serialised by the backend, in an order it does not promise). UNRESOLVED when the
+	// effect is unknown, and then the boundary is held until the session ends (as the Java handle refuses a conflicting
+	// mutation). A mutation the session cannot honour is refused UNSUPPORTED naming the missing capability ids, before any record.
+	ExecuteMutation(ctx context.Context, in *ExecuteMutationRequest, opts ...grpc.CallOption) (*Operation, error)
+}
+
+type clusterClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewClusterClient(cc grpc.ClientConnInterface) ClusterClient {
+	return &clusterClient{cc}
+}
+
+func (c *clusterClient) ExecuteMutation(ctx context.Context, in *ExecuteMutationRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Cluster_ExecuteMutation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ClusterServer is the server API for Cluster service.
+// All implementations must embed UnimplementedClusterServer
+// for forward compatibility.
+//
+// Proposed (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
+// of the Java ClusterMutationPort. A mutation takes effect on the cluster outside the request path of any rule, so it is never
+// observed or counted by one; what it did is read through a witness and the trace.
+type ClusterServer interface {
+	// Executes one mutation. A mutation of the session: key, retained result, and ONE conflict boundary shared by every
+	// cluster mutation of the session (they are serialised by the backend, in an order it does not promise). UNRESOLVED when the
+	// effect is unknown, and then the boundary is held until the session ends (as the Java handle refuses a conflicting
+	// mutation). A mutation the session cannot honour is refused UNSUPPORTED naming the missing capability ids, before any record.
+	ExecuteMutation(context.Context, *ExecuteMutationRequest) (*Operation, error)
+	mustEmbedUnimplementedClusterServer()
+}
+
+// UnimplementedClusterServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedClusterServer struct{}
+
+func (UnimplementedClusterServer) ExecuteMutation(context.Context, *ExecuteMutationRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ExecuteMutation not implemented")
+}
+func (UnimplementedClusterServer) mustEmbedUnimplementedClusterServer() {}
+func (UnimplementedClusterServer) testEmbeddedByValue()                 {}
+
+// UnsafeClusterServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to ClusterServer will
+// result in compilation errors.
+type UnsafeClusterServer interface {
+	mustEmbedUnimplementedClusterServer()
+}
+
+func RegisterClusterServer(s grpc.ServiceRegistrar, srv ClusterServer) {
+	// If the following call pancis, it indicates UnimplementedClusterServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Cluster_ServiceDesc, srv)
+}
+
+func _Cluster_ExecuteMutation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExecuteMutationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterServer).ExecuteMutation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Cluster_ExecuteMutation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterServer).ExecuteMutation(ctx, req.(*ExecuteMutationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Cluster_ServiceDesc is the grpc.ServiceDesc for Cluster service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Cluster_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kestrel.remote.v1.Cluster",
+	HandlerType: (*ClusterServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ExecuteMutation",
+			Handler:    _Cluster_ExecuteMutation_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "kestrel/remote/v1/remote.proto",
+}
+
+const (
 	Scenarios_ValidateScenario_FullMethodName = "/kestrel.remote.v1.Scenarios/ValidateScenario"
 	Scenarios_CreateRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CreateRun"
 	Scenarios_GetRun_FullMethodName           = "/kestrel.remote.v1.Scenarios/GetRun"

@@ -17,6 +17,14 @@ public interface ConnectionTraffic {
     Connection connect(ClusterSession session);
 
     /**
+     * Connects to the broker listening at {@code hostAndPort} (an address a client reads from the cluster's metadata), so a
+     * test can hold connections to one named broker of a cluster of several. A traffic that cannot leaves the default.
+     */
+    default Connection connect(String hostAndPort) {
+        throw new UnsupportedOperationException("this traffic cannot connect to a named broker");
+    }
+
+    /**
      * What the client has received of the reply to its oldest unanswered request: how many bytes, whether the whole
      * reply frame (size prefix included) is in, and whether the peer ended the connection. {@code bytes} of a complete
      * reply is the size of the frame. {@code arrivals} says when those bytes reached the client, as the reader that does not

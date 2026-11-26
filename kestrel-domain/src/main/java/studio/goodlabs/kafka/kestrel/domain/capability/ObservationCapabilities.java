@@ -19,6 +19,13 @@ public final class ObservationCapabilities {
     public static final CapabilityId FAULT_APPLIED = event("fault-applied");
     public static final CapabilityId RESPONSE_WRITTEN = event("response-written");
     public static final CapabilityId CONNECTION_CLOSED = event("connection-closed");
+    /** A connection rule stalled an accepted connection: it is accepted and then silent. */
+    public static final CapabilityId CONNECTION_STALLED = event("connection-stalled");
+    /** A broker that was not the controller delegated a controller request to the controller. */
+    public static final CapabilityId CONTROLLER_REQUEST_DELEGATED = event("controller-request-delegated");
+    public static final CapabilityId CONTROLLER_MOVED = event("controller-moved");
+    /** A response snapshot was acquired on purpose, by an explicit capture. */
+    public static final CapabilityId RESPONSE_SNAPSHOT_ACQUIRED = event("response-snapshot-acquired");
     /** A request held before apply reached its single terminal resolution (ADR-0015 section 3a). */
     public static final CapabilityId REQUEST_HOLD_RESOLVED = event("request-hold-resolved");
     /** A genuine response is retained and will not be written yet. */
@@ -38,8 +45,28 @@ public final class ObservationCapabilities {
     public static final CapabilityId REQUEST_BYTES = field("request-observed.bytes");
     public static final CapabilityId RESPONSE_BYTES = field("response-written.bytes");
     /**
+     * What became of the write of a retained response that was released ({@code ResponseReleased.delivery},
+     * {@code HoldOutcome.delivery}; ADR-0015 amendment, "retention across a peer close"): written, failed, or not claimed
+     * because the peer's close had been observed first. Advertised only with a retention cell, and read from the transport's own
+     * attempt, never inferred.
+     */
+    public static final CapabilityId RESPONSE_RELEASED_DELIVERY = field("response-released.delivery");
+
+    /**
+     * The details of a request that its API and version carry (ADR-0006, amendment of #56), one capability each, read from
+     * the wire for the request kind and version that has it and absent for every other: the keys of a FindCoordinator, the
+     * groups of an OffsetFetch and a LeaveGroup, the topics of a Metadata and a ListOffsets, the compression
+     * codecs of a Produce, and the commit flag of an EndTxn.
+     */
+    public static final CapabilityId COORDINATOR_KEYS = field("request-observed.coordinator-keys");
+    public static final CapabilityId GROUPS = field("request-observed.groups");
+    public static final CapabilityId TOPICS = field("request-observed.topics");
+    public static final CapabilityId PRODUCE_COMPRESSION = field("request-observed.produce-compression");
+    public static final CapabilityId END_TXN_COMMIT = field("request-observed.end-txn-commit");
+
+    /**
      * The acknowledgment mode ({@code acks}) of a Produce, decoded from the request the backend received, never inferred
-     * from a client setting.
+     * from a client setting. A typed member of {@code RequestObserved}, not of its details.
      */
     public static final CapabilityId PRODUCE_ACKS = field("request-observed.produce-acks");
 

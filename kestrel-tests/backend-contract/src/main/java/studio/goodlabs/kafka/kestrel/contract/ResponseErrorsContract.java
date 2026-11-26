@@ -14,7 +14,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.HandRequest;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 
 /**
  * What a response reported, top level and per entity, is read from the response frame and recorded on
@@ -121,6 +125,124 @@ public interface ResponseErrorsContract extends ObservationFixture {
                 assertThat(errors.completeEntities()).as("a small response is not truncated").isPresent();
             }
         }
+    }
+
+    KafkaErrorCode UNSUPPORTED_SASL_MECHANISM = KafkaErrorCode.of(33);
+    KafkaErrorCode UNKNOWN_TOPIC_OR_PARTITION = KafkaErrorCode.of(3);
+    KafkaErrorCode UNKNOWN_SUBSCRIPTION_ID = KafkaErrorCode.of(117);
+    String MISSING_TOPIC = "missing-topic";
+    /** The wire type of a topic resource in DescribeConfigs. */
+    int TOPIC_RESOURCE = 2;
+
+    /**
+     * The answer to a hand-written request, as the backend wrote it and as the event of that answer reports it. The
+     * independent witness (the frame read by a reader that is not the decoding of the backend) is checked first against what
+     * the protocol says the answer must be, so that "the event equals the witness" cannot hold between two wrong things; then
+     * the trace must hold exactly one request of the API, exactly one response attributed to that very request, and the errors
+     * of that response must be the witness's, entry for entry.
+     */
+    private void anAnswerIsReportedAsWritten(HandRequest request, Consumer<ResponseErrors> theWireSays) {
+        assumeAdvertised(ObservationCapabilities.RESPONSE_ERRORS);
+        requireObservation();
+        ObservationTraffic traffic = requireTraffic();
+        KafkaApiKey api = KafkaApiKey.of(request.api());
+        ClusterSpecification sample = sampleSpec();
+        ClusterSpecification spec = request.needsKafka40()
+                ? new ClusterSpecification(sample.brokers(), sample.topics(), KafkaTarget.of(4, 0))
+                : sample;
+
+        try (ClusterSession session = createBackend().start(spec)) {
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
+
+            ResponseErrors wire = traffic.askByHand(session, request);
+
+            theWireSays.accept(wire);
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+            assertThat(probe.awaitMatching(
+                            events -> events.stream().anyMatch(e -> e instanceof ScenarioEvent.ResponseWritten w
+                                    && isTo(events, w, api)),
+                            observationTimeout()))
+                    .as("the response to the %s was recorded", request)
+                    .isTrue();
+            List<ScenarioEvent> events = probe.events();
+            List<ScenarioEvent.RequestObserved> asked = events.stream()
+                    .filter(ScenarioEvent.RequestObserved.class::isInstance)
+                    .map(ScenarioEvent.RequestObserved.class::cast)
+                    .filter(r -> r.api().equals(api))
+                    .toList();
+            assertThat(asked).as("exactly one request of api %d was observed", request.api()).hasSize(1);
+            List<ScenarioEvent.ResponseWritten> written = events.stream()
+                    .filter(ScenarioEvent.ResponseWritten.class::isInstance)
+                    .map(ScenarioEvent.ResponseWritten.class::cast)
+                    .filter(w -> w.requestId().equals(asked.get(0).requestId()))
+                    .toList();
+            assertThat(written).as("exactly one response is attributed to that request").hasSize(1);
+            assertThat(written.get(0).errors())
+                    .as("the response reports the errors of the frame that was written, not an absent value")
+                    .isPresent();
+            assertThat(written.get(0).errors().get().topLevel())
+                    .as("the top-level code is what the wire carried")
+                    .isEqualTo(wire.topLevel());
+            assertThat(written.get(0).errors().get().entities())
+                    .as("every entity is reported with its identity and the code the wire carried")
+                    .isEqualTo(wire.entities());
+            assertThat(written.get(0).errors().get().entitiesTruncated()).isFalse();
+        }
+    }
+
+    /**
+     * A SaslHandshake for a mechanism the broker does not offer is answered UNSUPPORTED_SASL_MECHANISM, and the code that is
+     * reported is the one of the frame written (a transport that substitutes the answer reports the substitute): a scenario
+     * that must show the backend answered reads it here.
+     */
+    @Test
+    default void aSaslHandshakeAnsweredUnsupportedMechanismReportsThatCodeAtTheTopLevelAndNothingElse() {
+        anAnswerIsReportedAsWritten(HandRequest.SASL_HANDSHAKE_UNSUPPORTED_MECHANISM, wire -> {
+            assertThat(wire.topLevel()).as("the wire carried UNSUPPORTED_SASL_MECHANISM").contains(UNSUPPORTED_SASL_MECHANISM);
+            assertThat(wire.entities()).isEmpty();
+        });
+    }
+
+    @Test
+    default void aSaslHandshakeThatIsAcceptedReportsNoneAndNotAnError() {
+        anAnswerIsReportedAsWritten(HandRequest.SASL_HANDSHAKE_SUPPORTED_MECHANISM, wire -> {
+            assertThat(wire.topLevel()).as("the wire carried NONE").contains(NONE);
+            assertThat(wire.entities()).isEmpty();
+        });
+    }
+
+    @Test
+    default void aPushTelemetryUnderAnUnknownSubscriptionReportsItsTopLevelCode() {
+        anAnswerIsReportedAsWritten(HandRequest.PUSH_TELEMETRY_UNKNOWN_SUBSCRIPTION, wire -> {
+            assertThat(wire.topLevel()).as("the wire carried UNKNOWN_SUBSCRIPTION_ID").contains(UNKNOWN_SUBSCRIPTION_ID);
+            assertThat(wire.entities()).isEmpty();
+        });
+    }
+
+    /** One code per resource, named by its type and name, so the missing topic is told from the one that exists; no top-level code. */
+    @Test
+    default void aDescribeConfigsReportsACodePerResourceWithItsIdentityAndNoTopLevelCode() {
+        anAnswerIsReportedAsWritten(HandRequest.DESCRIBE_CONFIGS_PRESENT_AND_MISSING_TOPIC, wire -> {
+            assertThat(wire.topLevel()).as("a DescribeConfigs response has no top-level code").isEmpty();
+            assertThat(wire.entities()).containsExactly(
+                    new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(TOPIC_RESOURCE, "contract-topic"), NONE),
+                    new ResponseErrors.EntityError(
+                            new ResponseErrors.Entity.ConfigResource(TOPIC_RESOURCE, MISSING_TOPIC), UNKNOWN_TOPIC_OR_PARTITION));
+        });
+    }
+
+    /** One code per partition asked about, topic and partition named; no top-level code. */
+    @Test
+    default void anOffsetForLeaderEpochReportsACodePerPartitionAndNoTopLevelCode() {
+        anAnswerIsReportedAsWritten(HandRequest.OFFSET_FOR_LEADER_EPOCH_PRESENT_AND_MISSING_TOPIC, wire -> {
+            assertThat(wire.topLevel()).as("an OffsetForLeaderEpoch response has no top-level code").isEmpty();
+            assertThat(wire.entities()).containsExactly(
+                    new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), NONE),
+                    new ResponseErrors.EntityError(
+                            new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved(MISSING_TOPIC), 0)),
+                            UNKNOWN_TOPIC_OR_PARTITION));
+        });
     }
 
     /**

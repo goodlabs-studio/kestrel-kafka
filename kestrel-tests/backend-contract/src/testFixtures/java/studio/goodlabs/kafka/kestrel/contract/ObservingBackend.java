@@ -20,6 +20,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
+import studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.FetchSession;
 import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
@@ -28,8 +29,13 @@ import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
+import studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestDetails;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestGroups;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
@@ -138,6 +144,18 @@ public final class ObservingBackend implements ClusterBackend {
         ERRORS_PARTITION_CODE_NONE,
         /** An OffsetFetch reports its groups but not the partitions under them. */
         ERRORS_OFFSET_FETCH_NESTED_DROPPED,
+        /** The top-level code of a SaslHandshake and of a PushTelemetry is not reported. */
+        ERRORS_HAND_TOP_LEVEL_DROPPED,
+        /** A SaslHandshake answered UNSUPPORTED_SASL_MECHANISM is reported as the NONE the cluster would have answered. */
+        ERRORS_SASL_ANSWER_NONE,
+        /** A SaslHandshake answered UNSUPPORTED_SASL_MECHANISM is reported on a request that is not the one it answered. */
+        ERRORS_SASL_WRONG_REQUEST,
+        /** The resources of a DescribeConfigs are all reported under the name of the first. */
+        ERRORS_RESOURCE_IDENTITY_LOST,
+        /** A DescribeConfigs and an OffsetForLeaderEpoch are reported with a top-level code they do not have. */
+        ERRORS_HAND_TOP_LEVEL_INVENTED,
+        /** The failed partition of an OffsetForLeaderEpoch is reported as NONE. */
+        ERRORS_EPOCH_PARTITION_CODE_NONE,
         /** The ambiguous commit value is reported as a classic generation. */
         GROUP_COMMIT_VALUE_AS_GENERATION,
         /** The request size is the same whatever the request carried. */
@@ -161,7 +179,35 @@ public final class ObservingBackend implements ClusterBackend {
         /** A closed connection is reported closed twice. */
         CLOSE_REPORTED_TWICE,
         /** A connection is named whether or not the capability is advertised (a default). */
-        CONNECTION_NAMED_WITHOUT_CAPABILITY
+        CONNECTION_NAMED_WITHOUT_CAPABILITY,
+        /** A FindCoordinator reports key type 0 whether or not the wire carried one, and for a transaction lookup too. */
+        DETAILS_KEY_TYPE_DEFAULTED,
+        /** Only the first key of a batched FindCoordinator is reported. */
+        DETAILS_KEYS_FIRST_ONLY,
+        /** The keys of a FindCoordinator are reported sorted, not in the order the wire named them. */
+        DETAILS_KEYS_SORTED,
+        /** A list that is cut to the bound is reported as complete. */
+        DETAILS_CUT_UNMARKED,
+        /** A list is never cut: a request naming thousands of entries produces an event with all of them. */
+        DETAILS_UNBOUNDED,
+        /** Every request is reported with a group, and a Produce with a commit flag. */
+        DETAILS_ON_EVERY_REQUEST,
+        /** A LeaveGroup from version 3 reports no group. */
+        DETAILS_LEAVE_GROUP_V3_NO_GROUP,
+        /** An OffsetFetch of several groups reports only the first. */
+        DETAILS_GROUPS_FIRST_ONLY,
+        /** A Metadata for every topic is reported as one for no topic. */
+        DETAILS_ALL_TOPICS_AS_NONE,
+        /** The partitions of a ListOffsets are dropped, leaving the topics only. */
+        DETAILS_PARTITIONS_DROPPED,
+        /** Only the first batch of a Produce is reported for its codec. */
+        DETAILS_COMPRESSION_FIRST_BATCH_ONLY,
+        /** Every batch is reported as uncompressed. */
+        DETAILS_COMPRESSION_ALWAYS_NONE,
+        /** An EndTxn is always reported as a commit. */
+        DETAILS_END_TXN_ALWAYS_COMMIT,
+        /** An abort is reported as no commit flag at all. */
+        DETAILS_END_TXN_ABORT_ABSENT
     }
 
     /** One deliberate departure from the state witness contract (#62): each must be caught by {@link StateWitnessContract}. */
@@ -257,8 +303,23 @@ public final class ObservingBackend implements ClusterBackend {
         /** The bound passing after the hold was resolved records a second resolution. */
         BOUND_RECORDS_AFTER_RESOLUTION,
         /** The bound passing after a discard processes the discarded request. */
-        BOUND_RELEASES_A_DISCARD
+        BOUND_RELEASES_A_DISCARD,
+        /** A hold that answers with an error is, once released, processed all the same: the effect of the request is applied. */
+        ANSWER_PROCESSES_THE_REQUEST,
+        /** A hold that answers with an error acknowledges the request on release, as a hold that does not answer would. */
+        ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT,
+        /** A hold that answers with an error never tells the client: the connection is lost instead. */
+        ANSWER_NEVER_SENT,
+        /** The response written for the answer is attributed to the request, not to the hold that produced it. */
+        ANSWER_NOT_ATTRIBUTED_TO_THE_HOLD
     }
+
+    /** The cells of the hold that answers on release, for the two APIs the contract drives it on (Produce with code 10, OffsetCommit with 12). */
+    public static final Set<CapabilityId> ALL_HOLD_ANSWERS = Set.of(
+            new CapabilityId("fault.before-apply.hold.api-0.answer-error"),
+            new CapabilityId("fault.before-apply.hold.api-8.answer-error"),
+            new CapabilityId("fault.before-apply.error.api-0.code-10"),
+            new CapabilityId("fault.before-apply.error.api-8.code-12"));
 
     /** What the double can do about holds: the hold cells of Produce and OffsetCommit and the events that record them. */
     public static final Set<CapabilityId> ALL_HOLDS = Set.of(
@@ -278,11 +339,78 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
 
+    private static boolean retains(FaultRule rule) {
+        return rule.action() instanceof RuleAction.WithholdResponse w && w.retainOnPeerClose().isPresent();
+    }
+
     private volatile HoldFlaw holdFlaw = HoldFlaw.NONE;
+
+    /**
+     * One deliberate departure from the retention contract (ADR-0015 amendment, "retention across a peer close"): each must be
+     * caught by {@link RetainedResponseContract}.
+     */
+    public enum RetentionFlaw {
+        NONE,
+        /** A close of the peer resolves a retained hold at once, discarded for the lost connection: the default policy, not the explicit one. */
+        PEER_CLOSE_DISCARDS,
+        /** The close of the peer is not recorded when it is seen. */
+        PEER_CLOSE_NOT_RECORDED,
+        /** A release after a close is recorded as WRITTEN, and the response is recorded as written after the close of its connection. */
+        CLAIMS_WRITTEN_AFTER_CLOSE,
+        /** After a FIN nothing is attempted. */
+        FIN_NOT_ATTEMPTED,
+        /** After an RST the write is attempted and accepted. */
+        RST_IS_ATTEMPTED,
+        /** The backend's own failing socket is reported as written. */
+        WRITE_FAILURE_IS_WRITTEN,
+        /** The backend's own failing socket is reported as a peer close. */
+        WRITE_FAILURE_IS_PEER_CLOSED,
+        /** The retention bound never passes. */
+        RETENTION_NEVER_EXPIRES,
+        /** An expired retention is recorded as a lost connection. */
+        RETENTION_EXPIRY_IS_CONNECTION_LOST,
+        /** An expired retention writes the response instead of dropping it. */
+        RETENTION_EXPIRY_RELEASES,
+        /** The limit of retained responses is not enforced. */
+        LIMIT_NOT_ENFORCED,
+        /** A repeated release returns the outcome without its delivery. */
+        REPEATED_RELEASE_DROPS_DELIVERY,
+        /** The release event carries no delivery. */
+        EVENT_WITHOUT_DELIVERY,
+        /** Closing the session releases and writes a retained response instead of discarding it. */
+        SESSION_CLOSE_WRITES,
+        /** A retention on a cell the backend does not advertise is armed instead of refused. */
+        ARMS_UNADVERTISED_RETENTION
+    }
+
+    /** What the double can do about retention: the cells of Produce and OffsetCommit and the delivery field. */
+    public static final Set<CapabilityId> ALL_RETENTION = Set.of(
+            new CapabilityId("fault.before-send.withhold.api-0.survive-peer-close"),
+            new CapabilityId("fault.before-send.withhold.api-8.survive-peer-close"),
+            ObservationCapabilities.RESPONSE_RELEASED_DELIVERY);
+
+    private volatile RetentionFlaw retentionFlaw = RetentionFlaw.NONE;
+
+    /** This double, with this deliberate departure from the retention contract. */
+    public ObservingBackend withRetentionFlaw(RetentionFlaw retentionFlaw) {
+        this.retentionFlaw = retentionFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double retains responses across a peer close. */
+    public RetentionTraffic retentionTraffic() {
+        return (session, api) -> ((Session) session).startRetained(api);
+    }
 
     /** One deliberate departure from the connection fault contract (D2-01): each must be caught by {@link ConnectionFaultContract}. */
     public enum ConnectionFlaw {
         NONE,
+        /** A stalled connection leaves no record: silence is the only trace. */
+        STALL_NOT_RECORDED,
+        /** The stall is recorded without the arming of its rule as its cause. */
+        STALL_WITHOUT_CAUSE,
+        /** The stall is recorded under another rule's id. */
+        STALL_NAMES_ANOTHER_RULE,
         /** The connection is served although a refusal was recorded. */
         SERVES_THE_REFUSED_CONNECTION,
         /** The rule never runs out: every later connection is refused too. */
@@ -322,7 +450,710 @@ public final class ObservingBackend implements ClusterBackend {
         /** A blackhole holds input only. */
         BLACKHOLE_DELIVERS_OUTPUT,
         /** The close of the session leaves no record of a stalled connection. */
-        CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION
+        CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION,
+        /** Pacing is ignored: the whole answer arrives at once. */
+        PACE_IGNORED,
+        /** A paced answer arrives one byte short. */
+        PACE_LOSES_A_BYTE
+    }
+
+    /** One deliberate departure from the broker availability contract: each must be caught by {@link BrokerAvailabilityContract}. */
+    public enum AvailabilityFlaw {
+        NONE,
+        /** An unavailable broker still serves new connections. */
+        SERVES_WHILE_UNAVAILABLE,
+        /** The connections the broker had admitted survive the transition. */
+        OPEN_CONNECTIONS_SURVIVE,
+        /** The close an outage caused is recorded as a close by the peer. */
+        CLOSE_RECORDED_AS_PEER,
+        /** The close an outage caused is recorded as a removal of the broker. */
+        CLOSE_RECORDED_AS_REMOVED,
+        /** A crash is recorded as an orderly unavailability. */
+        CRASH_RECORDED_AS_UNAVAILABLE,
+        /** A connection the outage closed reports two closes. */
+        CLOSE_RECORDED_TWICE,
+        /** A connection the gate refused is counted as accepted too. */
+        REJECTED_COUNTED_AS_ACCEPTED,
+        /** Restoring the broker resets the cumulative counters. */
+        RESTORE_RESETS_COUNTERS,
+        /** The closed connections stay counted as open. */
+        OPEN_NOT_DECREMENTED,
+        /** A broker the cluster does not have is accepted as if it were there. */
+        UNKNOWN_BROKER_ACCEPTED,
+        /** A restored broker stays unavailable. */
+        RESTORE_DOES_NOT_ADMIT,
+        /** A crash is executed although the double does not advertise it. */
+        UNADVERTISED_CRASH_EXECUTED
+    }
+
+    /** One deliberate departure from the close-broker-connections contract: each must be caught by {@link CloseBrokerConnectionsContract}. */
+    public enum CloseFlaw {
+        NONE,
+        /** The connections the broker had admitted survive the mutation. */
+        CONNECTIONS_SURVIVE,
+        /** The close is recorded as an availability outage. */
+        RECORDED_AS_UNAVAILABLE,
+        /** The close is recorded as a close by the peer. */
+        RECORDED_AS_PEER,
+        /** A closed connection reports two closes. */
+        RECORDED_TWICE,
+        /** The broker stops admitting connections afterwards, as if it were unavailable. */
+        BROKER_REFUSES_AFTERWARDS,
+        /** The connections of the other brokers are closed too. */
+        CLOSES_OTHER_BROKERS,
+        /** A broker the cluster does not have is accepted as if it were there. */
+        UNKNOWN_BROKER_ACCEPTED,
+        /** The closed connections stay counted as open. */
+        OPEN_NOT_DECREMENTED,
+        /** The closed connections are counted as rejected. */
+        COUNTED_AS_REJECTED,
+        /** The mutation is executed although the double does not advertise it. */
+        UNADVERTISED_EXECUTED
+    }
+
+    /** One deliberate departure from the API version ceiling contract: each must be caught by {@link ApiCeilingContract}. */
+    public enum CeilingFlaw {
+        NONE,
+        /** A ceiling above the native maximum raises it. */
+        RAISES_ABOVE_NATIVE,
+        /** A ceiling is enforced: a request above it is refused. */
+        ENFORCES_THE_CEILING,
+        /** Setting a ceiling closes the connections that were open. */
+        CLOSES_CONNECTIONS,
+        /** Removing a ceiling leaves it in place. */
+        REMOVAL_KEEPS_THE_CEILING,
+        /** A ceiling for one broker is applied to every broker. */
+        BROKER_CEILING_LEAKS,
+        /** The cluster's ceiling overrides the broker's own. */
+        CLUSTER_OVERRIDES_THE_BROKER,
+        /** A broker the cluster does not have is accepted. */
+        UNKNOWN_BROKER_ACCEPTED
+    }
+
+    /** What the double can do to the versions its two brokers advertise. */
+    public static final Set<CapabilityId> ALL_CEILINGS = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION, ApiCeilingContract.SET_CEILING);
+
+    private volatile CeilingFlaw ceilingFlaw = CeilingFlaw.NONE;
+
+    /** This double, with this deliberate departure from the API version ceiling contract. */
+    public ObservingBackend withCeilingFlaw(CeilingFlaw ceilingFlaw) {
+        this.ceilingFlaw = ceilingFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can read what a broker advertises. */
+    public ApiCeilingContract.ApiVersionsTraffic apiVersionsTraffic() {
+        return new ApiCeilingContract.ApiVersionsTraffic() {
+            @Override
+            public java.util.OptionalInt advertisedMax(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker, int api) {
+                return ((Session) session).advertisedMax(broker, api);
+            }
+
+            @Override
+            public int apiVersionsErrorCode(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return 0;
+            }
+
+            @Override
+            public boolean answersMetadataVersion5(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return ((Session) session).answersMetadataVersion5(broker);
+            }
+
+            @Override
+            public boolean liveConnectionStillServes(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return ((Session) session).liveConnectionStillServes();
+            }
+        };
+    }
+
+    /** What a simulated TLS client tells the double: a connection of its session made a handshake that completed or did not. */
+    public void recordTlsHandshake(ClusterSession session, boolean completed) {
+        ((Session) session).recordTlsHandshake(completed, true);
+    }
+
+    /** A handshake counted again for a connection already counted: the departure of a backend that counts one connection twice. */
+    public void recordTlsHandshakeAgain(ClusterSession session, boolean completed) {
+        ((Session) session).recordTlsHandshake(completed, false);
+    }
+
+    /** One deliberate departure from the response patch contract: each must be caught by {@link ResponsePatchContract}. */
+    public enum PatchFlaw {
+        NONE,
+        /** The answer is not patched. */
+        IGNORES_THE_PATCH,
+        /** The patch stays in force: the next answer is patched too, as if the cluster had changed. */
+        PATCH_PERSISTS,
+        /** The fault is applied but never recorded. */
+        NO_FAULT_APPLIED,
+        /** The fault is recorded at the phase before the request is applied. */
+        WRONG_PHASE,
+        /** The response is recorded without the fault as its cause. */
+        RESPONSE_NOT_ATTRIBUTED,
+        /** A Metadata rule that names a topic matches the requests that name another, or none. */
+        TOPIC_SELECTOR_MATCHES_EVERY_METADATA_REQUEST,
+        /** A patch changes the cluster, not only the answer: what a later answer reports stays patched (here, the throttle and the replicas). */
+        PATCH_CHANGES_THE_CLUSTER,
+        /** A persistent rule is spent by its first answer, as a rule that fires once is. */
+        PERSISTENT_RULE_FIRES_ONCE,
+        /** A disarmed persistent rule goes on patching. */
+        DISARMED_RULE_GOES_ON_PATCHING
+    }
+
+    /** What the double can patch in a response: its two brokers' metadata and the throttle of a produce. */
+    public static final Set<CapabilityId> ALL_PATCHES = Set.of(
+            new CapabilityId("fault.before-send.patch.api-3.drop-broker"),
+            new CapabilityId("fault.before-send.patch.api-3.rewrite-broker"),
+            new CapabilityId("fault.before-send.patch.api-3.set-leader"),
+            new CapabilityId("fault.before-send.patch.api-3.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-3.set-partition-replicas"),
+            new CapabilityId("fault.before-send.patch.api-0.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-10.set-coordinator-error"),
+            new CapabilityId("fault.before-send.patch.api-1.set-high-watermark"),
+            new CapabilityId("fault.before-send.patch.api-1.set-last-stable-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"),
+            new CapabilityId("fault.before-send.patch.api-3.set-topic-error"),
+            new CapabilityId("fault.before-send.patch.api-3.set-leader-epoch"),
+            new CapabilityId("fault.before-send.patch.api-3.append-partition-replicas"),
+            new CapabilityId("fault.before-send.patch.api-3.set-offline-replicas"),
+            new CapabilityId("fault.before-send.patch.api-3.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-1.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-1.set-log-start-offset"),
+            new CapabilityId("fault.before-send.patch.api-1.strip-records"),
+            new CapabilityId("fault.before-send.patch.api-1.set-throttle"),
+            new CapabilityId("fault.before-send.patch.api-0.set-partition-error"),
+            new CapabilityId("fault.before-send.patch.api-19.set-throttle"));
+
+    /** What a rule that selects a Metadata request by topic, or patches every answer, needs besides the patch cells. */
+    public static final Set<CapabilityId> PATCH_RULE_SELECTION = Set.of(
+            new CapabilityId("fault.match.api-3.topic"), new CapabilityId("fault.lifetime.persistent"));
+
+    private volatile PatchFlaw patchFlaw = PatchFlaw.NONE;
+
+    /** One deliberate departure from the response snapshot contract: each must be caught by {@link ResponseSnapshotContract}. */
+    public enum SnapshotFlaw {
+        NONE,
+        /** A replay answers with the cluster's current answer, not the snapshot: nothing is stale. */
+        REPLAY_ANSWERS_FRESH,
+        /** Every answer replaces the snapshot, so the one captured is lost to whatever was answered after it. */
+        EVERY_ANSWER_IS_CAPTURED,
+        /** A capture does not deliver the genuine answer: the client is told the log is empty. */
+        CAPTURE_SWALLOWS_THE_ANSWER,
+        /** A replay holds the cluster still: the log stops growing, so the next answer is stale too. */
+        REPLAY_FREEZES_THE_CLUSTER,
+        /** An acquisition is not recorded: nothing says a snapshot was taken, or when. */
+        ACQUISITION_NOT_RECORDED,
+        /** The acquired snapshot is taken when it is used, not when it was acquired: it is never stale. */
+        ACQUISITION_TAKES_THE_LATER_ANSWER,
+        /** A request whose response is withheld is answered at once: the requester is not held in flight. */
+        HELD_REQUEST_ANSWERED_AT_ONCE
+    }
+
+    /** How a client asks the double who coordinates a group: through FindCoordinator, which a patch can capture and replay. */
+    public CoordinatorRehashContract.CoordinatorView coordinatorView() {
+        return (session, group) -> ((Session) session).coordinatorOf(group);
+    }
+
+    /** What the double can capture and replay: the answer of a Fetch. */
+    public static final Set<CapabilityId> ALL_SNAPSHOTS = Set.of(
+            new CapabilityId("fault.before-send.patch.api-1.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-1.replay-response"),
+            new CapabilityId("fault.before-send.patch.api-3.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-3.replay-response"),
+            new CapabilityId("cluster.mutation.acquire-response-snapshot"),
+            ObservationCapabilities.RESPONSE_SNAPSHOT_ACQUIRED,
+            new CapabilityId("fault.before-send.withhold.api-3.signal"),
+            new CapabilityId("fault.before-send.patch.api-10.capture-response"),
+            new CapabilityId("fault.before-send.patch.api-10.replay-response"));
+
+    /** One deliberate departure from the controller delegation contract: each must be caught by {@link ControllerContract}. */
+    public enum DelegationFlaw {
+        NONE,
+        /** A delegation is not recorded: nothing says the controller executed it. */
+        NOT_RECORDED,
+        /** The controller's own requests are recorded as delegations too. */
+        RECORDED_FOR_THE_CONTROLLER_TOO,
+        /** The switch is ignored: a broker that is not the controller still answers NOT_CONTROLLER. */
+        FORWARDING_IGNORED,
+        /** The switch cannot be turned off again. */
+        CANNOT_BE_TURNED_OFF,
+        /** The event names the wrong brokers. */
+        NAMES_THE_WRONG_BROKERS,
+        /** The delegation is recorded twice. */
+        RECORDED_TWICE,
+        /** The controller answers but nothing is created: the topic does not exist afterwards. */
+        THE_CONTROLLER_DOES_NOT_EXECUTE_IT
+    }
+
+    /** What the double can delegate: the switch and the event that records a delegation. */
+    public static final Set<CapabilityId> ALL_CONTROLLER_DELEGATION = Set.of(
+            ControllerContract.SET_FORWARDING, ObservationCapabilities.CONTROLLER_REQUEST_DELEGATED);
+
+    private volatile DelegationFlaw delegationFlaw = DelegationFlaw.NONE;
+
+    /** This double, with this deliberate departure from the controller delegation contract. */
+    public ObservingBackend withDelegationFlaw(DelegationFlaw delegationFlaw) {
+        this.delegationFlaw = delegationFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double has brokers, a controller and topic creation to delegate. */
+    public ControllerContract.ControllerTraffic controllerTraffic() {
+        return new ControllerContract.ControllerTraffic() {
+            @Override
+            public int controllerReportedBy(ClusterSession session, int broker) {
+                return ((Session) session).controllerNode();
+            }
+
+            @Override
+            public int createTopicError(ClusterSession session, int broker, String topic) {
+                return ((Session) session).createTopicAt(broker, topic);
+            }
+        };
+    }
+
+    private volatile SnapshotFlaw snapshotFlaw = SnapshotFlaw.NONE;
+
+    /** One deliberate departure from the mutation trigger contract: each must be caught by {@link MutationTriggerContract}. */
+    public enum TriggerFlaw {
+        NONE,
+        /** The trigger is claimed and recorded, but the leader is never moved. */
+        NEVER_MOVES,
+        /** The trigger is not spent: every later request claims it again. */
+        CLAIMED_MORE_THAN_ONCE,
+        /** The completion is recorded after the response that concluded the request, so it is no barrier. */
+        BARRIER_AFTER_THE_RESPONSE,
+        /** The move happens, but the trigger's completion is never recorded. */
+        NO_BARRIER,
+        /** The request after the claim loses its connection instead of being answered. */
+        CONNECTION_LOST_AFTER_THE_MOVE
+    }
+
+    /** What the double can trigger: a leader move on a Produce, before it is applied. */
+    public static final Set<CapabilityId> ALL_TRIGGERS = Set.of(
+            new CapabilityId("fault.before-apply.mutation.api-0.move-leader"));
+
+    private volatile TriggerFlaw triggerFlaw = TriggerFlaw.NONE;
+
+    /** This double, with this deliberate departure from the mutation trigger contract. */
+    public ObservingBackend withTriggerFlaw(TriggerFlaw triggerFlaw) {
+        this.triggerFlaw = triggerFlaw;
+        return this;
+    }
+
+    /** How a client asks the double who leads a partition: broker 0 until a leader move says otherwise. */
+    public ClusterMutationContract.LeaderView leaderView() {
+        return (session, partition) -> ((Session) session).leaderOf(partition);
+    }
+
+    /** This double, with this deliberate departure from the response snapshot contract. */
+    public ObservingBackend withSnapshotFlaw(SnapshotFlaw snapshotFlaw) {
+        this.snapshotFlaw = snapshotFlaw;
+        return this;
+    }
+
+    /** This double, with this deliberate departure from the response patch contract. */
+    public ObservingBackend withPatchFlaw(PatchFlaw patchFlaw) {
+        this.patchFlaw = patchFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can read a patched answer. */
+    public ResponsePatchContract.PatchTraffic patchTraffic() {
+        return new ResponsePatchContract.PatchTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public ResponsePatchContract.MetadataAnswer metadata(ClusterSession session, int broker) {
+                return ((Session) session).metadata();
+            }
+
+            @Override
+            public int produceThrottleMillis(ClusterSession session) {
+                return ((Session) session).produceThrottle();
+            }
+
+            @Override
+            public int findCoordinatorError(ClusterSession session) {
+                return ((Session) session).findCoordinatorError();
+            }
+
+            @Override
+            public String findCoordinatorEntry(ClusterSession session) {
+                int error = ((Session) session).findCoordinatorError();
+                return error == 0 ? "0:0:localhost:9092" : error + ":-1::-1";
+            }
+
+            @Override
+            public long[] fetchOffsets(ClusterSession session) {
+                return ((Session) session).fetchOffsets();
+            }
+
+            @Override
+            public java.util.Map<String, String> reported(ClusterSession session, int api, String topic) {
+                return ((Session) session).reported(api, topic);
+            }
+        };
+    }
+
+    /**
+     * One deliberate departure from the frame corruption contract, besides the patch flaws that apply to a corruption as to any
+     * patch: each must be caught by {@link FrameCorruptionContract}.
+     */
+    public enum CorruptionFlaw {
+        NONE,
+        /** A truncated frame is recorded as the response of its request, though no whole frame was written. */
+        TRUNCATION_RECORDED_AS_A_RESPONSE,
+        /** The loss of the connection after a truncated frame is recorded without the fault as its cause. */
+        TRUNCATION_CLOSE_UNATTRIBUTED,
+        /** A whole spoiled frame is written but never recorded as the response of its request. */
+        WHOLE_FRAME_NOT_RECORDED
+    }
+
+    /** What the double can spoil: the encoded answer of a Metadata and of a Produce. */
+    public static final Set<CapabilityId> ALL_CORRUPTIONS = Set.of(
+            new CapabilityId("fault.before-send.patch.api-3.wrong-correlation-id"),
+            new CapabilityId("fault.before-send.patch.api-3.garbage-body"),
+            new CapabilityId("fault.before-send.patch.api-3.truncate"),
+            new CapabilityId("fault.before-send.patch.api-0.wrong-correlation-id"),
+            new CapabilityId("fault.before-send.patch.api-0.garbage-body"),
+            new CapabilityId("fault.before-send.patch.api-0.truncate"));
+
+    private volatile CorruptionFlaw corruptionFlaw = CorruptionFlaw.NONE;
+
+    /** This double, with this deliberate departure from the frame corruption contract. */
+    public ObservingBackend withCorruptionFlaw(CorruptionFlaw corruptionFlaw) {
+        this.corruptionFlaw = corruptionFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so a client can read a spoiled frame. */
+    public FrameCorruptionContract.CorruptionTraffic corruptionTraffic() {
+        return new FrameCorruptionContract.CorruptionTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public FrameCorruptionContract.Answer request(ClusterSession session, int api) {
+                return ((Session) session).corruptionAnswer(api);
+            }
+        };
+    }
+
+    /** One deliberate departure from the advertised host contract: each must be caught by {@link AdvertisedHostContract}. */
+    public enum HostFlaw {
+        NONE,
+        /** The change is accepted and nothing is reported differently. */
+        IGNORES_THE_CHANGE,
+        /** The new host is reported for every broker, not the one that was named. */
+        CHANGES_EVERY_BROKER,
+        /** The new host is reported without the port the broker has. */
+        DROPS_THE_PORT,
+        /** Restoring leaves the changed host in place. */
+        RESTORE_IS_A_NO_OP,
+        /** A broker the cluster does not have is accepted. */
+        UNKNOWN_BROKER_ACCEPTED,
+        /** Changing the host closes the connections that were open. */
+        CLOSES_CONNECTIONS
+    }
+
+    /** What the double can do to the host it reports for a live broker. */
+    public static final Set<CapabilityId> ALL_ADVERTISED_HOSTS = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION, AdvertisedHostContract.SET_ADVERTISED_HOST);
+
+    private volatile HostFlaw hostFlaw = HostFlaw.NONE;
+
+    /** This double, with this deliberate departure from the advertised host contract. */
+    public ObservingBackend withHostFlaw(HostFlaw hostFlaw) {
+        this.hostFlaw = hostFlaw;
+        return this;
+    }
+
+    /** One deliberate departure from the topic limit contract: each must be caught by {@link TopicLimitContract}. */
+    public enum LimitFlaw {
+        NONE,
+        /** A batch over the limit is acknowledged: the setting is stored and not enforced. */
+        IGNORES_THE_LIMIT,
+        /** A batch over the limit is refused, and applied all the same. */
+        APPLIES_THE_REFUSED,
+        /** A batch within the limit is refused too. */
+        REFUSES_WITHIN_THE_LIMIT,
+        /** A batch over the limit is refused with another error than MESSAGE_TOO_LARGE. */
+        WRONG_ERROR
+    }
+
+    /** What the double enforces on a topic: the maximum message size. */
+    public static final Set<CapabilityId> ALL_LIMITS = Set.of(CoreCapabilities.TOPIC_MAX_MESSAGE_BYTES);
+
+    private volatile LimitFlaw limitFlaw = LimitFlaw.NONE;
+
+    /** This double, with this deliberate departure from the topic limit contract. */
+    public ObservingBackend withLimitFlaw(LimitFlaw limitFlaw) {
+        this.limitFlaw = limitFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies to produce a payload of a given size and to count what the log holds. */
+    public ObservationTraffic limitTraffic() {
+        ObservationTraffic base = traffic();
+        return new ObservationTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return base.lastRecordedSequence(session);
+            }
+
+            @Override
+            public void sendRequest(ClusterSession session) {
+                base.sendRequest(session);
+            }
+
+            @Override
+            public ProduceResult produceWithPayload(ClusterSession session, int payloadBytes) {
+                return ((Session) session).produceWithLimit(payloadBytes);
+            }
+
+            @Override
+            public long recordsInLog(ClusterSession session) {
+                return ((Session) session).recordsInTheLog();
+            }
+        };
+    }
+
+    /** One deliberate departure from the administration fault contract: each must be caught by {@link AdminFaultContract}. */
+    public enum AdminFlaw {
+        NONE,
+        /** The rule is armed and never acts: the request is answered as if no rule existed. */
+        IGNORES_THE_RULE,
+        /** The rule answers every request from its occurrence on, not only that one. */
+        FIRES_EVERY_TIME,
+        /** The fault is recorded at the phase after the request was applied. */
+        WRONG_PHASE,
+        /** The answer is written without the error it carried. */
+        RESPONSE_ERRORS_OMITTED,
+        /** The rule acts on the first request, whatever occurrence it was armed for. */
+        IGNORES_THE_OCCURRENCE
+    }
+
+    /** What the double answers on the topic administration APIs: NOT_CONTROLLER before the request is applied. */
+    public static final Set<CapabilityId> ALL_ADMIN = Set.of(
+            new CapabilityId("fault.before-apply.error.api-19.code-41"),
+            new CapabilityId("fault.before-apply.error.api-20.code-41"),
+            new CapabilityId("fault.before-apply.error.api-37.code-41"),
+            new CapabilityId("fault.before-apply.error.api-19.code-89"),
+            new CapabilityId("fault.before-apply.error.api-72.code-89"));
+
+    /** What the double answers on Fetch before it is applied: the errors a consumer retries and two it is told. */
+    public static final Set<CapabilityId> ALL_FETCH = Set.of(
+            new CapabilityId("fault.before-apply.error.api-1.code-6"),
+            new CapabilityId("fault.before-apply.error.api-1.code-1"),
+            new CapabilityId("fault.before-apply.error.api-1.code-29"));
+
+    /** What a backend's test class supplies so the double handles Fetch as a consumer that retries what it retries would. */
+    public FetchFaultContract.FetchTraffic fetchTraffic() {
+        return new FetchFaultContract.FetchTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public void seed(ClusterSession session, int records) {
+                // the records are not modelled: a read of them is the Fetch requests the consumer makes
+            }
+
+            @Override
+            public FetchFaultContract.Read readAll(ClusterSession session, int records) {
+                AdminFaultContract.Outcome outcome = ((Session) session).adminRun(1);
+                return outcome.errorCode().isPresent()
+                        ? FetchFaultContract.Read.error(0, outcome.errorCode().getAsInt())
+                        : FetchFaultContract.Read.complete(records);
+            }
+        };
+    }
+
+    /** One deliberate departure from the partial error contract: each must be caught by {@link PartialErrorContract}. */
+    public enum PartialFlaw {
+        NONE,
+        /** The error is given to both partitions of the request, not only the selected one. */
+        FAILS_BOTH_PARTITIONS,
+        /** The partition that was answered with the error is applied all the same. */
+        APPLIES_THE_FAILED_PARTITION,
+        /** The partition that was not selected is not applied: the whole request is lost. */
+        DROPS_THE_OTHER_PARTITION,
+        /** The rule answers every request from its occurrence on, not only that one. */
+        FIRES_EVERY_TIME,
+        /** The recorded answer reports one partition only. */
+        RESPONSE_REPORTS_ONE_ENTITY,
+        /** The recorded answer is attributed to the request, not to the fault. */
+        RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT,
+        /** The fault is recorded at the phase after the request was applied. */
+        WRONG_PHASE,
+        /** A rule that selects a group does not match a request that names several (the defect measured at pin 18). */
+        MATCHES_NO_BATCHED_GROUP
+    }
+
+    /** What the double answers with an error for one partition of a Produce and of an OffsetCommit. */
+    public static final Set<CapabilityId> ALL_PARTIAL = Set.of(
+            new CapabilityId("fault.before-apply.partial-error.api-0.code-10"),
+            new CapabilityId("fault.before-apply.partial-error.api-8.code-12"),
+            new CapabilityId("fault.before-apply.partial-error.api-9.code-14"),
+            new CapabilityId("fault.match.api-9.group"));
+
+    private volatile PartialFlaw partialFlaw = PartialFlaw.NONE;
+
+    /** This double, with this deliberate departure from the partial error contract. */
+    public ObservingBackend withPartialFlaw(PartialFlaw partialFlaw) {
+        this.partialFlaw = partialFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double handles one request that addresses two partitions. */
+    public PartialErrorContract.PartialErrorTraffic partialErrorTraffic() {
+        return new PartialErrorContract.PartialErrorTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public Map<Integer, Integer> produceBoth(ClusterSession session) {
+                return ((Session) session).partialRun(0, null, 0, 0);
+            }
+
+            @Override
+            public Map<Integer, Integer> commitBoth(ClusterSession session, String group, long offset0, long offset1) {
+                return ((Session) session).partialRun(8, group, offset0, offset1);
+            }
+
+            @Override
+            public Map<String, GroupEntry> fetchGroups(ClusterSession session, List<String> groups) {
+                return ((Session) session).groupRun(groups);
+            }
+        };
+    }
+
+    private volatile AdminFlaw adminFlaw = AdminFlaw.NONE;
+
+    /** This double, with this deliberate departure from the administration fault contract. */
+    public ObservingBackend withAdminFlaw(AdminFlaw adminFlaw) {
+        this.adminFlaw = adminFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies to run an administration operation as a client that retries NOT_CONTROLLER would. */
+    public AdminFaultContract.AdminTraffic adminTraffic() {
+        return new AdminFaultContract.AdminTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public AdminFaultContract.Outcome run(ClusterSession session, int api) {
+                return ((Session) session).adminRun(api);
+            }
+        };
+    }
+
+    /** One deliberate departure from the rule lifetime contract: each must be caught by {@link RuleLifetimeContract}. */
+    public enum LifetimeFlaw {
+        NONE,
+        /** A counted rule fires once, however many requests it was told to. */
+        COUNTED_FIRES_ONCE,
+        /** A counted rule never stops. */
+        COUNTED_NEVER_STOPS,
+        /** A rule fires from the first matching request, not from its nth. */
+        IGNORES_THE_NTH,
+        /** A persistent rule stops after one request. */
+        PERSISTENT_STOPS_AFTER_ONE
+    }
+
+    /** What the double can do to the lifetime of a rule, and the Produce error it tells a client. */
+    public static final Set<CapabilityId> ALL_LIFETIMES = Set.of(
+            RuleLifetimeContract.COUNTED, RuleLifetimeContract.PERSISTENT,
+            new CapabilityId("fault.before-apply.error.api-0.code-7"));
+
+    private volatile LifetimeFlaw lifetimeFlaw = LifetimeFlaw.NONE;
+
+    /** This double, with this deliberate departure from the rule lifetime contract. */
+    public ObservingBackend withLifetimeFlaw(LifetimeFlaw lifetimeFlaw) {
+        this.lifetimeFlaw = lifetimeFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies to read what a client is told by a Produce. */
+    public ObservationTraffic lifetimeTraffic() {
+        ObservationTraffic base = traffic();
+        return new ObservationTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return base.lastRecordedSequence(session);
+            }
+
+            @Override
+            public void sendRequest(ClusterSession session) {
+                base.sendRequest(session);
+            }
+
+            @Override
+            public ProduceResult produce(ClusterSession session) {
+                return ((Session) session).produceResult();
+            }
+        };
+    }
+
+    /** What the double can do to the availability of its one broker, and the accounting it keeps. */
+    public static final Set<CapabilityId> ALL_AVAILABILITY = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION,
+            BrokerAvailabilityContract.SET_AVAILABILITY,
+            BrokerAvailabilityContract.CRASHED,
+            BrokerAvailabilityContract.CONNECTION_STATS);
+
+    private volatile AvailabilityFlaw availabilityFlaw = AvailabilityFlaw.NONE;
+
+    /** What the double can do to the connections of a broker without changing its availability. */
+    public static final Set<CapabilityId> ALL_CLOSE_CONNECTIONS = Set.of(
+            CoreCapabilities.CLUSTER_MUTATION, CloseBrokerConnectionsContract.CLOSE_CONNECTIONS);
+
+    private volatile CloseFlaw closeFlaw = CloseFlaw.NONE;
+
+    /** This double, with this deliberate departure from the close-broker-connections contract. */
+    public ObservingBackend withCloseFlaw(CloseFlaw closeFlaw) {
+        this.closeFlaw = closeFlaw;
+        return this;
+    }
+
+    /** The brokers of a session of this double: 0 to n-1, broker i at the port 9092 + i, the controller 0. */
+    public BrokerLifecycleContract.MembershipView membershipView() {
+        return new BrokerLifecycleContract.MembershipView() {
+            @Override
+            public BrokerLifecycleContract.Membership membership(ClusterSession session) {
+                int count = ((Session) session).brokerCount;
+                Set<Integer> brokers = new java.util.TreeSet<>();
+                Map<Integer, String> addresses = new java.util.TreeMap<>();
+                for (int i = 0; i < count; i++) {
+                    brokers.add(i);
+                    addresses.put(i, session.id().value() + ":" + (9092 + i));
+                }
+                return new BrokerLifecycleContract.Membership(brokers, 0, addresses);
+            }
+
+            @Override
+            public void answers(String hostAndPort) {
+                // the double serves every address it advertises
+            }
+        };
+    }
+
+    /** This double, with this deliberate departure from the broker availability contract. */
+    public ObservingBackend withAvailabilityFlaw(AvailabilityFlaw availabilityFlaw) {
+        this.availabilityFlaw = availabilityFlaw;
+        return this;
     }
 
     /** What the double can do to a connection. */
@@ -331,7 +1162,10 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.connection.stop-reading"),
             new CapabilityId("fault.connection.stall-input"),
             new CapabilityId("fault.connection.stall-output"),
-            new CapabilityId("fault.connection.blackhole"));
+            new CapabilityId("fault.connection.blackhole"),
+            new CapabilityId("fault.connection.fragment-output"),
+            new CapabilityId("fault.connection.throttle-output"),
+            ObservationCapabilities.CONNECTION_STALLED);
 
     private volatile ConnectionFlaw connectionFlaw = ConnectionFlaw.NONE;
 
@@ -343,7 +1177,73 @@ public final class ObservingBackend implements ClusterBackend {
 
     /** What a backend's test class supplies so a client can connect the way an unmodified one does. */
     public ConnectionTraffic connectionTraffic() {
-        return session -> ((Session) session).connectClient();
+        return new ConnectionTraffic() {
+            @Override
+            public Connection connect(ClusterSession session) {
+                return ((Session) session).connectClient(0);
+            }
+
+            @Override
+            public Connection connect(String hostAndPort) {
+                int colon = hostAndPort.lastIndexOf(':');
+                Session owner;
+                synchronized (started) {
+                    owner = started.stream()
+                            .filter(s -> hostAndPort.startsWith(s.id.value() + ":"))
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError("no session of this double serves " + hostAndPort));
+                }
+                return owner.connectClient(Integer.parseInt(hostAndPort.substring(colon + 1)) - 9092);
+            }
+        };
+    }
+
+    /** The cell of the pending-request predicate for Fetch, with the error cells the pending contract arms. */
+    public static final Set<CapabilityId> ALL_PENDING = Set.of(
+            new CapabilityId("fault.match.api-1.pending"),
+            new CapabilityId("fault.before-apply.error.api-1.code-70"),
+            new CapabilityId("fault.before-apply.error.api-1.code-71"));
+
+    /** One deliberate departure from the pending-request contract: each must be caught by {@link PendingRequestContract}. */
+    public enum PendingFlaw {
+        NONE,
+        /** A rule that did not ask for pending requests acts on the parked Fetch when it completes. */
+        ADOPTS_EVERY_RULE,
+        /** A rule that asked is never given the parked Fetch: the answer is the genuine one. */
+        NEVER_ADOPTS,
+        /** The parked Fetch is observed a second time when it completes. */
+        OBSERVED_AGAIN_ON_WAKE,
+        /** The faulted Fetch is answered with its data as well: a second response is written for it. */
+        ANSWERED_TWICE,
+        /** The faulted Fetch's answer still carries the records. */
+        ANSWER_CARRIES_RECORDS,
+        /** The response written for the faulted Fetch is attributed to the request, not to the fault. */
+        ANSWER_NOT_ATTRIBUTED_TO_THE_FAULT,
+        /** A rule that asked acts on the next Fetch as well (it is not spent by the parked one). */
+        RULE_NOT_SPENT_BY_THE_PARKED_FETCH
+    }
+
+    private volatile PendingFlaw pendingFlaw = PendingFlaw.NONE;
+
+    /** This double, with this deliberate departure from the pending-request contract. */
+    public ObservingBackend withPendingFlaw(PendingFlaw pendingFlaw) {
+        this.pendingFlaw = pendingFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double parks a Fetch the way an unmodified client's would be parked. */
+    public PendingRequestContract.PendingTraffic pendingTraffic() {
+        return new PendingRequestContract.PendingTraffic() {
+            @Override
+            public PendingRequestContract.PendingFetch startFetch(ClusterSession session) {
+                return ((Session) session).startParkedFetch();
+            }
+
+            @Override
+            public void produceOne(ClusterSession session) {
+                ((Session) session).dataArrivesForParkedFetches();
+            }
+        };
     }
 
     /** This double, with this deliberate departure from the hold contract. */
@@ -387,7 +1287,12 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_ERRORS,
             ObservationCapabilities.REQUEST_BYTES,
             ObservationCapabilities.RESPONSE_BYTES,
+            ObservationCapabilities.COORDINATOR_KEYS,
+            ObservationCapabilities.GROUPS,
+            ObservationCapabilities.TOPICS,
             ObservationCapabilities.PRODUCE_ACKS,
+            ObservationCapabilities.PRODUCE_COMPRESSION,
+            ObservationCapabilities.END_TXN_COMMIT,
             ObservationCapabilities.REQUEST_CONNECTION,
             ObservationCapabilities.RESPONSE_CONNECTION,
             ObservationCapabilities.CONNECTION_CLOSED_CONNECTION);
@@ -503,6 +1408,74 @@ public final class ObservingBackend implements ClusterBackend {
         return this;
     }
 
+    /** One deliberate departure from the transaction state contract: each must be caught by {@link TransactionStateContract}. */
+    public enum TxnStateFlaw {
+        NONE,
+        /** An id the cluster never saw is reported as a producer with no transaction open. */
+        UNKNOWN_ID_EXISTS,
+        /** An open transaction is reported as one that is not open: no partition, no start, the idle state. */
+        OPEN_REPORTED_AS_IDLE,
+        /** A transaction that ended still reports the partitions it had added. */
+        PARTITIONS_KEPT_AFTER_END,
+        /** A transaction that ended still reports a start, an invented one. */
+        START_INVENTED_AFTER_END,
+        /** The timeout reported is a default, not the one the producer asked for. */
+        TIMEOUT_DEFAULTED,
+        /** Every transactional id is reported as the same producer. */
+        PRODUCER_SHARED_BETWEEN_IDS,
+        /** Reading the state ends the transaction it reads. */
+        READ_ENDS_THE_TRANSACTION,
+        /** The read is observed as a request of the system under test. */
+        READ_OBSERVED_AS_CLIENT_TRAFFIC,
+        /** A transaction left open past its timeout is never aborted: it stays open for ever. */
+        EXPIRED_TRANSACTION_STAYS_OPEN
+    }
+
+    /** The capability the double advertises to be held to {@link TransactionStateContract}; apart from the rest, so a test class that does not implement it is not asked to. */
+    public static final Set<CapabilityId> ALL_TRANSACTION_STATE = Set.of(TransactionStateContract.TRANSACTION_STATE);
+
+    /** Every transaction state flaw, for the bites test. */
+    public static final List<TxnStateFlaw> ALL_TXN_STATE_FLAWS =java.util.Arrays.stream(TxnStateFlaw.values())
+            .filter(f -> f != TxnStateFlaw.NONE).toList();
+
+    private volatile TxnStateFlaw txnStateFlaw = TxnStateFlaw.NONE;
+
+    /** This double, with this deliberate departure from the transaction state contract. */
+    public ObservingBackend withTxnStateFlaw(TxnStateFlaw txnStateFlaw) {
+        this.txnStateFlaw = txnStateFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double has named transactions whose state a witness reads. */
+    public TransactionStateContract.TransactionStateTraffic transactionStateTraffic() {
+        return (session, transactionalId, timeout, records) ->
+                ((Session) session).beginNamedTransaction(transactionalId, timeout, records);
+    }
+
+    /** The holds on the read-only APIs, released on signal only: what the double advertises to be held to {@link ReadHoldContract}. */
+    public static final Set<CapabilityId> ALL_READ_HOLDS = ReadHoldContract.READ_APIS.stream()
+            .flatMap(api -> java.util.stream.Stream.of(
+                    new CapabilityId("fault.before-apply.hold.api-" + api + ".signal"),
+                    new CapabilityId("fault.before-send.withhold.api-" + api + ".signal"),
+                    new CapabilityId("fault.before-apply.hold.api-" + api + ".bound"),
+                    new CapabilityId("fault.before-send.withhold.api-" + api + ".bound")))
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+    /** What a backend's test class supplies so the double holds reads. */
+    public ReadHoldContract.ReadHoldTraffic readHoldTraffic() {
+        return new ReadHoldContract.ReadHoldTraffic() {
+            @Override
+            public long lastRecordedSequence(ClusterSession session) {
+                return ((Session) session).lastRecorded();
+            }
+
+            @Override
+            public ReadHoldContract.PendingRead start(ClusterSession session, int api) {
+                return ((Session) session).startRead(api);
+            }
+        };
+    }
+
     /** What a backend's test class supplies so the double has transactions and readers of both isolation levels. */
     public TransactionVisibilityContract.TransactionVisibilityTraffic transactionVisibilityTraffic() {
         return new TransactionVisibilityContract.TransactionVisibilityTraffic() {
@@ -595,6 +1568,12 @@ public final class ObservingBackend implements ClusterBackend {
     @Override
     public ClusterSession start(ClusterSpecification spec) {
         Session session = new Session("observing-" + sessions.incrementAndGet());
+        session.brokerCount = spec.brokers();
+        spec.topics().stream()
+                .map(t -> t.configs().get("max.message.bytes"))
+                .filter(java.util.Objects::nonNull)
+                .findFirst()
+                .ifPresent(limit -> session.maxMessageBytes = Integer.parseInt(limit));
         synchronized (started) {
             started.add(session);
         }
@@ -622,6 +1601,16 @@ public final class ObservingBackend implements ClusterBackend {
             @Override
             public void sendFetches(ClusterSession session, int count) {
                 ((Session) session).handleFetches(count);
+            }
+
+            @Override
+            public ResponseErrors askByHand(ClusterSession session, HandRequest request) {
+                return ((Session) session).handleHandRequest(request);
+            }
+
+            @Override
+            public void sendByHand(ClusterSession session, DetailRequest request) {
+                ((Session) session).handleDetailRequest(request);
             }
 
             @Override
@@ -661,6 +1650,69 @@ public final class ObservingBackend implements ClusterBackend {
                 ((Session) session).closeClientConnection();
             }
         };
+    }
+
+    /**
+     * What a test double that models its own requests (a cluster of brokers with coordinators, a request-scope rule engine) needs of this
+     * one: the rules armed on the session and the recorder, so the events it writes are delivered, replayed and stamped exactly as this
+     * double's own. It decides nothing: matching, counting and answering stay with the double that models them.
+     */
+    public final class Scribe {
+
+        private final Session session;
+
+        private Scribe(Session session) {
+            this.session = session;
+        }
+
+        /** The rules armed now, in arming order. */
+        public List<FaultRule> armed() {
+            synchronized (session.lock) {
+                return List.copyOf(session.armedRules);
+            }
+        }
+
+        /** The number of the next request of the session (1, 2, ...). */
+        public long nextRequest() {
+            synchronized (session.lock) {
+                return ++session.requests;
+            }
+        }
+
+        public EventId observed(RequestId request, KafkaApiKey api, int broker, long connection) {
+            return session.eventId(session.record(seq -> new ScenarioEvent.RequestObserved(
+                    session.eventId(seq), seq, Instant.now(), request, api, (short) 5, broker, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    session.named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+        }
+
+        public EventId matched(FaultRule rule, RequestId request, EventId cause) {
+            return session.eventId(session.record(seq -> new ScenarioEvent.RuleMatched(
+                    session.eventId(seq), seq, Instant.now(), rule.id(), request, "scope", Optional.of(cause), session.stamp(rule.id()))));
+        }
+
+        public EventId applied(FaultRule rule, RequestId request, RequestPhase phase, EventId cause) {
+            return session.eventId(session.record(seq -> new ScenarioEvent.FaultApplied(
+                    session.eventId(seq), seq, Instant.now(), rule.id(), request, phase,
+                    rule.action().getClass().getSimpleName(), Optional.of(cause), session.stamp(rule.id()))));
+        }
+
+        public void written(RequestId request, long connection, EventId cause) {
+            session.record(seq -> new ScenarioEvent.ResponseWritten(
+                    session.eventId(seq), seq, Instant.now(), request, Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(60), session.named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(cause)));
+        }
+
+        public long lastRecorded() {
+            return session.lastRecorded();
+        }
+    }
+
+    /** The recorder and armed rules of a session this double started. */
+    public Scribe scribe(ClusterSession session) {
+        return new Scribe((Session) session);
     }
 
     private final class Session implements ClusterSession {
@@ -705,20 +1757,35 @@ public final class ObservingBackend implements ClusterBackend {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
                     }
+                    if (rule.selector().api().value() == 3 && (rule.selector().partition().isPresent()
+                            || rule.selector().occurrence().scope() == studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.TOPIC_PARTITION)) {
+                        throw new BackendError.InvalidArgument("a Metadata request names no partition and is not counted per partition");
+                    }
                     boolean hold = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
-                    if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold) {
+                    boolean admin = Set.of(1, 19, 20, 37, 72).contains((int) rule.selector().api().value())
+                            || rule.action() instanceof RuleAction.ReturnPartitionError;
+                    if (rule.selector().api().equals(KnownKafkaIds.OFFSET_COMMIT) || rule.selector().group().isPresent() || hold
+                            || admin || rule.action() instanceof RuleAction.PatchResponse) {
                         // Only what this double has a cell for is armed; the rest is refused with the ids it lacks.
                         Set<CapabilityId> lacking = new java.util.HashSet<>(FaultCapabilities.required(rule));
                         lacking.removeAll(advertised);
                         boolean armedAnyway = hold
-                                ? holdFlaw == HoldFlaw.UNADVERTISED_CELL_ARMED
+                                ? holdFlaw == HoldFlaw.UNADVERTISED_CELL_ARMED || retentionFlaw == RetentionFlaw.ARMS_UNADVERTISED_RETENTION
                                 : commitFlaw == CommitFlaw.UNADVERTISED_CELL_ARMED;
                         if (!lacking.isEmpty() && !armedAnyway) {
                             throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
                         }
                     }
                     synchronized (lock) {
+                        if (retains(rule) && retentionFlaw != RetentionFlaw.LIMIT_NOT_ENFORCED) {
+                            long retaining = armedRules.stream().filter(ObservingBackend::retains).count()
+                                    + holds.stream().filter(h -> h.retain.isPresent() && h.outcome == null
+                                            && armedRules.stream().noneMatch(r -> r.id().equals(h.rule.id()))).count();
+                            if (retaining >= 64) {
+                                throw new BackendError.ResourceExhausted("at most 64 responses are retained per session");
+                            }
+                        }
                         if (armedRules.stream().anyMatch(r -> r.id().equals(rule.id()))) {
                             throw flaw == Flaw.DUPLICATE_ARM_UNTYPED
                                     ? new BackendError.TransportFailure("rule " + rule.id() + " is already armed", null)
@@ -761,6 +1828,9 @@ public final class ObservingBackend implements ClusterBackend {
                             }
                             return;
                         }
+                        if (patchFlaw == PatchFlaw.DISARMED_RULE_GOES_ON_PATCHING && armedRules.stream().anyMatch(x -> x.id().equals(ruleId))) {
+                            return; // the rule is reported disarmed and stays in force
+                        }
                         if (!armedRules.removeIf(r -> r.id().equals(ruleId)) && flaw != Flaw.UNKNOWN_DISARM_SILENT) {
                             throw new BackendError.NotFound("no rule " + ruleId + " is armed");
                         }
@@ -772,8 +1842,276 @@ public final class ObservingBackend implements ClusterBackend {
         @Override
         public ClusterMutationPort mutations() {
             return mutation -> {
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling set
+                        && advertised.contains(ApiCeilingContract.SET_CEILING)) {
+                    setCeiling(set);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set
+                        && advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)) {
+                    setAvailability(set);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections close
+                        && (advertised.contains(CloseBrokerConnectionsContract.CLOSE_CONNECTIONS)
+                                || closeFlaw == CloseFlaw.UNADVERTISED_EXECUTED)) {
+                    closeConnections(close);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections) {
+                    throw missing(CloseBrokerConnectionsContract.CLOSE_CONNECTIONS);
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding set
+                        && advertised.contains(ControllerContract.SET_FORWARDING)) {
+                    synchronized (lock) {
+                        forwarding = set.enabled() || delegationFlaw == DelegationFlaw.CANNOT_BE_TURNED_OFF && forwarding;
+                    }
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot acquire
+                        && advertised.contains(ResponseSnapshotContract.ACQUIRE)) {
+                    acquireSnapshot(acquire);
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.RehashCoordinators
+                        && advertised.contains(CoordinatorRehashContract.REHASH_COORDINATORS)) {
+                    synchronized (lock) {
+                        if (!frozen) {
+                            coordinatorEpoch++;
+                        }
+                    }
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move
+                        && advertised.contains(new CapabilityId("cluster.mutation.move-leader"))) {
+                    synchronized (lock) {
+                        if (!frozen) {
+                            leaders.put(move.partition(), move.newLeader().value());
+                        }
+                    }
+                    return;
+                }
+                if (mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost set
+                        && advertised.contains(AdvertisedHostContract.SET_ADVERTISED_HOST)) {
+                    setHost(set);
+                    return;
+                }
                 throw missing(CoreCapabilities.CLUSTER_MUTATION);
             };
+        }
+
+        private static final Map<Integer, Integer> NATIVE_MAXIMA = Map.of(0, 9, 3, 12);
+
+        /** The host reported for a broker that was given one; a broker with none reports the one it has. */
+        private final Map<Integer, String> advertisedHosts = new HashMap<>();
+
+        private void setHost(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost set) {
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                if (set.broker().value() > 1 && hostFlaw != HostFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + set.broker().value());
+                }
+                if (hostFlaw == HostFlaw.IGNORES_THE_CHANGE) {
+                    return;
+                }
+                if (set.host().isEmpty()) {
+                    if (hostFlaw != HostFlaw.RESTORE_IS_A_NO_OP) {
+                        advertisedHosts.remove(set.broker().value());
+                    }
+                } else if (hostFlaw == HostFlaw.CHANGES_EVERY_BROKER) {
+                    advertisedHosts.put(0, set.host().get());
+                    advertisedHosts.put(1, set.host().get());
+                } else {
+                    advertisedHosts.put(set.broker().value(), set.host().get());
+                }
+                if (hostFlaw == HostFlaw.CLOSES_CONNECTIONS) {
+                    ceilingClosedTheConnection = true;
+                }
+            }
+        }
+
+        /** The brokers' addresses as they are reported, with the changed hosts in place. */
+        private Map<Integer, String> reportedBrokers() {
+            Map<Integer, String> brokers = new java.util.TreeMap<>(Map.of(0, "localhost:9092", 1, "localhost:9093"));
+            synchronized (lock) {
+                advertisedHosts.forEach((id, host) -> {
+                    String port = brokers.get(id).substring(brokers.get(id).lastIndexOf(':') + 1);
+                    brokers.put(id, hostFlaw == HostFlaw.DROPS_THE_PORT ? host : host + ":" + port);
+                });
+            }
+            return brokers;
+        }
+
+        private void setCeiling(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling set) {
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                if (set.broker().isPresent() && set.broker().get().value() > 1
+                        && ceilingFlaw != CeilingFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + set.broker().get().value());
+                }
+                Integer scope = set.broker().isPresent() && ceilingFlaw != CeilingFlaw.BROKER_CEILING_LEAKS
+                        ? set.broker().get().value() : null;
+                // A null key is every broker.
+                Map<Integer, Integer> forScope = ceilings.computeIfAbsent(scope == null ? -1 : scope, k -> new HashMap<>());
+                if (set.maxVersion().isEmpty()) {
+                    if (ceilingFlaw != CeilingFlaw.REMOVAL_KEEPS_THE_CEILING) {
+                        forScope.remove((int) set.api().value());
+                    }
+                } else {
+                    forScope.put((int) set.api().value(), set.maxVersion().getAsInt());
+                }
+                if (ceilingFlaw == CeilingFlaw.CLOSES_CONNECTIONS) {
+                    ceilingClosedTheConnection = true;
+                }
+            }
+        }
+
+        java.util.OptionalInt advertisedMax(int broker, int api) {
+            synchronized (lock) {
+                Integer nativeMax = NATIVE_MAXIMA.get(api);
+                if (nativeMax == null) {
+                    return java.util.OptionalInt.empty();
+                }
+                Integer own = ceilings.getOrDefault(broker, Map.of()).get(api);
+                Integer all = ceilings.getOrDefault(-1, Map.of()).get(api);
+                Integer ceiling = ceilingFlaw == CeilingFlaw.CLUSTER_OVERRIDES_THE_BROKER && all != null ? all : own != null ? own : all;
+                if (ceiling == null) {
+                    return java.util.OptionalInt.of(nativeMax);
+                }
+                return java.util.OptionalInt.of(ceilingFlaw == CeilingFlaw.RAISES_ABOVE_NATIVE ? ceiling : Math.min(nativeMax, ceiling));
+            }
+        }
+
+        boolean answersMetadataVersion5(int broker) {
+            synchronized (lock) {
+                if (ceilingFlaw == CeilingFlaw.ENFORCES_THE_CEILING) {
+                    return advertisedMax(broker, 3).orElse(0) >= 5;
+                }
+                return true;
+            }
+        }
+
+        boolean liveConnectionStillServes() {
+            synchronized (lock) {
+                return !ceilingClosedTheConnection;
+            }
+        }
+
+        private void setAvailability(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability set) {
+            var to = set.availability();
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                if (set.brokerId().value() != 0 && availabilityFlaw != AvailabilityFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + set.brokerId().value());
+                }
+                if (to == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED
+                        && !advertised.contains(BrokerAvailabilityContract.CRASHED)
+                        && availabilityFlaw != AvailabilityFlaw.UNADVERTISED_CRASH_EXECUTED) {
+                    throw missing(BrokerAvailabilityContract.CRASHED);
+                }
+                brokerAvailability = to;
+                if (to == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE) {
+                    if (availabilityFlaw == AvailabilityFlaw.RESTORE_RESETS_COUNTERS) {
+                        acceptedConnections = 0;
+                        rejectedConnections = 0;
+                    }
+                    if (availabilityFlaw == AvailabilityFlaw.RESTORE_DOES_NOT_ADMIT) {
+                        brokerAvailability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+                    }
+                    return;
+                }
+                if (availabilityFlaw == AvailabilityFlaw.OPEN_CONNECTIONS_SURVIVE) {
+                    return;
+                }
+                ConnectionCloseReason reason = availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_AS_PEER
+                        ? ConnectionCloseReason.PEER
+                        : availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_AS_REMOVED
+                                ? ConnectionCloseReason.BROKER_REMOVED
+                                : to == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED
+                                                && availabilityFlaw != AvailabilityFlaw.CRASH_RECORDED_AS_UNAVAILABLE
+                                        ? ConnectionCloseReason.BROKER_CRASHED
+                                        : ConnectionCloseReason.BROKER_UNAVAILABLE;
+                for (Client client : List.copyOf(openClients)) {
+                    if (client.id == null || client.broken) {
+                        continue;
+                    }
+                    client.broken = true;
+                    if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
+                        String id = client.id;
+                        int times = availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_TWICE ? 2 : 1;
+                        for (int i = 0; i < times; i++) {
+                            record(seq -> new ScenarioEvent.ConnectionClosed(
+                                    eventId(seq), seq, Instant.now(), reason,
+                                    Optional.empty(), Optional.of(new ConnectionId(id)), Optional.empty()));
+                        }
+                    }
+                }
+            }
+        }
+
+        private void closeConnections(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections close) {
+            synchronized (lock) {
+                if (closed) {
+                    throw new BackendError.Closed("the session is closed");
+                }
+                int broker = close.brokerId().value();
+                if ((broker < 0 || broker >= brokerCount) && closeFlaw != CloseFlaw.UNKNOWN_BROKER_ACCEPTED) {
+                    throw new BackendError.NotFound("no broker " + broker);
+                }
+                if (closeFlaw == CloseFlaw.CONNECTIONS_SURVIVE) {
+                    return;
+                }
+                if (closeFlaw == CloseFlaw.BROKER_REFUSES_AFTERWARDS) {
+                    brokerAvailability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
+                }
+                ConnectionCloseReason reason = closeFlaw == CloseFlaw.RECORDED_AS_UNAVAILABLE
+                        ? ConnectionCloseReason.BROKER_UNAVAILABLE
+                        : closeFlaw == CloseFlaw.RECORDED_AS_PEER
+                                ? ConnectionCloseReason.PEER
+                                : ConnectionCloseReason.CONNECTIONS_CLOSED;
+                for (Client client : List.copyOf(openClients)) {
+                    if (client.id == null || client.broken
+                            || (client.broker != broker && closeFlaw != CloseFlaw.CLOSES_OTHER_BROKERS)) {
+                        continue;
+                    }
+                    client.broken = true;
+                    if (closeFlaw == CloseFlaw.COUNTED_AS_REJECTED) {
+                        rejectedConnections++;
+                    }
+                    if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
+                        String id = client.id;
+                        int times = closeFlaw == CloseFlaw.RECORDED_TWICE ? 2 : 1;
+                        for (int i = 0; i < times; i++) {
+                            record(seq -> new ScenarioEvent.ConnectionClosed(
+                                    eventId(seq), seq, Instant.now(), reason,
+                                    Optional.empty(), Optional.of(new ConnectionId(id)), Optional.empty()));
+                        }
+                    }
+                }
+            }
+        }
+
+        private StateValue connectionStats(StateQuery.ConnectionStats asked) {
+            synchronized (lock) {
+                if (!asked.brokers().isEmpty() && !asked.brokers().equals(Set.of(0))) {
+                    throw new BackendError.NotFound("no broker in " + asked.brokers());
+                }
+                long open = openClients.stream()
+                        .filter(c -> c.id != null && (!c.broken || availabilityFlaw == AvailabilityFlaw.OPEN_NOT_DECREMENTED
+                                || closeFlaw == CloseFlaw.OPEN_NOT_DECREMENTED))
+                        .count();
+                boolean tls = advertised.contains(TlsContract.TLS_HANDSHAKES);
+                return new StateValue.ConnectionStatsValue(Map.of(
+                        0, new StateValue.ConnectionCounts(acceptedConnections, rejectedConnections, open,
+                                tls ? java.util.OptionalLong.of(tlsCompleted) : java.util.OptionalLong.empty(),
+                                tls ? java.util.OptionalLong.of(tlsFailed) : java.util.OptionalLong.empty())));
+            }
         }
 
         @Override
@@ -799,6 +2137,105 @@ public final class ObservingBackend implements ClusterBackend {
             synchronized (model) {
                 model.log.add(new StateValue.LogRecord(
                         model.log.size(), key.getBytes(StandardCharsets.UTF_8), new byte[] {1}));
+            }
+        }
+
+        /** What the double knows of one transactional id. */
+        private final class NamedTransaction {
+            final long producerId;
+            final int timeoutMs;
+            final long startMs;
+            boolean open = true;
+
+            NamedTransaction(long producerId, int timeoutMs, long startMs) {
+                this.producerId = producerId;
+                this.timeoutMs = timeoutMs;
+                this.startMs = startMs;
+            }
+        }
+
+        private final Map<String, NamedTransaction> namedTransactions = new java.util.LinkedHashMap<>();
+        private long nextProducerId = 4000;
+
+        /** One request of the system under test, observed as {@code api}. */
+        private void observeClientRequest(short api) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey(api), (short) 0, 0, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, 1), Optional.empty()));
+        }
+
+        /** A transactional producer with an id and a timeout begins a transaction and has records acknowledged. */
+        TransactionVisibilityContract.OpenTransaction beginNamedTransaction(
+                String transactionalId, java.time.Duration timeout, int records) {
+            TransactionVisibilityContract.OpenTransaction inner = beginTransaction(records);
+            synchronized (lock) {
+                namedTransactions.put(transactionalId, new NamedTransaction(
+                        nextProducerId++, (int) timeout.toMillis(), System.currentTimeMillis()));
+            }
+            return new TransactionVisibilityContract.OpenTransaction() {
+                @Override
+                public void commit() {
+                    observeClientRequest(TransactionStateContract.END_TXN);
+                    inner.commit();
+                    ended();
+                }
+
+                @Override
+                public void abort() {
+                    observeClientRequest(TransactionStateContract.END_TXN);
+                    inner.abort();
+                    ended();
+                }
+
+                private void ended() {
+                    synchronized (lock) {
+                        namedTransactions.get(transactionalId).open = false;
+                    }
+                }
+
+                @Override
+                public void close() {
+                    inner.close();
+                }
+            };
+        }
+
+        /** The state of one transactional id, as the double holds it. */
+        private StateValue transactionState(StateQuery.TransactionState asked) {
+            if (txnStateFlaw == TxnStateFlaw.READ_OBSERVED_AS_CLIENT_TRAFFIC) {
+                observeClientRequest(TransactionStateContract.DESCRIBE_TRANSACTIONS);
+            }
+            synchronized (lock) {
+                NamedTransaction txn = namedTransactions.get(asked.transactionalId());
+                if (txn == null) {
+                    return txnStateFlaw == TxnStateFlaw.UNKNOWN_ID_EXISTS
+                            ? new StateValue.TransactionStateValue(asked.transactionalId(), true, "Empty", 1, 0, 0, OptionalLong.empty(), List.of())
+                            : new StateValue.TransactionStateValue(asked.transactionalId(), false, "", 0, 0, 0, OptionalLong.empty(), List.of());
+                }
+                if (txn.open && txnStateFlaw != TxnStateFlaw.EXPIRED_TRANSACTION_STAYS_OPEN
+                        && System.currentTimeMillis() >= txn.startMs + txn.timeoutMs) {
+                    txn.open = false; // the cluster aborts a transaction left open past its timeout
+                }
+                boolean open = txn.open && txnStateFlaw != TxnStateFlaw.OPEN_REPORTED_AS_IDLE;
+                boolean partitions = open || (!txn.open && txnStateFlaw == TxnStateFlaw.PARTITIONS_KEPT_AFTER_END);
+                boolean start = open || (!txn.open && txnStateFlaw == TxnStateFlaw.START_INVENTED_AFTER_END);
+                StateValue.TransactionStateValue value = new StateValue.TransactionStateValue(
+                        asked.transactionalId(), true, open ? "Ongoing" : "Empty",
+                        txnStateFlaw == TxnStateFlaw.PRODUCER_SHARED_BETWEEN_IDS ? 4000 : txn.producerId, 0,
+                        txnStateFlaw == TxnStateFlaw.TIMEOUT_DEFAULTED ? 60_000 : txn.timeoutMs,
+                        start ? OptionalLong.of(txn.startMs) : OptionalLong.empty(),
+                        partitions ? List.of(STATE_PARTITION) : List.of());
+                if (txnStateFlaw == TxnStateFlaw.READ_ENDS_THE_TRANSACTION) {
+                    txn.open = false;
+                }
+                return value;
             }
         }
 
@@ -1036,6 +2473,22 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private StateValue valueFor(StateQuery query) {
+            if (query instanceof StateQuery.ConnectionStats stats) {
+                return connectionStats(stats);
+            }
+            if (query instanceof StateQuery.TransactionState transaction) {
+                return transactionState(transaction);
+            }
+            if (partialUsed && query instanceof StateQuery.PartitionOffsets partitions) {
+                synchronized (lock) {
+                    return partialOffsets(partitions);
+                }
+            }
+            if (partialUsed && query instanceof StateQuery.CommittedOffsets committed) {
+                synchronized (lock) {
+                    return partialCommitted(committed);
+                }
+            }
             StateModel model = stateModel();
             synchronized (model) {
                 if (query instanceof StateQuery.CommittedOffsets committed) {
@@ -1093,7 +2546,11 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 if (holdFlaw != HoldFlaw.CLOSE_DOES_NOT_DISCARD) {
                     for (Held held : List.copyOf(holds)) {
-                        resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
+                        if (retentionFlaw == RetentionFlaw.SESSION_CLOSE_WRITES && held.retain.isPresent()) {
+                            resolve(held, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
+                        } else {
+                            resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
+                        }
                     }
                 }
                 for (StallClient stalled : List.copyOf(stallClients)) {
@@ -1326,6 +2783,31 @@ public final class ObservingBackend implements ClusterBackend {
 
         private final Map<RuleId, Refusal> connectionRules = new java.util.LinkedHashMap<>();
         private int connectionNumber;
+        private studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability brokerAvailability =
+                studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
+        private long acceptedConnections;
+        private long rejectedConnections;
+        private long tlsCompleted;
+        private long tlsFailed;
+
+        /** A connection that made a TLS handshake, which completed or did not: admitted, and counted once. */
+        void recordTlsHandshake(boolean completed, boolean admitted) {
+            synchronized (lock) {
+                if (admitted) {
+                    acceptedConnections++;
+                }
+                if (completed) {
+                    tlsCompleted++;
+                } else {
+                    tlsFailed++;
+                }
+            }
+        }
+        private int availabilityConnectionNumber;
+        private int brokerCount = 1;
+        /** The ceilings by broker (null for every broker) and API; the double's two brokers advertise Produce 9 and Metadata 12. */
+        private final Map<Integer, Map<Integer, Integer>> ceilings = new HashMap<>();
+        private boolean ceilingClosedTheConnection;
         private String lastRefusedConnection;
 
         ArmedRule armConnectionRule(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
@@ -1366,6 +2848,10 @@ public final class ObservingBackend implements ClusterBackend {
         private final class Client implements ConnectionTraffic.Connection {
             final boolean refused;
             volatile boolean broken;
+            /** The connection id of a connection the broker admitted, for the close an outage records. */
+            volatile String id;
+            /** The broker the connection is to. */
+            volatile int broker;
 
             Client(boolean refused) {
                 this.refused = refused;
@@ -1391,8 +2877,12 @@ public final class ObservingBackend implements ClusterBackend {
                 }
             }
 
+            /** Whether the connection was opened only to learn the size of a request: it carries nothing and is closed. */
+            private volatile boolean sized;
+
             @Override
             public int requestBytes() {
+                sized = true;
                 return StallClient.REQUEST;
             }
 
@@ -1408,8 +2898,20 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public void close() {
+                boolean idle;
                 synchronized (lock) {
                     openClients.remove(this);
+                    idle = sized && plain == null;
+                }
+                if (idle) {
+                    // A real backend accepted the connection when it was opened and records its close.
+                    long number;
+                    synchronized (lock) {
+                        number = ++connections;
+                    }
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, number), Optional.empty()));
                 }
             }
         }
@@ -1429,6 +2931,9 @@ public final class ObservingBackend implements ClusterBackend {
             final long outputAfter;
             final long boundNanos;
             final boolean blackhole;
+            final int chunk;
+            final long gapNanos;
+            final long bytesPerSecond;
             long engagedAt;
             int sent;
             int processed;
@@ -1446,7 +2951,17 @@ public final class ObservingBackend implements ClusterBackend {
                 long out = -1;
                 long bound = 0;
                 boolean hole = false;
-                if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StopReading a) {
+                int fragment = 0;
+                long gap = 0;
+                long rate = 0;
+                if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.FragmentOutput a) {
+                    fragment = a.chunkBytes();
+                    gap = a.gap().toNanos();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.ThrottleOutput a) {
+                    rate = a.bytesPerSecond();
+                    bound = a.releaseAfter().toNanos();
+                } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StopReading a) {
                     in = 0;
                     bound = a.releaseAfter().toNanos();
                 } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.StallInput a) {
@@ -1465,6 +2980,24 @@ public final class ObservingBackend implements ClusterBackend {
                 this.outputAfter = out;
                 this.boundNanos = bound;
                 this.blackhole = hole;
+                this.chunk = fragment;
+                this.gapNanos = gap;
+                this.bytesPerSecond = rate;
+            }
+
+            private boolean paced() {
+                return chunk > 0 || bytesPerSecond > 0;
+            }
+
+            /** How much of what is queued a paced connection has written by {@code now}. */
+            private long pacedLimit(long now) {
+                if (engagedAt == 0) {
+                    return chunk > 0 ? chunk : Math.max(1, bytesPerSecond / 20);
+                }
+                long elapsed = now - engagedAt;
+                return chunk > 0
+                        ? chunk * (1 + elapsed / gapNanos)
+                        : Math.max(1, bytesPerSecond / 20) + (long) (bytesPerSecond * (elapsed / 1_000_000_000.0));
             }
 
             private long effectiveBound() {
@@ -1503,6 +3036,12 @@ public final class ObservingBackend implements ClusterBackend {
                         : (connectionFlaw == ConnectionFlaw.OUTPUT_BOUNDARY_IGNORED
                                 ? 0
                                 : outputAfter + (connectionFlaw == ConnectionFlaw.STALL_OUTPUT_LEAKS_EARLY ? 2 : 0));
+                if (paced() && !released && connectionFlaw != ConnectionFlaw.PACE_IGNORED) {
+                    if (queuedOut > 0 && engagedAt == 0) {
+                        engagedAt = now;
+                    }
+                    outLimit = pacedLimit(now);
+                }
                 if (queuedOut > outLimit && engagedAt == 0) {
                     engagedAt = now;
                 }
@@ -1561,7 +3100,11 @@ public final class ObservingBackend implements ClusterBackend {
                                     seen.add(new ConnectionTraffic.Reply.Arrival((int) inThisReply, arrival[1]));
                                 }
                             }
-                            return new ConnectionTraffic.Reply((int) Math.min(inReply, RESPONSE), complete, ended && !complete, seen);
+                            int bytes = (int) Math.min(inReply, RESPONSE);
+                            if (complete && paced() && connectionFlaw == ConnectionFlaw.PACE_LOSES_A_BYTE) {
+                                bytes--;
+                            }
+                            return new ConnectionTraffic.Reply(bytes, complete, ended && !complete, seen);
                         }
                     }
                     try {
@@ -1600,9 +3143,19 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         /** A client connects: the first rule with a count left, in arming order, refuses it at accept. */
-        ConnectionTraffic.Connection connectClient() {
+        ConnectionTraffic.Connection connectClient(int broker) {
             synchronized (lock) {
                 connectionNumber++;
+                if (advertised.contains(BrokerAvailabilityContract.SET_AVAILABILITY)
+                        && brokerAvailability != studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE
+                        && availabilityFlaw != AvailabilityFlaw.SERVES_WHILE_UNAVAILABLE) {
+                    // Refused by the availability gate: counted as Rejected, with no connection id and no request.
+                    rejectedConnections++;
+                    if (availabilityFlaw == AvailabilityFlaw.REJECTED_COUNTED_AS_ACCEPTED) {
+                        acceptedConnections++;
+                    }
+                    return new Client(true);
+                }
                 Refusal acting = null;
                 for (Refusal refusal : connectionRules.values()) {
                     if (refusal.remaining > 0 || connectionFlaw == ConnectionFlaw.NEVER_SPENT) {
@@ -1612,6 +3165,9 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 if (acting == null) {
                     Client served = new Client(false);
+                    served.id = "conn-a" + (++availabilityConnectionNumber);
+                    served.broker = broker;
+                    acceptedConnections++;
                     openClients.add(served);
                     return served;
                 }
@@ -1619,6 +3175,17 @@ public final class ObservingBackend implements ClusterBackend {
                 if (!(acting.rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.Refuse)) {
                     StallClient stalled = new StallClient(++connections, acting.rule.action());
                     stallClients.add(stalled);
+                    if (advertised.contains(ObservationCapabilities.CONNECTION_STALLED)
+                            && connectionFlaw != ConnectionFlaw.STALL_NOT_RECORDED) {
+                        Refusal held = acting;
+                        long stalledConnection = connections;
+                        record(seq -> new ScenarioEvent.ConnectionStalled(
+                                eventId(seq), seq, Instant.now(),
+                                connectionFlaw == ConnectionFlaw.STALL_NAMES_ANOTHER_RULE ? new RuleId("another-rule") : held.rule.id(),
+                                Optional.of(new ConnectionId("conn-stalled-" + stalledConnection)),
+                                connectionFlaw == ConnectionFlaw.STALL_WITHOUT_CAUSE
+                                        ? Optional.empty() : Optional.ofNullable(held.armedEvent)));
+                    }
                     return stalled;
                 }
                 String id = connectionFlaw == ConnectionFlaw.REFUSAL_REUSES_THE_CONNECTION_ID && lastRefusedConnection != null
@@ -1718,8 +3285,15 @@ public final class ObservingBackend implements ClusterBackend {
             final EventId observed;
             EventId cause;
             HoldOutcome outcome;
+            /** The retention bound of a response retained across the peer's close, empty for any other hold. */
+            final Optional<java.time.Duration> retain;
+            /** How the peer closed, as the double has seen it: 0 not, 1 an end of stream, 2 a reset. */
+            volatile int peer;
+            /** The double's own socket is made to fail. */
+            volatile boolean writeFails;
 
             Held(FaultRule rule, RequestId request, boolean response, HoldTraffic.Api api, long connection, Pending pending, EventId matched, EventId observed) {
+                this.retain = rule != null && rule.action() instanceof RuleAction.WithholdResponse w ? w.retainOnPeerClose() : Optional.empty();
                 this.rule = rule;
                 this.request = request;
                 this.id = new HoldId("hold-" + (++holdNumber));
@@ -1773,15 +3347,152 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
-        private boolean selectsHoldable(FaultRule rule, HoldTraffic.Api api) {
+        /** Starts the clock of the retention of a response across a peer close: past it, the response is dropped. */
+        private void startRetention(Held held) {
+            if (held.retain.isEmpty() || retentionFlaw == RetentionFlaw.RETENTION_NEVER_EXPIRES) {
+                return;
+            }
+            boundTimer.schedule(new java.util.TimerTask() {
+                @Override
+                public void run() {
+                    synchronized (lock) {
+                        if (closed || held.outcome != null) {
+                            return;
+                        }
+                        if (retentionFlaw == RetentionFlaw.RETENTION_EXPIRY_RELEASES) {
+                            resolve(held, HoldState.RELEASED, HoldCause.BOUND_EXPIRED);
+                        } else {
+                            resolve(held, HoldState.DISCARDED, retentionFlaw == RetentionFlaw.RETENTION_EXPIRY_IS_CONNECTION_LOST
+                                    ? HoldCause.CONNECTION_LOST : HoldCause.RETENTION_EXPIRED);
+                        }
+                    }
+                }
+            }, held.retain.get().toMillis());
+        }
+
+        /** One request of {@code key} whose response a rule may retain, and the raw peer that sent it. */
+        RetentionTraffic.RetainedPeer startRetained(int key) {
+            HoldTraffic.Api api = key == 0 ? HoldTraffic.Api.PRODUCE : key == 8 ? HoldTraffic.Api.OFFSET_COMMIT : null;
+            Pending pending = (Pending) startHoldable(api, key);
+            return new RetentionTraffic.RetainedPeer() {
+                @Override
+                public boolean answered() {
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
+                }
+
+                @Override
+                public boolean awaitAnswer(java.time.Duration timeout) {
+                    long deadline = System.nanoTime() + timeout.toNanos();
+                    while (pending.client == null && System.nanoTime() < deadline) {
+                        try {
+                            Thread.sleep(2);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
+                }
+
+                @Override
+                public void close() {
+                    peerCloses(pending, 1);
+                }
+
+                @Override
+                public void halfClose() {
+                    peerCloses(pending, 1);
+                }
+
+                @Override
+                public void reset() {
+                    peerCloses(pending, 2);
+                }
+
+                @Override
+                public void failBackendWrite(ClusterSession session) {
+                    synchronized (lock) {
+                        if (pending.held != null) {
+                            pending.held.writeFails = true;
+                        }
+                    }
+                }
+            };
+        }
+
+        /** The peer's end closes: a retained hold records it and stays; any other hold is lost with its connection. */
+        private void peerCloses(Pending pending, int kind) {
+            synchronized (lock) {
+                Held held = pending.held;
+                if (held == null) {
+                    return;
+                }
+                if (held.retain.isEmpty()) {
+                    pending.loseConnection();
+                    return;
+                }
+                held.peer = kind;
+                if (retentionFlaw != RetentionFlaw.PEER_CLOSE_NOT_RECORDED
+                        && advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, held.connection), Optional.empty()));
+                }
+                if (retentionFlaw == RetentionFlaw.PEER_CLOSE_DISCARDS && held.outcome == null) {
+                    resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+            }
+        }
+
+        /** What became of the write of a retained response that is released now, from what the double has seen of its peer. */
+        private ResponseDelivery deliveryOf(Held held) {
+            ResponseDelivery written = new ResponseDelivery(ResponseDelivery.Outcome.WRITTEN, Optional.empty(),
+                    ResponseDelivery.Attempt.ACCEPTED, Optional.empty());
+            int peer = held.peer;
+            if (peer != 0) {
+                if (retentionFlaw == RetentionFlaw.CLAIMS_WRITTEN_AFTER_CLOSE) {
+                    return written;
+                }
+                ResponseDelivery.PeerClose how = peer == 2 ? ResponseDelivery.PeerClose.RST : ResponseDelivery.PeerClose.FIN;
+                if (peer == 2) {
+                    return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(how),
+                            retentionFlaw == RetentionFlaw.RST_IS_ATTEMPTED
+                                    ? ResponseDelivery.Attempt.ACCEPTED : ResponseDelivery.Attempt.NOT_ATTEMPTED, Optional.empty());
+                }
+                if (held.writeFails) {
+                    return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(how),
+                            ResponseDelivery.Attempt.FAILED, Optional.of("closed"));
+                }
+                return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(how),
+                        retentionFlaw == RetentionFlaw.FIN_NOT_ATTEMPTED
+                                ? ResponseDelivery.Attempt.NOT_ATTEMPTED : ResponseDelivery.Attempt.ACCEPTED, Optional.empty());
+            }
+            if (held.writeFails) {
+                if (retentionFlaw == RetentionFlaw.WRITE_FAILURE_IS_WRITTEN) {
+                    return written;
+                }
+                if (retentionFlaw == RetentionFlaw.WRITE_FAILURE_IS_PEER_CLOSED) {
+                    return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.FIN),
+                            ResponseDelivery.Attempt.FAILED, Optional.of("closed"));
+                }
+                return new ResponseDelivery(ResponseDelivery.Outcome.WRITE_FAILED, Optional.empty(),
+                        ResponseDelivery.Attempt.FAILED, Optional.of("closed"));
+            }
+            return written;
+        }
+
+        private boolean selectsHoldable(FaultRule rule, int key) {
             var selector = rule.selector();
-            return selector.api().value() == api.key()
+            return selector.api().value() == key
                     && selector.topic().map("contract-topic"::equals).orElse(true)
                     && selector.partition().map(partition -> partition == 0).orElse(true)
                     && selector.group().map(OffsetCommitFaultContract.GROUP::equals).orElse(true);
         }
 
         private void applyEffect(HoldTraffic.Api api) {
+            if (api == null) {
+                return; // a read has no effect
+            }
             StateModel model = stateModel();
             synchronized (model) {
                 if (api == HoldTraffic.Api.PRODUCE) {
@@ -1799,6 +3510,9 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private void undoEffect(HoldTraffic.Api api) {
+            if (api == null) {
+                return;
+            }
             StateModel model = stateModel();
             synchronized (model) {
                 if (api == HoldTraffic.Api.PRODUCE) {
@@ -1826,8 +3540,199 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        // --- a parked Fetch (the pending-request predicate) ---
+
+        private final Map<RuleId, Integer> fetchCounts = new HashMap<>();
+        private final List<ParkedFetch> parkedFetches = new ArrayList<>();
+        private int fetchData;
+
+        /** One hand-written long-poll Fetch of the contract partition: observed once, then answered or parked until data arrives. */
+        private final class ParkedFetch implements PendingRequestContract.PendingFetch {
+            final RequestId request;
+            final EventId observed;
+            final long connection;
+            final Set<RuleId> armedAtArrival;
+            volatile PendingRequestContract.FetchAnswer answer;
+            EventId matchedBy;
+
+            ParkedFetch(RequestId request, EventId observed, long connection, Set<RuleId> armedAtArrival) {
+                this.request = request;
+                this.observed = observed;
+                this.connection = connection;
+                this.armedAtArrival = armedAtArrival;
+            }
+
+            @Override
+            public PendingRequestContract.FetchAnswer await(java.time.Duration timeout) {
+                long deadline = System.nanoTime() + timeout.toNanos();
+                while (answer == null && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (answer == null) {
+                    throw new AssertionError("the Fetch was not answered within " + timeout);
+                }
+                return answer;
+            }
+        }
+
+        PendingRequestContract.PendingFetch startParkedFetch() {
+            synchronized (lock) {
+                long connection = ++connections;
+                RequestId request = new RequestId("req-" + (++requests));
+                EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 1), (short) 11, 0,
+                        List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
+                        Optional.empty())));
+                Set<RuleId> armed = new java.util.HashSet<>();
+                armedRules.forEach(r -> armed.add(r.id()));
+                ParkedFetch fetch = new ParkedFetch(request, observed, connection, armed);
+                FaultRule acting = matchFetch(fetch, rule -> true);
+                if (acting != null) {
+                    answerFetchWithError(fetch, acting);
+                } else if (fetchData > 0) {
+                    answerFetchGenuinely(fetch);
+                } else {
+                    parkedFetches.add(fetch);
+                }
+                return fetch;
+            }
+        }
+
+        void dataArrivesForParkedFetches() {
+            synchronized (lock) {
+                fetchData++;
+                for (ParkedFetch fetch : List.copyOf(parkedFetches)) {
+                    parkedFetches.remove(fetch);
+                    if (pendingFlaw == PendingFlaw.OBSERVED_AGAIN_ON_WAKE) {
+                        record(seq -> new ScenarioEvent.RequestObserved(
+                                eventId(seq), seq, Instant.now(), fetch.request, new KafkaApiKey((short) 1), (short) 11, 0,
+                                List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                                java.util.OptionalInt.empty(), false,
+                                named(ObservationCapabilities.REQUEST_CONNECTION, fetch.connection), Optional.empty()));
+                    }
+                    // The rules armed before the Fetch arrived have counted it; only a rule armed since that asks for it is given it now.
+                    FaultRule acting = pendingFlaw == PendingFlaw.NEVER_ADOPTS ? null
+                            : matchFetch(fetch, rule -> pendingFlaw == PendingFlaw.ADOPTS_EVERY_RULE
+                                    || (rule.selector().includePending() && !fetch.armedAtArrival.contains(rule.id())));
+                    if (acting != null) {
+                        answerFetchWithError(fetch, acting);
+                    } else {
+                        answerFetchGenuinely(fetch);
+                    }
+                }
+            }
+        }
+
+        /** Counts the Fetch for every armed rule of Fetch that {@code counts} accepts, records the matches and returns the rule that acts. */
+        private FaultRule matchFetch(ParkedFetch fetch, java.util.function.Predicate<FaultRule> counts) {
+            FaultRule acting = null;
+            for (FaultRule rule : List.copyOf(armedRules)) {
+                if (rule.selector().api().value() != 1 || !counts.test(rule)) {
+                    continue;
+                }
+                int count = fetchCounts.merge(rule.id(), 1, Integer::sum);
+                boolean fires = count == rule.selector().occurrence().nth()
+                        || (pendingFlaw == PendingFlaw.RULE_NOT_SPENT_BY_THE_PARKED_FETCH && count > rule.selector().occurrence().nth());
+                if (!fires) {
+                    continue;
+                }
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), rule.id(), fetch.request, "cluster", Optional.of(fetch.observed), stamp(rule.id()))));
+                if (acting == null && rule.action() instanceof RuleAction.ReturnError) {
+                    acting = rule;
+                    fetch.matchedBy = matched;
+                }
+            }
+            return acting;
+        }
+
+        private void answerFetchWithError(ParkedFetch fetch, FaultRule rule) {
+            EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                    eventId(seq), seq, Instant.now(), rule.id(), fetch.request, RequestPhase.BEFORE_APPLY, "return-error",
+                    Optional.of(fetch.matchedBy), stamp(rule.id()))));
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                    named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection),
+                    Optional.of(pendingFlaw == PendingFlaw.ANSWER_NOT_ATTRIBUTED_TO_THE_FAULT ? fetch.observed : applied)));
+            if (pendingFlaw == PendingFlaw.ANSWERED_TWICE) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
+            }
+            int code = ((RuleAction.ReturnError) rule.action()).error().value();
+            fetch.answer = new PendingRequestContract.FetchAnswer(code, 0,
+                    pendingFlaw == PendingFlaw.ANSWER_CARRIES_RECORDS ? 40 : 0);
+        }
+
+        private void answerFetchGenuinely(ParkedFetch fetch) {
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                    named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
+            fetch.answer = new PendingRequestContract.FetchAnswer(0, 0, fetchData > 0 ? 40 : 0);
+        }
+
+        /** The response written for a held request that is answered with {@code code}: it reports that error for the partition. */
+        private void respondWithError(Held held, EventId cause, int code) {
+            if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                ResponseErrors errors = new ResponseErrors(
+                        Optional.empty(),
+                        List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(code))),
+                        false);
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), held.request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
+                        java.util.OptionalInt.empty(), named(ObservationCapabilities.RESPONSE_CONNECTION, held.connection),
+                        Optional.of(cause)));
+            }
+        }
+
         /** One request that a hold may hold: observed, matched, and held, or applied and answered. */
         HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api) {
+            return startHoldable(api, api.key());
+        }
+
+        /** One read request of {@code key} (ListOffsets, OffsetFetch or FindCoordinator): it can be held, and applying it changes nothing. */
+        ReadHoldContract.PendingRead startRead(int key) {
+            Pending pending = (Pending) startHoldable(null, key);
+            return new ReadHoldContract.PendingRead() {
+                @Override
+                public boolean finished() {
+                    return pending.client != null;
+                }
+
+                @Override
+                public boolean awaitAnswered(java.time.Duration timeout) {
+                    long deadline = System.nanoTime() + timeout.toNanos();
+                    while (pending.client == null && System.nanoTime() < deadline) {
+                        try {
+                            Thread.sleep(2);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
+                }
+
+                @Override
+                public int correlation() {
+                    return 7;
+                }
+
+                @Override
+                public Optional<Integer> answeredCorrelation() {
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED ? Optional.of(7) : Optional.empty();
+                }
+            };
+        }
+
+        private HoldTraffic.PendingRequest startHoldable(HoldTraffic.Api api, int key) {
             Pending pending = new Pending();
             synchronized (lock) {
                 if (api == HoldTraffic.Api.END_TXN) {
@@ -1841,14 +3746,14 @@ public final class ObservingBackend implements ClusterBackend {
                 long connection = ++connections;
                 RequestId request = new RequestId("req-" + (++requests));
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) api.key()), (short) 9, 0,
+                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) key), (short) 9, 0,
                         List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
                         Optional.empty())));
                 FaultRule acting = null;
                 EventId actingMatch = null;
                 for (FaultRule rule : List.copyOf(armedRules)) {
-                    if (!selectsHoldable(rule, api)
+                    if (!selectsHoldable(rule, key)
                             || holdCounts.merge(rule.id(), 1, Integer::sum) != rule.selector().occurrence().nth()) {
                         continue;
                     }
@@ -1899,10 +3804,14 @@ public final class ObservingBackend implements ClusterBackend {
                             "withhold-response", Optional.of(matched), stamp(rule.id()))));
                     held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
                             eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
+                    if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
+                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    }
                 }
                 holds.add(held);
                 pending.held = held;
                 startBound(held);
+                startRetention(held);
                 return pending;
             }
         }
@@ -1910,6 +3819,11 @@ public final class ObservingBackend implements ClusterBackend {
         /** Resolves a hold once: the first resolution decides, a later one returns it. Call with the lock held. */
         private HoldOutcome resolve(Held held, HoldState state, HoldCause why) {
             if (held.outcome != null) {
+                if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && held.response) {
+                    record(seq -> new ScenarioEvent.ResponseReleased(
+                            eventId(seq), seq, Instant.now(), held.id, held.request, held.outcome.state(), held.outcome.cause(),
+                            Optional.of(held.cause)));
+                }
                 if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && !held.response) {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
                             eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
@@ -1922,19 +3836,31 @@ public final class ObservingBackend implements ClusterBackend {
                     held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
                     return new HoldOutcome(held.id, held.request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
                 }
+                if (retentionFlaw == RetentionFlaw.REPEATED_RELEASE_DROPS_DELIVERY && held.outcome.delivery().isPresent()) {
+                    return new HoldOutcome(held.id, held.request, held.outcome.state(), held.outcome.cause());
+                }
                 return held.outcome;
             }
-            held.outcome = new HoldOutcome(held.id, held.request, state, why);
+            ResponseDelivery delivery = held.response && state == HoldState.RELEASED && held.retain.isPresent() ? deliveryOf(held) : null;
+            held.outcome = new HoldOutcome(held.id, held.request, state, why, Optional.ofNullable(delivery));
             if (held.response) {
+                // A retained response's release is recorded when its write attempt has ended, before the response it describes.
+                Optional<ResponseDelivery> recorded = retentionFlaw == RetentionFlaw.EVENT_WITHOUT_DELIVERY
+                        ? Optional.empty() : Optional.ofNullable(delivery);
                 record(seq -> new ScenarioEvent.ResponseReleased(
-                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause)));
+                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause), recorded));
                 if (state == HoldState.RELEASED) {
                     if (holdFlaw == HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
                         applyEffect(held.api);
                     }
-                    // A response that was withheld is written as the request's own: its cause is the request.
-                    respond(held, held.observed);
-                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    if (delivery == null || delivery.claimsWrite() || retentionFlaw == RetentionFlaw.CLAIMS_WRITTEN_AFTER_CLOSE) {
+                        // A response that was withheld is written as the request's own: its cause is the request.
+                        respond(held, held.observed);
+                        held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    } else {
+                        // The backend attempted, or could not, and claims no delivery: the request was never answered.
+                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    }
                 } else {
                     if (holdFlaw == HoldFlaw.LOSS_UNDOES_THE_EFFECT) {
                         undoEffect(held.api);
@@ -1950,7 +3876,21 @@ public final class ObservingBackend implements ClusterBackend {
                 record(seq -> new ScenarioEvent.RequestHoldResolved(
                         eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
                         new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause), stampArming(held.arming)));
-                if (state == HoldState.RELEASED) {
+                boolean answers = held.rule.action() instanceof RuleAction.HoldRequest h && h.answerOnRelease().isPresent();
+                if (state == HoldState.RELEASED && answers) {
+                    // Released, a hold that answers is not processed: the client is told the rule's error and the effect never happens.
+                    if (holdFlaw == HoldFlaw.ANSWER_PROCESSES_THE_REQUEST || holdFlaw == HoldFlaw.ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT) {
+                        applyEffect(held.api);
+                    }
+                    if (holdFlaw == HoldFlaw.ANSWER_NEVER_SENT) {
+                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    } else {
+                        respondWithError(held, holdFlaw == HoldFlaw.ANSWER_NOT_ATTRIBUTED_TO_THE_HOLD ? held.observed : held.cause,
+                                ((RuleAction.HoldRequest) held.rule.action()).answerOnRelease().orElseThrow().value());
+                        held.pending.client = holdFlaw == HoldFlaw.ANSWER_IS_THE_GENUINE_ACKNOWLEDGEMENT
+                                ? HoldTraffic.Outcome.ACKNOWLEDGED : HoldTraffic.Outcome.FAILED;
+                    }
+                } else if (state == HoldState.RELEASED) {
                     if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION && holdFlaw != HoldFlaw.APPLIES_WHILE_HELD) {
                         applyEffect(held.api);
                     }
@@ -1976,6 +3916,11 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private List<HoldOutcome> releaseHolds(RuleId rule) {
+            java.util.concurrent.CountDownLatch inFlight = heldMetadata.remove(rule);
+            if (inFlight != null) {
+                inFlight.countDown();
+                return List.of();
+            }
             synchronized (lock) {
                 List<Held> mine = holds.stream()
                         .filter(h -> h.rule.id().equals(rule))
@@ -1993,6 +3938,479 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 return outcomes;
             }
+        }
+
+        // --- response patches ---
+
+        private final java.util.Set<RuleId> spentPatches = new java.util.HashSet<>();
+
+        /** What the genuine Metadata answer reports: two brokers, partition 0 led by broker 0 with no error. */
+        ResponsePatchContract.MetadataAnswer metadata() {
+            FaultRule held = heldMetadataRule();
+            if (held != null) {
+                String name = ((RuleAction.WithholdResponse) held.action()).replaceWithSnapshot().orElseThrow();
+                if (snapshotFlaw != SnapshotFlaw.HELD_REQUEST_ANSWERED_AT_ONCE) {
+                    java.util.concurrent.CountDownLatch released = new java.util.concurrent.CountDownLatch(1);
+                    heldMetadata.put(held.id(), released);
+                    try {
+                        released.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                ResponsePatchContract.MetadataAnswer snapshot = lazySnapshots.contains(name) || snapshotFlaw == SnapshotFlaw.REPLAY_ANSWERS_FRESH
+                        ? currentMetadata() : metadataSnapshots.get(name);
+                return snapshot;
+            }
+            Map<Integer, String> brokers = reportedBrokers();
+            int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
+            int error = 0;
+            java.util.List<Integer> replicas = java.util.List.of(leader);
+            java.util.List<Integer> isr = java.util.List.of(leader);
+            ResponsePatchContract.MetadataAnswer replayed = null;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.METADATA)) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
+                    metadataSnapshots.put(capture.snapshot(), new ResponsePatchContract.MetadataAnswer(
+                            brokers, leader, error, replicas, isr));
+                    if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
+                        leader = -1;
+                    }
+                }
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
+                    if (snapshotFlaw == SnapshotFlaw.REPLAY_FREEZES_THE_CLUSTER) {
+                        synchronized (lock) {
+                            frozen = true;
+                        }
+                    }
+                    if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {
+                        replayed = metadataSnapshots.get(replay.snapshot());
+                    }
+                }
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionReplicas set) {
+                    replicas = set.replicas();
+                    isr = set.isr();
+                }
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker drop) {
+                    brokers.remove(drop.broker());
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.RewriteBroker rewrite) {
+                    brokers.put(rewrite.broker(), rewrite.host() + ":" + rewrite.port());
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionLeader set) {
+                    leader = set.leader();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError set) {
+                    error = set.error().value();
+                }
+            }
+            if (snapshotFlaw == SnapshotFlaw.EVERY_ANSWER_IS_CAPTURED) {
+                for (String name : metadataSnapshots.keySet()) {
+                    metadataSnapshots.put(name, new ResponsePatchContract.MetadataAnswer(brokers, leader, error, replicas, isr));
+                }
+            }
+            if (replayed != null) {
+                return replayed;
+            }
+            return new ResponsePatchContract.MetadataAnswer(brokers, leader, error, replicas, isr);
+        }
+
+        /** What a client reads back for one request of {@code api}: the frame, genuine or spoiled by the rule that selected it. */
+        FrameCorruptionContract.Answer corruptionAnswer(int api) {
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) api))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame corrupt) {
+                    switch (corrupt.mode()) {
+                        case WRONG_CORRELATION_ID:
+                            return new FrameCorruptionContract.Answer(true, 2, true);
+                        case GARBAGE_BODY:
+                            return new FrameCorruptionContract.Answer(true, 1, false);
+                        default:
+                            return new FrameCorruptionContract.Answer(false, 0, false);
+                    }
+                }
+            }
+            return new FrameCorruptionContract.Answer(true, 1, true);
+        }
+
+        /** The error the answer to one FindCoordinator for the contract's group reports; the cluster itself never errs. */
+        int findCoordinatorError() {
+            int error = 0;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 10))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetCoordinatorError set
+                        && set.key().equals(ResponsePatchContract.GROUP)) {
+                    error = set.error().value();
+                }
+            }
+            return error;
+        }
+
+        private final Map<TopicPartition, Integer> leaders = new java.util.HashMap<>();
+        private final Map<String, ResponsePatchContract.MetadataAnswer> metadataSnapshots = new java.util.HashMap<>();
+        private final Map<String, Integer> coordinatorSnapshots = new java.util.HashMap<>();
+        private final java.util.Set<String> lazySnapshots = new java.util.HashSet<>(); // acquisitions the flaw defers to the use
+        private final Map<RuleId, java.util.concurrent.CountDownLatch> heldMetadata = new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.Set<RuleId> spentWithholds = new java.util.HashSet<>();
+
+        /** The Metadata answer as the cluster gives it now, with no rule applied: what an acquisition keeps. */
+        private ResponsePatchContract.MetadataAnswer currentMetadata() {
+            int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
+            return new ResponsePatchContract.MetadataAnswer(reportedBrokers(), leader, 0, java.util.List.of(leader), java.util.List.of(leader));
+        }
+
+        /** An explicit capture: the backend asks its own cluster now and keeps the answer, and says that it did. */
+        void acquireSnapshot(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot acquire) {
+            if (acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf) {
+                if (snapshotFlaw == SnapshotFlaw.ACQUISITION_TAKES_THE_LATER_ANSWER) {
+                    lazySnapshots.add(acquire.snapshot());
+                } else {
+                    metadataSnapshots.put(acquire.snapshot(), currentMetadata());
+                }
+            } else {
+                coordinatorSnapshots.put(acquire.snapshot(), Math.floorMod(((studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation
+                        .AcquireResponseSnapshot.Source.CoordinatorOf) acquire.source()).group().hashCode() + coordinatorEpoch, 3));
+            }
+            if (snapshotFlaw != SnapshotFlaw.ACQUISITION_NOT_RECORDED) {
+                record(seq -> new ScenarioEvent.ResponseSnapshotAcquired(
+                        eventId(seq), seq, Instant.now(), acquire.snapshot(),
+                        acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf
+                                ? 3 : 10,
+                        12, Optional.empty()));
+            }
+        }
+
+        /** The armed rule that withholds the next Metadata answer and replaces it with a snapshot, or null. */
+        private FaultRule heldMetadataRule() {
+            synchronized (lock) {
+                for (FaultRule candidate : armedRules) {
+                    if (candidate.action() instanceof RuleAction.WithholdResponse w && w.replaceWithSnapshot().isPresent()
+                            && candidate.selector().api().equals(KnownKafkaIds.METADATA) && spentWithholds.add(candidate.id())) {
+                        return candidate;
+                    }
+                }
+                return null;
+            }
+        }
+        private int coordinatorEpoch;
+
+        private boolean forwarding;
+        private final java.util.Set<String> createdTopics = new java.util.HashSet<>();
+
+        /** The controller of the double's three brokers: the last, as a cluster picks it at start. */
+        int controllerNode() {
+            return 2;
+        }
+
+        /**
+         * One CreateTopics a client sent to {@code broker}: the controller serves it; another broker answers NOT_CONTROLLER, or, while
+         * delegation is on, has the controller execute it and records that it did, caused by the request.
+         */
+        int createTopicAt(int broker, String topic) {
+            long requestNumber;
+            long connection;
+            boolean delegate;
+            synchronized (lock) {
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                delegate = broker != controllerNode() && forwarding && delegationFlaw != DelegationFlaw.FORWARDING_IGNORED;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 19), (short) 5, broker, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            boolean served = broker == controllerNode();
+            if (!served && !delegate) {
+                return ControllerContract.NOT_CONTROLLER;
+            }
+            if (delegate || delegationFlaw == DelegationFlaw.RECORDED_FOR_THE_CONTROLLER_TOO) {
+                boolean wrong = delegationFlaw == DelegationFlaw.NAMES_THE_WRONG_BROKERS;
+                if (delegationFlaw != DelegationFlaw.NOT_RECORDED) {
+                    int times = delegationFlaw == DelegationFlaw.RECORDED_TWICE ? 2 : 1;
+                    for (int i = 0; i < times; i++) {
+                        record(seq -> new ScenarioEvent.ControllerRequestDelegated(
+                                eventId(seq), seq, Instant.now(), request, 19, wrong ? controllerNode() : broker,
+                                wrong ? broker : controllerNode(), Optional.of(observed)));
+                    }
+                }
+            }
+            synchronized (lock) {
+                if (delegationFlaw == DelegationFlaw.THE_CONTROLLER_DOES_NOT_EXECUTE_IT) {
+                    return 0;
+                }
+                return createdTopics.add(topic) ? 0 : 36; // TOPIC_ALREADY_EXISTS
+            }
+        }
+
+        /** The coordinator of a group as a client learns it from one FindCoordinator, as captured or replayed by a patch. */
+        int coordinatorOf(String group) {
+            int node;
+            synchronized (lock) {
+                node = Math.floorMod(group.hashCode() + coordinatorEpoch, 3);
+            }
+            Integer replayed = null;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 10))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
+                    coordinatorSnapshots.put(capture.snapshot(), node);
+                    if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
+                        node = -1;
+                    }
+                }
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
+                    if (snapshotFlaw == SnapshotFlaw.REPLAY_FREEZES_THE_CLUSTER) {
+                        synchronized (lock) {
+                            frozen = true;
+                        }
+                    }
+                    if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {
+                        replayed = coordinatorSnapshots.get(replay.snapshot());
+                    }
+                }
+            }
+            if (snapshotFlaw == SnapshotFlaw.EVERY_ANSWER_IS_CAPTURED) {
+                for (String name : coordinatorSnapshots.keySet()) {
+                    coordinatorSnapshots.put(name, node);
+                }
+            }
+            return replayed != null ? replayed : node;
+        }
+
+        int leaderOf(TopicPartition partition) {
+            synchronized (lock) {
+                return leaders.getOrDefault(partition, 0);
+            }
+        }
+
+        private long logEnd;
+        private final Map<String, long[]> snapshots = new java.util.HashMap<>();
+        private boolean frozen;
+
+        /** The high watermark and the last stable offset the answer to one Fetch reports: the log's end, as patched or replayed. */
+        long[] fetchOffsets() {
+            long end;
+            synchronized (lock) {
+                end = logEnd;
+            }
+            long[] offsets = {end, end, -1};
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) 1))) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark set) {
+                    offsets[0] = set.offset();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset set) {
+                    offsets[1] = set.offset();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica set) {
+                    offsets[2] = set.replica();
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse capture) {
+                    snapshots.put(capture.snapshot(), offsets.clone());
+                    if (snapshotFlaw == SnapshotFlaw.CAPTURE_SWALLOWS_THE_ANSWER) {
+                        offsets = new long[] {0, 0, -1};
+                    }
+                } else if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse replay) {
+                    if (snapshotFlaw != SnapshotFlaw.REPLAY_ANSWERS_FRESH) {
+                        offsets = snapshots.get(replay.snapshot()).clone();
+                    }
+                    if (snapshotFlaw == SnapshotFlaw.REPLAY_FREEZES_THE_CLUSTER) {
+                        frozen = true;
+                    }
+                }
+            }
+            if (snapshotFlaw == SnapshotFlaw.EVERY_ANSWER_IS_CAPTURED) {
+                for (String name : snapshots.keySet()) {
+                    snapshots.put(name, offsets.clone());
+                }
+            }
+            return offsets;
+        }
+
+        private int driftedThrottle;
+        private final java.util.List<Integer> driftedReplicas = new java.util.ArrayList<>();
+
+        /**
+         * What the answer to one hand-written request of {@code api} reports, as named fields (see
+         * {@link ResponsePatchContract.PatchTraffic#reported}): the cluster's own state, then the patches of the rule that selected
+         * the request, in order. The double's cluster is one broker's log end and leader; a patch never changes it.
+         */
+        java.util.Map<String, String> reported(int api, String topic) {
+            long end;
+            synchronized (lock) {
+                end = logEnd;
+                if (api == 0 && !frozen) {
+                    logEnd++;
+                }
+            }
+            java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+            int leader = leaderOf(new TopicPartition(ResponsePatchContract.TOPIC, 0));
+            switch (api) {
+                case 3:
+                    m.put("topicError", "0");
+                    m.put("partitionCount", "1");
+                    m.put("leader", Integer.toString(leader));
+                    m.put("leaderEpoch", "5");
+                    m.put("replicas", Integer.toString(leader) + (patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER
+                            ? driftedReplicas.stream().map(r -> "," + r).collect(java.util.stream.Collectors.joining()) : ""));
+                    m.put("isr", Integer.toString(leader));
+                    m.put("offline", "");
+                    break;
+                case 1:
+                    m.put("partitionError", "0");
+                    m.put("hwm", Long.toString(end));
+                    m.put("lso", Long.toString(end));
+                    m.put("logStart", "0");
+                    m.put("recordBytes", end > 0 ? "70" : "0");
+                    m.put("preferred", "-1");
+                    break;
+                case 0:
+                    m.put("partitionError", "0");
+                    break;
+                case 19:
+                    m.put("topicError", "36");
+                    break;
+                default:
+                    throw new AssertionError("the double reports nothing of API " + api);
+            }
+            m.put("throttle", Integer.toString(patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER ? driftedThrottle : 0));
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(new KafkaApiKey((short) api), topic)) {
+                switch (patch.kind()) {
+                    case "set-topic-error" -> {
+                        var set = (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetTopicError) patch;
+                        if (api == 3 && set.topic().equals(topic)) {
+                            m.put("topicError", Integer.toString(set.error().value()));
+                            m.put("partitionCount", "0");
+                            for (String f : List.of("leader", "leaderEpoch", "replicas", "isr", "offline")) {
+                                m.put(f, "-");
+                            }
+                        }
+                    }
+                    case "set-leader-epoch" -> m.put("leaderEpoch", Integer.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch) patch).epoch()));
+                    case "append-partition-replicas" -> {
+                        var set = (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas) patch;
+                        m.put("replicas", m.get("replicas") + set.replicas().stream().map(r -> "," + r)
+                                .collect(java.util.stream.Collectors.joining()));
+                        if (patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER) {
+                            driftedReplicas.addAll(set.replicas());
+                        }
+                    }
+                    case "set-offline-replicas" -> m.put("offline", ((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas) patch)
+                            .replicas().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
+                    case "set-partition-error" -> {
+                        if (api != 3) {
+                            m.put("partitionError", Integer.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError) patch).error().value()));
+                        }
+                    }
+                    case "set-log-start-offset" -> m.put("logStart", Long.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLogStartOffset) patch).offset()));
+                    case "strip-records" -> m.put("recordBytes", "0");
+                    case "set-throttle" -> {
+                        int millis = ((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle) patch).millis();
+                        m.put("throttle", Integer.toString(millis));
+                        if (patchFlaw == PatchFlaw.PATCH_CHANGES_THE_CLUSTER) {
+                            driftedThrottle = millis;
+                        }
+                    }
+                    case "set-high-watermark" -> m.put("hwm", Long.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark) patch).offset()));
+                    case "set-last-stable-offset" -> m.put("lso", Long.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset) patch).offset()));
+                    default -> { }
+                }
+            }
+            return m;
+        }
+
+        /** The throttle time of the answer to one Produce. */
+        int produceThrottle() {
+            synchronized (lock) {
+                if (!frozen) {
+                    logEnd++;
+                }
+            }
+            int throttle = 0;
+            for (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch patch : handlePatchable(KnownKafkaIds.PRODUCE)) {
+                if (patch instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle set) {
+                    throttle = set.millis();
+                }
+            }
+            return throttle;
+        }
+
+        /**
+         * One request of {@code api}, with the armed rule that patches its answer: the events a backend records and the patches
+         * that apply to this one answer. A rule patches one answer and is then spent.
+         */
+        private List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> handlePatchable(KafkaApiKey api) {
+            return handlePatchable(api, null);
+        }
+
+        /** As above for a request that names {@code topic} (Metadata), which a rule that selects a topic is matched by. */
+        private List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> handlePatchable(KafkaApiKey api, String topic) {
+            long requestNumber;
+            long connection;
+            FaultRule rule = null;
+            synchronized (lock) {
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule candidate : armedRules) {
+                    if (candidate.action() instanceof RuleAction.PatchResponse && candidate.selector().api().equals(api)
+                            && (patchFlaw == PatchFlaw.PATCH_PERSISTS
+                                    || candidate.selector().occurrence().isPersistent() && patchFlaw != PatchFlaw.PERSISTENT_RULE_FIRES_ONCE
+                                    || !spentPatches.contains(candidate.id()))
+                            && (topic == null || patchFlaw == PatchFlaw.TOPIC_SELECTOR_MATCHES_EVERY_METADATA_REQUEST
+                                    || candidate.selector().topic().isEmpty() || candidate.selector().topic().get().equals(topic))) {
+                        rule = candidate;
+                        break;
+                    }
+                }
+                if (rule != null) {
+                    spentPatches.add(rule.id());
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, api, (short) 9, 0, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            EventId cause = observed;
+            FaultRule patched = patchFlaw == PatchFlaw.IGNORES_THE_PATCH ? null : rule;
+            if (rule != null) {
+                FaultRule matchedRule = rule;
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        stamp(matchedRule.id()))));
+                cause = matched;
+                if (patched != null && patchFlaw != PatchFlaw.NO_FAULT_APPLIED) {
+                    RequestPhase phase = patchFlaw == PatchFlaw.WRONG_PHASE ? RequestPhase.BEFORE_APPLY : RequestPhase.BEFORE_SEND;
+                    EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                            matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                    if (patchFlaw != PatchFlaw.RESPONSE_NOT_ATTRIBUTED) {
+                        cause = applied;
+                    }
+                }
+            }
+            EventId responseCause = cause;
+            List<studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch> patches =
+                    patched == null ? List.of() : ((RuleAction.PatchResponse) patched.action()).patches();
+            boolean truncated = patches.stream().anyMatch(p -> p instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame c
+                    && c.mode() == studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE);
+            boolean spoiledWhole = !truncated && patches.stream()
+                    .anyMatch(p -> p instanceof studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame);
+            if (truncated && corruptionFlaw != CorruptionFlaw.TRUNCATION_RECORDED_AS_A_RESPONSE) {
+                // Half a frame is not a response: what is recorded is the loss of the connection it ended.
+                record(seq -> new ScenarioEvent.ConnectionClosed(
+                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                        named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection),
+                        corruptionFlaw == CorruptionFlaw.TRUNCATION_CLOSE_UNATTRIBUTED ? Optional.empty() : Optional.of(responseCause)));
+                synchronized (lock) {
+                    current = 0; // the connection is gone; the next request arrives on a new one
+                }
+            } else if (!(spoiledWhole && corruptionFlaw == CorruptionFlaw.WHOLE_FRAME_NOT_RECORDED)) {
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(produceErrors(Optional.empty())) : Optional.empty(),
+                        java.util.OptionalInt.of(60),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                        Optional.of(responseCause)));
+            }
+            return patches;
         }
 
         // --- traffic ---
@@ -2037,12 +4455,348 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         /** A Produce of one record with a value of {@code payload} bytes: a 100-byte frame plus the payload. */
+        private ObservationTraffic.ProduceResult lastProduce = ObservationTraffic.ProduceResult.ok();
+        private final Map<RuleId, Integer> lifetimeMatches = new java.util.HashMap<>();
+
+        private final Map<RuleId, Integer> adminMatches = new java.util.HashMap<>();
+
+        /**
+         * One administration operation as a client does it: a request, and, when the answer is an error a client retries, the
+         * request again, until it is answered or the client gives up after four tries.
+         */
+        AdminFaultContract.Outcome adminRun(int api) {
+            KafkaApiKey key = new KafkaApiKey((short) api);
+            for (int attempt = 1; attempt <= 4; attempt++) {
+                long requestNumber;
+                long connection;
+                FaultRule rule = null;
+                synchronized (lock) {
+                    requestNumber = ++requests;
+                    if (current == 0) {
+                        current = ++connections;
+                    }
+                    connection = current;
+                    for (FaultRule candidate : armedRules) {
+                        if (!(candidate.action() instanceof RuleAction.ReturnError) || !candidate.selector().api().equals(key)
+                                || adminFlaw == AdminFlaw.IGNORES_THE_RULE) {
+                            continue;
+                        }
+                        int n = adminMatches.merge(candidate.id(), 1, Integer::sum);
+                        int nth = adminFlaw == AdminFlaw.IGNORES_THE_OCCURRENCE ? 1 : candidate.selector().occurrence().nth();
+                        if (n == nth || (adminFlaw == AdminFlaw.FIRES_EVERY_TIME && n >= nth)) {
+                            rule = candidate;
+                            break;
+                        }
+                    }
+                }
+                RequestId request = new RequestId("req-" + requestNumber);
+                EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, key, (short) 5, 0, List.of(), false,
+                        Optional.empty(), Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.of(100), false,
+                        named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+                EventId cause = observed;
+                Optional<KafkaErrorCode> answered = Optional.empty();
+                if (rule != null) {
+                    FaultRule matchedRule = rule;
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                            stamp(matchedRule.id()))));
+                    RequestPhase phase = adminFlaw == AdminFlaw.WRONG_PHASE
+                            ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
+                    cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                            matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                    answered = Optional.of(((RuleAction.ReturnError) rule.action()).error());
+                }
+                EventId responseCause = cause;
+                Optional<KafkaErrorCode> told = answered;
+                record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        has(ObservationCapabilities.RESPONSE_ERRORS) && !(adminFlaw == AdminFlaw.RESPONSE_ERRORS_OMITTED && told.isPresent())
+                                ? Optional.of(produceErrors(told)) : Optional.empty(),
+                        java.util.OptionalInt.of(60),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                        Optional.of(responseCause)));
+                if (answered.isEmpty()) {
+                    return AdminFaultContract.Outcome.done();
+                }
+                int code = answered.get().value();
+                if (!(api == 1 ? FetchFaultContract.FETCH_RETRIED : api == AdminFaultContract.PUSH_TELEMETRY ? Set.<Integer>of() : AdminFaultContract.ADMIN_RETRIED).contains(code)) {
+                    return AdminFaultContract.Outcome.error(code);
+                }
+            }
+            return AdminFaultContract.Outcome.error(api == 1 ? 6 : 41);
+        }
+
+        private final Map<RuleId, Integer> partialMatches = new java.util.HashMap<>();
+        private final long[] partialHighWatermark = new long[2];
+        private final Map<String, Map<Integer, Long>> partialCommits = new java.util.HashMap<>();
+        private boolean partialUsed;
+
+        /**
+         * One request that addresses partitions 0 and 1 of {@code contract-topic}: a rule that fails partition 0 before the
+         * request is applied lets partition 1 through, and what the client is told for each partition is returned.
+         */
+        Map<Integer, Integer> partialRun(int api, String group, long offset0, long offset1) {
+            KafkaApiKey key = new KafkaApiKey((short) api);
+            long requestNumber;
+            long connection;
+            FaultRule rule = null;
+            synchronized (lock) {
+                partialUsed = true;
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule candidate : armedRules) {
+                    if (!(candidate.action() instanceof RuleAction.ReturnPartitionError) || !candidate.selector().api().equals(key)) {
+                        continue;
+                    }
+                    int n = partialMatches.merge(candidate.id(), 1, Integer::sum);
+                    int nth = candidate.selector().occurrence().nth();
+                    if (n == nth || (partialFlaw == PartialFlaw.FIRES_EVERY_TIME && n >= nth)) {
+                        rule = candidate;
+                        break;
+                    }
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, key, (short) 5, 0, List.of(CONTRACT_PARTITION), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            EventId cause = observed;
+            int code = 0;
+            if (rule != null) {
+                FaultRule matchedRule = rule;
+                code = ((RuleAction.ReturnPartitionError) rule.action()).error().value();
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        stamp(matchedRule.id()))));
+                RequestPhase phase = partialFlaw == PartialFlaw.WRONG_PHASE
+                        ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
+                EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                        matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                cause = partialFlaw == PartialFlaw.RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT ? observed : applied;
+            }
+            int failed = rule == null ? 0 : code;
+            int told0 = failed;
+            int told1 = partialFlaw == PartialFlaw.FAILS_BOTH_PARTITIONS ? failed : 0;
+            synchronized (lock) {
+                boolean apply0 = told0 == 0 || partialFlaw == PartialFlaw.APPLIES_THE_FAILED_PARTITION;
+                boolean apply1 = told1 == 0 && partialFlaw != PartialFlaw.DROPS_THE_OTHER_PARTITION;
+                if (api == 0) {
+                    partialHighWatermark[0] += apply0 ? 1 : 0;
+                    partialHighWatermark[1] += apply1 ? 1 : 0;
+                } else {
+                    Map<Integer, Long> commits = partialCommits.computeIfAbsent(group, g -> new java.util.TreeMap<>());
+                    if (apply0) {
+                        commits.put(0, offset0);
+                    }
+                    if (apply1) {
+                        commits.put(1, offset1);
+                    }
+                }
+            }
+            List<ResponseErrors.EntityError> entities = new ArrayList<>();
+            entities.add(new ResponseErrors.EntityError(
+                    new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(told0)));
+            if (partialFlaw != PartialFlaw.RESPONSE_REPORTS_ONE_ENTITY) {
+                entities.add(new ResponseErrors.EntityError(
+                        new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved("contract-topic"), 1)), KafkaErrorCode.of(told1)));
+            }
+            EventId responseCause = cause;
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    has(ObservationCapabilities.RESPONSE_ERRORS)
+                            ? Optional.of(new ResponseErrors(Optional.empty(), entities, false)) : Optional.empty(),
+                    java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(responseCause)));
+            return Map.of(0, told0, 1, told1);
+        }
+
+        /**
+         * One OffsetFetch of version 8 naming {@code groups}: a rule that selects one of them fails that group's entry before the
+         * request is applied and the others are fetched normally; what the client is told for each group is returned, in order.
+         */
+        Map<String, PartialErrorContract.PartialErrorTraffic.GroupEntry> groupRun(List<String> groups) {
+            KafkaApiKey key = new KafkaApiKey((short) 9);
+            long requestNumber;
+            long connection;
+            FaultRule rule = null;
+            synchronized (lock) {
+                partialUsed = true;
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+                for (FaultRule candidate : armedRules) {
+                    if (!(candidate.action() instanceof RuleAction.ReturnPartitionError) || !candidate.selector().api().equals(key)) {
+                        continue;
+                    }
+                    boolean named = candidate.selector().group().map(groups::contains).orElse(true);
+                    if (partialFlaw == PartialFlaw.MATCHES_NO_BATCHED_GROUP && groups.size() > 1) {
+                        named = false;
+                    }
+                    if (!named) {
+                        continue;
+                    }
+                    int n = partialMatches.merge(candidate.id(), 1, Integer::sum);
+                    int nth = candidate.selector().occurrence().nth();
+                    if (n == nth || (partialFlaw == PartialFlaw.FIRES_EVERY_TIME && n >= nth)) {
+                        rule = candidate;
+                        break;
+                    }
+                }
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, key, (short) 8, 0, List.of(CONTRACT_PARTITION), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            EventId cause = observed;
+            int code = 0;
+            String failedGroup = null;
+            if (rule != null) {
+                FaultRule matchedRule = rule;
+                code = ((RuleAction.ReturnPartitionError) rule.action()).error().value();
+                failedGroup = rule.selector().group().orElse(null);
+                EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        stamp(matchedRule.id()))));
+                RequestPhase phase = partialFlaw == PartialFlaw.WRONG_PHASE
+                        ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
+                EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
+                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                        matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
+                cause = partialFlaw == PartialFlaw.RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT ? observed : applied;
+            }
+            Map<String, PartialErrorContract.PartialErrorTraffic.GroupEntry> told = new java.util.LinkedHashMap<>();
+            List<ResponseErrors.EntityError> entities = new ArrayList<>();
+            synchronized (lock) {
+                for (String group : groups) {
+                    boolean failed = rule != null && (group.equals(failedGroup) || partialFlaw == PartialFlaw.FAILS_BOTH_PARTITIONS);
+                    boolean fetched = !failed && !(rule != null && partialFlaw == PartialFlaw.DROPS_THE_OTHER_PARTITION && !group.equals(failedGroup));
+                    boolean offsetShown = fetched || partialFlaw == PartialFlaw.APPLIES_THE_FAILED_PARTITION;
+                    long offset = offsetShown ? partialCommits.getOrDefault(group, Map.of()).getOrDefault(0, -1L) : -1;
+                    int told0 = failed ? code : 0;
+                    told.put(group, new PartialErrorContract.PartialErrorTraffic.GroupEntry(told0, offset));
+                    if (partialFlaw != PartialFlaw.RESPONSE_REPORTS_ONE_ENTITY || entities.isEmpty()) {
+                        entities.add(new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(group), KafkaErrorCode.of(told0)));
+                    }
+                }
+            }
+            EventId responseCause = cause;
+            record(seq -> new ScenarioEvent.ResponseWritten(
+                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    has(ObservationCapabilities.RESPONSE_ERRORS)
+                            ? Optional.of(new ResponseErrors(Optional.empty(), entities, false)) : Optional.empty(),
+                    java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(responseCause)));
+            return told;
+        }
+
+        /** The partition offsets of the two partitions the partial error traffic writes, as the double holds them. */
+        private StateValue partialOffsets(StateQuery.PartitionOffsets asked) {
+            Map<TopicPartition, StateValue.PartitionOffset> offsets = new HashMap<>();
+            for (TopicPartition partition : asked.partitions()) {
+                if (!partition.topic().equals("contract-topic") || partition.partition() > 1) {
+                    throw new BackendError.NotFound("no partition " + partition);
+                }
+                long end = partialHighWatermark[partition.partition()];
+                offsets.put(partition, new StateValue.PartitionOffset(0, end, OptionalLong.of(end)));
+            }
+            return new StateValue.PartitionOffsetsValue(offsets);
+        }
+
+        private StateValue partialCommitted(StateQuery.CommittedOffsets asked) {
+            Map<TopicPartition, Long> offsets = new HashMap<>();
+            partialCommits.getOrDefault(asked.group(), Map.of()).forEach(
+                    (partition, offset) -> offsets.put(new TopicPartition("contract-topic", partition), offset));
+            return new StateValue.CommittedOffsetsValue(offsets);
+        }
+
+        /** The topic's {@code max.message.bytes}, 0 when it has none. */
+        private int maxMessageBytes;
+        private long recordsInTheLog;
+
+        /** A Produce of one record of {@code payload} bytes, a frame of 100 bytes around it, and what the client was told. */
+        ObservationTraffic.ProduceResult produceWithLimit(int payload) {
+            synchronized (lock) {
+                boolean over = maxMessageBytes > 0 && payload + 100 > maxMessageBytes;
+                if (limitFlaw == LimitFlaw.IGNORES_THE_LIMIT) {
+                    over = false;
+                } else if (limitFlaw == LimitFlaw.REFUSES_WITHIN_THE_LIMIT && maxMessageBytes > 0) {
+                    over = true;
+                }
+                if (over) {
+                    if (limitFlaw == LimitFlaw.APPLIES_THE_REFUSED) {
+                        recordsInTheLog++;
+                    }
+                    return new ObservationTraffic.ProduceResult(
+                            false, java.util.OptionalInt.of(limitFlaw == LimitFlaw.WRONG_ERROR ? 3 : 10), false);
+                }
+                recordsInTheLog++;
+                return ObservationTraffic.ProduceResult.ok();
+            }
+        }
+
+        long recordsInTheLog() {
+            synchronized (lock) {
+                return recordsInTheLog;
+            }
+        }
+
+        /** One ordinary Produce, and what the client was told. */
+        ObservationTraffic.ProduceResult produceResult() {
+            handleRequest(false);
+            synchronized (lock) {
+                return lastProduce;
+            }
+        }
+
+        /** Whether a rule with a lifetime acts on this matching request; a rule with the default lifetime always does. */
+        private boolean fires(FaultRule rule) {
+            studio.goodlabs.kafka.kestrel.domain.fault.Occurrence o = rule.selector().occurrence();
+            if (!o.repeats() && o.nth() == 1) {
+                return true;
+            }
+            int n;
+            synchronized (lock) {
+                n = lifetimeMatches.merge(rule.id(), 1, Integer::sum);
+            }
+            int nth = lifetimeFlaw == LifetimeFlaw.IGNORES_THE_NTH ? 1 : o.nth();
+            int times = o.times();
+            if (lifetimeFlaw == LifetimeFlaw.COUNTED_FIRES_ONCE && !o.isPersistent()) {
+                times = 1;
+            }
+            if (lifetimeFlaw == LifetimeFlaw.COUNTED_NEVER_STOPS && !o.isPersistent()) {
+                times = studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT;
+            }
+            if (lifetimeFlaw == LifetimeFlaw.PERSISTENT_STOPS_AFTER_ONE && o.isPersistent()) {
+                times = 1;
+            }
+            if (triggerFlaw == TriggerFlaw.CLAIMED_MORE_THAN_ONCE && rule.action() instanceof RuleAction.ApplyMutation) {
+                times = studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT;
+            }
+            return n >= nth && (times == studio.goodlabs.kafka.kestrel.domain.fault.Occurrence.PERSISTENT || n < nth + times);
+        }
+
         void handleRequest(boolean idempotent, int payload) {
             handleRequest(idempotent, payload, (short) -1);
         }
 
         /** A Produce with the acknowledgment mode {@code acks}, which the client chose. */
         void handleRequest(boolean idempotent, int payload, short acks) {
+            synchronized (lock) {
+                lastProduce = ObservationTraffic.ProduceResult.ok();
+            }
             long requestNumber;
             List<FaultRule> rules;
             ProducerIdentity identity;
@@ -2080,21 +4834,53 @@ public final class ObservingBackend implements ClusterBackend {
                         false,
                         named(ObservationCapabilities.REQUEST_CONNECTION, connection),
                         reportedAcks(acks),
+                        ordinaryProduceDetails(),
                         Optional.empty())));
             }
             EventId last = observed;
             FaultRule applied = null;
+            Runnable afterResponse = null;
             if (observed != null && has(ObservationCapabilities.RULE_MATCHED)) {
                 for (FaultRule rule : rules) {
+                    if (!fires(rule)) {
+                        continue;
+                    }
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
                             eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
                             Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent), stamp(rule.id()))));
                     if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
                         applied = rule;
+                        synchronized (lock) {
+                            lastProduce = rule.action() instanceof RuleAction.ReturnError e
+                                    ? ObservationTraffic.ProduceResult.error(e.error().value())
+                                    : ObservationTraffic.ProduceResult.disconnected();
+                        }
                         last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
                                 eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
                                 rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id()))));
+                    } else if (rule.action() instanceof RuleAction.ApplyMutation trigger
+                            && trigger.mutation() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move
+                            && has(ObservationCapabilities.FAULT_APPLIED)) {
+                        // A trigger: the request is handled natively, the move completes, and its completion is the barrier.
+                        if (triggerFlaw != TriggerFlaw.NEVER_MOVES) {
+                            synchronized (lock) {
+                                leaders.put(move.partition(), move.newLeader().value());
+                            }
+                        }
+                        if (triggerFlaw == TriggerFlaw.CONNECTION_LOST_AFTER_THE_MOVE) {
+                            synchronized (lock) {
+                                lastProduce = ObservationTraffic.ProduceResult.disconnected();
+                            }
+                        }
+                        Runnable barrier = () -> record(seq -> new ScenarioEvent.FaultApplied(
+                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
+                                rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id())));
+                        if (triggerFlaw == TriggerFlaw.BARRIER_AFTER_THE_RESPONSE) {
+                            afterResponse = barrier;
+                        } else if (triggerFlaw != TriggerFlaw.NO_BARRIER) {
+                            barrier.run();
+                        }
                     }
                 }
             }
@@ -2126,6 +4912,9 @@ public final class ObservingBackend implements ClusterBackend {
                         named(ObservationCapabilities.RESPONSE_CONNECTION,
                                 flaw == Flaw.RESPONSE_ON_OTHER_CONNECTION ? connection + 1000 : connection),
                         Optional.of(cause)));
+            }
+            if (afterResponse != null) {
+                afterResponse.run();
             }
         }
 
@@ -2236,8 +5025,28 @@ public final class ObservingBackend implements ClusterBackend {
             }
         }
 
+        /** What the ordinary Produce of this double carries: acks all and one uncompressed batch, behind each capability. */
+        private RequestDetails ordinaryProduceDetails() {
+            return new RequestDetails(
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    has(ObservationCapabilities.PRODUCE_COMPRESSION)
+                            ? Optional.of(new ProduceCompression(
+                                    List.of(new ProduceCompression.BatchCodec(
+                                            ObservationTraffic.DETAIL_PARTITION, ProduceCompression.NONE)), false))
+                            : Optional.empty(),
+                    Optional.empty());
+        }
+
         /** A static member's JoinGroup without an id, the JoinGroup that carries the assigned id, then Sync and Heartbeat. */
         void handleGroupMember(String group, String instance) {
+            // The member looks its coordinator up first, as a consumer does, and asks for its committed offsets.
+            observeWithDetails(KafkaApiKey.of(10), (short) 4, !has(ObservationCapabilities.COORDINATOR_KEYS)
+                    ? RequestDetails.NONE
+                    : RequestDetails.ofCoordinatorKeys(new CoordinatorKeys(
+                            java.util.OptionalInt.of(CoordinatorKeys.GROUP), List.of(group), false)));
+            observeWithDetails(KafkaApiKey.of(9), (short) 8, has(ObservationCapabilities.GROUPS)
+                    ? RequestDetails.ofGroups(new RequestGroups(List.of(group), false))
+                    : RequestDetails.NONE);
             Optional<String> instanceId = flaw == Flaw.GROUP_INSTANCE_DROPPED ? Optional.empty() : Optional.of(instance);
             Optional<String> assigned = Optional.of(flaw == Flaw.GROUP_MEMBER_ID_EMPTY ? "" : "member-1");
             java.util.OptionalInt joinGeneration =
@@ -2269,27 +5078,204 @@ public final class ObservingBackend implements ClusterBackend {
                                     new ResponseErrors.EntityError(
                                             new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(0), Optional.of(group))),
                     false);
-            answered(KafkaApiKey.of(9), (short) 9, committed);
+            answered(KafkaApiKey.of(9), (short) 9, committed,
+                    has(ObservationCapabilities.GROUPS)
+                            ? RequestDetails.ofGroups(new RequestGroups(List.of(group), false))
+                            : RequestDetails.NONE);
+        }
+
+        /**
+         * A request written by hand and the answer the cluster gives it. The answer is returned as an independent reader of the
+         * frame would read it; what is recorded is that, with the deliberate flaw of the double, if it has one.
+         */
+        ResponseErrors handleHandRequest(ObservationTraffic.HandRequest hand) {
+            KafkaErrorCode none = KafkaErrorCode.of(0);
+            KafkaErrorCode missing = KafkaErrorCode.of(3);
+            PartitionReference absent = new PartitionReference(new TopicReference.Resolved("missing-topic"), 0);
+            ResponseErrors truth;
+            short version;
+            switch (hand) {
+                case SASL_HANDSHAKE_UNSUPPORTED_MECHANISM:
+                    truth = new ResponseErrors(Optional.of(KafkaErrorCode.of(33)), List.of(), false);
+                    version = 1;
+                    break;
+                case SASL_HANDSHAKE_SUPPORTED_MECHANISM:
+                    truth = new ResponseErrors(Optional.of(none), List.of(), false);
+                    version = 1;
+                    break;
+                case PUSH_TELEMETRY_UNKNOWN_SUBSCRIPTION:
+                    truth = new ResponseErrors(Optional.of(KafkaErrorCode.of(117)), List.of(), false);
+                    version = 0;
+                    break;
+                case DESCRIBE_CONFIGS_PRESENT_AND_MISSING_TOPIC:
+                    truth = new ResponseErrors(Optional.empty(), List.of(
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(2, "contract-topic"), none),
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.ConfigResource(2, "missing-topic"), missing)), false);
+                    version = 4;
+                    break;
+                case OFFSET_FOR_LEADER_EPOCH_PRESENT_AND_MISSING_TOPIC:
+                    truth = new ResponseErrors(Optional.empty(), List.of(
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), none),
+                            new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(absent), missing)), false);
+                    version = 4;
+                    break;
+                default:
+                    throw new IllegalArgumentException("unknown hand-written request " + hand);
+            }
+            Optional<KafkaErrorCode> top = truth.topLevel();
+            List<ResponseErrors.EntityError> entities = truth.entities();
+            boolean sasl = hand.api() == 17;
+            if (flaw == Flaw.ERRORS_HAND_TOP_LEVEL_DROPPED && (sasl || hand.api() == 72)) {
+                top = Optional.empty();
+            }
+            if (flaw == Flaw.ERRORS_SASL_ANSWER_NONE && hand == ObservationTraffic.HandRequest.SASL_HANDSHAKE_UNSUPPORTED_MECHANISM) {
+                top = Optional.of(none);
+            }
+            if (flaw == Flaw.ERRORS_HAND_TOP_LEVEL_INVENTED && (hand.api() == 32 || hand.api() == 23)) {
+                top = Optional.of(none);
+            }
+            if (flaw == Flaw.ERRORS_RESOURCE_IDENTITY_LOST && hand.api() == 32) {
+                entities = entities.stream()
+                        .map(e -> new ResponseErrors.EntityError(
+                                new ResponseErrors.Entity.ConfigResource(2, "contract-topic"), e.error()))
+                        .toList();
+            }
+            if (flaw == Flaw.ERRORS_EPOCH_PARTITION_CODE_NONE && hand.api() == 23) {
+                entities = entities.stream().map(e -> new ResponseErrors.EntityError(e.entity(), none)).toList();
+            }
+            boolean wrongRequest = flaw == Flaw.ERRORS_SASL_WRONG_REQUEST
+                    && hand == ObservationTraffic.HandRequest.SASL_HANDSHAKE_UNSUPPORTED_MECHANISM;
+            answered(KafkaApiKey.of(hand.api()), version, new ResponseErrors(top, entities, false), wrongRequest, RequestDetails.NONE);
+            return truth;
         }
 
         /** A request of some other API and the response written for it, with the errors that response reported. */
         private void answered(KafkaApiKey api, short version, ResponseErrors errors) {
+            answered(api, version, errors, false, RequestDetails.NONE);
+        }
+
+        /** As above, for a request that carried {@code details}. */
+        private void answered(KafkaApiKey api, short version, ResponseErrors errors, RequestDetails details) {
+            answered(api, version, errors, false, details);
+        }
+
+        /** As above; {@code responseToAnother} writes the response against a request that is not the one that was asked. */
+        private void answered(
+                KafkaApiKey api, short version, ResponseErrors errors, boolean responseToAnother, RequestDetails details) {
             long requestNumber;
             synchronized (lock) {
                 requestNumber = ++requests;
             }
             RequestId request = new RequestId("req-" + requestNumber);
+            RequestId respondedTo = responseToAnother ? new RequestId("req-" + (requestNumber + 1000)) : request;
             if (!has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 return;
             }
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty())));
+                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                    Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(), details,
+                    Optional.empty())));
             if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        eventId(seq), seq, Instant.now(), respondedTo, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         Optional.of(observed)));
             }
+        }
+
+        /**
+         * A request written by hand for its details. What the double reports is what the request carried
+         * ({@link ObservationTraffic.DetailRequest#carries()}), bounded as the contract says, behind the capability of each
+         * detail and with the deliberate flaw of the double, if it has one.
+         */
+        void handleDetailRequest(ObservationTraffic.DetailRequest request) {
+            observeWithDetails(KafkaApiKey.of(request.api()), (short) request.version(), reportedDetails(request));
+        }
+
+        private void observeWithDetails(KafkaApiKey api, short version, RequestDetails details) {
+            long requestNumber;
+            synchronized (lock) {
+                requestNumber = ++requests;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
+                record(seq -> new ScenarioEvent.RequestObserved(
+                        eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                        Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(), details,
+                        Optional.empty()));
+            }
+        }
+
+        /** The details this double reports for {@code request}: the truth, bounded and gated, then the flaw. */
+        private RequestDetails reportedDetails(ObservationTraffic.DetailRequest request) {
+            RequestDetails truth = request.carries();
+            int bound = flaw == Flaw.DETAILS_UNBOUNDED ? Integer.MAX_VALUE : RequestDetails.MAX_LIST_ENTRIES;
+            boolean marks = flaw != Flaw.DETAILS_CUT_UNMARKED;
+            RequestDetails out = RequestDetails.NONE;
+            if (has(ObservationCapabilities.COORDINATOR_KEYS) && truth.coordinatorKeys().isPresent()) {
+                CoordinatorKeys keys = truth.coordinatorKeys().get();
+                List<String> kept = keys.keys();
+                if (flaw == Flaw.DETAILS_KEYS_FIRST_ONLY) {
+                    kept = kept.subList(0, 1);
+                }
+                if (flaw == Flaw.DETAILS_KEYS_SORTED) {
+                    kept = kept.stream().sorted().toList();
+                }
+                boolean cut = kept.size() > bound;
+                kept = cut ? kept.subList(0, bound) : kept;
+                java.util.OptionalInt type = flaw == Flaw.DETAILS_KEY_TYPE_DEFAULTED
+                        ? java.util.OptionalInt.of(CoordinatorKeys.GROUP)
+                        : keys.keyType();
+                out = out.withCoordinatorKeys(new CoordinatorKeys(type, kept, cut && marks));
+            }
+            if (has(ObservationCapabilities.GROUPS) && truth.groups().isPresent()
+                    && !(flaw == Flaw.DETAILS_LEAVE_GROUP_V3_NO_GROUP && request == ObservationTraffic.DetailRequest.LEAVE_GROUP_V3)) {
+                List<String> groups = truth.groups().get().groups();
+                if (flaw == Flaw.DETAILS_GROUPS_FIRST_ONLY) {
+                    groups = groups.subList(0, 1);
+                }
+                boolean cut = groups.size() > bound;
+                out = out.withGroups(new RequestGroups(cut ? groups.subList(0, bound) : groups, cut && marks));
+            }
+            if (has(ObservationCapabilities.TOPICS) && truth.topics().isPresent()) {
+                RequestTopics topics = truth.topics().get();
+                List<RequestTopics.Target> targets = topics.targets();
+                if (flaw == Flaw.DETAILS_PARTITIONS_DROPPED) {
+                    targets = targets.stream().map(t -> new RequestTopics.Target(t.topic(), java.util.OptionalInt.empty())).toList();
+                }
+                boolean cut = targets.size() > bound;
+                out = out.withTopics(new RequestTopics(
+                        topics.allTopics() && flaw != Flaw.DETAILS_ALL_TOPICS_AS_NONE,
+                        cut ? targets.subList(0, bound) : targets, cut && marks));
+            }
+            if (has(ObservationCapabilities.PRODUCE_COMPRESSION) && truth.produceCompression().isPresent()) {
+                List<ProduceCompression.BatchCodec> batches = truth.produceCompression().get().batches();
+                if (flaw == Flaw.DETAILS_COMPRESSION_FIRST_BATCH_ONLY) {
+                    batches = batches.subList(0, 1);
+                }
+                if (flaw == Flaw.DETAILS_COMPRESSION_ALWAYS_NONE) {
+                    batches = batches.stream()
+                            .map(b -> new ProduceCompression.BatchCodec(b.partition(), ProduceCompression.NONE)).toList();
+                }
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
+                        Optional.of(new ProduceCompression(batches, false)), out.endTxnCommit());
+            }
+            if (has(ObservationCapabilities.END_TXN_COMMIT) && truth.endTxnCommit().isPresent()
+                    && !(flaw == Flaw.DETAILS_END_TXN_ABORT_ABSENT && !truth.endTxnCommit().get())) {
+                out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
+                        out.produceCompression(),
+                        Optional.of(flaw == Flaw.DETAILS_END_TXN_ALWAYS_COMMIT || truth.endTxnCommit().get()));
+            }
+            if (flaw == Flaw.DETAILS_ON_EVERY_REQUEST) {
+                if (has(ObservationCapabilities.GROUPS) && out.groups().isEmpty()) {
+                    out = out.withGroups(new RequestGroups(List.of("detail-group-a"), false));
+                }
+                if (has(ObservationCapabilities.END_TXN_COMMIT) && out.endTxnCommit().isEmpty()) {
+                    out = new RequestDetails(out.coordinatorKeys(), out.groups(), out.topics(),
+                            out.produceCompression(), Optional.of(false));
+                }
+            }
+            return out;
         }
 
         /** Heartbeats of a consumer-protocol member: epoch 0 to join, then 1 once it is assigned. */

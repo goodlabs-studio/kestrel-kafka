@@ -114,6 +114,16 @@ var (
 // refusal classifies an error kfake returned for a topic mutation: the Kafka error codes it uses for "the
 // topic exists", "there is no such topic" and "the request is not valid" become the sentinels above, and
 // anything else is returned as it is (an unexplained failure).
+// native is the one place that reads what kfake says about an administrative call that did not run: kfake.ErrStopped means the cluster's
+// loop had stopped and the operation was NOT executed, which is ErrClosed here, whatever else the call would have been taken for (a
+// refusal, a not-found). It is never nil and never a refusal of the operation itself.
+func native(err error) error {
+	if errors.Is(err, kfake.ErrStopped) {
+		return fmt.Errorf("%w: %v", ErrClosed, kfake.ErrStopped)
+	}
+	return err
+}
+
 func refusal(err error) error {
 	var ke *kerr.Error
 	if !errors.As(err, &ke) {
@@ -142,14 +152,16 @@ type Cluster struct {
 	c         *kfake.Cluster
 	eng       *requestmatch.Engine
 	tr        *Transport
-	protocols *groupProtocols
 	ep        Endpoints
 	major     int
 	minor     int
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// readSlots admits at most MaxPendingStateReads reads of broker state at once (state.go).
+	readSlots chan struct{}
 	nodes      map[int32]node // the brokers there are now
 	controller int32          // kfake picks it at start and never elects another
+	deleg      delegation     // controller delegation (delegation.go): the switch, and the controller as the request loop reads it
 	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
 	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
 	probeTLS *tls.Config
@@ -222,13 +234,13 @@ func Start(spec Spec) (*Cluster, error) {
 	}
 	tr.install(c)
 	eng := requestmatch.Install(c)
-	protocols := &groupProtocols{}
-	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID); protocols.note(r) })
+	eng.Subscribe(func(r requestmatch.Request) { tr.bind(r.ID) })
 	tr.SetTopicResolver(eng.TopicName)
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
-	eng.SetAttributionProbe(tr.CurrentRequestAmbiguous)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
-	cl := &Cluster{c: c, eng: eng, tr: tr, protocols: protocols, ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	eng.SetInternalProbe(tr.CurrentRequestInternal)
+	cl := &Cluster{c: c, eng: eng, tr: tr, readSlots: make(chan struct{}, MaxPendingStateReads), ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
+	cl.deleg.controller.Store(int32(spec.Brokers - 1))
 	if spec.TLS != nil {
 		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
 	}
@@ -307,7 +319,11 @@ func (c *Cluster) Controller() int32 {
 // the highest id plus one, and moves the leader of every partition at random as it does when a broker
 // leaves, so a leader is not promised to stay where it was. With a base port the broker listens on
 // base port + id, as the brokers the cluster started with do.
-func (c *Cluster) AddBroker(id int32) (int32, error) {
+func (c *Cluster) AddBroker(id int32) (int32, error) { return c.AddBrokerAt(id, false) }
+
+// AddBrokerAt is AddBroker with the choice of the endpoint: with newEndpoint the broker listens on a port chosen afresh, never the one its
+// id maps to under a base port, so a broker added again under an id it had before is a new endpoint (a broker re-homed).
+func (c *Cluster) AddBrokerAt(id int32, newEndpoint bool) (int32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -328,7 +344,7 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 		}
 	}
 	port := 0
-	if c.ep.BasePort > 0 {
+	if c.ep.BasePort > 0 && !newEndpoint {
 		port = c.ep.BasePort + int(want)
 		if port > 65535 {
 			return 0, fmt.Errorf("%w: broker %d would need port %d", ErrInvalid, want, port)
@@ -336,7 +352,7 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 	}
 	added, bound, err := c.c.AddNode(want, port)
 	if err != nil {
-		return 0, err
+		return 0, native(err)
 	}
 	p := strconv.Itoa(bound)
 	c.nodes[added] = node{
@@ -346,31 +362,184 @@ func (c *Cluster) AddBroker(id int32) (int32, error) {
 	return added, nil
 }
 
-// RemoveBroker removes a broker from the cluster and ends its connections. An unknown broker, the last
-// one, and the controller are errors: kfake keeps naming a removed controller in Metadata, so the cluster
-// would tell every client about a controller that is gone.
+// ControllerMove is a change of the native controller made by a removal.
+type ControllerMove struct{ From, To int32 }
+
+// RemoveBrokerMoving ends the incarnation of a broker id: the broker leaves the cluster, its connections are closed (reason BrokerRemoved),
+// and its outage, if it had one, goes with it, so the id may be added again as a broker that serves. If it was the native controller,
+// the lowest surviving broker id becomes the controller (a deterministic selection, not an election: nothing else moves) and the move
+// is returned for the caller to record. An unknown broker and the last one are errors.
+func (c *Cluster) RemoveBrokerMoving(id int32) (*ControllerMove, error) {
+	return c.removeBroker(id)
+}
+
+// RemoveBroker is RemoveBrokerMoving for a caller that does not record a controller move.
 func (c *Cluster) RemoveBroker(id int32) error {
+	_, err := c.removeBroker(id)
+	return err
+}
+
+func (c *Cluster) removeBroker(id int32) (*ControllerMove, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrClosed
+	}
+	n, ok := c.nodes[id]
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+	case len(c.nodes) == 1:
+		return nil, fmt.Errorf("%w: broker %d is the last broker of the cluster", ErrInvalid, id)
+	}
+	var moved *ControllerMove
+	if id == c.controller {
+		successor := int32(-1)
+		for _, other := range c.sortedIDs() {
+			if other != id {
+				successor = other
+				break
+			}
+		}
+		if err := c.c.SetController(successor); err != nil {
+			return nil, native(fmt.Errorf("%w: %w", ErrInvalid, err))
+		}
+		moved = &ControllerMove{From: id, To: successor}
+	}
+	if err := c.c.RemoveNode(id); err != nil {
+		if moved != nil {
+			_ = c.c.SetController(id)
+		}
+		return nil, native(err)
+	}
+	if moved != nil {
+		c.controller = moved.To
+		c.deleg.controller.Store(moved.To)
+	}
+	delete(c.nodes, id)
+	_, port, _ := net.SplitHostPort(n.local)
+	c.tr.CloseConnectionsOn(port)
+	// The outage belonged to the broker that left, not to its id: a broker added again at this port serves.
+	c.tr.ResetAvailability(port)
+	return moved, nil
+}
+
+// SetController makes broker id the controller: natively, in kfake (third_party/kfake/PATCHES.md, patch 2), so every answer that
+// names the controller and every request only the controller serves follows. An unknown broker is ErrNotFound and nothing changes.
+func (c *Cluster) SetController(id int32) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return ErrClosed
 	}
-	n, ok := c.nodes[id]
-	switch {
-	case !ok:
+	if _, ok := c.nodes[id]; !ok {
 		return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
-	case len(c.nodes) == 1:
-		return fmt.Errorf("%w: broker %d is the last broker of the cluster", ErrInvalid, id)
-	case id == c.controller:
-		return fmt.Errorf("%w: broker %d is the controller, and kfake does not elect another", ErrInvalid, id)
 	}
-	if err := c.c.RemoveNode(id); err != nil {
+	if err := c.c.SetController(id); err != nil {
+		return native(fmt.Errorf("%w: %w", ErrNotFound, err))
+	}
+	c.controller = id
+	c.deleg.controller.Store(id)
+	return nil
+}
+
+// PortOf is the port the listener of broker id is bound to; an unknown broker is ErrNotFound.
+func (c *Cluster) PortOf(id int32) (string, error) { return c.portOf(id) }
+
+// portOf is the port the listener of broker id is bound to.
+func (c *Cluster) portOf(id int32) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return "", ErrClosed
+	}
+	n, ok := c.nodes[id]
+	if !ok {
+		return "", fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+	}
+	_, port, _ := net.SplitHostPort(n.local)
+	return port, nil
+}
+
+// SetBrokerAvailability makes a broker that is a member of the cluster available, unavailable or crashed. Membership,
+// endpoint, logs, leadership and what Metadata advertises are untouched, which is what distinguishes it from removing the
+// broker. It returns once the connections the broker had admitted are closed locally (see Transport.SetAvailability).
+func (c *Cluster) SetBrokerAvailability(id int32, a Availability) error {
+	port, err := c.portOf(id)
+	if err != nil {
 		return err
 	}
-	delete(c.nodes, id)
-	_, port, _ := net.SplitHostPort(n.local)
-	c.tr.CloseConnectionsOn(port)
+	return c.tr.SetAvailability(port, a)
+}
+
+// CloseBrokerConnections closes, in order, the connections a member broker had admitted. Unlike SetBrokerAvailability it
+// leaves the broker available (a connection dialled right after is served), and unlike RemoveBroker it leaves it a member.
+// Membership, endpoint, logs, leadership and what Metadata advertises are untouched, and so are the connections of every
+// other broker. It returns once the connections are closed locally (see Transport.CloseConnections). An unknown broker is
+// ErrNotFound, never a no-op.
+func (c *Cluster) CloseBrokerConnections(id int32) error {
+	port, err := c.portOf(id)
+	if err != nil {
+		return err
+	}
+	return c.tr.CloseConnections(port)
+}
+
+// SetApiVersionCeiling lowers the maximum version of api that broker (every broker when nil) advertises to max, or restores the
+// native maximum when max is nil. See ceiling.go.
+func (c *Cluster) SetApiVersionCeiling(broker *int32, api int16, max *int16) error {
+	port := ""
+	if broker != nil {
+		p, err := c.portOf(*broker)
+		if err != nil {
+			return err
+		}
+		port = p
+	} else {
+		c.mu.Lock()
+		closed := c.closed
+		c.mu.Unlock()
+		if closed {
+			return ErrClosed
+		}
+	}
+	if max != nil && *max < 0 {
+		return fmt.Errorf("%w: a version ceiling is not negative: %d", ErrInvalid, *max)
+	}
+	limit := int16(-1)
+	if max != nil {
+		limit = *max
+	}
+	c.tr.SetCeiling(port, api, limit)
 	return nil
+}
+
+// BrokerConnectionStats is the connection accounting of a broker (see ConnStats).
+func (c *Cluster) BrokerConnectionStats(id int32) (ConnStats, error) {
+	port, err := c.portOf(id)
+	if err != nil {
+		return ConnStats{}, err
+	}
+	return c.tr.ConnectionStats(port), nil
+}
+
+// ConnectionStats is the accounting of each broker named, or of every broker of the cluster when none is named. A broker
+// that is not in the cluster is an error, never an absent entry.
+func (c *Cluster) ConnectionStats(brokers []int32) (map[int32]ConnStats, error) {
+	if len(brokers) == 0 {
+		c.mu.Lock()
+		brokers = c.sortedIDs()
+		c.mu.Unlock()
+	}
+	out := make(map[int32]ConnStats, len(brokers))
+	for _, id := range brokers {
+		stats, err := c.BrokerConnectionStats(id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = stats
+	}
+	return out, nil
 }
 
 // Close releases the cluster. It is idempotent.
@@ -389,19 +558,19 @@ func (c *Cluster) Close() {
 // CreateTopic creates a topic while the cluster runs. kfake does this outside the request path, so it
 // is neither observed nor counted by a rule; a topic that exists is an error.
 func (c *Cluster) CreateTopic(name string, partitions int32, configs map[string]string) error {
-	return refusal(c.c.CreateTopic(name, partitions, configs))
+	return native(refusal(c.c.CreateTopic(name, partitions, configs)))
 }
 
 // DeleteTopic deletes a topic; one that does not exist is an error.
 func (c *Cluster) DeleteTopic(name string) error {
-	return refusal(c.c.DeleteTopic(name))
+	return native(refusal(c.c.DeleteTopic(name)))
 }
 
 // MoveLeader makes node the leader of the partition.
 func (c *Cluster) MoveLeader(topic string, partition, node int32) error {
 	// kfake refuses only a node, a topic or a partition it does not have.
 	if err := c.c.MoveTopicPartition(topic, partition, node); err != nil {
-		return fmt.Errorf("%w: %v", ErrNotFound, err)
+		return native(fmt.Errorf("%w: %w", ErrNotFound, err))
 	}
 	return nil
 }
@@ -414,13 +583,95 @@ func (c *Cluster) AdvanceLogStart(topic string, partition int32, offset int64) e
 		// kfake reads -1 as "to the high watermark"; that is a different request than the one asked.
 		return fmt.Errorf("%w: a log start offset is not negative: %d", ErrInvalid, offset)
 	}
-	return refusal(c.c.DeleteRecords(topic, partition, offset))
+	return native(refusal(c.c.DeleteRecords(topic, partition, offset)))
 }
 
 // RehashCoordinators recomputes the coordinator of every group and transactional id at once. It is global: kfake
 // has no per-key move, so there is no narrower operation here to substitute it for.
-func (c *Cluster) RehashCoordinators() {
-	c.c.RehashCoordinators()
+func (c *Cluster) RehashCoordinators() error {
+	return native(c.c.RehashCoordinators())
+}
+
+// MoveCoordinator makes another broker the coordinator of the one group (or, with transaction, the one transactional id: a separate
+// namespace, so a group of the same name keeps its coordinator) key, natively, in kfake
+// (third_party/kfake/PATCHES.md, patch 4): the coordinator every answer names and every request is served by follows, the
+// coordinator of every other key and the state of the group stay where they were, and a request that reaches the old broker
+// is answered NOT_COORDINATOR. to is the destination, or negative for the next broker (in id order, wrapping) after the
+// current coordinator. A destination that is not a member of the cluster is ErrNotFound; one that already coordinates the key,
+// or a cluster of one broker, is ErrInvalid, because nothing would move. It returns the coordinator before and after.
+func (c *Cluster) MoveCoordinator(transaction bool, key string, to int32) (from, now int32, err error) {
+	if key == "" {
+		return 0, 0, fmt.Errorf("%w: a coordinator move names its group or transactional id", ErrInvalid)
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, 0, ErrClosed
+	}
+	ids := c.sortedIDs()
+	_, member := c.nodes[to]
+	c.mu.Unlock()
+	from = c.c.CoordinatorFor(key)
+	if transaction {
+		from = c.c.TransactionCoordinatorFor(key)
+	}
+	if to < 0 {
+		if len(ids) < 2 {
+			return 0, 0, fmt.Errorf("%w: a cluster of one broker has no other coordinator to move %q to", ErrInvalid, key)
+		}
+		to = ids[0]
+		for _, id := range ids {
+			if id > from {
+				to = id
+				break
+			}
+		}
+	} else if !member {
+		return 0, 0, fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, to)
+	}
+	if to == from {
+		return 0, 0, fmt.Errorf("%w: broker %d already coordinates %q, so nothing would move", ErrInvalid, to, key)
+	}
+	set := c.c.SetCoordinator
+	if transaction {
+		set = c.c.SetTransactionCoordinator
+	}
+	if err := set(key, to); err != nil {
+		return 0, 0, native(fmt.Errorf("%w: %w", ErrNotFound, err))
+	}
+	return from, to, nil
+}
+
+// SetFollowers names the brokers, besides its leader, that serve Fetch for the partition; none restores the leader alone.
+// A partition or a broker the cluster does not have is not found, and nothing changes: kfake would ignore a partition it
+// does not know, which here is an error and never a no-op.
+func (c *Cluster) SetFollowers(topic string, partition int32, followers []int32) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrClosed
+	}
+	for _, id := range followers {
+		if _, ok := c.nodes[id]; !ok {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: broker %d is not in the cluster", ErrNotFound, id)
+		}
+	}
+	c.mu.Unlock()
+	var missing bool
+	if err := c.read(func() { missing = c.c.PartitionInfo(topic, partition) == nil }); err != nil {
+		return err
+	}
+	if missing {
+		return fmt.Errorf("%w: partition %s-%d does not exist", ErrNotFound, topic, partition)
+	}
+	return native(c.c.SetFollowers(topic, partition, followers))
+}
+
+// CompactLogs compacts every compact topic once and applies retention to every topic, now, outside the request path (so it
+// is neither observed nor counted by a rule). It is global: kfake has no narrower operation to substitute it for.
+func (c *Cluster) CompactLogs() error {
+	return native(c.c.Compact())
 }
 
 // Decision is what a rule decided to do with the request being handled.
@@ -433,6 +684,9 @@ type Decision struct {
 	Wait func()
 	// Released says, once Wait returned, whether the held request is processed (true) or discarded (false).
 	Released func() bool
+	// AnswerOnRelease, for a Hold, is the error code the request is answered with when it is released, in place of being processed: it
+	// is decided from the request alone, so a change of the cluster while it was held does not reach it.
+	AnswerOnRelease *int16
 }
 
 // DecisionKind says what happens to a request before it is applied.
@@ -452,6 +706,10 @@ const (
 
 // Request is what the executor knows about the request it is deciding for.
 type Request struct {
+	// Rewrite removes the partitions a partial error selects from the request, in place, before kfake handles it (see
+	// PartialSpec). It is valid only inside the executor call that received this Request.
+	Rewrite func(PartialSpec) PartialResult
+
 	// NoResponse is true for a request the broker never answers (a Produce with acks=0), so an
 	// error cannot be delivered for it.
 	NoResponse bool
@@ -461,10 +719,18 @@ type Request struct {
 // loop right after the engine counted the request, so it can consult what rule matches the
 // engine just reported; it must be quick and must not wait for another request.
 func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
-	c.c.ControlKey(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
+	register := c.c.ControlKey
+	if kmsg.Key(api) == kmsg.Fetch {
+		// A parked Fetch is decided for again when it wakes, for the rules that asked for it (kfake patch 5).
+		register = c.c.ControlKeyOnWake
+	}
+	register(api, func(r kmsg.Request) (kmsg.Response, error, bool) { //nolint:revive,staticcheck // kfake control signature
 		c.c.KeepControl()
+		if !c.c.Woken() && c.tr.CurrentRequestInternal() {
+			return nil, nil, false // the backend's own request: no executor decides for it
+		}
 		p, isProduce := r.(*kmsg.ProduceRequest)
-		d := decide(Request{NoResponse: isProduce && p.Acks == 0})
+		d := decide(Request{NoResponse: isProduce && p.Acks == 0, Rewrite: func(spec PartialSpec) PartialResult { return c.rewritePartial(r, spec) }})
 		switch d.Kind {
 		case Answer:
 			if p, ok := r.(*kmsg.ProduceRequest); ok && p.Acks == 0 {
@@ -488,6 +754,13 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 			if !d.Released() {
 				return nil, errors.New("kestrel: a held request was discarded without being processed"), true
 			}
+			if d.AnswerOnRelease != nil {
+				if resp := answerWithError(r, *d.AnswerOnRelease); resp != nil {
+					return resp, nil, true
+				}
+				// A request shape the executor cannot answer for would be silently processed: close instead.
+				return nil, errors.New("kestrel: no error response can be built for this held request"), true
+			}
 			return nil, nil, false
 		}
 		return nil, nil, false
@@ -498,6 +771,17 @@ func (c *Cluster) Execute(api int16, decide func(Request) Decision) {
 // OffsetCommit are supported; nil means r cannot be answered. An OffsetCommit answered this way is not
 // applied: kfake never sees it, so no committed offset moves.
 func answerWithError(r kmsg.Request, code int16) kmsg.Response {
+	if versions, ok := r.(*kmsg.ApiVersionsRequest); ok {
+		resp := versions.ResponseKind().(*kmsg.ApiVersionsResponse)
+		resp.SetVersion(versions.GetVersion())
+		resp.ErrorCode = code
+		if code == 35 { // UNSUPPORTED_VERSION: a real broker lists ApiVersions so the client can retry at a version it knows
+			key := kmsg.NewApiVersionsResponseApiKey()
+			key.ApiKey, key.MinVersion, key.MaxVersion = int16(kmsg.ApiVersions), 0, 3
+			resp.ApiKeys = append(resp.ApiKeys, key)
+		}
+		return resp
+	}
 	if commit, ok := r.(*kmsg.OffsetCommitRequest); ok {
 		return answerOffsetCommit(commit, code)
 	}
@@ -505,6 +789,15 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 		resp := fetch.ResponseKind().(*kmsg.FetchResponse)
 		resp.SetVersion(fetch.GetVersion())
 		// No session is established by an answer that carries no data: the client starts a new one.
+		if code == 70 || code == 71 || code == 106 {
+			// FETCH_SESSION_ID_NOT_FOUND, INVALID_FETCH_SESSION_EPOCH and FETCH_SESSION_TOPIC_ID_ERROR are about the session, so they are the answer's own
+			// error and no partition carries one; before version 7 an answer has no such field and cannot say it.
+			if fetch.GetVersion() < 7 {
+				return nil
+			}
+			resp.ErrorCode = code
+			return resp
+		}
 		for _, t := range fetch.Topics {
 			rt := kmsg.NewFetchResponseTopic()
 			rt.Topic = t.Topic
@@ -562,6 +855,9 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 	if find, ok := r.(*kmsg.FindCoordinatorRequest); ok {
 		return answerFindCoordinator(find, code)
 	}
+	if resp := answerAdmin(r, code); resp != nil {
+		return resp
+	}
 	req, ok := r.(*kmsg.ProduceRequest)
 	if !ok {
 		return nil
@@ -582,6 +878,58 @@ func answerWithError(r kmsg.Request, code int16) kmsg.Response {
 		resp.Topics = append(resp.Topics, rt)
 	}
 	return resp
+}
+
+// answerAdmin answers a topic administration request (CreateTopics, DeleteTopics, CreatePartitions) with code for every
+// topic it names, before anything is applied: a broker that is not the controller changes nothing. A DeleteTopics asked by
+// topic id is answered by id, and nil means r is not one of the three.
+func answerAdmin(r kmsg.Request, code int16) kmsg.Response {
+	switch req := r.(type) {
+	case *kmsg.CreateTopicsRequest:
+		resp := req.ResponseKind().(*kmsg.CreateTopicsResponse)
+		resp.SetVersion(req.GetVersion())
+		for _, t := range req.Topics {
+			rt := kmsg.NewCreateTopicsResponseTopic()
+			rt.Topic = t.Topic
+			rt.ErrorCode = code
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	case *kmsg.DeleteTopicsRequest:
+		resp := req.ResponseKind().(*kmsg.DeleteTopicsResponse)
+		resp.SetVersion(req.GetVersion())
+		add := func(name *string, id [16]byte) {
+			rt := kmsg.NewDeleteTopicsResponseTopic()
+			rt.Topic = name
+			rt.TopicID = id
+			rt.ErrorCode = code
+			resp.Topics = append(resp.Topics, rt)
+		}
+		for _, t := range req.Topics {
+			add(t.Topic, t.TopicID)
+		}
+		for _, name := range req.TopicNames {
+			name := name
+			add(&name, [16]byte{})
+		}
+		return resp
+	case *kmsg.PushTelemetryRequest:
+		resp := req.ResponseKind().(*kmsg.PushTelemetryResponse)
+		resp.SetVersion(req.GetVersion())
+		resp.ErrorCode = code
+		return resp
+	case *kmsg.CreatePartitionsRequest:
+		resp := req.ResponseKind().(*kmsg.CreatePartitionsResponse)
+		resp.SetVersion(req.GetVersion())
+		for _, t := range req.Topics {
+			rt := kmsg.NewCreatePartitionsResponseTopic()
+			rt.Topic = t.Topic
+			rt.ErrorCode = code
+			resp.Topics = append(resp.Topics, rt)
+		}
+		return resp
+	}
+	return nil
 }
 
 // answerListOffsets answers every partition of a ListOffsets with code and no offset (-1), as a broker that cannot
@@ -693,6 +1041,17 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 
 // Release is the Kafka release this cluster was asked to present.
 func (c *Cluster) Release() (major, minor int) { return c.major, c.minor }
+
+// Serves reports whether the Kafka release this cluster presents has the API at all. A rule on an API the release does not have
+// could never match, and an armed rule that cannot fire must not look armed.
+func (c *Cluster) Serves(api int16) bool {
+	v, err := versions(c.major, c.minor)
+	if err != nil {
+		return false
+	}
+	_, ok := v.LookupMaxKeyVersion(api)
+	return ok
+}
 
 func apiVersions(ctx context.Context, addr string, probeTLS *tls.Config) ([]APIRange, error) {
 	opts := []kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat")}

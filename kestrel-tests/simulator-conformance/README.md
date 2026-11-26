@@ -10,3 +10,16 @@ The comparison contract of [ADR-0009](../../docs/adr/0009-conformance-contract.m
 - `RealKafkaFixture` is one pinned `apache/kafka` broker in KRaft mode in a container. It is a reference an independent workload runs against, not a KESTREL backend, and never its own oracle. It needs Docker and fails, never skips, without it.
 
 The differential runs live with the backend whose sidecar they launch: `RealKafkaDifferentialTest` in `kestrel-tests/kfake-backend`, run by `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (opt-in, never part of `build`; workflow `real-kafka-conformance`: manual, or a PR label).
+
+## Known limitations, for the next fidelity initiative
+
+Found in review on 2026-11-26 and left unchanged: the framework is not modified here, and what it claims is limited to the two baseline
+scenarios (`produce.acked-durable`, `txn.commit-abort-visibility`) on Apache Kafka 3.9.0. #26 stays outstanding; none of the following may be
+read as covered by those two results.
+
+- `PhysicalLogScan` collapses the coverage of a partition to one maximum position, so a scan of several ranges is reported complete when
+  only the highest was read, and overlapping ranges can be read twice.
+- The scan deadline does not bound `consumer.position`, `endOffsets` or `poll`: a stalled broker can hold a scan past it.
+- `SideRunner` assumes `traceComplete = true` when the run returns normally, and takes the fault evidence before the execution it describes.
+- The provenance completeness check accepts `unknown` and `unreported` as complete, and the comparator does not evaluate whether the effective
+  profiles of the two sides are compatible.

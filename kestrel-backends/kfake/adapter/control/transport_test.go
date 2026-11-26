@@ -387,79 +387,107 @@ func readFrame(c net.Conn) error {
 	return err
 }
 
-// Many pairs of connections send a byte-identical ApiVersions at the same moment, which is the collision
-// that used to fail the session. The session must go on, and every such request must be either attributed
-// (its response recorded) or marked as unattributed: never silently without a response, never answered
-// with someone else's, and never failing the recorder. Which of the two it is depends on timing, so the
-// invariant is what is asserted, over enough rounds that the unattributed case occurs.
-func TestSimultaneousIdenticalApiVersionsNeverFailTheSessionAndAreAttributedOrMarked(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(1, nil))
-	addr := started.BootstrapAddresses[0]
-	const rounds = 60
+// Many pairs of connections send byte-identical requests at the same moment, which used to be ambiguous (the transport told
+// requests apart by the digest of their bodies) and so was tolerated for ApiVersions and Metadata and fatal for every other API.
+// The cluster now names the connection and the position of each request it handles (kfake.RequestInfo), so nothing is inferred:
+// every request is attributed to its own connection, its response is recorded as its own, none is marked as unattributed, and the
+// session is never failed. Run for an API that was tolerated (ApiVersions) and one that was fatal (Fetch).
+func TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		api   int32
+		frame func() []byte
+	}{
+		{"ApiVersions", 18, func() []byte { return apiVersionsBytes(7) }},
+		{"Fetch", 1, func() []byte { return fetchBytes(7) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, control.Options{})
+			started := h.start("s1", spec(1, nil))
+			addr := started.BootstrapAddresses[0]
+			const rounds = 40
 
-	events := h.closeAndCollect("s1", func() {
-		for round := 0; round < rounds; round++ {
-			a, err := net.Dial("tcp", addr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := net.Dial("tcp", addr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			frame := apiVersionsBytes(7)
-			var wg sync.WaitGroup
-			for _, c := range []net.Conn{a, b} {
-				wg.Add(1)
-				go func(c net.Conn) {
-					defer wg.Done()
-					if _, err := c.Write(frame); err != nil {
-						t.Error(err)
-						return
+			events := h.closeAndCollect("s1", func() {
+				for round := 0; round < rounds; round++ {
+					a, err := net.Dial("tcp", addr)
+					if err != nil {
+						t.Fatal(err)
 					}
-					if err := readFrame(c); err != nil {
-						t.Error(err)
+					b, err := net.Dial("tcp", addr)
+					if err != nil {
+						t.Fatal(err)
 					}
-				}(c)
-			}
-			wg.Wait()
-			_ = a.Close()
-			_ = b.Close()
-		}
-	})
+					frame := c.frame()
+					var wg sync.WaitGroup
+					for _, conn := range []net.Conn{a, b} {
+						wg.Add(1)
+						go func(conn net.Conn) {
+							defer wg.Done()
+							if _, err := conn.Write(frame); err != nil {
+								t.Error(err)
+								return
+							}
+							if err := readFrame(conn); err != nil {
+								t.Error(err)
+							}
+						}(conn)
+					}
+					wg.Wait()
+					_ = a.Close()
+					_ = b.Close()
+				}
+			})
 
-	responded := map[string]bool{}
-	for _, ev := range events {
-		if ev.GetResponseWritten() != nil {
-			responded[ev.GetCausedBy()] = true
-		}
-	}
-	var requests, marked int
-	for _, ev := range events {
-		ro := ev.GetRequestObserved()
-		if ro == nil || ro.ApiKey != 18 || ro.GetApiVersion() != 3 {
-			continue
-		}
-		requests++
-		switch {
-		case ro.ResponseAttributionUnknown:
-			marked++
-			if responded[ev.EventId] {
-				t.Fatalf("a request marked as unattributed was also given a response: %v", ev)
+			responded := map[string]string{} // request event -> connection of its response
+			for _, ev := range events {
+				if w := ev.GetResponseWritten(); w != nil {
+					responded[ev.GetCausedBy()] = w.GetConnectionId()
+				}
 			}
-		case !responded[ev.EventId]:
-			t.Fatalf("an attributed request has no recorded response, which would read as never answered: %v", ev)
-		}
+			var requests int
+			for _, ev := range events {
+				ro := ev.GetRequestObserved()
+				if ro == nil || ro.ApiKey != c.api {
+					continue
+				}
+				if c.api == 18 && ro.GetApiVersion() != 3 {
+					continue
+				}
+				requests++
+				if ro.ResponseAttributionUnknown {
+					t.Fatalf("a request is marked as unattributed although its connection and position are known: %v", ev)
+				}
+				conn, ok := responded[ev.EventId]
+				if !ok {
+					t.Fatalf("a request has no recorded response, which would read as never answered: %v", ev)
+				}
+				if conn != ro.GetConnectionId() {
+					t.Fatalf("the response of a request was recorded on another connection (%s, not %s)", conn, ro.GetConnectionId())
+				}
+			}
+			if requests != 2*rounds {
+				t.Fatalf("every one of the %d requests is recorded, got %d", 2*rounds, requests)
+			}
+		})
 	}
-	if requests != 2*rounds {
-		t.Fatalf("every one of the %d requests is recorded, got %d", 2*rounds, requests)
-	}
-	if marked == 0 {
-		// The invariant above would hold vacuously. The deterministic guarantee that ambiguity is
-		// tolerated lives in the transport tests; this test exists to exercise it against a real cluster,
-		// so a scheduling change that stopped producing collisions must fail it, not pass it.
-		t.Fatalf("none of the %d requests collided, so the ambiguous path was not exercised", requests)
-	}
-	t.Logf("%d requests, %d marked as unattributed, %d attributed", requests, marked, requests-marked)
+}
+
+// fetchBytes is a Fetch (version 11) of t-0 from offset 0, whose bytes are the same whoever sends it.
+func fetchBytes(corr int32) []byte {
+	req := kmsg.NewPtrFetchRequest()
+	req.SetVersion(11)
+	req.ReplicaID = -1
+	req.MaxWaitMillis = 100
+	req.MinBytes = 1
+	req.MaxBytes = 1 << 20
+	rt := kmsg.NewFetchRequestTopic()
+	rt.Topic = "t"
+	rp := kmsg.NewFetchRequestTopicPartition()
+	rp.CurrentLeaderEpoch = -1
+	rp.LastFetchedEpoch = -1
+	rp.LogStartOffset = -1
+	rp.PartitionMaxBytes = 1 << 20
+	rt.Partitions = append(rt.Partitions, rp)
+	req.Topics = append(req.Topics, rt)
+	return rawFrame(corr, req)
 }

@@ -53,10 +53,20 @@ public interface FaultExecutionContract extends ObservationFixture {
     Pattern DISCONNECT = Pattern.compile("fault\\.([a-z-]+)\\.(disconnect|reset)\\.api-(\\d+)");
     Pattern OBSERVE = Pattern.compile("fault\\.observe\\.api-(\\d+)");
 
+    /**
+     * Produce error codes a Kafka client does not report as an error: it reads {@code DUPLICATE_SEQUENCE_NUMBER} (46) as the
+     * acknowledgment of a duplicate. Their injection is proven by what the backend wrote (the recorded response), by a native
+     * Produce read exactly as encoded, and by the log (nothing was applied), and the client's handling is asserted separately:
+     * it acknowledges. A code is never left unadvertised only because a client absorbs it.
+     */
+    java.util.Set<Integer> CLIENT_ABSORBED_PRODUCE_ERRORS = java.util.Set.of(46);
+
     /** Whether {@code capability} is a member of the qualified fault family. */
     static boolean isFaultExecutionId(CapabilityId capability) {
         String id = capability.value();
-        return id.startsWith("fault.") && !id.equals(CoreCapabilities.FAULT_ARMING.value());
+        return id.startsWith("fault.") && !id.equals(CoreCapabilities.FAULT_ARMING.value())
+                // A lifetime is not a cell of one request: its own contract fires a rule for several.
+                && !RuleLifetimeContract.isLifetimeId(capability);
     }
 
     private static RequestPhase phase(String kebab) {
@@ -120,8 +130,31 @@ public interface FaultExecutionContract extends ObservationFixture {
                 // The loss of an EndTxn acknowledgment is proven by driving a transaction to its commit.
                 .filter(id -> !TransactionAmbiguityContract.isEndTxnAfterApplyId(id))
                 .filter(id -> !FetchFaultContract.isFetchId(id))
+                // The topic administration APIs name no partition: their own contract drives an admin client.
+                .filter(id -> !AdminFaultContract.isAdminId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
+                // A response retained across the peer's close is proven by the retained response contract, with a peer that closes.
+                .filter(id -> !RetainedResponseContract.isRetentionId(id))
+                // A code a client does not report as what it is is proven by the raw error code contract, from the bytes written.
+                .filter(id -> !RawErrorCodeContract.isRawErrorId(id))
+                // The predicate that selects the broker a request arrived at is proven by its own contract, which drives two brokers.
+                .filter(id -> !BrokerPredicateContract.isBrokerMatchId(id))
+                // The predicate that makes a rule act on a request already parked is proven by its own contract, which parks one.
+                .filter(id -> !PendingRequestContract.isPendingMatchId(id))
+                // A rule that applies a mutation is proven by the mutation trigger contract, which drives a cluster.
+                .filter(id -> !MutationTriggerContract.isTriggerContractId(id))
+                // A rule that fails only the selected partitions is proven by the partial error contract.
+                .filter(id -> !PartialErrorContract.isPartialErrorId(id))
+                // The topic predicate of a Metadata rule is proven by the patch contract, which names a topic in a Metadata request.
+                .filter(id -> !ResponsePatchContract.isTopicMatchId(id))
+                // A response patch changes what one answer reports: its own contract reads the answer.
+                .filter(id -> !ResponsePatchContract.isPatchId(id))
+                // A frame corruption spoils the encoded frame: its own contract reads the frame as bytes.
+                .filter(id -> !FrameCorruptionContract.isCorruptionId(id))
+                .filter(id -> !ResponseSnapshotContract.isSnapshotId(id))
+                // A handshake fault answers ApiVersions, which has no topic: the ceiling contract drives it.
+                .filter(id -> !ApiCeilingContract.HANDSHAKE_FAULT.matcher(id.value()).matches())
                 // A connection rule acts on a connection, not a request: its own contract drives it.
                 .filter(id -> !ConnectionFaultContract.isConnectionFaultId(id))
                 .sorted(Comparator.comparing(CapabilityId::value))
@@ -154,7 +187,41 @@ public interface FaultExecutionContract extends ObservationFixture {
                 ObservationTraffic.ProduceResult second = traffic.produce(session);
 
                 String id = capability.value();
-                if (rule.action() instanceof RuleAction.ReturnError error) {
+                if (rule.action() instanceof RuleAction.ReturnError error
+                        && rule.phase() == RequestPhase.BEFORE_APPLY
+                        && rule.selector().api().value() == 0
+                        && CLIENT_ABSORBED_PRODUCE_ERRORS.contains((int) error.error().value())) {
+                    // The client absorbs it: it is acknowledged (the duplicate it believes it sent), and nothing was applied.
+                    assertThat(first.acknowledged())
+                            .as("%s: a Kafka client reads this code as the acknowledgment of a duplicate", id).isTrue();
+                    assertFaultRecorded(probe, rule, id);
+                    if (createBackend().capabilities().supports(
+                            studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities.RESPONSE_WRITTEN)) {
+                        ScenarioEvent.FaultApplied applied = probe.events().stream()
+                                .filter(e -> e instanceof ScenarioEvent.FaultApplied)
+                                .map(e -> (ScenarioEvent.FaultApplied) e).findFirst().orElseThrow();
+                        assertThat(probe.awaitFirst(
+                                        ScenarioEvent.ResponseWritten.class,
+                                        w -> w.requestId().equals(applied.requestId()),
+                                        observationTimeout()))
+                                .as("%s: the response written for the faulted request is recorded, attributed to the fault", id)
+                                .hasValueSatisfying(w -> {
+                                    assertThat(w.error()).as("%s: and carries the injected code", id)
+                                            .hasValueSatisfying(e -> assertThat((int) e.value()).isEqualTo(error.error().value()));
+                                    assertThat(w.causedBy()).contains(applied.eventId());
+                                });
+                    }
+                    assertThat(traffic.recordsInLog(session))
+                            .as("%s: the faulted request was answered before it was applied, though the client believes it a "
+                                    + "duplicate; only the later request (the second Produce) is in the log", id)
+                            .isEqualTo(1);
+                    // The same code read exactly as encoded, by a native Produce a client does not interpret.
+                    session.faults().arm(new FaultRule(
+                            new RuleId(rule.id().value() + "-native"), rule.selector(), rule.phase(), rule.action()));
+                    assertThat(traffic.nativeProduceErrorCode(session))
+                            .as("%s: the native probe reads the injected code in the response", id)
+                            .hasValue((int) error.error().value());
+                } else if (rule.action() instanceof RuleAction.ReturnError error) {
                     assertThat(first.errorCode()).as("%s: what the client was told", id).hasValue(error.error().value());
                     assertFaultRecorded(probe, rule, id);
                 } else if (rule.action() instanceof RuleAction.DisconnectConnection

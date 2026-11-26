@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -23,6 +24,7 @@ type defects struct {
 }
 
 func (d *defects) ResponseWritten(string, string, *int16, *ResponseErrors, int, uint64) {}
+func (d *defects) ConnectionStalled(string, string, uint64)                             {}
 func (d *defects) ConnectionClosed(string, string, CloseReason, uint64)                 {}
 func (d *defects) Defect(err error) {
 	d.mu.Lock()
@@ -84,38 +86,6 @@ func produceRequest(value string) kmsg.Request {
 	return req
 }
 
-func TestTwoConnectionsHoldingIdenticalRequestsAreNeverAttributedByGuessing(t *testing.T) {
-	tr := newTransport()
-	d := &defects{}
-	tr.Observe(d)
-	a, b := observedConn(t, tr), observedConn(t, tr)
-	a.collect(produceFrame(1, "same"))
-	b.collect(produceFrame(1, "same"))
-
-	tr.stage(produceRequest("same"))
-	tr.bind("req-1")
-
-	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "cannot be attributed to one of them") {
-		t.Fatalf("an ambiguous request must be reported as a defect, got %v", got)
-	}
-	for _, c := range []*tconn{a, b} {
-		if c.queue[0].claimed || c.queue[0].requestID != "" {
-			t.Fatal("neither connection may be claimed when the request could be either")
-		}
-	}
-	// An after-apply fault for that request cannot take effect on either connection.
-	applied := false
-	tr.Withhold("req-1", func() uint64 { applied = true; return 1 })
-	for _, c := range []*tconn{a, b} {
-		if _, err := c.Write(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 4), 1)); err != nil {
-			t.Fatalf("the response is passed through unharmed: %v", err)
-		}
-	}
-	if applied {
-		t.Fatal("an ambiguous fault must not be applied, let alone reported as applied")
-	}
-}
-
 func TestADistinctRequestIsStillAttributedToItsOwnConnection(t *testing.T) {
 	tr := newTransport()
 	d := &defects{}
@@ -124,7 +94,7 @@ func TestADistinctRequestIsStillAttributedToItsOwnConnection(t *testing.T) {
 	a.collect(produceFrame(1, "one"))
 	b.collect(produceFrame(1, "two"))
 
-	tr.stage(produceRequest("two"))
+	stageOn(tr, b, produceRequest("two"))
 	tr.bind("req-7")
 
 	if got := d.all(); len(got) != 0 {
@@ -273,76 +243,14 @@ func apiVersionsRequest() kmsg.Request {
 	return req
 }
 
-func observedPair(t *testing.T) (*Transport, *recordingObserver, *tconn, *tconn) {
-	t.Helper()
-	tr := newTransport()
-	obs := &recordingObserver{}
-	tr.Observe(obs)
-	a, b := observedConn(t, tr), observedConn(t, tr)
-	a.collect(apiVersionsFrame(1))
-	b.collect(apiVersionsFrame(1))
-	return tr, obs, a, b
-}
-
-func TestTwoIdenticalApiVersionsAreToleratedAndMarkedUnattributed(t *testing.T) {
-	tr, obs, a, b := observedPair(t)
-
-	tr.stage(apiVersionsRequest())
-	if !tr.CurrentRequestAmbiguous() {
-		t.Fatal("the request must be reported as unattributed to the engine")
-	}
-	tr.bind("req-1")
-
-	if got := obs.all(); len(got) != 0 {
-		t.Fatalf("a tolerated ambiguity is not a defect: %v", got)
-	}
-	if tr.CurrentRequestAmbiguous() {
-		t.Fatal("the mark belongs to one request and is cleared when it is bound")
-	}
-	for _, c := range []*tconn{a, b} {
-		if c.queue[0].claimed || c.queue[0].requestID != "" {
-			t.Fatal("neither connection may be claimed")
-		}
-		if !c.queue[0].ambiguous {
-			t.Fatal("both frames are marked, so their responses are recognized as deliberately unattributed")
-		}
-	}
-	if _, ok := tr.CurrentRequestBytes(); ok {
-		t.Fatal("no size is reported for a request no frame was claimed for")
-	}
-}
-
-func TestTheResponsesOfTolerantlyAmbiguousRequestsArePassedThroughNeverRecordedAndNeverADefect(t *testing.T) {
-	tr, obs, a, b := observedPair(t)
-	tr.stage(apiVersionsRequest())
-	tr.bind("req-1")
-
-	for _, c := range []*tconn{a, b} {
-		resp := apiVersionsResponse(1)
-		if n, err := c.Write(resp); err != nil || n != len(resp) {
-			t.Fatalf("the response is written unharmed: %d, %v", n, err)
-		}
-	}
-
-	if got := obs.written(); len(got) != 0 {
-		t.Fatalf("a response must not be recorded against a request it cannot be tied to: %v", got)
-	}
-	if got := obs.all(); len(got) != 0 {
-		t.Fatalf("an unattributed response of a tolerated request is not a defect: %v", got)
-	}
-}
-
-func TestAnApiVersionsHeldByOneConnectionIsFullyAttributedAndNotMarked(t *testing.T) {
+func TestAnApiVersionsRequestIsFullyAttributedToItsOwnConnection(t *testing.T) {
 	tr := newTransport()
 	obs := &recordingObserver{}
 	tr.Observe(obs)
 	a, _ := observedConn(t, tr), observedConn(t, tr)
 	a.collect(apiVersionsFrame(1))
 
-	tr.stage(apiVersionsRequest())
-	if tr.CurrentRequestAmbiguous() {
-		t.Fatal("a request with one holder is not ambiguous")
-	}
+	stageAny(tr, apiVersionsRequest())
 	tr.bind("req-1")
 	resp := apiVersionsResponse(1)
 	if _, err := a.Write(resp); err != nil {
@@ -354,228 +262,6 @@ func TestAnApiVersionsHeldByOneConnectionIsFullyAttributedAndNotMarked(t *testin
 	}
 	if len(obs.all()) != 0 {
 		t.Fatalf("unexpected defects: %v", obs.all())
-	}
-}
-
-func TestATransportFaultForATolerantlyAmbiguousRequestFailsClosed(t *testing.T) {
-	for name, act := range map[string]func(tr *Transport){
-		"withhold": func(tr *Transport) {
-			tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
-		},
-		"close because": func(tr *Transport) { tr.CloseBecause("req-1", 3) },
-		"answered by":   func(tr *Transport) { tr.AnsweredBy("req-1", 3, 7) },
-	} {
-		tr, obs, a, b := observedPair(t)
-		tr.stage(apiVersionsRequest())
-		tr.bind("req-1")
-
-		act(tr)
-
-		if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
-			t.Errorf("%s: a transport action on an unattributed request must fail closed, got %v", name, got)
-		}
-		for _, c := range []*tconn{a, b} {
-			if c.cause != nil {
-				t.Errorf("%s: no connection may be tagged for a fault", name)
-			}
-		}
-	}
-}
-
-// The tolerance is for ApiVersions and Metadata only: the same collision on any other API keeps failing closed.
-func TestTheToleranceIsNarrowAndEveryOtherApiStillFailsClosed(t *testing.T) {
-	tolerated := map[int16]bool{int16(kmsg.ApiVersions): true, int16(kmsg.Metadata): true}
-	for key := int16(0); key <= 100; key++ {
-		if tolerableAmbiguity(key) != tolerated[key] {
-			t.Errorf("API %d: tolerated is %v, want %v", key, tolerableAmbiguity(key), tolerated[key])
-		}
-	}
-}
-
-// A producer and a consumer that refresh the same topics together send byte-identical Metadata. That is
-// tolerated like ApiVersions: nothing is claimed, the request is recorded as unattributed, no defect.
-func TestTwoIdenticalMetadataRequestsAreToleratedAndMarkedUnattributed(t *testing.T) {
-	tr := newTransport()
-	obs := &recordingObserver{}
-	tr.Observe(obs)
-	a, b := observedConn(t, tr), observedConn(t, tr)
-	req := kmsg.NewPtrMetadataRequest()
-	req.SetVersion(12)
-	topic := kmsg.NewMetadataRequestTopic()
-	name := "recovery-topic"
-	topic.Topic = &name
-	req.Topics = append(req.Topics, topic)
-	frame := func(corr int32) []byte {
-		header := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
-		header = binary.BigEndian.AppendUint16(header, uint16(req.GetVersion()))
-		header = binary.BigEndian.AppendUint32(header, uint32(corr))
-		header = binary.BigEndian.AppendUint16(header, 0xffff)
-		header = append(header, 0) // tagged fields
-		body := req.AppendTo(nil)
-		return append(binary.BigEndian.AppendUint32(nil, uint32(len(header)+len(body))), append(header, body...)...)
-	}
-	a.collect(frame(1))
-	b.collect(frame(1))
-
-	tr.stage(req)
-	if !tr.CurrentRequestAmbiguous() {
-		t.Fatal("the request must be reported as unattributed to the engine")
-	}
-	tr.bind("req-1")
-
-	if got := obs.all(); len(got) != 0 {
-		t.Fatalf("a tolerated ambiguity is not a defect: %v", got)
-	}
-	for _, c := range []*tconn{a, b} {
-		if c.queue[0].claimed || c.queue[0].requestID != "" {
-			t.Fatal("neither connection may be claimed when the request could be either")
-		}
-	}
-}
-
-// A frame tolerated as ambiguous for one request can be the only one left for a later request: the
-// other connection's frame was answered in between. The later request is then attributable after all, and
-// its response must be recorded, not passed through as if it were still unattributed.
-func TestAFrameToleratedEarlierIsAttributedWhenItBecomesTheOnlyHolderOfALaterRequest(t *testing.T) {
-	tr, obs, a, b := observedPair(t)
-
-	tr.stage(apiVersionsRequest()) // both connections hold it: tolerated, both frames marked
-	tr.bind("req-1")
-	if _, err := a.Write(apiVersionsResponse(1)); err != nil { // the first of them is answered
-		t.Fatal(err)
-	}
-
-	b2 := b.queue[0]
-	tr.stage(apiVersionsRequest()) // now only b's frame is left: it is that request's
-	if tr.CurrentRequestAmbiguous() {
-		t.Fatal("a single remaining holder is not ambiguous")
-	}
-	tr.bind("req-2")
-	if !b2.claimed || b2.ambiguous || b2.requestID != "req-2" {
-		t.Fatalf("the frame must be claimed, with its ambiguity cleared: claimed=%v ambiguous=%v id=%q", b2.claimed, b2.ambiguous, b2.requestID)
-	}
-	if _, err := b.Write(apiVersionsResponse(1)); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := obs.written(); len(got) != 1 || got[0] != "req-2" {
-		t.Fatalf("req-2 was attributed, so its response is recorded for it, and req-1's never is: %v", got)
-	}
-	if len(obs.all()) != 0 {
-		t.Fatalf("unexpected defects: %v", obs.all())
-	}
-}
-
-// --- the tracking of ambiguous requests is bounded by the frames that are live (#71 review) ---
-
-func trackedAmbiguous(tr *Transport) int {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	return len(tr.ambiguous)
-}
-
-func TestTrackingOfAmbiguousRequestsEndsWhenTheirFramesAreAnswered(t *testing.T) {
-	tr := newTransport()
-	tr.Observe(&recordingObserver{})
-	for i := 0; i < 300; i++ {
-		a, b := observedConn(t, tr), observedConn(t, tr)
-		a.collect(apiVersionsFrame(1))
-		b.collect(apiVersionsFrame(1))
-		tr.stage(apiVersionsRequest())
-		tr.bind(fmt.Sprintf("req-%d", i))
-		if trackedAmbiguous(tr) != 1 {
-			t.Fatalf("round %d: the request is tracked while its frames are live: %d", i, trackedAmbiguous(tr))
-		}
-		for _, c := range []*tconn{a, b} {
-			if _, err := c.Write(apiVersionsResponse(1)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if trackedAmbiguous(tr) != 0 {
-			t.Fatalf("round %d: tracking outlived the frames it was for: %d entries", i, trackedAmbiguous(tr))
-		}
-	}
-}
-
-func TestTrackingOfAnAmbiguousRequestEndsWhenItsConnectionsClose(t *testing.T) {
-	tr, _, a, b := observedPair(t)
-	tr.stage(apiVersionsRequest())
-	tr.bind("req-1")
-	if trackedAmbiguous(tr) != 1 {
-		t.Fatalf("tracked while live: %d", trackedAmbiguous(tr))
-	}
-
-	_ = a.Close()
-	if trackedAmbiguous(tr) != 1 {
-		t.Fatal("one of its frames is still live, so the request must still be tracked: it could still be that one")
-	}
-	_ = b.Close()
-	if trackedAmbiguous(tr) != 0 {
-		t.Fatalf("every frame it could have been is gone, got %d entries", trackedAmbiguous(tr))
-	}
-}
-
-// A request that is not yet answered is never forgotten, however many other requests pass: a bounded
-// cache would silently permit the unsafe action this tracking exists to refuse.
-func TestAnAmbiguousRequestIsNotForgottenWhileItsFramesAreLiveWhateverElsePasses(t *testing.T) {
-	tr, obs, a, b := observedPair(t)
-	tr.stage(apiVersionsRequest())
-	tr.bind("req-1")
-
-	for i := 0; i < 500; i++ {
-		c := observedConn(t, tr)
-		c.collect(produceFrame(1, fmt.Sprintf("v%d", i)))
-		tr.stage(produceRequest(fmt.Sprintf("v%d", i)))
-		tr.bind(fmt.Sprintf("other-%d", i))
-	}
-	// And other ambiguous requests, which come and go while req-1 stays unanswered: its entry must not be
-	// displaced by theirs, nor lost when theirs end.
-	for i := 0; i < 200; i++ {
-		x, y := observedConn(t, tr), observedConn(t, tr)
-		x.collect(apiVersionsFrame(1))
-		y.collect(apiVersionsFrame(1))
-		tr.stage(apiVersionsRequest())
-		tr.bind(fmt.Sprintf("amb-%d", i))
-		for _, c := range []*tconn{x, y} {
-			if _, err := c.Write(apiVersionsResponse(1)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-
-	tr.Withhold("req-1", func() uint64 { t.Fatal("must never be applied"); return 1 })
-	if got := obs.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "could not be attributed") {
-		t.Fatalf("a fault for it must still fail closed after 700 other requests, got %v", got)
-	}
-
-	// The later ambiguous requests overlapped req-1's still-unanswered frames, so they are tracked for as
-	// long as those are (it could be either of them). Everything ends together when the frames do, so
-	// the tracking is bounded by what is live and never grows once the frames are answered.
-	for _, c := range []*tconn{a, b} {
-		if _, err := c.Write(apiVersionsResponse(1)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if trackedAmbiguous(tr) != 0 {
-		t.Fatalf("every tracked request ended with the frames it could have been, got %d", trackedAmbiguous(tr))
-	}
-}
-
-// If both frames were answered between staging and binding, there is nothing live to track, and
-// registering the request would leave an entry that nothing removes.
-func TestAnAmbiguousRequestWhoseFramesWereAnsweredBeforeItWasBoundIsNotTracked(t *testing.T) {
-	tr, _, a, b := observedPair(t)
-	tr.stage(apiVersionsRequest())
-	for _, c := range []*tconn{a, b} {
-		if _, err := c.Write(apiVersionsResponse(1)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	tr.bind("req-1")
-
-	if trackedAmbiguous(tr) != 0 {
-		t.Fatalf("an entry would never be removed: %d", trackedAmbiguous(tr))
 	}
 }
 
@@ -620,7 +306,7 @@ func writeBlocked(t *testing.T, limit time.Duration) (*Transport, *blockedObserv
 	tr.Observe(obs)
 	c := observedConn(t, tr)
 	c.collect(apiVersionsFrame(1))
-	tr.stage(apiVersionsRequest())
+	stageAny(tr, apiVersionsRequest())
 	tr.bind("req-1")
 	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
 	select {
@@ -741,7 +427,7 @@ func TestARequestInFlightWhenItsConnectionClosesIsAttributedAndItsResponseIsNotA
 	c.collect(produceFrame(5, "in-flight"))
 
 	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
-	tr.stage(produceRequest("in-flight"))
+	stageAny(tr, produceRequest("in-flight"))
 	tr.bind("req-1")
 
 	if got := d.all(); len(got) != 0 {
@@ -760,51 +446,6 @@ func TestARequestInFlightWhenItsConnectionClosesIsAttributedAndItsResponseIsNotA
 	}
 }
 
-// Byte-identical requests, one on a connection that closed and one on a live connection, cannot be told apart:
-// choosing the live one could pin the request, or a fault for it, on a client that did not send it.
-func TestAClosedConnectionsFrameAndALiveConnectionsIdenticalOneAreAmbiguousNotResolvedInFavourOfTheLiveOne(t *testing.T) {
-	tr := newTransport()
-	d := &defects{}
-	tr.Observe(d)
-	gone, live := observedConn(t, tr), observedConn(t, tr)
-	gone.collect(produceFrame(1, "same"))
-	live.collect(produceFrame(1, "same"))
-	_ = gone.Close()
-
-	tr.stage(produceRequest("same"))
-	tr.bind("req-1")
-
-	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "2 connections hold identical") {
-		t.Fatalf("the request could be either connection's, and that must fail closed: %v", got)
-	}
-	if live.queue[0].claimed || live.queue[0].requestID != "" {
-		t.Fatal("the live connection must not be claimed when the request could be the closed one's")
-	}
-}
-
-// A frame that is live and orphaned at once (its connection closed while a request was being staged) is one
-// candidate, not two.
-func TestAFrameThatIsBothLiveAndOrphanedIsOneCandidate(t *testing.T) {
-	tr := newTransport()
-	d := &defects{}
-	tr.Observe(d)
-	c := observedConn(t, tr)
-	c.collect(produceFrame(1, "once"))
-	tr.mu.Lock()
-	tr.orphans = append(tr.orphans, c.queue[0])
-	tr.mu.Unlock()
-
-	tr.stage(produceRequest("once"))
-	tr.bind("req-1")
-
-	if got := d.all(); len(got) != 0 {
-		t.Fatalf("one frame is one candidate: %v", got)
-	}
-	if !c.queue[0].claimed || c.queue[0].requestID != "req-1" {
-		t.Fatal("the request belongs to that frame")
-	}
-}
-
 func TestAFrameOfAClosedConnectionIsAttributedToOneRequestOnly(t *testing.T) {
 	tr := newTransport()
 	d := &defects{}
@@ -813,9 +454,12 @@ func TestAFrameOfAClosedConnectionIsAttributedToOneRequestOnly(t *testing.T) {
 	c.collect(produceFrame(1, "once"))
 	_ = c.Close()
 
-	tr.stage(produceRequest("once"))
+	stageAny(tr, produceRequest("once"))
 	tr.bind("req-1")
+	// kfake names the same connection and position again: the frame was attributed already, so nothing holds this request.
+	tr.identify = func() (kfake.RequestInfo, bool) { return kfake.RequestInfo{Conn: c, Seq: 0, CorrelationID: 1}, true }
 	tr.stage(produceRequest("once"))
+	tr.identify = nil
 	tr.bind("req-2")
 
 	if got := d.all(); len(got) != 1 || !strings.Contains(got[0].Error(), "no connection holds the request") {
@@ -834,7 +478,7 @@ func TestARequestWhoseBytesWereReadBeforeTheCloseButCollectedAfterItIsStillAttri
 	_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved}) // the removal, with nothing collected yet
 	c.collect(produceFrame(3, "late"))                          // Read's second step, after the close
 
-	tr.stage(produceRequest("late"))
+	stageAny(tr, produceRequest("late"))
 	tr.bind("req-1")
 
 	if got := d.all(); len(got) != 0 {
@@ -860,7 +504,7 @@ func TestEveryClosedConnectionKeepsItsInFlightRequestWhateverTheirNumber(t *test
 		_ = c.closeBecause(&closeCause{reason: CloseBrokerRemoved})
 	}
 	for i := 0; i < connections; i++ {
-		tr.stage(produceRequest(fmt.Sprintf("request-%d", i)))
+		stageAny(tr, produceRequest(fmt.Sprintf("request-%d", i)))
 		tr.bind(fmt.Sprintf("req-%d", i))
 	}
 	if got := d.all(); len(got) != 0 {
@@ -884,7 +528,7 @@ func TestTheCapacityForRequestsInFlightOnClosedConnectionsIsReportedNotSilentlyE
 		t.Fatalf("the two frames beyond the capacity must be reported: %v", got)
 	}
 	for i := 0; i < 3; i++ {
-		tr.stage(produceRequest(fmt.Sprintf("request-%d", i)))
+		stageAny(tr, produceRequest(fmt.Sprintf("request-%d", i)))
 		tr.bind(fmt.Sprintf("req-%d", i))
 	}
 	if len(d.all()) != 2 {
@@ -941,5 +585,83 @@ func TestTheFrameOfAClosingConnectionIsNeverInNeitherRegistry(t *testing.T) {
 			t.Fatalf("iteration %d: %s", i, why)
 		default:
 		}
+	}
+}
+
+// orderObserver keeps the order in which a response and the close of its connection are recorded, and holds the response's
+// recording until the test releases it.
+type orderObserver struct {
+	defects
+	mu      sync.Mutex
+	order   []string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (o *orderObserver) ResponseWritten(requestID, conn string, _ *int16, _ *ResponseErrors, _ int, _ uint64) {
+	close(o.entered) // the socket write has returned: the peer could read the response and close
+	<-o.release
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.order = append(o.order, "written "+requestID)
+}
+
+func (o *orderObserver) ConnectionClosed(requestID, conn string, _ CloseReason, _ uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.order = append(o.order, "closed "+conn)
+}
+
+func (o *orderObserver) recorded() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.order...)
+}
+
+// A peer that closes between the successful socket write of a response and the recording of that response must not be recorded
+// as having closed first: the trace would say a response was written to a connection already closed, which no event order may
+// claim (a recorded response is always followed by the close that follows it, exactly once).
+func TestAPeerCloseBetweenTheSocketWriteAndTheRecordingOfAResponseIsRecordedAfterIt(t *testing.T) {
+	tr := newTransport()
+	obs := &orderObserver{entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() {
+		select {
+		case <-obs.release:
+		default:
+			close(obs.release)
+		}
+	})
+	tr.Observe(obs)
+	c := observedConn(t, tr)
+	c.collect(apiVersionsFrame(1))
+	stageAny(tr, apiVersionsRequest())
+	tr.bind("req-1")
+
+	written := make(chan struct{})
+	go func() { _, _ = c.Write(apiVersionsResponse(1)); close(written) }()
+	select {
+	case <-obs.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the response was never written")
+	}
+
+	_ = c.Close() // the peer's close arrives while the recording is suspended
+	if got := obs.recorded(); len(got) != 0 {
+		t.Fatalf("nothing is recorded while the response's recording is pending, got %v", got)
+	}
+
+	close(obs.release)
+	select {
+	case <-written:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write never finished")
+	}
+	got := obs.recorded()
+	if len(got) != 2 || got[0] != "written req-1" || got[1] != "closed "+c.id {
+		t.Fatalf("the response is recorded, then the close, once: %v", got)
+	}
+	_ = c.Close()
+	if again := obs.recorded(); len(again) != 2 {
+		t.Fatalf("a second close records nothing: %v", again)
 	}
 }

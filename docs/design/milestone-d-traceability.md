@@ -79,7 +79,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D4-12 OffsetFetch errors | N | S2b | Verified for before-apply codes 15, 16, 30 and the group predicate (`OffsetFetchFaultContract`); holds on OffsetFetch are not offered | Partial |
 | D4-13 committed offsets witness | N | exists (B4) | Exists |
 | D4-14 / 15 consumer protocol epochs | N | S3b | Partial: a Java client on `group.protocol=consumer` is run by ConsumerGroupHeartbeat and never by JoinGroup, the group epoch moves with membership and the assignment transitions (revoked from one member, handed to the other); fencing of a stale member epoch is not driven (a fenced client recovers by itself) |
-| D4-16 protocol specific witness | N | S3b | Verified locally: `state.field.group-state.protocol` says classic or consumer, learned from the join requests the cluster saw (kfake does not say), and unknown for a group nobody joined; the epoch is then a generation or a member epoch | Verified |
+| D4-16 protocol specific witness | N | S3b | Verified locally: `state.field.group-state.protocol` says classic or consumer, as kfake holds it for the group (`GroupInfo.Type`, kfake patch 7; no longer inferred from requests, R03), and unknown for a group nobody joined; the epoch is then a generation or a member epoch | Verified |
 
 ## D5a response controls
 

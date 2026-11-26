@@ -19,11 +19,28 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(selector, "selector");
         Objects.requireNonNull(action, "action");
+        if (selector.includeOpen() && !(action instanceof ConnectionAction.StopReading)) {
+            throw new IllegalArgumentException("a rule that includes open connections is a stop-reading: " + action.getClass().getSimpleName());
+        }
     }
 
     /** Which connections a rule acts on: the next {@code count} accepted after the arming, optionally of one broker. */
-    public record ConnectionSelector(Optional<BrokerId> broker, int count) {
+    public record ConnectionSelector(Optional<BrokerId> broker, int count, boolean includeOpen) {
         public static final int MAX_COUNT = 1000;
+
+        public ConnectionSelector(Optional<BrokerId> broker, int count) {
+            this(broker, count, false);
+        }
+
+        /**
+         * The same selection that also acts on the connections the broker (every broker when none is named) already has open when the rule
+         * is armed, not only on those accepted afterwards. Only for {@link ConnectionAction.StopReading}: a boundary counted from accept has no
+         * meaning for a connection that is already open. A stalled open connection is recorded as {@code ConnectionStalled} caused by the
+         * rule's arming, and disarming the rule releases what it holds back. Needs {@code fault.connection.match.open}.
+         */
+        public ConnectionSelector includingOpen() {
+            return new ConnectionSelector(broker, count, true);
+        }
 
         public ConnectionSelector {
             Objects.requireNonNull(broker, "broker");
@@ -94,6 +111,45 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         }
 
         /**
+         * The broker writes every response on the connection in pieces of at most {@code chunkBytes}, with {@code gap}
+         * between pieces, until {@code releaseAfter} has passed since the first piece was shaped, or the session closes;
+         * the bytes are the broker's own, in order and whole, so the answer is complete and late and arrives in
+         * fragments. The response is recorded when its last byte is written. Capability
+         * {@code fault.connection.fragment-output}.
+         */
+        record FragmentOutput(int chunkBytes, java.time.Duration gap, java.time.Duration releaseAfter) implements ConnectionAction {
+            public static final int MAX_CHUNK_BYTES = 1 << 20;
+            public static final java.time.Duration MAX_GAP = java.time.Duration.ofSeconds(5);
+
+            public FragmentOutput {
+                if (chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
+                    throw new IllegalArgumentException("a fragment is 1 to " + MAX_CHUNK_BYTES + " bytes: " + chunkBytes);
+                }
+                Objects.requireNonNull(gap, "gap");
+                if (gap.toMillis() < 1 || gap.compareTo(MAX_GAP) > 0) {
+                    throw new IllegalArgumentException("the gap between fragments is 1 ms to " + MAX_GAP + ": " + gap);
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
+         * The broker writes its responses on the connection no faster than {@code bytesPerSecond}, until
+         * {@code releaseAfter} has passed since the first write was shaped, or the session closes; the bytes are whole
+         * and in order. Capability {@code fault.connection.throttle-output}.
+         */
+        record ThrottleOutput(long bytesPerSecond, java.time.Duration releaseAfter) implements ConnectionAction {
+            public static final long MAX_BYTES_PER_SECOND = 1_000_000_000L;
+
+            public ThrottleOutput {
+                if (bytesPerSecond < 1 || bytesPerSecond > MAX_BYTES_PER_SECOND) {
+                    throw new IllegalArgumentException("a throttle is 1 to " + MAX_BYTES_PER_SECOND + " bytes per second: " + bytesPerSecond);
+                }
+                StallBound.check(releaseAfter);
+            }
+        }
+
+        /**
          * Both directions stop, each at its own boundary (D2-06): the broker reads {@code inputAfterBytes} and writes
          * {@code outputAfterBytes}, and neither moves again until the release. Capability
          * {@code fault.connection.blackhole}.
@@ -135,6 +191,10 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stall-input"));
         } else if (action instanceof ConnectionAction.StallOutput) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.stall-output"));
+        } else if (action instanceof ConnectionAction.FragmentOutput) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.fragment-output"));
+        } else if (action instanceof ConnectionAction.ThrottleOutput) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.throttle-output"));
         } else if (action instanceof ConnectionAction.Blackhole) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.blackhole"));
         } else {
@@ -142,6 +202,9 @@ public record ConnectionRule(RuleId id, ConnectionSelector selector, ConnectionA
         }
         if (selector.broker().isPresent()) {
             required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.match.broker"));
+        }
+        if (selector.includeOpen()) {
+            required.add(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.connection.match.open"));
         }
         return java.util.Set.copyOf(required);
     }

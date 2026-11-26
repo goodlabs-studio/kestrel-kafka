@@ -41,6 +41,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
@@ -88,6 +89,8 @@ public interface HoldContract extends ObservationFixture {
     /** A hold released by itself after a bound (D2-09, D2-10), besides on signal. */
     Pattern REQUEST_HOLD_BOUND = Pattern.compile("fault\\.before-apply\\.hold\\.api-(\\d+)\\.bound");
     Pattern RESPONSE_HOLD_BOUND = Pattern.compile("fault\\.before-send\\.withhold\\.api-(\\d+)\\.bound");
+    /** A request hold whose release answers the request with a typed error instead of processing it (ADR-0015 amendment of #56). */
+    Pattern REQUEST_HOLD_ANSWER = Pattern.compile("fault\\.before-apply\\.hold\\.api-(\\d+)\\.answer-error");
 
     /** The release bound the timed tests use: long enough to measure, short enough to be cheap. */
     Duration BOUND = Duration.ofMillis(700);
@@ -101,6 +104,7 @@ public interface HoldContract extends ObservationFixture {
                 || RESPONSE_HOLD.matcher(id).matches()
                 || REQUEST_HOLD_BOUND.matcher(id).matches()
                 || RESPONSE_HOLD_BOUND.matcher(id).matches()
+                || REQUEST_HOLD_ANSWER.matcher(id).matches()
                 || capability.equals(ObservationCapabilities.REQUEST_HOLD_RESOLVED)
                 || capability.equals(ObservationCapabilities.RESPONSE_WITHHELD)
                 || capability.equals(ObservationCapabilities.RESPONSE_RELEASED);
@@ -123,6 +127,9 @@ public interface HoldContract extends ObservationFixture {
                 continue;
             }
             int key = Integer.parseInt(m.group(1));
+            if (ReadHoldContract.READ_APIS.contains(key)) {
+                continue; // a read has no effect to witness: the read hold contract proves it with the client that waits
+            }
             HoldTraffic.Api api = null;
             for (HoldTraffic.Api candidate : HoldTraffic.Api.values()) {
                 if (candidate.key() == key) {
@@ -367,6 +374,76 @@ public interface HoldContract extends ObservationFixture {
                 assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
                         .as("%s: exactly one resolution", api).hasSize(1);
                 assertThat(held.sequence()).isLessThan(resolved.sequence());
+                assertIntact(probe);
+            }
+        }
+    }
+
+    /**
+     * The hold that answers (cell {@code fault.before-apply.hold.api-N.answer-error}): released, the request is not processed but answered
+     * with the rule's error, decided from the request alone. The client is told the error, the request was never applied (read through the
+     * witness, while another client's request of the same API <em>is</em> applied meanwhile, so what changed while it was held does not
+     * reach the answer), exactly one resolution (released) is recorded, and the response recorded for it is attributed to the hold.
+     */
+    @Test
+    default void aHeldRequestThatIsToBeAnsweredWithAnErrorIsNeverProcessedAndTheClientIsToldTheErrorOnRelease() {
+        Set<HoldTraffic.Api> apis = apisOf(REQUEST_HOLD_ANSWER);
+        Assumptions.assumeFalse(apis.isEmpty(), "no hold that answers with an error is advertised");
+        for (HoldTraffic.Api api : apis) {
+            requireEvidence(api, false);
+            HoldTraffic traffic = requireHoldTraffic();
+            // A code a client does not retry, so what it is told is the error: MESSAGE_TOO_LARGE for a Produce, OFFSET_METADATA_TOO_LARGE for a commit.
+            int code = api == HoldTraffic.Api.PRODUCE ? 10 : 12;
+            FaultRule rule = new FaultRule(new RuleId("hold-answer-" + api), selector(api), RequestPhase.BEFORE_APPLY,
+                    RuleAction.HoldRequest.answeringWith(KafkaErrorCode.of(code)));
+            assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                    .contains("fault.before-apply.hold.api-" + api.key() + ".signal",
+                            "fault.before-apply.hold.api-" + api.key() + ".answer-error",
+                            "fault.before-apply.error.api-" + api.key() + ".code-" + code);
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = watch(session);
+                session.faults().arm(rule);
+
+                HoldTraffic.PendingRequest pending = traffic.start(session, api);
+                ScenarioEvent.FaultApplied held = await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
+                assertThat(held.phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
+                assertThat(pending.outcome()).as("%s: the client is not answered while its request is held", api).isEmpty();
+                if (api == HoldTraffic.Api.PRODUCE) {
+                    HoldTraffic.PendingRequest other = traffic.start(session, api);
+                    assertThat(other.awaitOutcome(observationTimeout())).as("%s: another client's request is served meanwhile", api)
+                            .isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
+                    assertThat(effect(session, api)).as("%s: and applied", api).isEqualTo(applied(api));
+                }
+
+                List<HoldOutcome> released = session.faults().release(rule.id());
+
+                assertThat(released).as("%s: one hold, released", api).singleElement()
+                        .satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
+                assertThat(pending.awaitOutcome(observationTimeout()))
+                        .as("%s: the client is told the error when the request is released", api).isEqualTo(HoldTraffic.Outcome.FAILED);
+                assertThat(effect(session, api))
+                        .as("%s: the held request was never applied", api)
+                        .isEqualTo(api == HoldTraffic.Api.PRODUCE ? applied(api) : none(api));
+                ScenarioEvent.RequestHoldResolved resolved = resolution(probe);
+                assertThat(resolved.state()).isEqualTo(HoldState.RELEASED);
+                assertThat(resolved.requestId()).isEqualTo(held.requestId());
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
+                        .as("%s: exactly one resolution", api).hasSize(1);
+                if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                    assertThat(probe.awaitMatching(events -> hasResponseFor(probe, held.requestId()), observationTimeout()))
+                            .as("%s: the answer is recorded", api).isTrue();
+                    ScenarioEvent.ResponseWritten written = probe.events().stream()
+                            .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(held.requestId()))
+                            .map(e -> (ScenarioEvent.ResponseWritten) e)
+                            .findFirst()
+                            .orElseThrow();
+                    assertThat(written.sequence()).as("%s: written after the resolution", api).isGreaterThan(resolved.sequence());
+                    assertThat(written.causedBy()).as("%s: the answer is attributed to the hold", api).contains(held.eventId());
+                    if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_ERRORS)) {
+                        assertThat(written.errors().map(e -> e.entities().stream().map(x -> (int) x.error().value()).toList()).orElse(List.<Integer>of()))
+                                .as("%s: the recorded response reports the error", api).contains(Integer.valueOf(code));
+                    }
+                }
                 assertIntact(probe);
             }
         }
@@ -832,7 +909,7 @@ public interface HoldContract extends ObservationFixture {
         requireArming();
         Set<CapabilityId> have = createBackend().capabilities().supported();
         List<FaultRule> cells = new ArrayList<>();
-        for (int api : new int[] {18, 3, 1, 2}) { // ApiVersions, Metadata, Fetch, ListOffsets
+        for (int api : new int[] {37, 60}) { // CreatePartitions, DescribeCluster
             RequestSelector any = new RequestSelector(
                     new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER));
             cells.add(new FaultRule(new RuleId("hold-api-" + api), any, RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest()));
@@ -844,8 +921,8 @@ public interface HoldContract extends ObservationFixture {
                 Set<CapabilityId> missing = new HashSet<>(FaultCapabilities.required(rule));
                 missing.removeAll(have);
                 if (missing.isEmpty()) {
-                    throw new AssertionError(rule.id() + " is advertised for an API this contract cannot prove (a hold on "
-                            + "ApiVersions or Metadata is never offered: its connection cannot be attributed)");
+                    throw new AssertionError(rule.id() + " is advertised for an API this contract cannot prove (no hold on "
+                            + "an API outside the proven set is offered)");
                 }
                 assertThatThrownBy(() -> session.faults().arm(rule))
                         .as("%s is refused, never armed and ignored", rule.id())

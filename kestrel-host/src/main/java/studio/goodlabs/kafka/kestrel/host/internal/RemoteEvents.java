@@ -35,6 +35,14 @@ final class RemoteEvents {
             return "response-written";
         } else if (event instanceof ScenarioEvent.ConnectionClosed) {
             return "connection-closed";
+        } else if (event instanceof ScenarioEvent.ConnectionStalled) {
+            return "connection-stalled";
+        } else if (event instanceof ScenarioEvent.ControllerRequestDelegated) {
+            return "controller-request-delegated";
+        } else if (event instanceof ScenarioEvent.ControllerMoved) {
+            return "controller-moved";
+        } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired) {
+            return "response-snapshot-acquired";
         } else if (event instanceof ScenarioEvent.RequestHoldResolved) {
             return "request-hold-resolved";
         } else if (event instanceof ScenarioEvent.ResponseWithheld) {
@@ -61,6 +69,12 @@ final class RemoteEvents {
                 return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_REMOVED;
             case REFUSED:
                 return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_REFUSED;
+            case BROKER_UNAVAILABLE:
+                return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE;
+            case BROKER_CRASHED:
+                return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED;
+            case CONNECTIONS_CLOSED:
+                return RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED;
             default:
                 throw new IllegalStateException("unmapped connection close reason " + reason);
         }
@@ -113,6 +127,9 @@ final class RemoteEvents {
             observed.setResponseAttributionUnknown(e.responseAttributionUnknown());
             e.connection().ifPresent(connection -> observed.setConnectionId(connection.value()));
             e.produceAcks().ifPresent(observed::setProduceAcks);
+            if (!e.details().isEmpty()) {
+                observed.setDetails(toWire(e.details()));
+            }
             builder.setRequestObserved(observed);
         } else if (event instanceof ScenarioEvent.RuleMatched e) {
             RemoteProto.ObservedEvent.RuleMatched.Builder matched = RemoteProto.ObservedEvent.RuleMatched.newBuilder()
@@ -137,6 +154,20 @@ final class RemoteEvents {
             e.bytes().ifPresent(written::setResponseBytes);
             e.connection().ifPresent(connection -> written.setConnectionId(connection.value()));
             builder.setResponseWritten(written);
+        } else if (event instanceof ScenarioEvent.ControllerRequestDelegated e) {
+            builder.setControllerRequestDelegated(RemoteProto.ObservedEvent.ControllerRequestDelegated.newBuilder()
+                    .setRequestId(e.requestId().value()).setApiKey(e.apiKey()).setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
+        } else if (event instanceof ScenarioEvent.ControllerMoved e) {
+            builder.setControllerMoved(RemoteProto.ObservedEvent.ControllerMoved.newBuilder()
+                    .setFromBroker(e.fromBroker()).setToBroker(e.toBroker()));
+        } else if (event instanceof ScenarioEvent.ResponseSnapshotAcquired e) {
+            builder.setResponseSnapshotAcquired(RemoteProto.ObservedEvent.ResponseSnapshotAcquired.newBuilder()
+                    .setSnapshot(e.snapshot()).setApiKey(e.apiKey()).setApiVersion(e.apiVersion()));
+        } else if (event instanceof ScenarioEvent.ConnectionStalled e) {
+            RemoteProto.ObservedEvent.ConnectionStalled.Builder stalled =
+                    RemoteProto.ObservedEvent.ConnectionStalled.newBuilder().setRuleId(e.ruleId().value());
+            e.connection().ifPresent(connection -> stalled.setConnectionId(connection.value()));
+            builder.setConnectionStalled(stalled);
         } else if (event instanceof ScenarioEvent.ConnectionClosed e) {
             RemoteProto.ObservedEvent.ConnectionClosed.Builder closed =
                     RemoteProto.ObservedEvent.ConnectionClosed.newBuilder().setReason(toWire(e.reason()));
@@ -162,16 +193,60 @@ final class RemoteEvents {
             e.arming().ifPresent(withheld::setArming);
             builder.setResponseWithheld(withheld);
         } else if (event instanceof ScenarioEvent.ResponseReleased e) {
-            builder.setResponseReleased(RemoteProto.ObservedEvent.ResponseReleased.newBuilder()
+            RemoteProto.ObservedEvent.ResponseReleased.Builder released = RemoteProto.ObservedEvent.ResponseReleased.newBuilder()
                     .setHoldId(e.holdId().value())
                     .setRequestId(e.requestId().value())
                     .setState(RemoteFaults.toWire(e.state()))
-                    .setCause(RemoteFaults.toWire(e.cause())));
+                    .setCause(RemoteFaults.toWire(e.cause()));
+            e.delivery().ifPresent(d -> released.setDelivery(RemoteFaults.toWire(d)));
+            builder.setResponseReleased(released);
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the remote schema and to RemoteEvents");
         }
         return builder.build();
+    }
+
+    /** The remote form of the details of a request: a member is set exactly when the session reported it, never defaulted. */
+    private static RemoteProto.RequestDetails toWire(studio.goodlabs.kafka.kestrel.domain.event.RequestDetails details) {
+        RemoteProto.RequestDetails.Builder wire = RemoteProto.RequestDetails.newBuilder();
+        details.coordinatorKeys().ifPresent(keys -> {
+            RemoteProto.CoordinatorKeys.Builder out =
+                    RemoteProto.CoordinatorKeys.newBuilder().addAllKeys(keys.keys()).setTruncated(keys.truncated());
+            keys.keyType().ifPresent(out::setKeyType);
+            wire.setCoordinatorKeys(out);
+        });
+        details.groups().ifPresent(groups -> wire.setGroups(
+                RemoteProto.RequestGroups.newBuilder().addAllGroups(groups.groups()).setTruncated(groups.truncated())));
+        details.topics().ifPresent(topics -> {
+            RemoteProto.RequestTopics.Builder out =
+                    RemoteProto.RequestTopics.newBuilder().setAllTopics(topics.allTopics()).setTruncated(topics.truncated());
+            for (studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target target : topics.targets()) {
+                RemoteProto.RequestTopics.Target.Builder t = RemoteProto.RequestTopics.Target.newBuilder();
+                if (target.topic() instanceof TopicReference.Resolved resolved) {
+                    t.setTopicName(resolved.name());
+                } else if (target.topic() instanceof TopicReference.Unresolved unresolved) {
+                    t.setTopicId(unresolved.id());
+                } else {
+                    throw new IllegalStateException("unmapped topic reference " + target.topic());
+                }
+                target.partition().ifPresent(t::setPartition);
+                out.addTargets(t);
+            }
+            wire.setTopics(out);
+        });
+        details.produceCompression().ifPresent(compression -> {
+            RemoteProto.ProduceCompression.Builder out =
+                    RemoteProto.ProduceCompression.newBuilder().setTruncated(compression.truncated());
+            for (studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec batch : compression.batches()) {
+                out.addBatches(RemoteProto.ProduceCompression.BatchCodec.newBuilder()
+                        .setPartition(toWire(batch.partition()))
+                        .setCodec(batch.codec()));
+            }
+            wire.setProduceCompression(out);
+        });
+        details.endTxnCommit().ifPresent(wire::setEndTxnCommit);
+        return wire.build();
     }
 
     private static RemoteProto.PartitionReference toWire(PartitionReference partition) {
@@ -235,6 +310,9 @@ final class RemoteEvents {
                 out.setGroupId(g.groupId());
             } else if (entity.entity() instanceof ResponseErrors.Entity.CoordinatorKey k) {
                 out.setCoordinatorKey(k.key());
+            } else if (entity.entity() instanceof ResponseErrors.Entity.ConfigResource r) {
+                out.setConfigResource(RemoteProto.ResponseErrors.ConfigResource.newBuilder()
+                        .setResourceType(r.resourceType()).setName(r.name()));
             } else {
                 throw new IllegalStateException("unmapped response entity " + entity.entity());
             }

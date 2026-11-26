@@ -22,9 +22,21 @@ public record FaultRule(RuleId id, RequestSelector selector, RequestPhase phase,
         Objects.requireNonNull(selector, "selector");
         Objects.requireNonNull(phase, "phase");
         Objects.requireNonNull(action, "action");
+        if (selector.includePending()
+                && !(action instanceof RuleAction.Observe)
+                && !(action instanceof RuleAction.ReturnError && phase == RequestPhase.BEFORE_APPLY)) {
+            // What is proven for a request that was already being handled is its answer replaced by an error before it is applied, or its
+            // observation: any other action on it is not offered (ADR-0015 amendment, "a request pending when a rule is armed").
+            throw new IllegalArgumentException("a rule that also acts on a pending request returns an error before it is applied or observes it, not "
+                    + action.getClass().getSimpleName() + " at " + phase);
+        }
         if (action instanceof RuleAction.HoldRequest && phase != RequestPhase.BEFORE_APPLY) {
             // The guarantee of the hold is that the request has had no effect: only before apply (ADR-0015 section 3a).
             throw new IllegalArgumentException("a request is held before it is applied, not at " + phase);
+        }
+        if (action instanceof RuleAction.PatchResponse && phase != RequestPhase.BEFORE_SEND) {
+            // A response exists, with content that can be changed, only before send (ADR-0015 section 2).
+            throw new IllegalArgumentException("a response is patched before it is sent, not at " + phase);
         }
         if (action instanceof RuleAction.WithholdResponse && phase != RequestPhase.BEFORE_SEND) {
             // A response exists, with content that can be retained, only before send (ADR-0015 section 2).

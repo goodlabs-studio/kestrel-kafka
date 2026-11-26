@@ -57,7 +57,7 @@ public interface OffsetFetchFaultContract extends ObservationFixture {
     String OFFSETFETCH_OTHER_GROUP = "offset-fetch-other";
 
     /** The errors a Kafka client retries by itself when it fetches offsets: loading, not available, or not the coordinator. */
-    Set<Integer> OFFSETFETCH_RETRIED = Set.of(14, 15, 16);
+    Set<Integer> OFFSETFETCH_RETRIED = Set.of(14, 15, 16, 88);
 
     Pattern OFFSETFETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-9\\.code-(neg)?(\\d+)");
     Pattern OFFSETFETCH_MATCH = Pattern.compile("fault\\.match\\.api-9\\.[a-z-]+");
@@ -145,7 +145,8 @@ public interface OffsetFetchFaultContract extends ObservationFixture {
     private List<ScenarioEvent> trace(OffsetFetchTraffic traffic, ClusterSession session, ObservationProbe probe) {
         long boundary = traffic.lastRecordedSequence(session);
         assertThat(probe.awaitSequence(boundary, observationTimeout()))
-                .as("the trace is delivered up to the last event of the traffic (%d)", boundary)
+                .as("the trace is delivered up to the last event of the traffic (%d); subscription error: %s; delivered so far: %d events",
+                        boundary, probe.error(), probe.events().size())
                 .isTrue();
         return probe.events();
     }

@@ -219,6 +219,15 @@ public interface ConnectionFaultContract extends ObservationFixture {
     CapabilityId STALL_OUTPUT = new CapabilityId("fault.connection.stall-output");
     CapabilityId BLACKHOLE = new CapabilityId("fault.connection.blackhole");
 
+    CapabilityId FRAGMENT_OUTPUT = new CapabilityId("fault.connection.fragment-output");
+    CapabilityId THROTTLE_OUTPUT = new CapabilityId("fault.connection.throttle-output");
+
+    /** The release bound of the pacing tests that must see the whole shaped answer: longer than any of them takes. */
+    Duration PACE_BOUND = Duration.ofSeconds(10);
+
+    /** The release bound of the test that shows a bound ending a throttle early: well under the seconds the throttle would take. */
+    Duration PACE_RELEASE_BOUND = Duration.ofMillis(800);
+
     /**
      * The release bound the stall tests use: long enough to see the stall, short enough to see its release. The bound runs
      * from the moment the stall begins (for a stall at an input boundary, when the request before it has been read), and the
@@ -270,6 +279,12 @@ public interface ConnectionFaultContract extends ObservationFixture {
         }
     }
 
+    private static void assertHeldExactly(ConnectionTraffic.Reply reply, int bytes, String what) {
+        assertThat(reply.ended()).as(what + ": the connection is not closed").isFalse();
+        assertThat(reply.complete()).as(what + ": the reply is not complete").isFalse();
+        assertThat(reply.bytes()).as(what + ": bytes that arrived").isEqualTo(bytes);
+    }
+
     /**
      * The size of a request on the wire, learned on a session of its own. A connection opened on the session under test
      * before the rule is armed can be accepted after it, and a rule for the next connection is then spent on that one
@@ -317,6 +332,157 @@ public interface ConnectionFaultContract extends ObservationFixture {
         assertThat(Duration.ofNanos(System.nanoTime() - sentNanos).plus(Duration.ofMillis(300)))
                 .as(what + ": nothing moved before the release bound")
                 .isGreaterThanOrEqualTo(STALL_BOUND);
+    }
+
+    /**
+     * Accept-then-silence leaves evidence: a connection a stall rule held back is recorded as {@code ConnectionStalled}, naming the
+     * rule and the connection, caused by the rule's {@code RuleArmed}, once for the connection the rule stalled; the connection after it
+     * is served and has no such record. Silence is therefore never the only trace of a stall.
+     */
+    @Test
+    default void aStalledConnectionIsRecordedAsStalledCausedByTheArmingOfItsRule() {
+        assumeStall(STOP_READING);
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ObservationCapabilities.CONNECTION_STALLED),
+                "the stall of a connection is not advertised as an event");
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ConnectionRule rule = stall("stalled-evidence", new ConnectionAction.StopReading(STALL_BOUND));
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(rule);
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                connection.send();
+                assertThat(probe.awaitMatching(events -> stalledOf(probe).size() >= 1, observationTimeout()))
+                        .as("the stall is recorded while the connection is held").isTrue();
+                connection.awaitReply(Duration.ofSeconds(10));
+            }
+            try (ConnectionTraffic.Connection spent = traffic.connect(session)) {
+                assertThat(spent.answered()).as("the rule acted once and is spent: the next connection is served").isTrue();
+            }
+            List<ScenarioEvent.ConnectionStalled> stalled = stalledOf(probe);
+            assertThat(stalled).as("exactly the connection the rule stalled").hasSize(1);
+            ScenarioEvent.ConnectionStalled event = stalled.get(0);
+            assertThat(event.ruleId()).as("it names its rule").isEqualTo(rule.id());
+            assertThat(event.connection()).as("it names the connection it held").isPresent();
+            ScenarioEvent.RuleArmed armedEvent = probe.first(ScenarioEvent.RuleArmed.class, e -> e.ruleId().equals(rule.id()))
+                    .orElseThrow(() -> new AssertionError("the arming of the rule was never recorded"));
+            assertThat(event.causedBy()).as("it is caused by the arming of its rule").contains(armedEvent.eventId());
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    CapabilityId MATCH_OPEN = new CapabilityId("fault.connection.match.open");
+
+    private void assumeBrokerScopedStall() {
+        assumeStall(STOP_READING);
+        assumeStall(MATCH_BROKER);
+        Assumptions.assumeTrue(createBackend().capabilities().supports(ObservationCapabilities.CONNECTION_STALLED),
+                "the stall of a connection is not advertised as an event");
+        requireStallEvidence();
+    }
+
+    /**
+     * A stop-reading scoped to one broker acts on that broker's connections only (Q-10: a backend that stops draining its sockets blocks only
+     * its own node): a new connection to the scoped broker is held, one to the other broker is served, and the stall is recorded for the
+     * held connection alone.
+     */
+    @Test
+    default void aStopReadingScopedToABrokerHoldsThatBrokersNewConnectionsAndNoOtherBrokers() {
+        assumeBrokerScopedStall();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ConnectionRule rule = new ConnectionRule(new RuleId("scoped-stop"), ConnectionSelector.nextOn(new BrokerId(1), 3),
+                new ConnectionAction.StopReading(Duration.ofSeconds(30)));
+        assertThat(rule.required()).contains(STOP_READING, MATCH_BROKER);
+        try (ClusterSession session = createBackend().start(sampleSpec().withBrokers(2))) {
+            List<String> addresses = session.bootstrapEndpoints().addresses();
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(rule);
+            try (ConnectionTraffic.Connection other = traffic.connect(addresses.get(0));
+                    ConnectionTraffic.Connection scoped = traffic.connect(addresses.get(1))) {
+                assertThat(other.answered()).as("broker 0 is not the scoped broker: its new connection is served").isTrue();
+                scoped.send();
+                assertHeldExactly(scoped.awaitReply(Duration.ofMillis(700)), 0, "a new connection to the scoped broker");
+                assertThat(probe.awaitMatching(events -> stalledOf(probe).size() == 1, observationTimeout()))
+                        .as("the stall is recorded for the held connection").isTrue();
+                assertThat(stalledOf(probe)).as("and for no other").hasSize(1);
+                session.faults().disarm(rule.id());
+            }
+        }
+    }
+
+    /**
+     * A stop-reading that includes open connections also holds the connections its broker already had open, which a rule that counts only new
+     * connections never reaches (StallNodeReads): the other broker's open connection is served; the stall is recorded for the held connection,
+     * caused by the arming; the held request completes once, in full, when the rule is disarmed.
+     */
+    @Test
+    default void aStopReadingThatIncludesOpenConnectionsHoldsTheScopedBrokersOpenConnectionsAndIsReleasedByDisarming() {
+        assumeBrokerScopedStall();
+        assumeStall(MATCH_OPEN);
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        ConnectionRule rule = new ConnectionRule(new RuleId("open-stop"), ConnectionSelector.nextOn(new BrokerId(0), 1).includingOpen(),
+                new ConnectionAction.StopReading(Duration.ofSeconds(30)));
+        assertThat(rule.required()).contains(STOP_READING, MATCH_BROKER, MATCH_OPEN);
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec().withBrokers(2))) {
+            List<String> addresses = session.bootstrapEndpoints().addresses();
+            ObservationProbe probe = watch(session);
+            try (ConnectionTraffic.Connection held = traffic.connect(addresses.get(0));
+                    ConnectionTraffic.Connection healthy = traffic.connect(addresses.get(1))) {
+                assertThat(held.answered()).as("premise: the connection is open and served").isTrue();
+                assertThat(healthy.answered()).as("premise: so is the other broker's").isTrue();
+
+                ArmedRule armed = session.faults().armConnection(rule);
+                assertThat(armed.id()).isEqualTo(rule.id());
+                assertThat(probe.awaitMatching(events -> stalledOf(probe).size() == 1, observationTimeout()))
+                        .as("the open connection is recorded as stalled").isTrue();
+                ScenarioEvent.RuleArmed armedEvent = probe.first(ScenarioEvent.RuleArmed.class, e -> e.ruleId().equals(rule.id()))
+                        .orElseThrow(() -> new AssertionError("the arming of the rule was never recorded"));
+                ScenarioEvent.ConnectionStalled stalled = stalledOf(probe).get(0);
+                assertThat(stalled.ruleId()).isEqualTo(rule.id());
+                assertThat(stalled.connection()).as("it names the connection it holds").isPresent();
+                assertThat(stalled.causedBy()).as("caused by the arming of its rule").contains(armedEvent.eventId());
+
+                held.send();
+                healthy.send();
+                assertThat(healthy.awaitReply(Duration.ofSeconds(10)).complete()).as("the other broker's open connection is served").isTrue();
+                assertHeldExactly(held.awaitReply(Duration.ofMillis(700)), 0, "the scoped broker's open connection");
+
+                session.faults().disarm(rule.id());
+                ConnectionTraffic.Reply released = held.awaitReply(Duration.ofSeconds(10));
+                assertThat(released.complete()).as("disarming releases what the rule held back").isTrue();
+                assertThat(released.bytes()).as("in full, once").isEqualTo(whole);
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    /** The negative control: a rule that does not ask leaves the connections that are open alone, and only a stop-reading may ask. */
+    @Test
+    default void openConnectionsAreLeftAloneUnlessTheRuleAsksAndOnlyAStopReadingMayAsk() {
+        assumeBrokerScopedStall();
+        assumeStall(MATCH_OPEN);
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        assertThatThrownBy(() -> new ConnectionRule(new RuleId("bad"), ConnectionSelector.next(1).includingOpen(), new ConnectionAction.Refuse()))
+                .as("closing an open connection is not what the selector's open flag means")
+                .isInstanceOf(IllegalArgumentException.class);
+        ConnectionRule rule = new ConnectionRule(new RuleId("future-stop"), ConnectionSelector.next(1),
+                new ConnectionAction.StopReading(Duration.ofSeconds(30)));
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            try (ConnectionTraffic.Connection open = traffic.connect(session)) {
+                assertThat(open.answered()).isTrue();
+                session.faults().armConnection(rule);
+                assertThat(open.answered()).as("a rule that does not include open connections leaves them alone").isTrue();
+                session.faults().disarm(rule.id());
+            }
+        }
+    }
+
+    private static List<ScenarioEvent.ConnectionStalled> stalledOf(ObservationProbe probe) {
+        return probe.events().stream()
+                .filter(e -> e instanceof ScenarioEvent.ConnectionStalled)
+                .map(e -> (ScenarioEvent.ConnectionStalled) e)
+                .toList();
     }
 
     @Test
@@ -383,6 +549,86 @@ public interface ConnectionFaultContract extends ObservationFixture {
                         .as("the response is recorded once it is written").isTrue();
             }
             ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void fragmentedOutputDeliversTheWholeAnswerInPiecesAndRecordsItOnceItsLastByteIsWritten() {
+        assumeStall(FRAGMENT_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        int chunk = Math.max(1, whole / 5);
+        Duration gap = Duration.ofMillis(120);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(stall("fragment-output", new ConnectionAction.FragmentOutput(chunk, gap, PACE_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                ConnectionTraffic.Reply first = connection.awaitReply(gap.dividedBy(2));
+                assertThat(first.complete()).as("the answer is not in at once: it comes in pieces").isFalse();
+                assertThat(first.bytes()).as("the first piece is at most one fragment").isLessThanOrEqualTo(chunk);
+                assertThat(responsesOf(probe)).as("a response not yet fully written is not recorded as written").isEmpty();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).as("every byte arrives").isTrue();
+                assertThat(reply.bytes()).as("the broker's own frame, whole").isEqualTo(whole);
+                assertThat(Duration.ofNanos(System.nanoTime() - sent))
+                        .as("five pieces with a gap between them take at least four gaps").isGreaterThanOrEqualTo(gap.multipliedBy(4).minusMillis(60));
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
+                        .as("the response is recorded once its last byte is written").isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void throttledOutputPacesTheAnswerWithoutChangingIt() {
+        assumeStall(THROTTLE_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            ObservationProbe probe = watch(session);
+            session.faults().armConnection(stall("throttle-output", new ConnectionAction.ThrottleOutput(whole, PACE_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                assertThat(connection.awaitReply(Duration.ofMillis(100)).complete()).as("a throttled answer takes about a second").isFalse();
+                assertThat(responsesOf(probe)).as("a response not yet fully written is not recorded as written").isEmpty();
+
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                assertThat(reply.complete()).isTrue();
+                assertThat(reply.bytes()).as("the broker's own frame, whole").isEqualTo(whole);
+                assertThat(Duration.ofNanos(System.nanoTime() - sent))
+                        .as("a rate of one frame a second is not a frame at once").isGreaterThanOrEqualTo(Duration.ofMillis(600));
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout())).isTrue();
+            }
+            ObservationAsserts.assertOrderAndCausality(probe.events());
+        }
+    }
+
+    @Test
+    default void pacingIsReleasedByItsBoundAndTheRestIsWrittenAtOnce() {
+        assumeStall(THROTTLE_OUTPUT);
+        requireStallEvidence();
+        ConnectionTraffic traffic = requireConnectionTraffic();
+        int whole = wholeReply(traffic);
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            watch(session);
+            // At this rate the whole answer takes four seconds; the bound is under one.
+            session.faults().armConnection(stall("throttle-released", new ConnectionAction.ThrottleOutput(Math.max(1, whole / 4), PACE_RELEASE_BOUND)));
+            try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
+                long sent = System.nanoTime();
+                connection.send();
+                ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
+                long elapsed = Duration.ofNanos(System.nanoTime() - sent).toMillis();
+                assertThat(reply.complete()).isTrue();
+                assertThat(reply.bytes()).isEqualTo(whole);
+                assertThat(elapsed).as("not before the bound, which is when the pacing ends").isGreaterThan(500);
+                assertThat(elapsed).as("and long before an unreleased throttle would have finished").isLessThan(3000);
+            }
         }
     }
 

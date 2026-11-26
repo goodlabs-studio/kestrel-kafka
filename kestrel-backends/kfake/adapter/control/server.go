@@ -162,7 +162,7 @@ func classify(err error) (codes.Code, *wire.ControlError) {
 		return codes.NotFound, detail(wire.ControlError_KIND_NOT_FOUND)
 	case errors.Is(err, requestmatch.ErrInvalidRule), errors.Is(err, requestmatch.ErrUnmatchable), errors.Is(err, cluster.ErrInvalid):
 		return codes.InvalidArgument, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
-	case errors.Is(err, session.ErrExhausted):
+	case errors.Is(err, session.ErrExhausted), errors.Is(err, hold.ErrRetentionLimit):
 		return codes.ResourceExhausted, detail(wire.ControlError_KIND_RESOURCE_EXHAUSTED)
 	case errors.Is(err, cluster.ErrUnsupportedRelease):
 		return codes.FailedPrecondition, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
@@ -303,7 +303,7 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 		return nil, err
 	}
 	r := req.GetRule()
-	if r.GetRefuse() == nil && r.GetStall() == nil {
+	if r.GetRefuse() == nil && r.GetStall() == nil && r.GetPace() == nil {
 		return nil, invalid(ctx, "the connection rule names no action")
 	}
 	rule := session.ConnectionRule{ID: r.GetRuleId(), Count: int(r.GetCount())}
@@ -319,10 +319,27 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 		}
 		rule.Stall = shape
 	}
+	if p := r.GetPace(); p != nil {
+		shape := &session.PaceShape{BoundMillis: p.GetReleaseAfterMillis()}
+		if p.ChunkBytes != nil {
+			v := p.GetChunkBytes()
+			shape.ChunkBytes = &v
+		}
+		if p.GapMillis != nil {
+			v := p.GetGapMillis()
+			shape.GapMillis = &v
+		}
+		if p.BytesPerSecond != nil {
+			v := p.GetBytesPerSecond()
+			shape.BytesPerSecond = &v
+		}
+		rule.Pace = shape
+	}
 	if r.BrokerId != nil {
 		b := r.GetBrokerId()
 		rule.Broker = &b
 	}
+	rule.IncludeOpen = r.GetIncludeOpen()
 	cursor, err := sess.ArmConnection(rule)
 	if err != nil {
 		var m *session.MissingError
@@ -361,11 +378,63 @@ func (s *Server) ReleaseHold(ctx context.Context, req *wire.ReleaseHoldRequest) 
 	}
 	out := &wire.ReleaseHoldResponse{}
 	for _, r := range resolved {
-		out.Holds = append(out.Holds, &wire.HoldResolution{
+		resolution := &wire.HoldResolution{
 			HoldId: r.Hold.ID(), RequestId: r.Hold.Request(), State: holdStateEnum(r.Resolution.State), Cause: holdCauseEnum(r.Resolution.Cause),
-		})
+		}
+		if d := r.Delivery; d != nil {
+			resolution.Delivery = deliveryWire(d.Outcome, d.PeerClose, d.Attempt, d.ErrorClass)
+		}
+		out.Holds = append(out.Holds, resolution)
 	}
 	return out, nil
+}
+
+// retentionBound is the retention bound of a response retained across the peer's close: at least 1 ms and at most the longest
+// stall, never 0 and never silently clamped.
+func retentionBound(millis uint32) (time.Duration, error) {
+	if millis < 1 || millis > session.MaxStallBoundMillis {
+		return 0, fmt.Errorf("a retention bound is 1 to %d ms: %d", session.MaxStallBoundMillis, millis)
+	}
+	return time.Duration(millis) * time.Millisecond, nil
+}
+
+// deliveryWire is the wire form of what became of a retained response's write, nil for a response that was not retained.
+func deliveryWire(outcome, peerClose, attempt, errorClass string) *wire.ResponseDelivery {
+	if outcome == "" {
+		return nil
+	}
+	out := &wire.ResponseDelivery{}
+	switch outcome {
+	case hold.DeliveryWritten:
+		out.Outcome = wire.ResponseDeliveryOutcome_RESPONSE_DELIVERY_OUTCOME_WRITTEN
+	case hold.DeliveryWriteFailed:
+		out.Outcome = wire.ResponseDeliveryOutcome_RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED
+	case hold.DeliveryPeerClosed:
+		out.Outcome = wire.ResponseDeliveryOutcome_RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED
+	}
+	switch peerClose {
+	case hold.PeerFIN:
+		k := wire.PeerCloseKind_PEER_CLOSE_KIND_FIN
+		out.PeerClose = &k
+	case hold.PeerRST:
+		k := wire.PeerCloseKind_PEER_CLOSE_KIND_RST
+		out.PeerClose = &k
+	case hold.PeerReadError:
+		k := wire.PeerCloseKind_PEER_CLOSE_KIND_READ_ERROR
+		out.PeerClose = &k
+	}
+	switch attempt {
+	case hold.AttemptNone:
+		out.Attempt = wire.WriteAttempt_WRITE_ATTEMPT_NOT_ATTEMPTED
+	case hold.AttemptAccepted:
+		out.Attempt = wire.WriteAttempt_WRITE_ATTEMPT_ACCEPTED
+	case hold.AttemptFailed:
+		out.Attempt = wire.WriteAttempt_WRITE_ATTEMPT_FAILED
+	}
+	if errorClass != "" {
+		out.ErrorClass = &errorClass
+	}
+	return out
 }
 
 func holdStateEnum(s hold.State) wire.HoldState {
@@ -398,6 +467,8 @@ func holdCauseEnum(c hold.Cause) wire.HoldCause {
 		return wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED
 	case hold.CauseBoundExpired:
 		return wire.HoldCause_HOLD_CAUSE_BOUND_EXPIRED
+	case hold.CauseRetentionExpired:
+		return wire.HoldCause_HOLD_CAUSE_RETENTION_EXPIRED
 	}
 	return wire.HoldCause_HOLD_CAUSE_UNSPECIFIED
 }
@@ -424,6 +495,137 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		err2 = sess.AdvanceLogStart(p.GetTopic(), int32(p.GetPartition()), mut.GetAdvanceLogStart().GetOffset())
 	case mut.GetRehashCoordinators() != nil:
 		err2 = sess.RehashCoordinators()
+	case mut.GetMoveGroupCoordinator() != nil:
+		move := mut.GetMoveGroupCoordinator()
+		to, err := coordinatorDestination(move.GetGroup(), "group", move.BrokerId)
+		if err != nil {
+			return nil, invalid(ctx, "%s", err.Error())
+		}
+		err2 = sess.MoveGroupCoordinator(move.GetGroup(), to)
+	case mut.GetMoveTransactionCoordinator() != nil:
+		move := mut.GetMoveTransactionCoordinator()
+		to, err := coordinatorDestination(move.GetTransactionalId(), "transactional id", move.BrokerId)
+		if err != nil {
+			return nil, invalid(ctx, "%s", err.Error())
+		}
+		err2 = sess.MoveTransactionCoordinator(move.GetTransactionalId(), to)
+	case mut.GetSetFollowers() != nil:
+		set := mut.GetSetFollowers()
+		p := set.GetPartition()
+		if p == nil || p.GetTopic() == "" {
+			return nil, invalid(ctx, "a follower change names no partition")
+		}
+		followers := make([]int32, 0, len(set.GetFollowerIds()))
+		for _, id := range set.GetFollowerIds() {
+			if id > math.MaxInt32 {
+				return nil, invalid(ctx, "broker id %d is not a valid broker id", id)
+			}
+			followers = append(followers, int32(id))
+		}
+		err2 = sess.SetFollowers(p.GetTopic(), int32(p.GetPartition()), followers)
+	case mut.GetCompactLogs() != nil:
+		err2 = sess.CompactLogs()
+	case mut.GetSetAdvertisedHost() != nil:
+		set := mut.GetSetAdvertisedHost()
+		if set.GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", set.GetBrokerId())
+		}
+		var host *string
+		if set.Host != nil {
+			h := set.GetHost()
+			host = &h
+		}
+		err2 = sess.SetAdvertisedHost(int32(set.GetBrokerId()), host)
+	case mut.GetSetController() != nil:
+		if mut.GetSetController().GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetSetController().GetBrokerId())
+		}
+		err2 = sess.SetController(int32(mut.GetSetController().GetBrokerId()))
+	case mut.GetSetControllerForwarding() != nil:
+		err2 = sess.SetControllerForwarding(mut.GetSetControllerForwarding().GetEnabled())
+	case mut.GetAcquireResponseSnapshot() != nil:
+		acq := mut.GetAcquireResponseSnapshot()
+		if acq.GetSnapshot() == "" {
+			return nil, invalid(ctx, "an acquisition names its snapshot")
+		}
+		var request cluster.SnapshotRequest
+		switch {
+		case acq.GetMetadata() != nil && acq.GetMetadata().GetTopic() != "":
+			request.Topic = acq.GetMetadata().GetTopic()
+		case acq.GetCoordinator() != nil && acq.GetCoordinator().GetGroup() != "":
+			request.Group = acq.GetCoordinator().GetGroup()
+		default:
+			return nil, invalid(ctx, "an acquisition names the topic of a Metadata answer or the group of a FindCoordinator answer")
+		}
+		err2 = sess.AcquireResponseSnapshot(ctx, acq.GetSnapshot(), request)
+	case mut.GetReplaceTlsCertificate() != nil:
+		swap := mut.GetReplaceTlsCertificate()
+		if swap.GetCertificateChainPem() == "" || swap.GetPrivateKeyPem() == "" {
+			return nil, invalid(ctx, "a certificate replacement names a certificate chain and a private key")
+		}
+		err2 = sess.ReplaceTLSCertificate(swap.GetCertificateChainPem(), swap.GetPrivateKeyPem())
+		if errors.Is(err2, cluster.ErrNoTLS) {
+			return nil, invalid(ctx, "the cluster does not terminate TLS, so it has no certificate to replace")
+		}
+	case mut.GetChangeScramCredential() != nil:
+		change := mut.GetChangeScramCredential()
+		var mechanism cluster.ScramMechanism
+		switch change.GetMechanism() {
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_256:
+			mechanism = cluster.ScramSHA256
+		case wire.SaslMechanism_SASL_MECHANISM_SCRAM_SHA_512:
+			mechanism = cluster.ScramSHA512
+		default:
+			return nil, invalid(ctx, "a credential is changed for SCRAM-SHA-256 or SCRAM-SHA-512")
+		}
+		if change.GetUser() == "" || change.GetPassword() == "" {
+			return nil, invalid(ctx, "a credential change names a user and a password")
+		}
+		err2 = sess.ChangeScramCredential(ctx, mechanism, change.GetUser(), change.GetPassword())
+	case mut.GetSetApiVersionCeiling() != nil:
+		set := mut.GetSetApiVersionCeiling()
+		if set.GetApiKey() < 0 || set.GetApiKey() > math.MaxInt16 {
+			return nil, invalid(ctx, "api key %d is not a Kafka API key", set.GetApiKey())
+		}
+		var broker *int32
+		if set.BrokerId != nil {
+			if set.GetBrokerId() > math.MaxInt32 {
+				return nil, invalid(ctx, "broker id %d is not a valid broker id", set.GetBrokerId())
+			}
+			b := int32(set.GetBrokerId())
+			broker = &b
+		}
+		var max *int16
+		if set.MaxVersion != nil {
+			if set.GetMaxVersion() < 0 || set.GetMaxVersion() > math.MaxInt16 {
+				return nil, invalid(ctx, "max version %d is not a Kafka API version", set.GetMaxVersion())
+			}
+			m := int16(set.GetMaxVersion())
+			max = &m
+		}
+		err2 = sess.SetApiVersionCeiling(broker, int16(set.GetApiKey()), max)
+	case mut.GetSetBrokerAvailability() != nil:
+		set := mut.GetSetBrokerAvailability()
+		if set.GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", set.GetBrokerId())
+		}
+		var a cluster.Availability
+		switch set.GetAvailability() {
+		case wire.BrokerAvailability_BROKER_AVAILABILITY_AVAILABLE:
+			a = cluster.Available
+		case wire.BrokerAvailability_BROKER_AVAILABILITY_UNAVAILABLE:
+			a = cluster.Unavailable
+		case wire.BrokerAvailability_BROKER_AVAILABILITY_CRASHED:
+			a = cluster.Crashed
+		default:
+			return nil, invalid(ctx, "the broker availability is unspecified or not known to this version")
+		}
+		err2 = sess.SetBrokerAvailability(int32(set.GetBrokerId()), a)
+	case mut.GetCloseBrokerConnections() != nil:
+		if mut.GetCloseBrokerConnections().GetBrokerId() > math.MaxInt32 {
+			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetCloseBrokerConnections().GetBrokerId())
+		}
+		err2 = sess.CloseBrokerConnections(int32(mut.GetCloseBrokerConnections().GetBrokerId()))
 	case mut.GetCreateTopic() != nil:
 		t := mut.GetCreateTopic()
 		if t.GetName() == "" || t.GetPartitions() < 1 {
@@ -439,7 +641,7 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			}
 			id = int32(mut.GetAddBroker().GetBrokerId())
 		}
-		_, err2 = sess.AddBroker(id)
+		_, err2 = sess.AddBroker(id, mut.GetAddBroker().GetNewEndpoint())
 	case mut.GetRemoveBroker() != nil:
 		if mut.GetRemoveBroker().GetBrokerId() > math.MaxInt32 {
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetRemoveBroker().GetBrokerId())
@@ -677,6 +879,52 @@ func groupMemberOf(g *recorder.GroupRef) *wire.GroupMember {
 	return &wire.GroupMember{GroupId: g.Group, MemberId: g.MemberID, InstanceId: g.InstanceID, Generation: g.Generation, MemberEpoch: g.MemberEpoch, GenerationOrMemberEpoch: g.GenerationOrMemberEpoch}
 }
 
+// requestDetailsOf is the wire form of the details of a request: unset when none was reported, and a member is set exactly
+// when the request kind and version carried it.
+func requestDetailsOf(d *recorder.DetailsRef) *wire.RequestDetails {
+	if d == nil {
+		return nil
+	}
+	out := &wire.RequestDetails{}
+	if k := d.CoordinatorKeys; k != nil {
+		keys := &wire.CoordinatorKeys{Keys: k.Keys, Truncated: k.Truncated}
+		if k.KeyType != nil {
+			t := int32(*k.KeyType)
+			keys.KeyType = &t
+		}
+		out.CoordinatorKeys = keys
+	}
+	if g := d.Groups; g != nil {
+		out.Groups = &wire.RequestGroups{Groups: g.Groups, Truncated: g.Truncated}
+	}
+	if t := d.Topics; t != nil {
+		topics := &wire.RequestTopics{AllTopics: t.AllTopics, Truncated: t.Truncated}
+		for _, target := range t.Targets {
+			w := &wire.RequestTopics_Target{}
+			if target.Topic.Name != "" {
+				w.Topic = &wire.RequestTopics_Target_TopicName{TopicName: target.Topic.Name}
+			} else {
+				w.Topic = &wire.RequestTopics_Target_TopicId{TopicId: target.Topic.UnresolvedID}
+			}
+			if target.Partition != nil {
+				p := uint32(*target.Partition)
+				w.Partition = &p
+			}
+			topics.Targets = append(topics.Targets, w)
+		}
+		out.Topics = topics
+	}
+	if c := d.ProduceCompression; c != nil {
+		compression := &wire.ProduceCompression{Truncated: c.Truncated}
+		for _, b := range c.Batches {
+			compression.Batches = append(compression.Batches, &wire.ProduceCompression_BatchCodec{Partition: partitionOf(b.Partition), Codec: int32(b.Codec)})
+		}
+		out.ProduceCompression = compression
+	}
+	out.EndTxnCommit = d.EndTxnCommit
+	return out
+}
+
 // responseErrorsOf is the wire form of what a response reported: unset when nothing was reported.
 func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
 	if r == nil {
@@ -706,6 +954,9 @@ func responseErrorsOf(r *recorder.ResponseErrorsRef) *wire.ResponseErrors {
 			ent.Entity = &wire.ResponseErrors_EntityError_Topic{Topic: topic(e.Topic)}
 		case recorder.EntityGroup:
 			ent.Entity = &wire.ResponseErrors_EntityError_GroupId{GroupId: e.Key}
+		case recorder.EntityResource:
+			ent.Entity = &wire.ResponseErrors_EntityError_ConfigResource{ConfigResource: &wire.ResponseErrors_ConfigResource{
+				ResourceType: int32(e.ResourceType), Name: e.Key}}
 		default:
 			ent.Entity = &wire.ResponseErrors_EntityError_CoordinatorKey{CoordinatorKey: e.Key}
 		}
@@ -738,6 +989,7 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		ro.Producer = producerOf(e.Producer)
 		ro.FetchSession = fetchSessionOf(e.FetchSession)
 		ro.GroupMember = groupMemberOf(e.Group)
+		ro.Details = requestDetailsOf(e.Details)
 		ro.ResponseAttributionUnknown = e.ResponseAttributionUnknown
 		if e.ConnectionID != "" {
 			ro.ConnectionId = &e.ConnectionID
@@ -781,7 +1033,20 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID, Arming: armingOf(e.Arming)}}
 	case recorder.KindResponseReleased:
 		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
-			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause)),
+			Delivery: deliveryWire(e.DeliveryOutcome, e.DeliveryPeerClose, e.DeliveryAttempt, e.DeliveryErrorClass)}}
+	case recorder.KindControllerRequestDelegated:
+		out.Body = &wire.ScenarioEvent_ControllerRequestDelegated_{ControllerRequestDelegated: &wire.ScenarioEvent_ControllerRequestDelegated{
+			RequestId: e.RequestID, ApiKey: int32(e.API), FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
+	case recorder.KindControllerMoved:
+		out.Body = &wire.ScenarioEvent_ControllerMoved_{ControllerMoved: &wire.ScenarioEvent_ControllerMoved{
+			FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
+	case recorder.KindResponseSnapshotAcquired:
+		out.Body = &wire.ScenarioEvent_ResponseSnapshotAcquired_{ResponseSnapshotAcquired: &wire.ScenarioEvent_ResponseSnapshotAcquired{
+			Snapshot: e.Snapshot, ApiKey: int32(e.API), ApiVersion: int32(e.Version)}}
+	case recorder.KindConnectionStalled:
+		out.Body = &wire.ScenarioEvent_ConnectionStalled_{ConnectionStalled: &wire.ScenarioEvent_ConnectionStalled{
+			RuleId: e.RuleID, ConnectionId: &e.ConnectionID}}
 	case recorder.KindConnectionClosed:
 		cc := &wire.ScenarioEvent_ConnectionClosed{Reason: closeReasonEnum(e.CloseReason)}
 		if e.RequestID != "" {
@@ -959,6 +1224,13 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		return session.Rule{}, errors.New("occurrence is 1-based")
 	}
 	rule := session.Rule{ID: r.GetRuleId(), API: int16(sel.GetApiKey()), Nth: int(sel.GetOccurrenceNth()), Topic: sel.GetTopic()}
+	if sel.OccurrenceTimes != nil {
+		times := sel.GetOccurrenceTimes()
+		if times == 0 || times < -1 {
+			return session.Rule{}, fmt.Errorf("occurrence_times is 1 or more, or -1 for every request: %d", times)
+		}
+		rule.Times = int(times)
+	}
 	if sel.Partition != nil {
 		p := int32(sel.GetPartition())
 		rule.Partition = &p
@@ -968,6 +1240,14 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, errors.New("a group selector must name a group")
 		}
 		rule.Group = sel.GetGroup()
+	}
+	rule.IncludePending = sel.GetIncludePending()
+	if sel.BrokerId != nil {
+		if sel.GetBrokerId() > math.MaxInt32 {
+			return session.Rule{}, errors.New("the broker id of a selector is not a valid broker id")
+		}
+		b := int32(sel.GetBrokerId())
+		rule.Broker = &b
 	}
 	switch sel.GetOccurrenceScope() {
 	case wire.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER:
@@ -993,6 +1273,24 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
 		}
 		rule.Action, rule.ErrorCode = session.ActionReturnError, int16(code)
+	case *wire.RuleAction_PatchResponse_:
+		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
+			return session.Rule{}, errors.New("a response is patched before it is sent: PatchResponse is valid only at the before-send phase")
+		}
+		rule.Action = session.ActionPatchResponse
+		for _, patch := range a.PatchResponse.GetPatches() {
+			op, err := patchOp(patch)
+			if err != nil {
+				return session.Rule{}, err
+			}
+			rule.Patches = append(rule.Patches, op)
+		}
+	case *wire.RuleAction_ReturnPartitionError_:
+		code := a.ReturnPartitionError.GetErrorCode()
+		if code < -32768 || code > 32767 {
+			return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
+		}
+		rule.Action, rule.ErrorCode = session.ActionReturnPartitionError, int16(code)
 	case *wire.RuleAction_Disconnect_:
 		rule.Action = session.ActionDisconnect
 	case *wire.RuleAction_Reset_:
@@ -1001,6 +1299,11 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		rule.Action = session.ActionObserve
 	case *wire.RuleAction_ApplyMutation_:
 		rule.Action = session.ActionApplyMutation
+		kind, move, coord, err := mutationOfRule(a.ApplyMutation.GetMutation())
+		if err != nil {
+			return session.Rule{}, err
+		}
+		rule.MutationKind, rule.Move, rule.Coordinator = kind, move, coord
 	case *wire.RuleAction_HoldRequest_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY {
 			return session.Rule{}, errors.New("a request is held before it is applied: HoldRequest is valid only at the before-apply phase")
@@ -1011,6 +1314,13 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, err
 		}
 		rule.ReleaseAfter = bound
+		if a.HoldRequest.AnswerOnReleaseErrorCode != nil {
+			code := a.HoldRequest.GetAnswerOnReleaseErrorCode()
+			if code < -32768 || code > 32767 {
+				return session.Rule{}, fmt.Errorf("error code %d is not a Kafka error code", code)
+			}
+			rule.HoldAnswers, rule.ErrorCode = true, int16(code)
+		}
 	case *wire.RuleAction_WithholdResponse_:
 		if r.GetPhase() != wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND {
 			return session.Rule{}, errors.New("a response is withheld before it is sent: WithholdResponse is valid only at the before-send phase")
@@ -1021,6 +1331,14 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 			return session.Rule{}, err
 		}
 		rule.ReleaseAfter = bound
+		rule.ReplaceWith = a.WithholdResponse.GetReplaceWithSnapshot()
+		if a.WithholdResponse.RetainOnPeerCloseMillis != nil {
+			retain, err := retentionBound(a.WithholdResponse.GetRetainOnPeerCloseMillis())
+			if err != nil {
+				return session.Rule{}, err
+			}
+			rule.RetainOnPeerClose = retain
+		}
 	default:
 		return session.Rule{}, errors.New("the rule names no action")
 	}
@@ -1067,6 +1385,223 @@ func compatibilityOf(spec cluster.Spec, brokers map[int32][]cluster.APIRange) *w
 	return out
 }
 
+// patchOp is the backend form of one patch of a rule.
+func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
+	switch {
+	case p.GetDropBroker() != nil:
+		return cluster.PatchOp{Kind: cluster.PatchDropBroker, Broker: p.GetDropBroker().GetBrokerId()}, nil
+	case p.GetRewriteBroker() != nil:
+		r := p.GetRewriteBroker()
+		if r.GetHost() == "" || r.GetPort() < 1 || r.GetPort() > 65535 {
+			return cluster.PatchOp{}, errors.New("a broker rewrite names a host and a port between 1 and 65535")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchRewriteBroker, Broker: r.GetBrokerId(), Host: r.GetHost(), Port: r.GetPort()}, nil
+	case p.GetSetPartitionLeader() != nil:
+		l := p.GetSetPartitionLeader()
+		if l.GetTopic() == "" || l.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a leader patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPartitionLeader, Topic: l.GetTopic(), Partition: l.GetPartition(), Leader: l.GetLeader()}, nil
+	case p.GetSetPartitionReplicas() != nil:
+		e := p.GetSetPartitionReplicas()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {
+			return cluster.PatchOp{}, errors.New("a replicas patch names a topic, a non-negative partition and at least one replica")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPartitionReplicas, Topic: e.GetTopic(), Partition: e.GetPartition(),
+			Replicas: append([]int32(nil), e.GetReplicas()...), ISR: append([]int32(nil), e.GetIsr()...)}, nil
+	case p.GetSetPartitionError() != nil:
+		e := p.GetSetPartitionError()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {
+			return cluster.PatchOp{}, errors.New("a partition error patch names a topic, a non-negative partition and a Kafka error code")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPartitionError, Topic: e.GetTopic(), Partition: e.GetPartition(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetCoordinatorError() != nil:
+		e := p.GetSetCoordinatorError()
+		if e.GetKey() == "" || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {
+			return cluster.PatchOp{}, errors.New("a coordinator error patch names a key and a Kafka error code")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetCoordinatorError, Key: e.GetKey(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetHighWatermark() != nil:
+		w := p.GetSetHighWatermark()
+		if w.GetTopic() == "" || w.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a watermark patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetHighWatermark, Topic: w.GetTopic(), Partition: w.GetPartition(), Offset: w.GetOffset()}, nil
+	case p.GetSetPreferredReadReplica() != nil:
+		w := p.GetSetPreferredReadReplica()
+		if w.GetTopic() == "" || w.GetPartition() < 0 || w.GetReplica() < 0 {
+			return cluster.PatchOp{}, errors.New("a preferred read replica patch names a topic, a non-negative partition and a broker")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetPreferredReadReplica, Topic: w.GetTopic(), Partition: w.GetPartition(), Leader: w.GetReplica()}, nil
+	case p.GetSetLastStableOffset() != nil:
+		w := p.GetSetLastStableOffset()
+		if w.GetTopic() == "" || w.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a last stable offset patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetLastStableOffset, Topic: w.GetTopic(), Partition: w.GetPartition(), Offset: w.GetOffset()}, nil
+	case p.GetSetTopicError() != nil:
+		e := p.GetSetTopicError()
+		if e.GetTopic() == "" || e.GetErrorCode() < -32768 || e.GetErrorCode() > 32767 {
+			return cluster.PatchOp{}, errors.New("a topic error patch names a topic and a Kafka error code")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetTopicError, Topic: e.GetTopic(), Code: int16(e.GetErrorCode())}, nil
+	case p.GetSetLeaderEpoch() != nil:
+		e := p.GetSetLeaderEpoch()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetEpoch() < -1 {
+			return cluster.PatchOp{}, errors.New("a leader epoch patch names a topic, a non-negative partition and an epoch (-1 or more)")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetLeaderEpoch, Topic: e.GetTopic(), Partition: e.GetPartition(), Leader: e.GetEpoch()}, nil
+	case p.GetAppendPartitionReplicas() != nil:
+		e := p.GetAppendPartitionReplicas()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {
+			return cluster.PatchOp{}, errors.New("an append-replicas patch names a topic, a non-negative partition and at least one replica")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchAppendPartitionReplicas, Topic: e.GetTopic(), Partition: e.GetPartition(),
+			Replicas: append([]int32(nil), e.GetReplicas()...)}, nil
+	case p.GetSetOfflineReplicas() != nil:
+		e := p.GetSetOfflineReplicas()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {
+			return cluster.PatchOp{}, errors.New("an offline-replicas patch names a topic, a non-negative partition and at least one replica")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetOfflineReplicas, Topic: e.GetTopic(), Partition: e.GetPartition(),
+			Replicas: append([]int32(nil), e.GetReplicas()...)}, nil
+	case p.GetSetLogStartOffset() != nil:
+		e := p.GetSetLogStartOffset()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetOffset() < 0 {
+			return cluster.PatchOp{}, errors.New("a log start offset patch names a topic, a non-negative partition and a non-negative offset")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetLogStartOffset, Topic: e.GetTopic(), Partition: e.GetPartition(), Offset: e.GetOffset()}, nil
+	case p.GetStripRecords() != nil:
+		e := p.GetStripRecords()
+		if e.GetTopic() == "" || e.GetPartition() < 0 {
+			return cluster.PatchOp{}, errors.New("a strip-records patch names a topic and a non-negative partition")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchStripRecords, Topic: e.GetTopic(), Partition: e.GetPartition()}, nil
+	case p.GetSetControllerId() != nil:
+		if p.GetSetControllerId().GetBrokerId() < 0 {
+			return cluster.PatchOp{}, errors.New("a controller id patch names a broker id that is not negative")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetControllerID, Leader: p.GetSetControllerId().GetBrokerId()}, nil
+	case p.GetSetThrottle() != nil:
+		if p.GetSetThrottle().GetMillis() < 0 {
+			return cluster.PatchOp{}, errors.New("a throttle time is not negative")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchSetThrottle, Millis: p.GetSetThrottle().GetMillis()}, nil
+	}
+	if c := p.GetCaptureResponse(); c != nil {
+		if c.GetSnapshot() == "" {
+			return cluster.PatchOp{}, errors.New("a capture names its snapshot")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchCaptureResponse, Snapshot: c.GetSnapshot()}, nil
+	}
+	if c := p.GetReplayResponse(); c != nil {
+		if c.GetSnapshot() == "" {
+			return cluster.PatchOp{}, errors.New("a replay names its snapshot")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchReplayResponse, Snapshot: c.GetSnapshot()}, nil
+	}
+	if c := p.GetCorruptFrame(); c != nil {
+		if c.KeepBytes != nil && c.GetMode() != wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE {
+			return cluster.PatchOp{}, errors.New("keep_bytes belongs to a truncation only")
+		}
+		switch c.GetMode() {
+		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_WRONG_CORRELATION_ID:
+			return cluster.PatchOp{Kind: cluster.PatchWrongCorrelationID}, nil
+		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_GARBAGE_BODY:
+			return cluster.PatchOp{Kind: cluster.PatchGarbageBody}, nil
+		case wire.RuleAction_PatchResponse_FRAME_CORRUPTION_TRUNCATE:
+			op := cluster.PatchOp{Kind: cluster.PatchTruncate}
+			if c.KeepBytes != nil {
+				if *c.KeepBytes < 1 || *c.KeepBytes > MaxKeepBytes {
+					return cluster.PatchOp{}, fmt.Errorf("keep_bytes is 1 to %d: %d", MaxKeepBytes, *c.KeepBytes)
+				}
+				op.KeepBytes = int(*c.KeepBytes)
+			}
+			return op, nil
+		}
+
+		return cluster.PatchOp{}, errors.New("a frame corruption names no mode, or one this version does not know")
+	}
+	return cluster.PatchOp{}, errors.New("a patch names no operation, or one this version does not know")
+}
+
+// MaxKeepBytes is the most bytes a truncation may keep of a frame.
+const MaxKeepBytes = 1 << 20
+
+// mutationOfRule names the kind of the mutation a rule applies (as the Java side's ClusterMutation.kind() does) and, for a
+// leader move, its parameters. A kind the backend cannot trigger is still named, so arming refuses it with the exact
+// capability id it lacks, never an invented one.
+func mutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, *session.CoordinatorMove, error) {
+	switch {
+	case m.GetMoveGroupCoordinator() != nil:
+		to, err := coordinatorDestination(m.GetMoveGroupCoordinator().GetGroup(), "group", m.GetMoveGroupCoordinator().BrokerId)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return "move-group-coordinator", nil, &session.CoordinatorMove{Key: m.GetMoveGroupCoordinator().GetGroup(), To: to}, nil
+	case m.GetMoveTransactionCoordinator() != nil:
+		to, err := coordinatorDestination(m.GetMoveTransactionCoordinator().GetTransactionalId(), "transactional id", m.GetMoveTransactionCoordinator().BrokerId)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return "move-transaction-coordinator", nil, &session.CoordinatorMove{Key: m.GetMoveTransactionCoordinator().GetTransactionalId(), To: to, Transaction: true}, nil
+	}
+	kind, move, err := leaderMutationOfRule(m)
+	return kind, move, nil, err
+}
+
+// coordinatorDestination is the destination of a coordinator move: the broker named, or -1 for the next one. A move names its key.
+func coordinatorDestination(key, what string, broker *uint32) (int32, error) {
+	if key == "" {
+		return 0, fmt.Errorf("a coordinator move names its %s", what)
+	}
+	if broker == nil {
+		return -1, nil
+	}
+	if *broker > math.MaxInt32 {
+		return 0, errors.New("the broker id of a coordinator move is not a valid broker id")
+	}
+	return int32(*broker), nil
+}
+
+// leaderMutationOfRule is mutationOfRule for every kind but a coordinator move.
+func leaderMutationOfRule(m *wire.ClusterMutation) (string, *session.MoveSpec, error) {
+	switch {
+	case m.GetMoveLeader() != nil:
+		p := m.GetMoveLeader().GetPartition()
+		if p == nil || p.GetTopic() == "" {
+			return "", nil, errors.New("a leader move names its partition")
+		}
+		if m.GetMoveLeader().GetNewLeader() > math.MaxInt32 {
+			return "", nil, errors.New("the broker id of a leader move is not a valid broker id")
+		}
+		return "move-leader", &session.MoveSpec{Topic: p.GetTopic(), Partition: int32(p.GetPartition()), Node: int32(m.GetMoveLeader().GetNewLeader())}, nil
+	case m.GetCreateTopic() != nil:
+		return "create-topic", nil, nil
+	case m.GetDeleteTopic() != nil:
+		return "delete-topic", nil, nil
+	case m.GetExpandPartitions() != nil:
+		return "expand-partitions", nil, nil
+	case m.GetAddBroker() != nil:
+		return "add-broker", nil, nil
+	case m.GetRemoveBroker() != nil:
+		return "remove-broker", nil, nil
+	case m.GetAdvanceLogStart() != nil:
+		return "advance-log-start", nil, nil
+	case m.GetRehashCoordinators() != nil:
+		return "rehash-coordinators", nil, nil
+	case m.GetSetFollowers() != nil:
+		return "set-followers", nil, nil
+	case m.GetCompactLogs() != nil:
+		return "compact-logs", nil, nil
+	case m.GetSetBrokerAvailability() != nil:
+		return "set-broker-availability", nil, nil
+	case m.GetCloseBrokerConnections() != nil:
+		return "close-broker-connections", nil, nil
+	}
+	return "", nil, errors.New("a mutation rule names no mutation, or one this version does not know")
+}
+
 func closeReasonEnum(token string) wire.ConnectionCloseReason {
 	switch token {
 	case "fault":
@@ -1079,6 +1614,12 @@ func closeReasonEnum(token string) wire.ConnectionCloseReason {
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
 	case "refused":
 		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED
+	case "broker-unavailable":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE
+	case "broker-crashed":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_CRASHED
+	case "connections-closed":
+		return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED
 	}
 	return wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_UNSPECIFIED
 }

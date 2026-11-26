@@ -30,6 +30,8 @@ type Observer struct {
 	mu       sync.Mutex
 	observed map[string]uint64 // request ID -> the sequence of its RequestObserved event
 	order    []string          // request IDs, oldest first, to bound observed
+	// lastRequest is the id of the last request the engine reported: inside the request loop, the one being handled.
+	lastRequest string
 }
 
 // New attaches an observer to an engine. Create it before any traffic, so no request is
@@ -128,6 +130,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		Producer:          producerRef(req.Producer),
 		FetchSession:      fetchSessionRef(req.FetchSession),
 		Group:             groupRef(req.Group),
+		Details:           detailsRef(req.Details),
 		Bytes:             req.Bytes,
 		ProduceAcks:       req.ProduceAcks,
 		ConnectionID:      deref(req.Connection),
@@ -142,6 +145,7 @@ func (o *Observer) onRequest(req requestmatch.Request) {
 		seq = ev.Seq
 	}
 	o.mu.Lock()
+	o.lastRequest = req.ID
 	o.observed[req.ID] = seq
 	o.order = append(o.order, req.ID)
 	if len(o.order) > recentRequests {
@@ -217,6 +221,42 @@ func (o *Observer) RecordResponseWritten(requestID, connection string, errorCode
 	o.record(recorder.Event{Kind: recorder.KindResponseWritten, RequestID: requestID, ErrorCode: errorCode, Errors: errs, Bytes: &bytes, ConnectionID: connection, CausedBy: cause})
 }
 
+// RecordSnapshotAcquired records that a response snapshot was acquired on purpose: its name, and the API and version it answers.
+func (o *Observer) RecordSnapshotAcquired(name string, api, version int16) {
+	o.record(recorder.Event{Kind: recorder.KindResponseSnapshotAcquired, Snapshot: name, API: api, Version: version})
+}
+
+// CurrentRequestID is the id of the last request the engine reported, which inside the request loop is the request being handled.
+func (o *Observer) CurrentRequestID() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.lastRequest
+}
+
+// RecordControllerRequestDelegated records that the broker from, which was not the controller, executed request requestID (api) by
+// delegating it to the controller to. It is caused by the request's RequestObserved and recorded only for a delegation that ran.
+func (o *Observer) RecordControllerRequestDelegated(requestID string, api int16, from, to int32) {
+	o.mu.Lock()
+	cause := o.observed[requestID]
+	o.mu.Unlock()
+	if cause == 0 {
+		return // its RequestObserved could not be recorded (the session is ending)
+	}
+	o.record(recorder.Event{Kind: recorder.KindControllerRequestDelegated, RequestID: requestID, API: api, Broker: from, DelegatedTo: to, CausedBy: cause})
+}
+
+// RecordControllerMoved records that the native controller moved from broker from, which was removed, to the surviving broker to. It has
+// no cause event: the removal is a mutation, and the closes of the removed broker's connections are its other record.
+func (o *Observer) RecordControllerMoved(from, to int32) {
+	o.record(recorder.Event{Kind: recorder.KindControllerMoved, Broker: from, DelegatedTo: to})
+}
+
+// RecordConnectionStalled records that a connection rule held a connection back: it was accepted and is now silent. cause is the
+// sequence of the RuleArmed of that rule, which is what the stall is the effect of.
+func (o *Observer) RecordConnectionStalled(ruleID, connection string, cause uint64) {
+	o.record(recorder.Event{Kind: recorder.KindConnectionStalled, RuleID: ruleID, ConnectionID: connection, CausedBy: cause})
+}
+
 // RecordConnectionClosed records a closed connection. requestID and cause are set for a close a
 // fault caused, and then name that request and its FaultApplied.
 func (o *Observer) RecordConnectionClosed(requestID, connection, reason string, cause uint64) {
@@ -252,12 +292,19 @@ func (o *Observer) RecordResponseWithheld(holdID, ruleID, requestID string, appl
 // RecordResponseReleased records that a withheld response was released (to be written) or dropped, caused by its
 // ResponseWithheld. It returns the sequence of the event, or 0.
 func (o *Observer) RecordResponseReleased(holdID, requestID, state, cause string, withheld uint64) uint64 {
+	return o.RecordResponseReleasedDelivery(holdID, requestID, state, cause, withheld, "", "", "", "")
+}
+
+// RecordResponseReleasedDelivery is RecordResponseReleased for a released response that was retained across the peer's close: it
+// carries what became of the write (outcome, the peer close observed before it, the attempt and the class of its error), all empty
+// for a response that was not retained.
+func (o *Observer) RecordResponseReleasedDelivery(holdID, requestID, state, cause string, withheld uint64, outcome, peerClose, attempt, errorClass string) uint64 {
 	if withheld == 0 {
 		return 0
 	}
 	ev, _ := o.record(recorder.Event{
 		Kind: recorder.KindResponseReleased, RequestID: requestID, HoldID: holdID, HoldState: state, HoldCause: cause,
-		CausedBy: withheld,
+		CausedBy: withheld, DeliveryOutcome: outcome, DeliveryPeerClose: peerClose, DeliveryAttempt: attempt, DeliveryErrorClass: errorClass,
 	})
 	return ev.Seq
 }
@@ -312,6 +359,42 @@ func fetchSessionRef(s *requestmatch.FetchSession) *recorder.FetchSessionRef {
 		return nil
 	}
 	return &recorder.FetchSessionRef{ID: s.ID, Epoch: s.Epoch, Forgotten: s.Forgotten}
+}
+
+// detailsRef is the details of a request as the recorder holds them, nil if the request carried none. The lists are already
+// bounded by the engine and the recorder bounds them again by bytes; what was cut is counted, never dropped silently.
+func detailsRef(d *requestmatch.Details) *recorder.DetailsRef {
+	if d == nil {
+		return nil
+	}
+	out := &recorder.DetailsRef{EndTxnCommit: d.EndTxnCommit}
+	if k := d.CoordinatorKeys; k != nil {
+		out.CoordinatorKeys = &recorder.CoordinatorKeysRef{KeyType: k.KeyType, Keys: k.Keys, Omitted: k.Omitted, Truncated: k.Omitted > 0}
+	}
+	if g := d.Groups; g != nil {
+		out.Groups = &recorder.GroupsRef{Groups: g.Groups, Omitted: g.Omitted, Truncated: g.Omitted > 0}
+	}
+	if t := d.Topics; t != nil {
+		topics := &recorder.TopicsRef{AllTopics: t.AllTopics, Omitted: t.Omitted, Truncated: t.Omitted > 0}
+		for _, target := range t.Targets {
+			topics.Targets = append(topics.Targets, recorder.TopicTargetRef{
+				Topic:     recorder.TopicRef{Name: target.Topic, UnresolvedID: target.UnresolvedTopicID},
+				Partition: target.Partition,
+			})
+		}
+		out.Topics = topics
+	}
+	if c := d.ProduceCompression; c != nil {
+		compression := &recorder.CompressionRef{Omitted: c.Omitted, Truncated: c.Omitted > 0}
+		for _, b := range c.Batches {
+			compression.Batches = append(compression.Batches, recorder.BatchCodecRef{
+				Partition: recorder.PartitionRef{Topic: recorder.TopicRef{Name: b.Entity.Topic, UnresolvedID: b.Entity.UnresolvedTopicID}, Partition: b.Entity.Partition},
+				Codec:     b.Codec,
+			})
+		}
+		out.ProduceCompression = compression
+	}
+	return out
 }
 
 func groupRef(g *requestmatch.GroupMember) *recorder.GroupRef {

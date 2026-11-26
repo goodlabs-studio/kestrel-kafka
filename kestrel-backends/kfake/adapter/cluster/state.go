@@ -1,16 +1,15 @@
 package cluster
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kmsg"
-
-	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/requestmatch"
 )
 
 // ErrUnavailable is returned when the cluster could not answer a state read in time: the state exists and
@@ -19,8 +18,12 @@ import (
 // never as an empty answer.
 var ErrUnavailable = errors.New("the cluster did not answer a state read in time")
 
-// StateReadTimeout bounds one read of broker state.
+// StateReadTimeout bounds one read of broker state, from its admission to its answer.
 var StateReadTimeout = 10 * time.Second
+
+// MaxPendingStateReads bounds the reads of broker state that can be waiting for kfake's loop at once.
+const MaxPendingStateReads = 8
+
 
 // Partition names one partition of a topic.
 type Partition struct {
@@ -44,18 +47,38 @@ func (c *Cluster) read(fn func()) error {
 	if closed {
 		return ErrClosed
 	}
+	timer := time.NewTimer(StateReadTimeout)
+	defer timer.Stop()
+	// Admission is bounded: a read that waits for a loop that is alive but stalled keeps its slot until the loop answers (kfake cannot
+	// cancel a call it has not taken), so only so many reads can be waiting at once, and the next ones are refused as unavailable
+	// without starting any work. Repeated timed-out reads therefore cannot accumulate goroutines (pre-merge review R10).
+	select {
+	case c.readSlots <- struct{}{}:
+	case <-timer.C:
+		return ErrUnavailable
+	}
 	done := make(chan struct{})
 	go func() {
+		defer func() { <-c.readSlots }()
 		defer close(done)
 		fn()
 	}()
-	timer := time.NewTimer(StateReadTimeout)
-	defer timer.Stop()
 	select {
 	case <-done:
-		return nil
+		// A read that kfake did not run, because its loop had stopped, is not an empty answer (kfake patch 8).
+		return c.stopped()
 	case <-timer.C:
 		return ErrUnavailable
+	}
+}
+
+// stopped is ErrClosed once kfake's request loop has stopped: what an administrative call made after that did not do is unknown.
+func (c *Cluster) stopped() error {
+	select {
+	case <-c.c.Done():
+		return ErrClosed
+	default:
+		return nil
 	}
 }
 
@@ -97,45 +120,9 @@ type Group struct {
 	State   string
 	Epoch   int64
 	Members []GroupMember
-	// Protocol is "classic" or "consumer", from the join requests this cluster saw for the group; empty when none was seen,
-	// which is not a default: kfake does not say which protocol a group uses, so it is learned only from traffic.
+	// Protocol is "classic" or "consumer", as kfake holds it for the group (GroupInfo.Type, KESTREL patch 7), never inferred from
+	// the requests that reached the cluster; empty for a group of another kind, and for a group kfake does not have.
 	Protocol string
-}
-
-// groupProtocols learns which protocol a group uses from the requests that reach the cluster, because kfake does not
-// say. A request that carries a member epoch (ConsumerGroupHeartbeat) is the consumer protocol; JoinGroup, SyncGroup,
-// Heartbeat and LeaveGroup are the classic one. The latest wins, since an empty group may change protocol; a group
-// no member ever joined has none, and that is reported as unknown.
-type groupProtocols struct {
-	mu sync.Mutex
-	m  map[string]string
-}
-
-func (g *groupProtocols) note(r requestmatch.Request) {
-	if r.Group == nil || r.Group.Group == "" {
-		return
-	}
-	var protocol string
-	switch kmsg.Key(r.API) {
-	case kmsg.ConsumerGroupHeartbeat:
-		protocol = "consumer"
-	case kmsg.JoinGroup, kmsg.SyncGroup, kmsg.Heartbeat, kmsg.LeaveGroup:
-		protocol = "classic"
-	default:
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.m == nil {
-		g.m = map[string]string{}
-	}
-	g.m[r.Group.Group] = protocol
-}
-
-func (g *groupProtocols) of(group string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.m[group]
 }
 
 // GroupState reads the state of a group. A group kfake does not know is Exists == false, never an empty group.
@@ -146,7 +133,10 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		if gi == nil {
 			return
 		}
-		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch), Protocol: c.protocols.of(group)}
+		out = Group{Exists: true, State: gi.State, Epoch: int64(gi.Epoch)}
+		if gi.Type == "classic" || gi.Type == "consumer" {
+			out.Protocol = gi.Type
+		}
 		for _, m := range gi.Members {
 			out.Members = append(out.Members, GroupMember{MemberID: m.MemberID, InstanceID: m.InstanceID, Assignment: m.Assignment})
 		}
@@ -154,6 +144,73 @@ func (c *Cluster) GroupState(group string) (Group, error) {
 		return Group{}, err
 	}
 	return out, nil
+}
+
+// Transaction is the state of one transactional id as the cluster reports it to DescribeTransactions. Exists is false for
+// an id the cluster has no producer for; then nothing else is set.
+type Transaction struct {
+	Exists        bool
+	State         string // as kfake names it: Ongoing, or Empty when the producer has no transaction open
+	ProducerID    int64
+	ProducerEpoch int32
+	TimeoutMillis int32
+	// StartMillis is when the open transaction began, in epoch milliseconds, or -1 when none is open.
+	StartMillis int64
+	// Partitions are the partitions the open transaction has added, in topic and partition order.
+	Partitions []Partition
+}
+
+// TransactionState reads the state of a transactional id by asking the cluster itself, with the request DescribeTransactions,
+// on a connection of the backend's own (see own.go): kfake exports no transaction state, and the answer is what it holds.
+// The request goes to each broker in turn until one is the id's coordinator. The backend's own connection is trusted by
+// the patched kfake without being a principal, so the read works on a cluster that authenticates its clients too.
+func (c *Cluster) TransactionState(ctx context.Context, id string) (Transaction, error) {
+	n := c.tr.ownListeners()
+	if n == 0 {
+		return Transaction{}, ErrClosed
+	}
+	var lastErr error
+	for i := 0; i < n; i++ {
+		req := kmsg.NewPtrDescribeTransactionsRequest()
+		req.TransactionalIDs = []string{id}
+		resp, err := c.ownRequest(ctx, i, req)
+		if err != nil {
+			if errors.Is(err, ErrClosed) || ctx.Err() != nil {
+				return Transaction{}, err
+			}
+			lastErr = err
+			continue
+		}
+		states := resp.(*kmsg.DescribeTransactionsResponse).TransactionStates
+		if len(states) != 1 || states[0].TransactionalID != id {
+			return Transaction{}, fmt.Errorf("%w: the cluster answered for %d transactional ids, not the one asked", ErrUnavailable, len(states))
+		}
+		st := states[0]
+		switch st.ErrorCode {
+		case 0:
+		case kerr.NotCoordinator.Code:
+			lastErr = fmt.Errorf("broker %d is not the coordinator of the transactional id", i)
+			continue
+		case kerr.TransactionalIDNotFound.Code:
+			return Transaction{}, nil
+		default:
+			return Transaction{}, fmt.Errorf("%w: the cluster answered %s", ErrUnavailable, kerr.ErrorForCode(st.ErrorCode))
+		}
+		out := Transaction{Exists: true, State: st.State, ProducerID: st.ProducerID, ProducerEpoch: int32(st.ProducerEpoch), TimeoutMillis: st.TimeoutMillis, StartMillis: st.StartTimestamp}
+		for _, t := range st.Topics {
+			for _, p := range t.Partitions {
+				out.Partitions = append(out.Partitions, Partition{Topic: t.Topic, Partition: p})
+			}
+		}
+		sort.Slice(out.Partitions, func(a, b int) bool {
+			if out.Partitions[a].Topic != out.Partitions[b].Topic {
+				return out.Partitions[a].Topic < out.Partitions[b].Topic
+			}
+			return out.Partitions[a].Partition < out.Partitions[b].Partition
+		})
+		return out, nil
+	}
+	return Transaction{}, fmt.Errorf("%w: no broker answered for the transactional id: %v", ErrUnavailable, lastErr)
 }
 
 // PartitionLeader is the leader of one partition. LeaderEpoch is how many times kfake moved the partition to another

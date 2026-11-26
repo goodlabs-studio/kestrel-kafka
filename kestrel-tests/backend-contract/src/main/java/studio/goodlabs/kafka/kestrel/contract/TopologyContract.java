@@ -172,8 +172,8 @@ public interface TopologyContract extends BackendContractFixture {
             StateValue.TopicTopology after = topic(read(session, "contract-topic"), "contract-topic");
             assertThat(partition(after, 0).leader()).isEqualTo(target);
             assertThat(partition(after, 0).leaderEpoch().getAsInt())
-                    .as("a new leader is a larger epoch")
-                    .isGreaterThan(moved.leaderEpoch().getAsInt());
+                    .as("a new leader is the next epoch: one move that changes the leader bumps the epoch once")
+                    .isEqualTo(moved.leaderEpoch().getAsInt() + 1);
             assertThat(partition(after, 1)).as("the other partition did not move").isEqualTo(partition(before, 1));
         }
     }

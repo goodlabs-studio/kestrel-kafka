@@ -126,6 +126,12 @@ func consistentValue(v *remotev1.StateValue) bool {
 		}
 		return g.State == nil && g.Epoch == nil && g.Protocol == nil && len(g.GetMembers()) == 0
 	}
+	if x := v.GetTransactionState(); x != nil {
+		if x.GetExists() {
+			return x.State != nil
+		}
+		return x.State == nil && x.ProducerId == nil && x.ProducerEpoch == nil && x.TimeoutMs == nil && x.StartMs == nil && len(x.GetPartitions()) == 0
+	}
 	if t := v.GetTopology(); t != nil {
 		for _, topic := range t.GetTopics() {
 			if topic.GetExists() {

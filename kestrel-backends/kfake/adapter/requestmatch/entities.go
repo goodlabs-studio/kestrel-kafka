@@ -68,9 +68,12 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 		return req.Group, true
 	case *kmsg.HeartbeatRequest:
 		return req.Group, true
+	case *kmsg.TxnOffsetCommitRequest:
+		// The consumer group whose offsets the transaction commits (the transactional id is another key).
+		return req.Group, true
 	case *kmsg.OffsetFetchRequest:
-		// One group before version 8, a list from it; a request for several groups names no single one a rule could
-		// select by, so it is never matched by group.
+		// One group before version 8, a list from it. A request for several groups has no single GroupID; a rule that selects
+		// one of them matches it through groupIDsOf.
 		if req.Version >= 8 {
 			if len(req.Groups) != 1 {
 				return "", false
@@ -80,8 +83,7 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 		return req.Group, true
 	case *kmsg.FindCoordinatorRequest:
 		// A group lookup names its group in the key (one key before version 4, a list from it). A request for a
-		// transactional id, or for several keys at once, names no single group a rule could select by, so it is
-		// never matched by group: it is not guessed at.
+		// transactional id names no group, and one for several keys has no single GroupID (groupIDsOf lists them).
 		if req.CoordinatorType != 0 {
 			return "", false
 		}
@@ -96,15 +98,67 @@ func groupIDOf(r kmsg.Request) (group string, ok bool) {
 	return "", false
 }
 
+// groupIDsOf is every consumer group a request names, in wire order, for the APIs a rule can select by group: the group of a request
+// of one group, the groups of a batched OffsetFetch (version 8 and later), the group keys of a FindCoordinator (a transactional id
+// key is no group).
+func groupIDsOf(r kmsg.Request) []string {
+	switch req := r.(type) {
+	case *kmsg.OffsetFetchRequest:
+		if req.Version >= 8 {
+			groups := make([]string, 0, len(req.Groups))
+			for _, g := range req.Groups {
+				groups = append(groups, g.Group)
+			}
+			return groups
+		}
+	case *kmsg.FindCoordinatorRequest:
+		if req.CoordinatorType != 0 {
+			return nil
+		}
+		if req.Version >= 4 {
+			return append([]string(nil), req.CoordinatorKeys...)
+		}
+	}
+	if g, ok := groupIDOf(r); ok {
+		return []string{g}
+	}
+	return nil
+}
+
 // hasGroup reports whether requests of this API can be selected by group.
 func hasGroup(api int16) bool {
 	return kmsg.Key(api) == kmsg.OffsetCommit || kmsg.Key(api) == kmsg.FindCoordinator || kmsg.Key(api) == kmsg.OffsetFetch || kmsg.Key(api) == kmsg.Heartbeat ||
-		kmsg.Key(api) == kmsg.JoinGroup || kmsg.Key(api) == kmsg.SyncGroup
+		kmsg.Key(api) == kmsg.JoinGroup || kmsg.Key(api) == kmsg.SyncGroup || kmsg.Key(api) == kmsg.TxnOffsetCommit
 }
 
 // zeroTopicID is what a request version that names its topics by name decodes as the topic id: not an
 // id the request declared, so it must never be learned as one.
 var zeroTopicID [16]byte
+
+// namesTopics reports whether requests of this API name topics (without partitions), so that a rule can select one by topic.
+func namesTopics(api int16) bool { return kmsg.Key(api) == kmsg.Metadata }
+
+// topicsNamedBy is the topics a Metadata request names, by name or by an id the cluster resolves; nil for a request for every
+// topic (a null list) and for any other API. An id the cluster does not know is not a name and is left out.
+func topicsNamedBy(c *kfake.Cluster, r kmsg.Request) []string {
+	req, ok := r.(*kmsg.MetadataRequest)
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, t := range req.Topics {
+		name := ""
+		if t.Topic != nil {
+			name = *t.Topic
+		} else if resolved, _ := topicName(c, "", t.TopicID); resolved != "" {
+			name = resolved
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // hasEntities reports whether requests of this API can be matched by topic and partition.
 func hasEntities(api int16) bool {

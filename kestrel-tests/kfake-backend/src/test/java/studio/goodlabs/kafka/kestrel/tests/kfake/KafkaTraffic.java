@@ -36,6 +36,7 @@ import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
 import studio.goodlabs.kafka.kestrel.contract.TransactionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
+import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.DetailRequest;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
@@ -51,6 +52,9 @@ final class KafkaTraffic
         implements ObservationTraffic,
                 StateTraffic,
                 OffsetCommitTraffic,
+                studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic,
+                studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.PatchTraffic,
+                studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.CorruptionTraffic,
                 HoldTraffic,
                 ClusterMutationContract.LeaderView,
                 CoordinatorRehashContract.CoordinatorView,
@@ -62,7 +66,12 @@ final class KafkaTraffic
                 InitProducerIdFaultContract.InitProducerIdTraffic,
                 TransactionFaultContract.TransactionTraffic,
                 studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.TransactionVisibilityTraffic,
+                studio.goodlabs.kafka.kestrel.contract.TransactionStateContract.TransactionStateTraffic,
                 FetchFaultContract.FetchTraffic,
+                studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.AdminTraffic,
+                studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic,
+                studio.goodlabs.kafka.kestrel.contract.FollowerFetchContract.FollowerView,
+                studio.goodlabs.kafka.kestrel.contract.CompactionContract.CompactionTraffic,
                 TopicIncarnationContract.PositionedReads,
                 EndpointsContract.BrokerView,
                 TopicsContract.TopicView,
@@ -156,6 +165,10 @@ final class KafkaTraffic
             return CommitResult.ok();
         } catch (org.apache.kafka.common.errors.TimeoutException e) {
             throw new AssertionError("the commit neither succeeded nor failed within its timeout", e);
+        } catch (org.apache.kafka.common.errors.RebalanceInProgressException | org.apache.kafka.clients.consumer.CommitFailedException e) {
+            // The Java consumer reports ILLEGAL_GENERATION (and its siblings, a member the group forgot, a rebalance) as the commit
+            // having failed because the group moved on: that is what a client told 22 can show.
+            return CommitResult.error(Errors.ILLEGAL_GENERATION.code());
         } catch (org.apache.kafka.common.KafkaException e) {
             return CommitResult.error(Errors.forException(e).code());
         }
@@ -202,6 +215,89 @@ final class KafkaTraffic
         } catch (java.util.concurrent.TimeoutException e) {
             throw new AssertionError("the produce neither succeeded nor failed within 15s", e);
         }
+    }
+
+    /** One Produce written by hand on a raw connection, read exactly as encoded (see {@link NativeProduceProbe}). */
+    @Override
+    public java.util.OptionalInt nativeProduceErrorCode(ClusterSession session) {
+        return NativeProduceProbe.errorCode(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnswer metadata(ClusterSession session, int broker) {
+        return NativeProduceProbe.metadata(session.bootstrapEndpoints().addresses().get(broker), "contract-topic");
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.FrameCorruptionContract.Answer request(ClusterSession session, int api) {
+        return NativeProduceProbe.rawAnswer(session.bootstrapEndpoints().addresses().get(0), api, "contract-topic");
+    }
+
+    @Override
+    public String findCoordinatorEntry(ClusterSession session) {
+        return NativePatchProbe.findCoordinatorEntry(session.bootstrapEndpoints().addresses().get(0), studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.GROUP);
+    }
+
+    @Override
+    public int findCoordinatorError(ClusterSession session) {
+        return NativePatchProbe.findCoordinatorError(session.bootstrapEndpoints().addresses().get(0),
+                studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.GROUP);
+    }
+
+    @Override
+    public long[] fetchOffsets(ClusterSession session) {
+        return NativePatchProbe.fetchOffsets(session.bootstrapEndpoints().addresses().get(0), "contract-topic");
+    }
+
+    /**
+     * The broker that leads contract-topic-0: a partition is read and written at its leader, and any other broker answers
+     * NOT_LEADER_OR_FOLLOWER and no records. Asked of the cluster by a Metadata request of this probe's, so it is used for the
+     * Fetch and Produce rows only, where no Metadata rule is armed.
+     */
+    private static String leaderAddress(ClusterSession session) {
+        String address = session.bootstrapEndpoints().addresses().get(0);
+        return session.bootstrapEndpoints().addresses().get(
+                Integer.parseInt(NativePatchProbe.metadataReported(address, "contract-topic").get("leader")));
+    }
+
+    @Override
+    public java.util.Map<String, String> reported(ClusterSession session, int api, String topic) {
+        String address = session.bootstrapEndpoints().addresses().get(0);
+        switch (api) {
+            case 3:
+                return NativePatchProbe.metadataReported(address, topic);
+            case 1:
+                return NativePatchProbe.fetchReported(leaderAddress(session), "contract-topic");
+            case 0:
+                return NativeProduceProbe.produceReported(leaderAddress(session), "contract-topic", 0);
+            case 19:
+                return NativePatchProbe.createTopicsReported(address, "contract-topic");
+            case 60:
+                return NativePatchProbe.describeClusterReported(address);
+            default:
+                throw new AssertionError("no hand-written request for API " + api);
+        }
+    }
+
+    @Override
+    public int produceThrottleMillis(ClusterSession session) {
+        return NativeProduceProbe.produceThrottle(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
+    }
+
+    @Override
+    public java.util.Map<Integer, Integer> produceBoth(ClusterSession session) {
+        return NativeProduceProbe.produceCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0, 1);
+    }
+
+    @Override
+    public java.util.Map<Integer, Integer> commitBoth(ClusterSession session, String group, long offset0, long offset1) {
+        return NativeProduceProbe.commitCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", group, offset0, offset1);
+    }
+
+    @Override
+    public java.util.Map<String, studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry> fetchGroups(
+            ClusterSession session, List<String> groups) {
+        return NativeProduceProbe.offsetFetchGroups(session.bootstrapEndpoints().addresses().get(0), "contract-topic", groups);
     }
 
     /** An idempotent producer of its own: one producer id and epoch, and sequences that advance from 0. */
@@ -252,6 +348,23 @@ final class KafkaTraffic
         waitForRecordedEvents(session);
     }
 
+    /** A request written by hand, whose answer is read off the wire by the Apache Kafka message classes. */
+    @Override
+    public studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors askByHand(
+            ClusterSession session, studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.HandRequest request) {
+        studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors answered =
+                NativeAnswerProbe.ask(session.bootstrapEndpoints().addresses().get(0), request);
+        waitForRecordedEvents(session);
+        return answered;
+    }
+
+    /** A request written by hand for its details, on a connection of its own. */
+    @Override
+    public void sendByHand(ClusterSession session, DetailRequest request) {
+        NativeDetailTraffic.send(session.bootstrapEndpoints().addresses().get(0), request);
+        waitForRecordedEvents(session);
+    }
+
     /** A consumer that asks for an offset far beyond the end of the log, so the Fetch reports the partition out of range. */
     @Override
     public void fetchBeyondTheEndOfTheLog(ClusterSession session) {
@@ -294,6 +407,28 @@ final class KafkaTraffic
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** One Produce whose value is random bytes of the given size (a compressor cannot shrink them), and what the client was told. */
+    @Override
+    public ProduceResult produceWithPayload(ClusterSession session, int payloadBytes) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value(), id -> producer(session));
+        byte[] value = new byte[payloadBytes];
+        new java.util.Random(7).nextBytes(value);
+        try {
+            producer.send(new ProducerRecord<>("contract-topic", 0, null, value)).get(15, TimeUnit.SECONDS);
+            return ProduceResult.ok();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof NetworkException) {
+                return ProduceResult.disconnected();
+            }
+            return ProduceResult.error(Errors.forException(e.getCause()).code());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the produce neither succeeded nor failed within 15s", e);
         }
     }
 
@@ -532,6 +667,130 @@ final class KafkaTraffic
     }
 
     @Override
+    public studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome run(ClusterSession session, int api) {
+        if (api == 72) {
+            // Client telemetry is pushed by the client itself and never by a library a test can drive: written by hand.
+            int code = NativeAdminProbe.answer(session.bootstrapEndpoints().addresses().get(0), 72, "unused").getAsInt();
+            return code == 0
+                    ? studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.done()
+                    : studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.error(code);
+        }
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(org.apache.kafka.clients.admin.AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, "30000");
+        config.put(org.apache.kafka.clients.admin.AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, "15000");
+        try (Admin admin = Admin.create(config)) {
+            switch (api) {
+                case 19:
+                    admin.createTopics(List.of(new org.apache.kafka.clients.admin.NewTopic("admin-contract-topic", 1, (short) 1)))
+                            .all().get(40, TimeUnit.SECONDS);
+                    break;
+                case 20:
+                    admin.deleteTopics(List.of("contract-topic")).all().get(40, TimeUnit.SECONDS);
+                    break;
+                case 37:
+                    admin.createPartitions(java.util.Map.of("contract-topic", org.apache.kafka.clients.admin.NewPartitions.increaseTo(2)))
+                            .all().get(40, TimeUnit.SECONDS);
+                    break;
+                default:
+                    throw new IllegalArgumentException("no administration operation for api " + api);
+            }
+            return studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.done();
+        } catch (java.util.concurrent.ExecutionException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                Errors errors = Errors.forException(cause);
+                if (errors != Errors.UNKNOWN_SERVER_ERROR) {
+                    return studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.error(errors.code());
+                }
+            }
+            if (api == 19 && e.getCause() instanceof NullPointerException && topicExists(config, "admin-contract-topic")) {
+                // kfake answers a genuine CreateTopics with a null configs array, which the Apache admin client dereferences
+                // after the topic was created: the client throws, the cluster did what was asked. It is the request that
+                // counts here, so a created topic is a completed operation.
+                return studio.goodlabs.kafka.kestrel.contract.AdminFaultContract.Outcome.done();
+            }
+            throw new IllegalStateException("the admin client failed in the client", e);
+        } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("the admin operation did not finish", e);
+        }
+    }
+
+    @Override
+    public java.util.OptionalInt wireAnswer(ClusterSession session, int api) {
+        String topic = api == 19 ? "admin-wire-topic" : "contract-topic";
+        return NativeAdminProbe.answer(session.bootstrapEndpoints().addresses().get(0), api, topic);
+    }
+
+    @Override
+    public int fetchErrorFrom(ClusterSession session, int broker, TopicPartition partition) {
+        return NativeProduceProbe.fetchError(
+                session.bootstrapEndpoints().addresses().get(broker), partition.topic(), partition.partition());
+    }
+
+    @Override
+    public void produce(ClusterSession session, String topic, String key, String value) {
+        KafkaProducer<byte[], byte[]> producer = producers.computeIfAbsent(session.id().value() + "/keyed", id -> {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            return new KafkaProducer<>(config);
+        });
+        try {
+            // One send, acknowledged before the next: each record is a batch of its own.
+            producer.send(new ProducerRecord<>(topic, 0, key.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    value.getBytes(java.nio.charset.StandardCharsets.UTF_8))).get(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException("could not produce a keyed record", e);
+        }
+    }
+
+    @Override
+    public List<Long> offsetsOnDisk(ClusterSession session, String topic) {
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+        org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition(topic, 0);
+        List<Long> offsets = new java.util.ArrayList<>();
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
+            consumer.assign(List.of(partition));
+            consumer.seekToBeginning(List.of(partition));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            int quiet = 0;
+            while (System.nanoTime() < deadline && quiet < 3) {
+                var records = consumer.poll(java.time.Duration.ofMillis(300));
+                if (records.isEmpty()) {
+                    if (!offsets.isEmpty()) {
+                        quiet++;
+                    }
+                    continue;
+                }
+                quiet = 0;
+                records.forEach(r -> offsets.add(r.offset()));
+            }
+        }
+        return offsets;
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.PendingRead start(ClusterSession session, int api) {
+        return NativeReadProbe.start(session.bootstrapEndpoints().addresses().get(0), api);
+    }
+
+    private static boolean topicExists(Properties config, String topic) {
+        try (Admin admin = Admin.create(config)) {
+            return admin.listTopics().names().get(20, TimeUnit.SECONDS).contains(topic);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("the topics could not be listed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted listing the topics", e);
+        }
+    }
+
+    @Override
     public FetchFaultContract.Read readAll(ClusterSession session, int records) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
@@ -552,6 +811,14 @@ final class KafkaTraffic
                 } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException e) {
                     // A client-side exception with no Errors mapping: the position is out of range (code 1).
                     return FetchFaultContract.Read.error(read, Errors.OFFSET_OUT_OF_RANGE.code());
+                } catch (IllegalStateException e) {
+                    // The consumer does not know every error code a Fetch can carry: one it does not handle is reported as an unexpected
+                    // code, which is what a client told that code shows (LEADER_NOT_AVAILABLE and INVALID_RECORD are such codes).
+                    java.util.regex.Matcher unexpected = java.util.regex.Pattern.compile("Unexpected error code (-?[0-9]+)").matcher(String.valueOf(e.getMessage()));
+                    if (!unexpected.find()) {
+                        throw e;
+                    }
+                    return FetchFaultContract.Read.error(read, Integer.parseInt(unexpected.group(1)));
                 } catch (org.apache.kafka.common.KafkaException e) {
                     for (Throwable cause = e; cause != null; cause = cause.getCause()) {
                         Errors errors = Errors.forException(cause);
@@ -564,6 +831,23 @@ final class KafkaTraffic
             }
         }
         return FetchFaultContract.Read.complete(read);
+    }
+
+    /**
+     * A client that does not know what to make of an error code reports "Unexpected error in XResponse: " and the text Kafka gives that
+     * code: the code a client was told is then the one whose text it is (never UNKNOWN_SERVER_ERROR, whose text is generic).
+     */
+    private static java.util.OptionalInt errorNamedInMessage(Throwable throwable) {
+        String message = String.valueOf(throwable.getMessage());
+        if (!message.startsWith("Unexpected error in ")) {
+            return java.util.OptionalInt.empty();
+        }
+        for (Errors errors : Errors.values()) {
+            if (errors != Errors.UNKNOWN_SERVER_ERROR && errors != Errors.NONE && errors.message() != null && message.contains(errors.message())) {
+                return java.util.OptionalInt.of(errors.code());
+            }
+        }
+        return java.util.OptionalInt.empty();
     }
 
     @Override
@@ -594,6 +878,12 @@ final class KafkaTraffic
                 Errors errors = Errors.forException(cause);
                 if (errors != Errors.UNKNOWN_SERVER_ERROR) {
                     return TransactionFaultContract.Transacted.error(errors.code());
+                }
+            }
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                java.util.OptionalInt named = errorNamedInMessage(cause);
+                if (named.isPresent()) {
+                    return TransactionFaultContract.Transacted.error(named.getAsInt());
                 }
             }
             throw new IllegalStateException("the transactional producer failed in the client", e);
@@ -800,6 +1090,11 @@ final class KafkaTraffic
         } catch (Exception e) {
             throw new IllegalStateException("could not read the coordinator of group " + group, e);
         }
+    }
+
+    @Override
+    public int coordinatorOfTransaction(ClusterSession session, String transactionalId) {
+        return NativePatchProbe.findTransactionCoordinatorNode(session.bootstrapEndpoints().addresses().get(0), transactionalId);
     }
 
     @Override
@@ -1022,9 +1317,16 @@ final class KafkaTraffic
 
     @Override
     public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction begin(ClusterSession session, int records) {
+        return begin(session, "kestrel-visibility-" + System.nanoTime(), java.time.Duration.ofSeconds(60), records);
+    }
+
+    @Override
+    public studio.goodlabs.kafka.kestrel.contract.TransactionVisibilityContract.OpenTransaction begin(
+            ClusterSession session, String transactionalId, java.time.Duration timeout, int records) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
-        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "kestrel-visibility-" + System.nanoTime());
+        config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, transactionalId);
+        config.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, (int) timeout.toMillis());
         config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 30_000);
         config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 60_000);
         config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 30_000);

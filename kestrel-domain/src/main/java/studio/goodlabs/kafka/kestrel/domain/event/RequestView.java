@@ -63,9 +63,15 @@ public record RequestView(
         }
         boolean discarded = holdResolution.map(r -> r.state() == HoldState.DISCARDED).orElse(false);
         boolean dropped = released.map(r -> r.state() == HoldState.DISCARDED).orElse(false);
-        if (discarded || dropped) {
+        // A retained response whose write ended without being written (the peer had closed, or the socket failed) is recorded
+        // when the attempt ended: nothing more will be written, so it is as positive as a drop.
+        boolean notDelivered = released
+                .flatMap(ScenarioEvent.ResponseReleased::delivery)
+                .map(d -> !d.claimsWrite())
+                .orElse(false);
+        if (discarded || dropped || notDelivered) {
             // Positive evidence: the backend recorded that the request was dropped before it was processed, or
-            // that its response was dropped, so no response can come, whatever the trace has not shown yet.
+            // that its response was dropped or never written, so no response can come, whatever the trace has not shown yet.
             return Optional.of(true);
         }
         return traceComplete || !closes.isEmpty() ? Optional.of(true) : Optional.empty();

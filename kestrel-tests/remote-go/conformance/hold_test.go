@@ -193,7 +193,7 @@ func TestC57_releasingAHoldIsAMutationWhoseEstablishedOutcomeIsRetainedAndRepeat
 		t.Fatalf("a second release returns the established outcome: %v then %v", released, again)
 	}
 	client.mustBeAnswered(t, "the released request")
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 	if n := len(eventsWhere(events, isResolution)); n != 1 {
 		t.Fatalf("exactly one resolution however often it was released, got %d", n)
 	}
@@ -253,8 +253,8 @@ func TestC59_theFinishedTraceCarriesTheThreeHoldEventsWithTheirTypedFieldsAndCau
 	responseClient.mustBeAnswered(t, "the released response")
 
 	// h1 is never released: finishing the session closes it, and the close discards what is still held.
-	request := eventsOf(f.finish(t, requestID, "f"))
-	response := eventsOf(f.finish(t, responseID, "f"))
+	request := eventsOf(t, f.finish(t, requestID, "f"))
+	response := eventsOf(t, f.finish(t, responseID, "f"))
 
 	applied := eventsWhere(request, func(e *remotev1.ObservedEvent) bool { return e.GetFaultApplied().GetRuleId() == "h1" })
 	resolutions := eventsWhere(request, isResolution)
@@ -291,18 +291,18 @@ func TestC59_theFinishedTraceCarriesTheThreeHoldEventsWithTheirTypedFieldsAndCau
 func TestC60_aHoldTheSessionCannotHonourIsRefusedUnsupportedNamingTheCellsItLacksAndNothingIsArmed(t *testing.T) {
 	f := newFixture(t)
 	id := f.create(t, "k1").GetSessionId()
-	fetch := int32(1) // the sidecar holds Produce and OffsetCommit only
+	fetch := int32(37) // CreatePartitions: the sidecar holds no such request
 	request, response := holdsRequest("h1"), withholdsResponse("w1")
 	request.Selector.ApiKey, response.Selector.ApiKey = &fetch, &fetch
 
 	_, err := f.armRaw(id, "a1", request)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
-	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-apply.hold.api-1.signal") {
+	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-apply.hold.api-37.signal") {
 		t.Fatalf("the refusal names the cell the session lacks: %v", got)
 	}
 	_, err = f.armRaw(id, "a2", response)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
-	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-send.withhold.api-1.signal") {
+	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "fault.before-send.withhold.api-37.signal") {
 		t.Fatalf("the refusal names the cell the session lacks: %v", got)
 	}
 	if got := f.armed(t, id); len(got) != 0 {
@@ -400,7 +400,7 @@ func TestC63_aReleaseResolvesOnlyTheHoldsOfTheArmingItGoesThroughAndAnEarlierArm
 		t.Fatalf("only the new arming's request was applied: the end offset is %d", got)
 	}
 	earlier.mustStillWait(t, "the earlier arming's request, which no release reached")
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 	old := eventsWhere(events, func(e *remotev1.ObservedEvent) bool {
 		return e.GetRequestHoldResolved().GetRequestId() == first.GetRequestId()
 	})
@@ -578,7 +578,7 @@ func TestC68_aRequestHoldIsHeldNotAppliedUntilReleasedThenAppliedOnceAndTheTrace
 	if afterwards != 1 {
 		t.Fatalf("the released request is applied exactly once: the end offset is %d", afterwards)
 	}
-	events := eventsOf(finished)
+	events := eventsOf(t, finished)
 	if finished.GetFinishSession().GetComplete() == nil || len(eventsWhere(events, isResolution)) != 1 {
 		t.Fatalf("the complete trace holds one resolution: %v", finished)
 	}
@@ -600,7 +600,7 @@ func TestC69_theLossOfTheConnectionOfAHeldRequestDiscardsItItIsNeverAppliedAndAL
 	resolved := f.waitFault(t, id, "h1", waitResolved, 20000).GetFired().GetRequestHoldResolved()
 	late := f.release(t, id, "x1", "h1")
 	end := f.logEnd(t, id)
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 
 	if resolved.GetState() != remotev1.HoldState_HOLD_STATE_DISCARDED || resolved.GetCause() != remotev1.HoldCause_HOLD_CAUSE_CONNECTION_LOST {
 		t.Fatalf("a lost connection discards the held request: %v", resolved)
@@ -633,7 +633,7 @@ func TestC70_aWithheldResponseHasItsEffectAlreadyAppliedAndIsNotSeenUntilItIsRel
 	client.mustBeAnswered(t, "the released response")
 	resolved := f.waitFault(t, id, "w1", waitResolved, 20000).GetFired()
 	afterwards := f.logEnd(t, id)
-	events := eventsOf(f.finish(t, id, "f"))
+	events := eventsOf(t, f.finish(t, id, "f"))
 
 	if fired.GetFired().GetFaultApplied().GetActionKind() != "withhold-response" || fired.GetFired().GetFaultApplied().GetPhase() != phaseBeforeSend {
 		t.Fatalf("the withholding is recorded at before-send: %v", fired)

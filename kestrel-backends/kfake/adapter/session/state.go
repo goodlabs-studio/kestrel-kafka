@@ -1,6 +1,8 @@
 package session
 
 import (
+	"context"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
 )
 
@@ -53,6 +55,16 @@ func (s *Session) GroupState(group string) (cluster.Group, StateRead, error) {
 	return g, at, err
 }
 
+// TransactionState reads the state of a transactional id, by asking the cluster (see cluster.TransactionState).
+func (s *Session) TransactionState(ctx context.Context, id string) (cluster.Transaction, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return cluster.Transaction{}, at, err
+	}
+	t, err := s.cl.TransactionState(ctx, id)
+	return t, at, err
+}
+
 // Topology reads the brokers there are and the named topics and group coordinators.
 func (s *Session) Topology(topics, groups []string) (cluster.Topology, StateRead, error) {
 	at, err := s.begin()
@@ -61,6 +73,16 @@ func (s *Session) Topology(topics, groups []string) (cluster.Topology, StateRead
 	}
 	t, err := s.cl.Topology(topics, groups)
 	return t, at, err
+}
+
+// ConnectionStats reads the connection accounting of the named brokers, every broker when none is named.
+func (s *Session) ConnectionStats(brokers []int32) (map[int32]cluster.ConnStats, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return nil, at, err
+	}
+	stats, err := s.cl.ConnectionStats(brokers)
+	return stats, at, err
 }
 
 // PartitionOffsets reads the log start, high watermark and last stable offset of partitions.

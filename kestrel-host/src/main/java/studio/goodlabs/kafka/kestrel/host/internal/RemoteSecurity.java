@@ -70,7 +70,7 @@ final class RemoteSecurity {
         }
     }
 
-    private static SaslMechanism mechanism(RemoteProto.SaslMechanismSpec wire) {
+    static SaslMechanism mechanism(RemoteProto.SaslMechanismSpec wire) {
         switch (wire) {
             case SASL_MECHANISM_SPEC_PLAIN:
                 return SaslMechanism.PLAIN;

@@ -21,7 +21,13 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * A live subscription is established when the backend calls {@code onSubscribe}: from then on
      * nothing recorded is missed, and nothing recorded before is promised. A backend behind a
      * control protocol establishes it asynchronously, so a test that stimulates right after
-     * subscribing must wait for this point first. Replay positions need no wait.
+     * subscribing must wait for this point first.
+     *
+     * <p>A replay position is waited for too, but never failed: the backend serves a replay from the oldest event it still
+     * retains, so traffic that starts before the backend has accepted the subscription can evict the start of the window
+     * first (the observation contracts keep it small on purpose) and the replay is then lost for a reason that is the test's
+     * own race. The wait ends when the subscription is established or the stream has ended, whichever comes first, so a replay
+     * that is refused (the position was already gone) is still seen as the refusal it is.
      */
     private static final Duration ESTABLISH_TIMEOUT = Duration.ofSeconds(10);
 
@@ -45,9 +51,13 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     public static ObservationProbe subscribe(ClusterSession session, ReplayPosition position, long demand) {
         ObservationProbe probe = new ObservationProbe(demand);
         session.observations().events(position).subscribe(probe);
-        if (position instanceof ReplayPosition.Live && !probe.awaitSubscribed(ESTABLISH_TIMEOUT)) {
-            throw new AssertionError("a live subscription was not established within " + ESTABLISH_TIMEOUT
-                    + " (the backend never called onSubscribe)");
+        if (position instanceof ReplayPosition.Live) {
+            if (!probe.awaitSubscribed(ESTABLISH_TIMEOUT)) {
+                throw new AssertionError("a live subscription was not established within " + ESTABLISH_TIMEOUT
+                        + " (the backend never called onSubscribe)");
+            }
+        } else {
+            probe.awaitEstablishedOrEnded(ESTABLISH_TIMEOUT);
         }
         return probe;
     }
@@ -87,6 +97,11 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
             Thread.currentThread().interrupt();
             return false;
         }
+    }
+
+    /** Waits until the subscription is established or has ended (a refusal included). False on timeout. */
+    private boolean awaitEstablishedOrEnded(Duration timeout) {
+        return await(() -> subscription != null || error != null || completed, timeout);
     }
 
     public void request(long n) {

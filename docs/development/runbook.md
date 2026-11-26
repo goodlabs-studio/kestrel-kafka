@@ -1,0 +1,39 @@
+# Development runbook
+
+Verified build, verification and pin procedures for working on KESTREL (Windows and Git Bash). Only commands that worked are listed. The commands themselves are in `AGENTS.md`; the distribution and release policy is in `docs/RELEASING.md` and `docs/development/pinned-consumption.md`. This file records what is not obvious from them.
+
+## Verification tiers
+
+- **Development:** one Go package, one contract class or one `--tests` filter. Do not run the whole build per change.
+- **Milestone:** the module's full suite, plus an immutable numbered pin when a consumer needs the change.
+- **Release candidate:** `./gradlew build`, `:kestrel-dist:verifyDistribution`, and the archive reproducibility check below.
+
+## Running Gradle
+
+- PowerShell: `.\gradlew.bat <tasks> '-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe'`. **Quote every `-P` property**: PowerShell splits an unquoted `-Pkestrel.version=0.1.0-pin.14` at the dot and Gradle answers `Task '.version=0.1.0-pin.14' not found`.
+- To keep a plain-text log use `cmd /c ".\gradlew.bat ... > build.log 2>&1"`; PowerShell 5.1 `*>` writes UTF-16.
+- After one task fails, Gradle still lets the tasks already running finish; the build is over when it prints `BUILD FAILED`/`BUILD SUCCESSFUL` last, not at the first `FAILED`.
+
+## Targeted verification
+
+- Go: in `kestrel-backends/kfake`, `go test ./adapter/cluster/ -run '<name>' -count=1` and `go vet ./...` (after `:kestrel-backends:kfake:generateGoWire` in a fresh checkout).
+- Backend contract against the real sidecar, about 5 minutes: `:kestrel-tests:kfake-backend:test --tests '*KfakeBackendContractTest*'`. The counts are in `kestrel-tests/kfake-backend/build/test-results/test/TEST-*KfakeBackendContractTest.xml`. The skipped tests are the conditional ones for capabilities kfake does not advertise; check that they are before accepting a run.
+
+- Remote Go suite, a few rows: `.\gradlew.bat :kestrel-tests:remote-go:goTest '-Pkestrel.goRun=TestC20[678]_'`. A `|` in the expression is split on the way from PowerShell to the wrapper (`'TestC113' is not recognized`): use a character class. After a change of `remote.proto`, `generateRemoteBindings` and `checkRemoteBindings` are two Gradle invocations (Gradle refuses both in one).
+- `:kestrel-tests:backend-contract:test` takes about 14 minutes (the bites tests of each contract wait out their timeouts per deliberate flaw). For one contract, `--tests '*RetainedResponseContractBitesTest*'` runs its bites and the flawless double. A `--tests` filter after a task name applies to that task only, so one invocation can run a filtered task beside whole ones.
+- A Go change under `kestrel-backends/kfake` is checked first with `go test ./adapter/... -count=1` and `go vet ./...` in that directory; do not run `gofmt -w adapter` over the tree (it reformats test files this change does not own): format only the files you edited.
+
+## Pins
+
+- A pin is built from a committed revision: `writePinManifest` refuses a dirty tree (`-Pkestrel.pin.allowDirty` exists for a local experiment and never for a pin).
+- `./gradlew build --no-build-cache :kestrel-dist:verifyDistribution :kestrel-dist:pinnedArchive -Pkestrel.version=<version>` takes about 12 minutes and writes `build/pinned/kestrel-pinned-<version>.tar.gz`, its `.sha256` and its manifest.
+- **Reproducibility:** build the same commit and version in a second, separate worktree, extract both archives into empty directories and `diff -rq`. What differs names the cause. This is a release-candidate check, not a per-iteration one.
+- Causes found so far (2026-11-25): `maven-metadata.xml` `<lastUpdated>` and its checksums (normalized to the commit time by `normalizeStagingMetadata`), and the host jars of earlier builds that stayed in `build/host-pin` and went into the next pin (the Sync now owns the whole directory). A pin built before that fix, including pin 13, carries old host versions.
+
+## Known failures
+
+| Symptom | Cause | Resolution |
+|---|---|---|
+| `:kestrel-dist:acceptPinnedConsumption` `OutOfMemoryError: Java heap space` | the tests read the whole archive into memory (default test heap 512 MB); a pin that had collected the host jars of old builds was 355 MB | fixed at the cause (the archive is 63 MB; acceptance passes at the default heap, checked 2026-11-25). If the archive ever approaches a few hundred MB again, stream it in the tests rather than raising the heap |
+| `writePinManifest`: working tree has uncommitted changes | dirty tree | commit it |
+| A test sidecar outlives its build | the owner JVM or Gradle worker is still running | the sidecar is started with `--exit-on-stdin-eof`; check the parent process before stopping anything |

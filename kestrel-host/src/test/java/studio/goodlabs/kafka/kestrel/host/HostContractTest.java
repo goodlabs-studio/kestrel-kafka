@@ -1429,6 +1429,1139 @@ class HostContractTest {
                         .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE));
     }
 
+    @Test
+    void c171_anAfterApplyTypedErrorLeavesTheRecordAppliedOnceWhenTheIdempotentClientRetriesAndTheTraceShowsBothRequests() {
+        String id = openWithFaults("k1");
+        // The batch was appended once: the retry of the same producer identity and sequence did not duplicate it.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(T0, new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        RemoteProto.FaultRuleSpec rule = returnsError("r1").toBuilder()
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE)
+                .setAction(RemoteProto.FaultAction.newBuilder()
+                        .setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(20)))
+                .build();
+
+        RemoteProto.Operation armed = arm(id, "a1", rule);
+        // The cell is one the session advertises: nothing is refused, and the backend holds the rule as it was sent.
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("r1");
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(20)));
+
+        backend.last().matchedAndApplied(
+                "r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "return-error");
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(fired.getFired().getFaultApplied().getPhase())
+                .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE);
+        assertThat(witness.getPresent().getPartitionOffsets().getOffsets(0).getHighWatermark())
+                .as("applied once: the log holds the batch a single time").isEqualTo(1);
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(backend.last().armedRules()).isEmpty();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("r1"))
+                .singleElement().satisfies(e -> {
+                    assertThat(e.getFaultApplied().getPhase())
+                            .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE);
+                    assertThat(e.getFaultApplied().getActionKind()).isEqualTo("return-error");
+                });
+    }
+
+    // ---- C145, C146: partial errors (Proposed) ------------------------------------------------------------------------
+
+    private static RemoteProto.FaultRuleSpec partialError(String ruleId, RemoteProto.RequestPhase phase, Integer code) {
+        RemoteProto.ReturnPartitionErrorAction.Builder action = RemoteProto.ReturnPartitionErrorAction.newBuilder();
+        if (code != null) {
+            action.setErrorCode(code);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(produceOfT0())
+                .setPhase(phase)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnPartitionError(action))
+                .build();
+    }
+
+    @Test
+    void c145_aPartialErrorIsArmedOnlyBeforeApplyWithAStatedCodeAndTheBackendHoldsExactlyTheRuleThatWasSent() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", partialError("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, null))))
+                .as("an unstated code (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2",
+                        partialError("p2", RemoteProto.RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, 10))))
+                .as("a phase after the request took effect").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertNoRecord(id, "a2");
+
+        RemoteProto.Operation armed = arm(id, "a3", partialError("p3", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, 10));
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("p3");
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnPartitionError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(10)));
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+
+        assertThat(refusedWith(() -> arm(id, "a4", partialError("p4", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, 4242))))
+                .as("a code the session does not advertise").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "a4");
+    }
+
+    @Test
+    void c146_aPartialErrorFailsOnlyTheSelectedPartitionOfOneRequestAWitnessShowsOnlyTheOtherWasAppliedAndTheTraceShowsTheFault() {
+        String id = openWithFaults("k1");
+        // Partition 0 was not applied and partition 1 was: the high watermark of the first is 0, of the second 1.
+        backend.stateScript = request -> snapshot(request.query(),
+                new StateValue.PartitionOffsetsValue(Map.of(
+                        T0, new StateValue.PartitionOffset(0, 0, OptionalLong.empty()),
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 1),
+                        new StateValue.PartitionOffset(0, 1, OptionalLong.empty()))),
+                OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        arm(id, "a1", partialError("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, 10));
+        backend.last().matchedAndApplied(
+                "p1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY, "return-partition-error");
+        RemoteProto.WaitFaultResponse fired = waitFor(id, "p1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.StateWitness witness = session.state.readState(
+                read(id, offsets(ref("t", 0), ref("t", 1)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+        RemoteProto.Operation cleaned = disarmAll(id, "x1");
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(fired.getFired().getFaultApplied().getPhase()).isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY);
+        var entries = witness.getPresent().getPartitionOffsets().getOffsetsList();
+        assertThat(entries).hasSize(2);
+        assertThat(entries).filteredOn(e -> e.getPartition().getPartition() == 0)
+                .singleElement().satisfies(e -> assertThat(e.getHighWatermark()).as("the failed partition was not applied").isZero());
+        assertThat(entries).filteredOn(e -> e.getPartition().getPartition() == 1)
+                .singleElement().satisfies(e -> assertThat(e.getHighWatermark()).as("the other partition was applied").isEqualTo(1));
+        assertThat(cleaned.getDisarmAllFaults().getResidualList()).isEmpty();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(e -> e.hasFaultApplied() && e.getFaultApplied().getRuleId().equals("p1"))
+                .singleElement().satisfies(e -> assertThat(e.getFaultApplied().getPhase())
+                        .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY));
+    }
+
+    // ---- C139 .. C144: cluster mutations (Proposed) ------------------------------------------------------------------
+
+    private static RemoteProto.MutateStep availability(int broker, RemoteProto.BrokerAvailability availability) {
+        return RemoteProto.MutateStep.newBuilder().setSetBrokerAvailability(
+                RemoteProto.SetBrokerAvailabilityMutation.newBuilder().setBrokerId(broker).setAvailability(availability)).build();
+    }
+
+    private static RemoteProto.MutateStep closeConnections(int broker) {
+        return RemoteProto.MutateStep.newBuilder().setCloseBrokerConnections(
+                RemoteProto.CloseBrokerConnectionsMutation.newBuilder().setBrokerId(broker)).build();
+    }
+
+    private RemoteProto.Operation mutate(String sessionId, String key, RemoteProto.MutateStep mutation) {
+        return session.cluster.executeMutation(RemoteProto.ExecuteMutationRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
+    }
+
+    private String openWithMutations(String key) {
+        backend.faultsAdvertised = true;
+        backend.mutationsAdvertised = true;
+        return open(key).getSessionId();
+    }
+
+    private static RemoteProto.MutateStep ceilingStep(Integer broker, Integer api, Integer max) {
+        RemoteProto.SetApiVersionCeilingMutation.Builder set = RemoteProto.SetApiVersionCeilingMutation.newBuilder();
+        if (broker != null) {
+            set.setBrokerId(broker);
+        }
+        if (api != null) {
+            set.setApiKey(api);
+        }
+        if (max != null) {
+            set.setMaxVersion(max);
+        }
+        return RemoteProto.MutateStep.newBuilder().setSetApiVersionCeiling(set).build();
+    }
+
+    private static RemoteProto.MutateStep advertisedHostStep(Integer broker, String host) {
+        RemoteProto.SetAdvertisedHostMutation.Builder set = RemoteProto.SetAdvertisedHostMutation.newBuilder();
+        if (broker != null) {
+            set.setBrokerId(broker);
+        }
+        if (host != null) {
+            set.setHost(host);
+        }
+        return RemoteProto.MutateStep.newBuilder().setSetAdvertisedHost(set).build();
+    }
+
+    private static RemoteProto.MutateStep followersStep(String topic, Integer partition, int... followers) {
+        RemoteProto.SetFollowersMutation.Builder set = RemoteProto.SetFollowersMutation.newBuilder();
+        if (topic != null) {
+            set.setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic(topic).setPartition(partition));
+        }
+        for (int follower : followers) {
+            set.addFollowerIds(follower);
+        }
+        return RemoteProto.MutateStep.newBuilder().setSetFollowers(set).build();
+    }
+
+    @Test
+    void c153_followersAreExecutedOncePerKeyReachTheBackendExactlyAsSentAndAPartitionIsRequired() {
+        String id = openWithMutations("k1");
+        var type = studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetFollowers.class;
+
+        RemoteProto.Operation first = mutate(id, "m1", followersStep("t", 0, 2, 1));
+        RemoteProto.Operation restore = mutate(id, "m2", followersStep("t", 0));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-followers");
+        assertThat(backend.mutationsApplied).hasSize(2).allSatisfy(m -> assertThat(m).isInstanceOf(type));
+        var one = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetFollowers) backend.mutationsApplied.get(0);
+        assertThat(one.partition().topic()).isEqualTo("t");
+        assertThat(one.followers().stream().map(b -> b.value())).as("in the order sent").containsExactly(2, 1);
+        var two = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetFollowers) backend.mutationsApplied.get(1);
+        assertThat(two.followers()).as("none restores the leader alone").isEmpty();
+        assertThat(stateOf(restore)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(mutate(id, "m1", followersStep("t", 0, 2, 1))).as("the same key returns the record").isEqualTo(first);
+        assertThat(mutate(id, "m3", followersStep("t", 0, 1, 2)).getState())
+                .as("the same set named in another order is a new request under a new key").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.mutationsApplied).as("and the repeat never executed twice").hasSize(3);
+
+        assertThat(refusedWith(() -> mutate(id, "m4", followersStep(null, null, 1))))
+                .as("no partition").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m4");
+    }
+
+    @Test
+    void c159_aControllerIsChosenOncePerKeyReachesTheBackendExactlyAsSentAndABrokerIsRequired() {
+        String id = openWithMutations("k1");
+        RemoteProto.MutateStep step = RemoteProto.MutateStep.newBuilder()
+                .setSetController(RemoteProto.SetControllerMutation.newBuilder().setBrokerId(0)).build();
+
+        RemoteProto.Operation first = mutate(id, "m1", step);
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-controller");
+        assertThat(mutate(id, "m1", step)).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(1);
+        var applied = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetController) backend.mutationsApplied.get(0);
+        assertThat(applied.broker().value()).as("0 is a real broker").isZero();
+        assertThat(refusedWith(() -> mutate(id, "m2", RemoteProto.MutateStep.newBuilder()
+                .setSetController(RemoteProto.SetControllerMutation.getDefaultInstance()).build())))
+                .as("no broker").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m2");
+    }
+
+    private static RemoteProto.MutateStep acquireStep(String snapshot, String topic, String group, boolean noSource) {
+        RemoteProto.AcquireResponseSnapshotMutation.Builder acquire = RemoteProto.AcquireResponseSnapshotMutation.newBuilder();
+        if (snapshot != null) {
+            acquire.setSnapshot(snapshot);
+        }
+        if (!noSource) {
+            if (group != null) {
+                acquire.setCoordinator(RemoteProto.AcquireResponseSnapshotMutation.CoordinatorSource.newBuilder().setGroup(group));
+            } else {
+                RemoteProto.AcquireResponseSnapshotMutation.MetadataSource.Builder md =
+                        RemoteProto.AcquireResponseSnapshotMutation.MetadataSource.newBuilder();
+                if (topic != null) {
+                    md.setTopic(topic);
+                }
+                acquire.setMetadata(md);
+            }
+        }
+        return RemoteProto.MutateStep.newBuilder().setAcquireResponseSnapshot(acquire).build();
+    }
+
+    @Test
+    void c162_aSnapshotIsAcquiredOncePerKeyReachesTheBackendExactlyAsSentAndEveryFieldIsRequired() {
+        String id = openWithMutations("k1");
+
+        RemoteProto.Operation first = mutate(id, "m1", acquireStep("frozen", "t", null, false));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("acquire-response-snapshot");
+        assertThat(mutate(id, "m1", acquireStep("frozen", "t", null, false))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(1);
+        assertThat(backend.mutationsApplied.get(0)).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot(
+                "frozen", new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf("t")));
+        assertThat(stateOf(mutate(id, "m2", acquireStep("coord", null, "g", false)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(refusedWith(() -> mutate(id, "m3", acquireStep(null, "t", null, false)))).as("no name")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m4", acquireStep("x", null, null, true)))).as("no source")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m5", acquireStep("x", null, null, false)))).as("no topic")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"m3", "m4", "m5"}) {
+            assertNoRecord(id, key);
+        }
+    }
+
+    private static RemoteProto.MutateStep scramStep(String user, String password, boolean withMechanism) {
+        RemoteProto.ChangeScramCredentialMutation.Builder change = RemoteProto.ChangeScramCredentialMutation.newBuilder();
+        if (withMechanism) {
+            change.setMechanism(RemoteProto.SaslMechanismSpec.SASL_MECHANISM_SPEC_SCRAM_SHA_256);
+        }
+        if (user != null) {
+            change.setUser(user);
+        }
+        if (password != null) {
+            change.setPassword(password);
+        }
+        return RemoteProto.MutateStep.newBuilder().setChangeScramCredential(change).build();
+    }
+
+    private static RemoteProto.MutateStep certificateStep(String chain, String key) {
+        RemoteProto.ReplaceTlsCertificateMutation.Builder swap = RemoteProto.ReplaceTlsCertificateMutation.newBuilder();
+        if (chain != null) {
+            swap.setCertificateChainPem(chain);
+        }
+        if (key != null) {
+            swap.setPrivateKeyPem(key);
+        }
+        return RemoteProto.MutateStep.newBuilder().setReplaceTlsCertificate(swap).build();
+    }
+
+    @Test
+    void c164_aCredentialAndACertificateAreChangedThroughExecuteMutationWithWriteOnlySecretsTheBackendReceivesThemAndNothingTheHostSaysCarriesThem() {
+        String id = openWithMutations("k1");
+        List<String> everythingTheHostSaid = new ArrayList<>();
+
+        RemoteProto.Operation first = mutate(id, "m1", scramStep("alice", PASSWORD_SECRET, true));
+        RemoteProto.Operation cert = mutate(id, "m2", certificateStep("-----BEGIN CERTIFICATE-----\nCHAIN\n-----END CERTIFICATE-----\n", PRIVATE_KEY_SECRET));
+        everythingTheHostSaid.add(first.toString());
+        everythingTheHostSaid.add(cert.toString());
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("change-scram-credential");
+        assertThat(cert.getExecuteMutation().getKind()).isEqualTo("replace-tls-certificate");
+        assertThat(mutate(id, "m1", scramStep("alice", PASSWORD_SECRET, true))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(2);
+        assertThat(backend.mutationsApplied.get(0)).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ChangeScramCredential(
+                studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.SCRAM_SHA_256, "alice", PASSWORD_SECRET));
+        assertThat(backend.mutationsApplied.get(1)).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ReplaceTlsCertificate.class);
+
+        StatusRuntimeException reused = null;
+        try {
+            mutate(id, "m1", scramStep("alice", PASSWORD_SECRET + "x", true));
+        } catch (StatusRuntimeException e) {
+            reused = e;
+        }
+        assertThat(reused).isNotNull();
+        assertThat(RemoteClient.kindOf(reused)).as("a different secret is a different request")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        everythingTheHostSaid.add(reused.getMessage() + RemoteClient.detailOf(reused));
+
+        for (RemoteProto.MutateStep incomplete : List.of(
+                scramStep(null, PASSWORD_SECRET, true), scramStep("alice", null, true), scramStep("alice", PASSWORD_SECRET, false),
+                certificateStep(null, PRIVATE_KEY_SECRET), certificateStep("chain", null))) {
+            StatusRuntimeException refused = null;
+            try {
+                mutate(id, "bad", incomplete);
+            } catch (StatusRuntimeException e) {
+                refused = e;
+            }
+            assertThat(refused).as("not set is not stated").isNotNull();
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            everythingTheHostSaid.add(refused.getMessage() + RemoteClient.detailOf(refused));
+        }
+        assertNoRecord(id, "bad");
+        for (String said : everythingTheHostSaid) {
+            assertThat(said).doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+        }
+        assertThat(everythingTheHostSaid.toString()).as("neither does the host's retained record of the operation")
+                .doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+        assertThat(session.operations.get(RemoteProto.GetOperationRequest.newBuilder().setSessionId(id).setIdempotencyKey("m1").build()).toString())
+                .doesNotContain(PASSWORD_SECRET);
+    }
+
+    @Test
+    void c165_aPortableScenarioDefinitionThatCarriesACredentialOrCertificateChangeIsRefusedInvalidAndTheRefusalNamesNoSecret() {
+        for (RemoteProto.MutateStep secretStep : List.of(
+                scramStep("alice", PASSWORD_SECRET, true), certificateStep("chain", PRIVATE_KEY_SECRET))) {
+            RemoteProto.ScenarioDefinition d = definition("c165").addSteps(mutation(secretStep.toBuilder())).build();
+            StatusRuntimeException refused = null;
+            try {
+                principal.scenarios.validateScenario(validating(d));
+            } catch (StatusRuntimeException e) {
+                refused = e;
+            }
+            assertThat(refused).isNotNull();
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(String.valueOf(refused.getMessage()) + RemoteClient.detailOf(refused))
+                    .doesNotContain(PASSWORD_SECRET).doesNotContain(PRIVATE_KEY_SECRET);
+            assertThat(refusedWith(() -> createRun("k-secret", d))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(refusedWith(() -> principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
+                .setRunCreationScope(com.google.protobuf.Empty.getDefaultInstance()).setIdempotencyKey("k-secret").build())))
+                .as("no run record").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+    }
+
+    @Test
+    void c163_controllerForwardingIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedSwitchIsRefused() {
+        String id = openWithMutations("k1");
+
+        RemoteProto.Operation first = mutate(id, "m1", RemoteProto.MutateStep.newBuilder()
+                .setSetControllerForwarding(RemoteProto.SetControllerForwardingMutation.newBuilder().setEnabled(true)).build());
+        RemoteProto.Operation off = mutate(id, "m2", RemoteProto.MutateStep.newBuilder()
+                .setSetControllerForwarding(RemoteProto.SetControllerForwardingMutation.newBuilder().setEnabled(false)).build());
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-controller-forwarding");
+        assertThat(stateOf(off)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.mutationsApplied).hasSize(2);
+        assertThat(backend.mutationsApplied.get(0)).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding(true));
+        assertThat(backend.mutationsApplied.get(1)).as("off is a state of its own, not the absence of one")
+                .isEqualTo(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetControllerForwarding(false));
+        assertThat(refusedWith(() -> mutate(id, "m3", RemoteProto.MutateStep.newBuilder()
+                .setSetControllerForwarding(RemoteProto.SetControllerForwardingMutation.getDefaultInstance()).build())))
+                .as("not set is not off").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m3");
+    }
+
+    @Test
+    void c154_aCompactionIsExecutedOncePerKeyAndReachesTheBackend() {
+        String id = openWithMutations("k1");
+        RemoteProto.MutateStep step = RemoteProto.MutateStep.newBuilder()
+                .setCompactLogs(RemoteProto.CompactLogsMutation.getDefaultInstance()).build();
+
+        RemoteProto.Operation first = mutate(id, "m1", step);
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("compact-logs");
+        assertThat(mutate(id, "m1", step)).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(1)
+                .allSatisfy(m -> assertThat(m).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CompactLogs.class));
+    }
+
+    @Test
+    void c151_anAdvertisedHostIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedBrokerOrAnEmptyHostIsRefused() {
+        String id = openWithMutations("k1");
+        var type = studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost.class;
+
+        RemoteProto.Operation first = mutate(id, "m1", advertisedHostStep(0, "rotated.example"));
+        RemoteProto.Operation restore = mutate(id, "m2", advertisedHostStep(1, null));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-advertised-host");
+        assertThat(backend.mutationsApplied).hasSize(2).allSatisfy(m -> assertThat(m).isInstanceOf(type));
+        var one = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost) backend.mutationsApplied.get(0);
+        assertThat(one.broker().value()).as("0 is a real broker").isZero();
+        assertThat(one.host()).hasValue("rotated.example");
+        var two = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetAdvertisedHost) backend.mutationsApplied.get(1);
+        assertThat(two.host()).as("no host restores the advertised one").isEmpty();
+        assertThat(stateOf(restore)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(mutate(id, "m1", advertisedHostStep(0, "rotated.example"))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(2);
+
+        assertThat(refusedWith(() -> mutate(id, "m3", advertisedHostStep(null, "rotated.example"))))
+                .as("no broker (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m4", advertisedHostStep(0, ""))))
+                .as("an empty host").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m3");
+        assertNoRecord(id, "m4");
+    }
+
+    @Test
+    void c147_aVersionCeilingIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndAnUnstatedApiOrACeilingBelowZeroIsRefused() {
+        String id = openWithMutations("k1");
+        var ceiling = studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling.class;
+
+        RemoteProto.Operation first = mutate(id, "m1", ceilingStep(0, 0, 5));
+        RemoteProto.Operation restore = mutate(id, "m2", ceilingStep(null, 0, null));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-api-version-ceiling");
+        assertThat(backend.mutationsApplied).hasSize(2).allSatisfy(m -> assertThat(m).isInstanceOf(ceiling));
+        var one = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling) backend.mutationsApplied.get(0);
+        assertThat(one.broker()).hasValueSatisfying(b -> assertThat(b.value()).isZero());
+        assertThat(one.api().value()).as("0 is a real API key").isZero();
+        assertThat(one.maxVersion()).hasValue(5);
+        var two = (studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetApiVersionCeiling) backend.mutationsApplied.get(1);
+        assertThat(two.broker()).as("no broker is every broker").isEmpty();
+        assertThat(two.maxVersion()).as("no maximum restores the native one").isEmpty();
+        assertThat(stateOf(restore)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(mutate(id, "m1", ceilingStep(0, 0, 5))).as("the same key returns the record").isEqualTo(first);
+        assertThat(backend.mutationsApplied).as("and never executes twice").hasSize(2);
+
+        assertThat(refusedWith(() -> mutate(id, "m3", ceilingStep(0, null, 5))))
+                .as("no API key (0 is a real key)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m4", ceilingStep(0, 0, -1))))
+                .as("a negative maximum").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m3");
+        assertNoRecord(id, "m4");
+    }
+
+    private static RemoteProto.FaultRuleSpec withTimes(RemoteProto.FaultRuleSpec rule, Integer times) {
+        RemoteProto.FaultSelector.Builder selector = rule.getSelector().toBuilder();
+        if (times != null) {
+            selector.setOccurrenceTimes(times);
+        }
+        return rule.toBuilder().setSelector(selector).build();
+    }
+
+    private static RemoteProto.FaultRuleSpec patchRule(String ruleId, RemoteProto.RequestPhase phase, RemoteProto.ResponsePatchSpec... patches) {
+        RemoteProto.PatchResponseAction.Builder action = RemoteProto.PatchResponseAction.newBuilder();
+        for (RemoteProto.ResponsePatchSpec patch : patches) {
+            action.addPatches(patch);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(3).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(phase)
+                .setAction(RemoteProto.FaultAction.newBuilder().setPatchResponse(action))
+                .build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec dropBroker(Integer broker) {
+        RemoteProto.DropBrokerPatch.Builder p = RemoteProto.DropBrokerPatch.newBuilder();
+        if (broker != null) {
+            p.setBrokerId(broker);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setDropBroker(p).build();
+    }
+
+    @Test
+    void c150_aResponsePatchIsArmedOnlyAtBeforeSendWithStatedValuesTheBackendHoldsExactlyTheRuleAndAnOperationOfAnotherApiIsRefusedUnsupported() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRule("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, dropBroker(1)))))
+                .as("a patch before send").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRule("p2", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND))))
+                .as("no operation").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRule("p3", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, dropBroker(null)))))
+                .as("a broker not stated (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertNoRecord(id, "a2");
+        assertNoRecord(id, "a3");
+
+        RemoteProto.Operation armed = arm(id, "a4", patchRule("p4", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, dropBroker(0)));
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("p4");
+        assertThat(held.phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(java.util.List.of(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.DropBroker(0))));
+
+        RemoteProto.ResponsePatchSpec throttle = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetThrottle(RemoteProto.SetThrottlePatch.newBuilder().setMillis(100)).build();
+        assertThat(refusedWith(() -> arm(id, "a5", patchRule("p5", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, throttle))))
+                .as("an operation the session does not advertise for the rule's API")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "a5");
+    }
+
+    private static RemoteProto.FaultRuleSpec patchRuleOn(int api, String ruleId, RemoteProto.ResponsePatchSpec... patches) {
+        RemoteProto.PatchResponseAction.Builder action = RemoteProto.PatchResponseAction.newBuilder();
+        for (RemoteProto.ResponsePatchSpec patch : patches) {
+            action.addPatches(patch);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND)
+                .setAction(RemoteProto.FaultAction.newBuilder().setPatchResponse(action))
+                .build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec coordinatorError(String key, Integer code) {
+        RemoteProto.SetCoordinatorErrorPatch.Builder p = RemoteProto.SetCoordinatorErrorPatch.newBuilder();
+        if (key != null) {
+            p.setKey(key);
+        }
+        if (code != null) {
+            p.setErrorCode(code);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetCoordinatorError(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec highWatermark(String topic, Integer partition, Long offset) {
+        RemoteProto.SetHighWatermarkPatch.Builder p = RemoteProto.SetHighWatermarkPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (offset != null) {
+            p.setOffset(offset);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetHighWatermark(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec partitionReplicas(String topic, Integer partition, int[] replicas, int[] isr) {
+        RemoteProto.SetPartitionReplicasPatch.Builder p = RemoteProto.SetPartitionReplicasPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        for (int r : replicas) {
+            p.addReplicas(r);
+        }
+        for (int r : isr) {
+            p.addIsr(r);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetPartitionReplicas(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec preferredReplica(String topic, Integer partition, Integer replica) {
+        RemoteProto.SetPreferredReadReplicaPatch.Builder p = RemoteProto.SetPreferredReadReplicaPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (replica != null) {
+            p.setReplica(replica);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetPreferredReadReplica(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec lastStableOffset(String topic, Integer partition, Long offset) {
+        RemoteProto.SetLastStableOffsetPatch.Builder p = RemoteProto.SetLastStableOffsetPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (offset != null) {
+            p.setOffset(offset);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetLastStableOffset(p).build();
+    }
+
+    @Test
+    void c158_aCoordinatorErrorAndAFetchWatermarkAreArmedWithEveryFieldStatedAndTheBackendHoldsExactlyTheRule() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(10, "p1", coordinatorError(null, 15)))))
+                .as("a key not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(10, "p2", coordinatorError("g", null)))))
+                .as("an error code not stated (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(1, "p3", highWatermark("t", 0, null)))))
+                .as("an offset not stated (0 is a real offset)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(1, "p4", lastStableOffset(null, 0, 7L)))))
+                .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4b", patchRuleOn(1, "p4b", preferredReplica("t", 0, null)))))
+                .as("a replica not stated (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4", "a4b"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(refusedWith(() -> arm(id, "a4c", patchRuleOn(3, "p4c", partitionReplicas("t", 0, new int[0], new int[0])))))
+                .as("a replica set that states no replica").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a4c");
+        assertThat(stateOf(arm(id, "a7b", patchRuleOn(3, "p7b", partitionReplicas("t", 0, new int[] {0, 1}, new int[0])))))
+                .as("an empty in-sync set is a statement: nobody is in sync").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p7b").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionReplicas("t", 0, java.util.List.of(0, 1), java.util.List.of()))));
+        assertThat(stateOf(arm(id, "a7", patchRuleOn(1, "p7", preferredReplica("t", 0, 0))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p7").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPreferredReadReplica("t", 0, 0))));
+        assertThat(stateOf(arm(id, "a5", patchRuleOn(10, "p5", coordinatorError("g", 15))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetCoordinatorError(
+                        "g", studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(15)))));
+        assertThat(stateOf(arm(id, "a6", patchRuleOn(1, "p6", highWatermark("t", 0, 0L), lastStableOffset("t", 0, 9L)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p6").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark("t", 0, 0L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset("t", 0, 9L))));
+    }
+
+    private static RemoteProto.ResponsePatchSpec snapshotPatch(boolean capture, String snapshot) {
+        if (capture) {
+            RemoteProto.CaptureResponsePatch.Builder p = RemoteProto.CaptureResponsePatch.newBuilder();
+            if (snapshot != null) {
+                p.setSnapshot(snapshot);
+            }
+            return RemoteProto.ResponsePatchSpec.newBuilder().setCaptureResponse(p).build();
+        }
+        RemoteProto.ReplayResponsePatch.Builder p = RemoteProto.ReplayResponsePatch.newBuilder();
+        if (snapshot != null) {
+            p.setSnapshot(snapshot);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setReplayResponse(p).build();
+    }
+
+    @Test
+    void c160_aCaptureOrReplayIsArmedAsTheOnlyPatchWithItsSnapshotNamedAndTheBackendHoldsExactlyTheRule() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(1, "p1", snapshotPatch(true, null)))))
+                .as("a capture that names no snapshot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(1, "p2", snapshotPatch(false, null)))))
+                .as("a replay that names no snapshot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(0, "p3", snapshotPatch(true, "s")))))
+                .as("a capture of an API the session does not advertise it for").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        for (String key : new String[] {"a1", "a2", "a3"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "a4", patchRuleOn(1, "p4", snapshotPatch(true, "s"))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p4").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CaptureResponse("s"))));
+        assertThat(stateOf(arm(id, "a5", patchRuleOn(1, "p5", snapshotPatch(false, "s"))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.ReplayResponse("s"))));
+    }
+
+    private static RemoteProto.ResponsePatchSpec corruption(RemoteProto.FrameCorruption mode) {
+        RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder();
+        if (mode != null) {
+            patch.setMode(mode);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setCorruptFrame(patch).build();
+    }
+
+    @Test
+    void c152_aFrameCorruptionIsArmedOnlyAtBeforeSendAsTheOnlyPatchWithItsModeStatedAndTheBackendHoldsExactlyTheRule() {
+        String id = openWithFaults("k1");
+        var before = RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND;
+        var truncate = RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE;
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRule("p1", RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, corruption(truncate)))))
+                .as("a corruption before apply").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRule("p2", before, corruption(null)))))
+                .as("no mode").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRule("p3", before, corruption(RemoteProto.FrameCorruption.FRAME_CORRUPTION_UNSPECIFIED)))))
+                .as("an unspecified mode").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRule("p4", before, corruption(truncate), dropBroker(1)))))
+                .as("a corruption spoils the encoded frame, so it is the only patch").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        RemoteProto.Operation armed = arm(id, "a5", patchRule("p5", before, corruption(truncate)));
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("p5").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                        studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE))));
+    }
+
+    @Test
+    void c149_aRuleLifetimeIsArmedAsStatedAnAbsentOneIsOnceAndAZeroOrNegativeCountIsRefusedBeforeAnyRecord() {
+        String id = openWithFaults("k1");
+
+        arm(id, "a1", withTimes(returnsError("once"), null));
+        arm(id, "a2", withTimes(returnsError("counted"), 3));
+        arm(id, "a3", withTimes(returnsError("forever"), -1));
+
+        assertThat(backend.last().ruleOf("once").selector().occurrence().times()).as("absent is once").isEqualTo(1);
+        assertThat(backend.last().ruleOf("counted").selector().occurrence().times()).isEqualTo(3);
+        assertThat(backend.last().ruleOf("forever").selector().occurrence().isPersistent()).isTrue();
+        assertThat(refusedWith(() -> arm(id, "a4", withTimes(returnsError("zero"), 0))))
+                .as("0 is never read as once").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a5", withTimes(returnsError("low"), -2))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a4");
+        assertNoRecord(id, "a5");
+
+        backend.notAdvertised = java.util.Set.of("fault.lifetime.counted");
+        String other = open("k2").getSessionId();
+        assertThat(refusedWith(() -> arm(other, "b1", withTimes(returnsError("counted"), 3))))
+                .as("a backend that cannot repeat a rule is refused, never left to fire it once")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(other, "b1");
+    }
+
+    @Test
+    void c148_aHandshakeFaultIsARuleOnApiVersionsWithNoTopicAndTheBackendHoldsExactlyTheRuleThatWasSent() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultRuleSpec rule = RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId("hs")
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(18).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(35)))
+                .build();
+
+        RemoteProto.Operation armed = arm(id, "a1", rule);
+
+        assertThat(stateOf(armed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("hs");
+        assertThat((int) held.selector().api().value()).isEqualTo(18);
+        assertThat(held.selector().topic()).as("no topic: an ApiVersions request names none").isEmpty();
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(35)));
+        RemoteProto.FaultRuleSpec unproven = rule.toBuilder().setRuleId("hs2")
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(36)))
+                .build();
+        assertThat(refusedWith(() -> arm(id, "a2", unproven)))
+                .as("a handshake code the session does not advertise").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "a2");
+    }
+
+    @Test
+    void c139_aClusterMutationIsExecutedOncePerKeyTheBackendReceivesExactlyWhatWasSentAndADifferentRequestUnderTheKeyIsRefused() {
+        String id = openWithMutations("k1");
+        RemoteProto.MutateStep down = availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE);
+
+        RemoteProto.Operation first = mutate(id, "m1", down);
+        RemoteProto.Operation repeated = mutate(id, "m1", down);
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getResultCase()).isEqualTo(RemoteProto.Operation.ResultCase.EXECUTE_MUTATION);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("set-broker-availability");
+        assertThat(backend.mutationsApplied)
+                .as("the backend received exactly the mutation that was sent, and a repeat of the key never executes twice")
+                .containsExactly(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0),
+                        studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE));
+        assertThat(repeated).isEqualTo(first);
+        assertThat(refusedWith(() -> mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_AVAILABLE))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(backend.mutationsApplied).as("the refused request was not executed").hasSize(1);
+    }
+
+    @Test
+    void c140_aMutationTheSessionCannotHonourIsRefusedUnsupportedNamingTheMissingIdsBeforeAnyRecordAndNothingIsExecuted() {
+        String id = openWithMutations("k1");
+        // The scripted backend advertises availability but not the crash.
+        backend.notAdvertised = java.util.Set.of("cluster.mutation.set-broker-availability.crashed");
+
+        RemoteProto.ErrorKind kind = refusedWith(() -> mutate(id, "m1",
+                availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_CRASHED)));
+
+        assertThat(kind).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(backend.mutationsApplied).isEmpty();
+        assertNoRecord(id, "m1");
+    }
+
+    @Test
+    void c141_aMutationThatStatesNoKindNoBrokerOrNoAvailabilityIsRefusedInvalidBeforeAnyRecordAndTheBackendIsNotCalled() {
+        String id = openWithMutations("k1");
+
+        assertThat(refusedWith(() -> mutate(id, "m1", RemoteProto.MutateStep.getDefaultInstance())))
+                .as("no kind").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m2", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNSPECIFIED))))
+                .as("no availability (never read as available)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> mutate(id, "m3", RemoteProto.MutateStep.newBuilder().setSetBrokerAvailability(
+                        RemoteProto.SetBrokerAvailabilityMutation.newBuilder()
+                                .setAvailability(RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)).build())))
+                .as("no broker (0 is a real broker, so not set is not 0)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.mutationsApplied).isEmpty();
+        assertNoRecord(id, "m1");
+        assertNoRecord(id, "m2");
+        assertNoRecord(id, "m3");
+    }
+
+    @Test
+    void c142_anAvailabilityChangeIsWitnessedByTheConnectionStatsAndTheFinishedTraceShowsOneCloseWithTheReasonOfTheOutage() {
+        String id = openWithMutations("k1");
+        backend.statesAdvertised = true;
+        java.util.concurrent.atomic.AtomicReference<StateValue.ConnectionStatsValue> stats = new java.util.concurrent.atomic.AtomicReference<>(
+                new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 0, 2))));
+        backend.stateScript = request -> snapshot(request.query(), stats.get(), OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        RemoteProto.Operation down = mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE));
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.BROKER_UNAVAILABLE, "conn-1");
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.BROKER_UNAVAILABLE, "conn-2");
+        stats.set(new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 3, 0, OptionalLong.of(1), OptionalLong.of(1)))));
+        RemoteProto.StateWitness witness = session.state.readState(RemoteProto.ReadStateRequest.newBuilder()
+                .setSessionId(id)
+                .setQuery(RemoteProto.StateQuery.newBuilder().setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder().addBrokers(0)))
+                .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)
+                .build());
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(stateOf(down)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.ConnectionStatsValue.Broker counts = witness.getPresent().getConnectionStats().getBrokers(0);
+        assertThat(counts.getBrokerId()).isZero();
+        assertThat(counts.getOpen()).as("every admitted connection was closed locally").isZero();
+        assertThat(counts.getAccepted()).as("a refused connection is Rejected and never Accepted").isEqualTo(2);
+        assertThat(counts.getRejected()).isEqualTo(3);
+        assertThat(counts.getTlsHandshakesCompleted()).as("TLS handshakes are reported when the backend reports them").isEqualTo(1);
+        assertThat(counts.getTlsHandshakesFailed()).isEqualTo(1);
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getReason())
+                .containsOnly(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE)
+                .hasSize(2);
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getConnectionId()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void c166_aCloseOfABrokersConnectionsIsExecutedOncePerKeyReachesTheBackendExactlyAsSentAndIsRefusedWithoutABrokerOrWhenNotAdvertised() {
+        String id = openWithMutations("k1");
+
+        RemoteProto.Operation first = mutate(id, "m1", closeConnections(0));
+        RemoteProto.Operation repeated = mutate(id, "m1", closeConnections(0));
+
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("close-broker-connections");
+        assertThat(backend.mutationsApplied)
+                .as("the backend received exactly the mutation that was sent (0 being a real broker), once")
+                .containsExactly(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0)));
+        assertThat(repeated).isEqualTo(first);
+        assertThat(refusedWith(() -> mutate(id, "m1", closeConnections(1))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(refusedWith(() -> mutate(id, "m2", RemoteProto.MutateStep.newBuilder().setCloseBrokerConnections(
+                        RemoteProto.CloseBrokerConnectionsMutation.getDefaultInstance()).build())))
+                .as("no broker (0 is a real broker, so not set is not 0)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "m2");
+
+        assertThat(backend.mutationsApplied).hasSize(1);
+        backend.notAdvertised = java.util.Set.of("cluster.mutation.close-broker-connections");
+        String bare = openWithMutations("k2");
+        assertThat(refusedWith(() -> mutate(bare, "m3", closeConnections(0))))
+                .as("a session that does not advertise the mutation refuses it naming the id, never a no-op")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(bare, "m3");
+        assertThat(backend.mutationsApplied).hasSize(1);
+    }
+
+    @Test
+    void c167_aCloseOfABrokersConnectionsIsWitnessedByTheConnectionStatsAndTheFinishedTraceShowsOneCloseEachWithTheReasonConnectionsClosed() {
+        String id = openWithMutations("k1");
+        backend.statesAdvertised = true;
+        java.util.concurrent.atomic.AtomicReference<StateValue.ConnectionStatsValue> stats = new java.util.concurrent.atomic.AtomicReference<>(
+                new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(2, 0, 2))));
+        backend.stateScript = request -> snapshot(request.query(), stats.get(), OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+
+        RemoteProto.Operation closed = mutate(id, "m1", closeConnections(0));
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.CONNECTIONS_CLOSED, "conn-1");
+        backend.last().outage(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.CONNECTIONS_CLOSED, "conn-2");
+        stats.set(new StateValue.ConnectionStatsValue(Map.of(0, new StateValue.ConnectionCounts(3, 0, 1))));
+        RemoteProto.StateWitness witness = session.state.readState(RemoteProto.ReadStateRequest.newBuilder()
+                .setSessionId(id)
+                .setQuery(RemoteProto.StateQuery.newBuilder().setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder().addBrokers(0)))
+                .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)
+                .build());
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        assertThat(stateOf(closed)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        RemoteProto.ConnectionStatsValue.Broker counts = witness.getPresent().getConnectionStats().getBrokers(0);
+        assertThat(counts.getOpen()).as("open drops by the two closed and the one dialled afterwards is open").isEqualTo(1);
+        assertThat(counts.getAccepted()).as("the broker stayed available: the new connection is Accepted").isEqualTo(3);
+        assertThat(counts.getRejected()).as("and none is Rejected").isZero();
+        List<RemoteProto.ObservedEvent> events = finished.getFinishSession().getComplete().getEventsList();
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getReason())
+                .containsOnly(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED)
+                .hasSize(2);
+        assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasConnectionClosed)
+                .extracting(e -> e.getConnectionClosed().getConnectionId()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void c168_theCloseReasonConnectionsClosedIsReadAsExactlyThatAndNeverAsAnOutageAPeerCloseOrAFault() {
+        RemoteReader reader = new RemoteReader();
+
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_CONNECTIONS_CLOSED))
+                .isEqualTo(RemoteReader.CloseReading.CONNECTIONS_CLOSED)
+                .isNotIn(RemoteReader.CloseReading.BROKER_UNAVAILABLE, RemoteReader.CloseReading.PEER,
+                        RemoteReader.CloseReading.FAULT, RemoteReader.CloseReading.UNRECOGNISED);
+    }
+
+    @Test
+    void c169_theTypedDetailsOfRequestsReachTheRemoteConsumerExactlyAsTheSessionReportedThemAndAreNotSetForOtherRequests() {
+        String id = open("k1").getSessionId();
+        var details = studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.class;
+        var topics = studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.class;
+        backend.last().requestWithDetails(10, 4, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofCoordinatorKeys(
+                new studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys(
+                        java.util.OptionalInt.of(1), List.of("txn-b", "txn-a"), false)));
+        backend.last().requestWithDetails(10, 0, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofCoordinatorKeys(
+                new studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys(java.util.OptionalInt.empty(), List.of("g"), true)));
+        backend.last().requestWithDetails(9, 8, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofGroups(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestGroups(List.of("g1", "g2"), false)));
+        backend.last().requestWithDetails(3, 12, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
+                        studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("a"),
+                        new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target(
+                                new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Unresolved("0102"), java.util.OptionalInt.empty())),
+                        false)));
+        backend.last().requestWithDetails(3, 9, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(true, List.of(), false)));
+        backend.last().requestWithDetails(2, 5, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofTopics(
+                new studio.goodlabs.kafka.kestrel.domain.event.RequestTopics(false, List.of(
+                        studio.goodlabs.kafka.kestrel.domain.event.RequestTopics.Target.of("a", 3)), true)));
+        backend.last().requestWithDetails(0, 9, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofProduce(java.util.Optional.of(
+                new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression(List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression.BatchCodec(
+                                new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
+                                        new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Resolved("a"), 1), 4)), false))));
+        backend.last().requestWithDetails(26, 3, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.ofEndTxn(false));
+        backend.last().requestWithDetails(12, 4, studio.goodlabs.kafka.kestrel.domain.event.RequestDetails.NONE);
+        RemoteProto.Operation finished = session.sessions.finishSession(
+                RemoteProto.FinishSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("f").build());
+
+        List<RemoteProto.ObservedEvent.RequestObserved> requests = finished.getFinishSession().getComplete().getEventsList().stream()
+                .filter(RemoteProto.ObservedEvent::hasRequestObserved).map(RemoteProto.ObservedEvent::getRequestObserved).toList();
+        assertThat(requests).hasSize(9);
+        RemoteProto.CoordinatorKeys txn = requests.get(0).getDetails().getCoordinatorKeys();
+        assertThat(txn.getKeyType()).isEqualTo(1);
+        assertThat(txn.getKeysList()).as("in wire order").containsExactly("txn-b", "txn-a");
+        assertThat(txn.getTruncated()).isFalse();
+        RemoteProto.CoordinatorKeys v0 = requests.get(1).getDetails().getCoordinatorKeys();
+        assertThat(v0.hasKeyType()).as("a version with no key type reports none, which is not 0").isFalse();
+        assertThat(v0.getTruncated()).as("a cut list says so").isTrue();
+        assertThat(requests.get(2).getDetails().getGroups().getGroupsList()).containsExactly("g1", "g2");
+        RemoteProto.RequestTopics named = requests.get(3).getDetails().getTopics();
+        assertThat(named.getTargets(0).getTopicName()).isEqualTo("a");
+        assertThat(named.getTargets(1).getTopicId()).as("an id that was not resolved is the id, never a name").isEqualTo("0102");
+        assertThat(named.getTargets(0).hasPartition()).isFalse();
+        assertThat(requests.get(4).getDetails().getTopics().getAllTopics()).isTrue();
+        RemoteProto.RequestTopics listed = requests.get(5).getDetails().getTopics();
+        assertThat(listed.getTargets(0).getPartition()).isEqualTo(3);
+        assertThat(listed.getTruncated()).isTrue();
+        RemoteProto.RequestDetails produce = requests.get(6).getDetails();
+        assertThat(produce.getProduceCompression().getBatches(0).getCodec()).isEqualTo(4);
+        assertThat(produce.getProduceCompression().getBatches(0).getPartition().getPartition()).isEqualTo(1);
+        RemoteProto.RequestDetails endTxn = requests.get(7).getDetails();
+        assertThat(endTxn.hasEndTxnCommit()).as("an abort is a reported false").isTrue();
+        assertThat(endTxn.getEndTxnCommit()).isFalse();
+        assertThat(requests.get(8).hasDetails()).as("a request with no details has no member, not an empty one").isFalse();
+        for (int i : new int[] {0, 1}) {
+            RemoteProto.RequestDetails d = requests.get(i).getDetails();
+            assertThat(d.hasGroups() || d.hasTopics() || d.hasProduceCompression() || d.hasEndTxnCommit())
+                    .as("a FindCoordinator reports only its keys").isFalse();
+        }
+        assertThat(requests.get(7).getDetails().hasCoordinatorKeys() || requests.get(7).hasProduceAcks()).isFalse();
+        assertThat(details).isNotNull();
+        assertThat(topics).isNotNull();
+    }
+
+    @Test
+    void c170_aReaderNeverReadsAnUnsetDetailAsAValueACutListAsWholeOrAnUnknownKeyTypeAsAGroup() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.RequestDetails unset = RemoteProto.RequestDetails.getDefaultInstance();
+
+        assertThat(unset.hasEndTxnCommit() || unset.hasCoordinatorKeys() || unset.hasGroups()
+                || unset.hasTopics() || unset.hasProduceCompression())
+                .as("members that are not set are not zero, false or empty: they are not reported").isFalse();
+        RemoteProto.RequestDetails carried = RemoteProto.RequestDetails.newBuilder().setEndTxnCommit(false).build();
+        assertThat(carried.hasEndTxnCommit())
+                .as("a commit flag of false is a carried value, distinct from not reported").isTrue();
+
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.getDefaultInstance()))
+                .as("version 0 has no key type").isEqualTo(RemoteReader.KeyTypeReading.NOT_REPORTED);
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.newBuilder().setKeyType(0).build()))
+                .isEqualTo(RemoteReader.KeyTypeReading.GROUP);
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.newBuilder().setKeyType(1).build()))
+                .isEqualTo(RemoteReader.KeyTypeReading.TRANSACTION);
+        assertThat(reader.keyType(RemoteProto.CoordinatorKeys.newBuilder().setKeyType(77).build()))
+                .as("a key type of a newer schema is never read as a group").isEqualTo(RemoteReader.KeyTypeReading.UNRECOGNISED);
+        assertThat(reader.isWhole(true)).as("a cut list is a prefix, never the whole").isFalse();
+        assertThat(reader.isWhole(false)).isTrue();
+    }
+
+    private static RemoteProto.StateQuery transactionQuery(String transactionalId) {
+        return RemoteProto.StateQuery.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateQuery.newBuilder().setTransactionalId(transactionalId)).build();
+    }
+
+    @Test
+    void c155_aTransactionStateIsAWitnessOfTheIdAskedForAnAbsentIdDoesNotExistAndAnOpenTransactionStatesItsStartAndPartitions() {
+        backend.stateScript = request -> {
+            String asked = ((studio.goodlabs.kafka.kestrel.domain.state.StateQuery.TransactionState) request.query()).transactionalId();
+            StateValue value = asked.equals("open")
+                    ? new StateValue.TransactionStateValue("open", true, "Ongoing", 7, 2, 45_000, OptionalLong.of(1_700_000_000_000L),
+                            List.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 1),
+                                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0)))
+                    : asked.equals("idle")
+                            ? new StateValue.TransactionStateValue("idle", true, "Empty", 8, 0, 30_000, OptionalLong.empty(), List.of())
+                            : new StateValue.TransactionStateValue(asked, false, "", 0, 0, 0, OptionalLong.empty(), List.of());
+            return snapshot(request.query(), value, OptionalLong.of(5), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        };
+        String id = open("k1").getSessionId();
+        RemoteProto.StateGuarantee unordered = RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED;
+
+        RemoteProto.TransactionStateValue open = session.state.readState(read(id, transactionQuery("open"), unordered))
+                .getPresent().getTransactionState();
+        RemoteProto.TransactionStateValue idle = session.state.readState(read(id, transactionQuery("idle"), unordered))
+                .getPresent().getTransactionState();
+        RemoteProto.TransactionStateValue absent = session.state.readState(read(id, transactionQuery("never"), unordered))
+                .getPresent().getTransactionState();
+
+        assertThat(open.getTransactionalId()).isEqualTo("open");
+        assertThat(open.getExists()).isTrue();
+        assertThat(open.getState()).isEqualTo("Ongoing");
+        assertThat(open.getProducerId()).isEqualTo(7);
+        assertThat(open.getProducerEpoch()).isEqualTo(2);
+        assertThat(open.getTimeoutMs()).isEqualTo(45_000);
+        assertThat(open.getStartMs()).isEqualTo(1_700_000_000_000L);
+        assertThat(open.getPartitionsList()).as("in topic and partition order").extracting(p -> p.getTopic() + "-" + p.getPartition())
+                .containsExactly("t-0", "t-1");
+        assertThat(idle.getExists()).isTrue();
+        assertThat(idle.hasStartMs()).as("no transaction is open, so no start is stated: not set is not zero").isFalse();
+        assertThat(idle.getPartitionsCount()).isZero();
+        assertThat(absent.getExists()).as("an id the backend has no producer for does not exist").isFalse();
+        assertThat(absent.hasState() || absent.hasProducerId() || absent.hasProducerEpoch() || absent.hasTimeoutMs() || absent.hasStartMs())
+                .as("and states nothing else, which is not an empty transaction").isFalse();
+        assertThat(refusedWith(() -> session.state.readState(read(id, transactionQuery(""), unordered))))
+                .as("a query names its transactional id").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+    }
+
+    @Test
+    void c156_aTransactionStateThatContradictsItselfIsNeverReadAsAnEmptyTransaction() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.StateWitness well = RemoteProto.StateWitness.newBuilder()
+                .setPresent(RemoteProto.StateValue.newBuilder().setTransactionState(RemoteProto.TransactionStateValue.newBuilder()
+                        .setTransactionalId("t").setExists(false)))
+                .setGuarantee(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setProvenance("p").build();
+        RemoteProto.StateWitness absentWithAState = well.toBuilder().setPresent(RemoteProto.StateValue.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateValue.newBuilder().setTransactionalId("t").setExists(false).setState("Ongoing"))).build();
+        RemoteProto.StateWitness presentWithNoState = well.toBuilder().setPresent(RemoteProto.StateValue.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateValue.newBuilder().setTransactionalId("t").setExists(true))).build();
+        RemoteProto.StateWitness presentWithAState = well.toBuilder().setPresent(RemoteProto.StateValue.newBuilder()
+                .setTransactionState(RemoteProto.TransactionStateValue.newBuilder().setTransactionalId("t").setExists(true).setState("Empty"))).build();
+
+        assertThat(reader.witness(well)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(reader.witness(presentWithAState)).isEqualTo(RemoteReader.WitnessReading.PRESENT);
+        assertThat(reader.witness(absentWithAState)).as("an id that does not exist states nothing").isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+        assertThat(reader.witness(presentWithNoState)).as("an id that exists states its state").isEqualTo(RemoteReader.WitnessReading.UNRECOGNISED);
+    }
+
+    @Test
+    void c143_anUnspecifiedOrUnknownCloseReasonIsNeverReadAsAPeerCloseAnOutageOrACrash() {
+        RemoteReader reader = new RemoteReader();
+
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE))
+                .isEqualTo(RemoteReader.CloseReading.BROKER_UNAVAILABLE);
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_BROKER_CRASHED))
+                .isEqualTo(RemoteReader.CloseReading.BROKER_CRASHED);
+        assertThat(reader.closeReading(RemoteProto.ConnectionCloseReason.CONNECTION_CLOSE_REASON_UNSPECIFIED))
+                .isEqualTo(RemoteReader.CloseReading.UNRECOGNISED);
+        // A value of a newer schema: protobuf keeps the number and reports it as UNRECOGNIZED, which is not any cause.
+        RemoteProto.ObservedEvent.ConnectionClosed newer = RemoteProto.ObservedEvent.ConnectionClosed.newBuilder()
+                .setReasonValue(99).build();
+        assertThat(newer.getReason()).isEqualTo(RemoteProto.ConnectionCloseReason.UNRECOGNIZED);
+        assertThat(reader.closeReading(newer.getReason())).isEqualTo(RemoteReader.CloseReading.UNRECOGNISED);
+    }
+
+    @Test
+    void c144_aMutationWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndHoldsTheMutationBoundaryUntilTheSessionEnds() {
+        String id = openWithMutations("k1");
+        backend.mutationFailure = () -> new BackendError.Unresolved(
+                "executing mutation set-broker-availability", BackendError.Unresolved.Cause.TRANSPORT, "the connection broke", null);
+
+        RemoteProto.Operation unknown = mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE));
+
+        assertThat(stateOf(unknown)).isEqualTo(RemoteProto.OperationState.UNRESOLVED);
+        assertThat(unknown.getResultCase()).as("an unresolved mutation is never a success").isNotEqualTo(RemoteProto.Operation.ResultCase.EXECUTE_MUTATION);
+        assertThat(mutate(id, "m1", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)))
+                .as("the same key returns the record and never executes twice").isEqualTo(unknown);
+        backend.mutationFailure = null;
+        assertThat(refusedWith(() -> mutate(id, "m2", availability(0, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_AVAILABLE))))
+                .as("the boundary of cluster mutations is held until the session ends")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        assertNoRecord(id, "m2");
+        assertThat(backend.mutationsApplied).isEmpty();
+    }
+
     private void assertNothingArmed(String id) {
         assertThat(backend.last().armedRules()).as("nothing was armed in the backend").isEmpty();
         assertThat(armedIn(id)).as("nothing is in the ledger").isEmpty();
@@ -5162,6 +6295,49 @@ class HostContractTest {
                 .setKind(RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_REFUSED).setTimeoutMillis((int) millis).build());
     }
 
+    private RemoteProto.WaitConnectionRuleResponse waitConnectionStalled(String sessionId, String ruleId, long millis) {
+        return session.faults.waitConnectionRule(RemoteProto.WaitConnectionRuleRequest.newBuilder().setSessionId(sessionId).setRuleId(ruleId)
+                .setKind(RemoteProto.ConnectionRuleWaitKind.CONNECTION_RULE_WAIT_KIND_STALLED).setTimeoutMillis((int) millis).build());
+    }
+
+    @Test
+    void c161_aWaitOnAStallRuleFindsTheStalledConnectionAndAWaitForTheOtherKindIsRefusedAndAReaderTakesNoOtherEventForAStall() {
+        String id = openWithConnectionFaults("k1");
+        armConnection(id, "a1", refusing("c1", 1));
+        armConnection(id, "a2", connection("c2", 1, stopReading(1000)));
+
+        assertThat(waitConnectionStalled(id, "c2", 100).getResultCase()).as("nothing was stalled yet: a timeout, not an absence")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.TIMED_OUT);
+
+        backend.last().stalled("c2");
+        RemoteProto.WaitConnectionRuleResponse found = waitConnectionStalled(id, "c2", 5000);
+        assertThat(found.getResultCase()).isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.STALLED);
+        assertThat(found.getStalled().getConnectionStalled().getRuleId()).isEqualTo("c2");
+        assertThat(found.getStalled().getConnectionStalled().getConnectionId()).isNotBlank();
+        assertThat(waitConnectionStalled(id, "c2", 100).getResultCase()).as("an event that preceded the call is found again")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.STALLED);
+
+        assertThat(refusedWith(() -> waitConnection(id, "c2", 100))).as("a stall is not waited on as a refusal")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> waitConnectionStalled(id, "c1", 100))).as("a refuse rule is not waited on as a stall")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        armConnection(id, "a3", connection("c3", 1, stopReading(1000)));
+        backend.last().stalled("c3");
+        armConnection(id, "a4", connection("c4", 1, stopReading(1000)));
+        assertThat(waitConnectionStalled(id, "c4", 100).getResultCase()).as("another rule's stall is not evidence for this one")
+                .isEqualTo(RemoteProto.WaitConnectionRuleResponse.ResultCase.TIMED_OUT);
+
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ObservedEvent stalledEvent = RemoteProto.ObservedEvent.newBuilder().setConnectionStalled(
+                RemoteProto.ObservedEvent.ConnectionStalled.newBuilder().setRuleId("c2")).build();
+        assertThat(reader.connectionWait(RemoteProto.WaitConnectionRuleResponse.newBuilder().setStalled(stalledEvent).build()))
+                .isEqualTo(RemoteReader.ConnectionWaitReading.STALLED);
+        assertThat(reader.connectionWait(RemoteProto.WaitConnectionRuleResponse.newBuilder()
+                .setStalled(RemoteProto.ObservedEvent.getDefaultInstance()).build()))
+                .as("a stalled result that is no stall").isEqualTo(RemoteReader.ConnectionWaitReading.UNRECOGNISED);
+    }
+
     private String openWithConnectionFaults(String key) {
         backend.faultsAdvertised = true;
         backend.connectionFaultsAdvertised = true;
@@ -5244,6 +6420,76 @@ class HostContractTest {
         assertThat(refusedWith(() -> armConnection(none, "a1", refusing("b1", 1)))).as("a backend with faults but no connection rules")
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertNoRecord(none, "a1");
+    }
+
+    private static RemoteProto.ConnectionActionSpec fragmentOutput(Integer chunk, Integer gap, Integer millis) {
+        RemoteProto.FragmentOutputAction.Builder b = RemoteProto.FragmentOutputAction.newBuilder();
+        if (chunk != null) {
+            b.setChunkBytes(chunk);
+        }
+        if (gap != null) {
+            b.setGapMillis(gap);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setFragmentOutput(b).build();
+    }
+
+    private static RemoteProto.ConnectionActionSpec throttleOutput(Long rate, Integer millis) {
+        RemoteProto.ThrottleOutputAction.Builder b = RemoteProto.ThrottleOutputAction.newBuilder();
+        if (rate != null) {
+            b.setBytesPerSecond(rate);
+        }
+        if (millis != null) {
+            b.setReleaseAfterMillis(millis);
+        }
+        return RemoteProto.ConnectionActionSpec.newBuilder().setThrottleOutput(b).build();
+    }
+
+    @Test
+    void c157_aPacingRuleIsArmedWithEveryFieldStatedReachesTheBackendAsStatedAndAnythingIncompleteIsRefusedBeforeARecord() {
+        String id = openWithConnectionFaults("k1");
+
+        assertThat(stateOf(armConnection(id, "a1", connection("f1", 2, fragmentOutput(8, 120, 5000))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("f1").action()).isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.FragmentOutput(
+                        8, java.time.Duration.ofMillis(120), java.time.Duration.ofSeconds(5)));
+        assertThat(stateOf(armConnection(id, "a2", connection("t1", 1, throttleOutput(1000L, 800))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("t1").action()).isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionAction.ThrottleOutput(1000, java.time.Duration.ofMillis(800)));
+        assertThat(armConnection(id, "a1", connection("f1", 2, fragmentOutput(8, 120, 5000)))).as("a retry returns the record").isNotNull();
+        assertThat(backend.arms.get()).as("and never executes twice").isEqualTo(2);
+        assertThat(refusedWith(() -> armConnection(id, "a1", connection("f1", 2, fragmentOutput(9, 120, 5000)))))
+                .as("the chunk is part of the request").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        int armsBefore = backend.arms.get();
+        java.util.Map<String, RemoteProto.ConnectionRuleSpec> invalid = new java.util.LinkedHashMap<>();
+        invalid.put("no chunk", connection("x1", 1, fragmentOutput(null, 10, 1000)));
+        invalid.put("no gap", connection("x2", 1, fragmentOutput(8, null, 1000)));
+        invalid.put("no bound", connection("x3", 1, fragmentOutput(8, 10, null)));
+        invalid.put("zero chunk", connection("x4", 1, fragmentOutput(0, 10, 1000)));
+        invalid.put("long gap", connection("x5", 1, fragmentOutput(8, 5001, 1000)));
+        invalid.put("no rate", connection("x6", 1, throttleOutput(null, 1000)));
+        invalid.put("zero rate", connection("x7", 1, throttleOutput(0L, 1000)));
+        invalid.put("throttle no bound", connection("x8", 1, throttleOutput(10L, null)));
+        invalid.put("throttle long bound", connection("x9", 1, throttleOutput(10L, 60001)));
+        int n = 0;
+        for (var entry : invalid.entrySet()) {
+            String key = "bad" + (n++);
+            assertThat(refusedWith(() -> armConnection(id, key, entry.getValue()))).as(entry.getKey())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, key);
+        }
+        assertThat(backend.arms.get()).as("nothing incomplete reached the backend").isEqualTo(armsBefore);
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.connection.fragment-output.v1", "fault.connection.throttle-output.v1");
+
+        backend.notAdvertised = Set.of("fault.connection.fragment-output");
+        String lacking = open("k2").getSessionId();
+        assertThat(refusedWith(() -> armConnection(lacking, "l1", connection("l1", 1, fragmentOutput(8, 10, 1000)))))
+                .as("a pacing the session does not advertise is refused, naming the capability")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
     }
 
     @Test
@@ -5620,5 +6866,858 @@ class HostContractTest {
         }
         assertThatThrownBy(() -> RemoteProto.getDescriptor().findMessageTypeByName("NoSuchRequest").getFields())
                 .isInstanceOf(NullPointerException.class);
+    }
+    // ---- C200 and C201 (#56, G12 and G13): the Metadata, Fetch, Produce and administrative response patches. These two rows are the
+    // slice's own range, apart from the rows another change adds in the C16x range.
+
+
+    private static RemoteProto.FaultRuleSpec patchRuleOnTopic(int api, String ruleId, String topic, Integer times,
+            RemoteProto.ResponsePatchSpec... patches) {
+        RemoteProto.FaultRuleSpec base = patchRuleOn(api, ruleId, patches);
+        RemoteProto.FaultSelector.Builder selector = base.getSelector().toBuilder();
+        if (topic != null) {
+            selector.setTopic(topic);
+        }
+        if (times != null) {
+            selector.setOccurrenceTimes(times);
+        }
+        return base.toBuilder().setSelector(selector).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec topicError(String topic, Integer code) {
+        RemoteProto.SetTopicErrorPatch.Builder p = RemoteProto.SetTopicErrorPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (code != null) {
+            p.setErrorCode(code);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetTopicError(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec leaderEpoch(String topic, Integer partition, Integer epoch) {
+        RemoteProto.SetLeaderEpochPatch.Builder p = RemoteProto.SetLeaderEpochPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (epoch != null) {
+            p.setEpoch(epoch);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetLeaderEpoch(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec appendReplicas(String topic, Integer partition, int... replicas) {
+        RemoteProto.AppendPartitionReplicasPatch.Builder p = RemoteProto.AppendPartitionReplicasPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        for (int r : replicas) {
+            p.addReplicas(r);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setAppendPartitionReplicas(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec offlineReplicas(String topic, Integer partition, int... replicas) {
+        RemoteProto.SetOfflineReplicasPatch.Builder p = RemoteProto.SetOfflineReplicasPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        for (int r : replicas) {
+            p.addReplicas(r);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetOfflineReplicas(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec logStartOffset(String topic, Integer partition, Long offset) {
+        RemoteProto.SetLogStartOffsetPatch.Builder p = RemoteProto.SetLogStartOffsetPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (offset != null) {
+            p.setOffset(offset);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetLogStartOffset(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec stripRecords(String topic, Integer partition) {
+        RemoteProto.StripRecordsPatch.Builder p = RemoteProto.StripRecordsPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setStripRecords(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec partitionError(String topic, Integer partition, Integer code) {
+        RemoteProto.SetPartitionErrorPatch.Builder p = RemoteProto.SetPartitionErrorPatch.newBuilder();
+        if (topic != null) {
+            p.setTopic(topic);
+        }
+        if (partition != null) {
+            p.setPartition(partition);
+        }
+        if (code != null) {
+            p.setErrorCode(code);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetPartitionError(p).build();
+    }
+
+    private static RemoteProto.ResponsePatchSpec throttle(Integer millis) {
+        RemoteProto.SetThrottlePatch.Builder p = RemoteProto.SetThrottlePatch.newBuilder();
+        if (millis != null) {
+            p.setMillis(millis);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setSetThrottle(p).build();
+    }
+
+    @Test
+    void c200_theMetadataPatchesAreArmedWithEveryFieldStatedASelectedTopicAndAPersistentLifetimeReachTheBackendAsStatedAndAnUnadvertisedCellIsRefusedNamingItsId() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(3, "p1", topicError(null, 3)))))
+                .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(3, "p2", topicError("t", null)))))
+                .as("an error code not stated (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(3, "p3", leaderEpoch("t", 0, null)))))
+                .as("an epoch not stated (0 is a real epoch)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(3, "p4", appendReplicas("t", 0)))))
+                .as("replicas to append that name none").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a5", patchRuleOn(3, "p5", offlineReplicas(null, 0, 7)))))
+                .as("a topic not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4", "a5"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(3, "q1", topicError("t", 3), leaderEpoch("t", 0, 77),
+                appendReplicas("t", 0, 7), offlineReplicas("t", 0, 7)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetTopicError("t",
+                                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(3)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch("t", 0, 77),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas("t", 0, java.util.List.of(7)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetOfflineReplicas("t", 0, java.util.List.of(7)))));
+
+        // A Metadata rule that names a topic (and no partition), and fires for every answer until it is disarmed.
+        assertThat(stateOf(arm(id, "b2", patchRuleOnTopic(3, "q2", "t", -1, topicError("t", 3)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector selector = backend.last().ruleOf("q2").selector();
+        assertThat(selector.topic()).contains("t");
+        assertThat(selector.partition()).isEmpty();
+        assertThat(selector.occurrence().isPersistent()).isTrue();
+
+        // A cell the session does not advertise is refused naming its id, and nothing is armed.
+        assertThat(refusedWith(() -> arm(id, "c1", patchRuleOn(3, "r1", stripRecords("t", 0)))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    @Test
+    void c201_theFetchProduceAndAdminPatchesAreArmedWithEveryFieldStatedAndATruncatingElectionIsOneRuleReachingTheBackendAsStated() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(1, "p1", partitionError("t", 0, null)))))
+                .as("an error code not stated (0 is a real code)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", patchRuleOn(1, "p2", logStartOffset("t", 0, null)))))
+                .as("an offset not stated (0 is a real offset)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", patchRuleOn(1, "p3", stripRecords("t", null)))))
+                .as("a partition not stated (0 is a real partition)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a4", patchRuleOn(19, "p4", throttle(null)))))
+                .as("a throttle time not stated (0 is a real time)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(1, "q1", partitionError("t", 0, 1), highWatermark("t", 0, 1L),
+                lastStableOffset("t", 0, 1L), logStartOffset("t", 0, 0L), stripRecords("t", 0), throttle(40)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetPartitionError("t", 0,
+                                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(1)),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetHighWatermark("t", 0, 1L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLastStableOffset("t", 0, 1L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLogStartOffset("t", 0, 0L),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.StripRecords("t", 0),
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(40))));
+        assertThat(stateOf(arm(id, "b2", patchRuleOn(0, "q2", partitionError("t2", 0, 19)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "b3", patchRuleOn(19, "q3", throttle(90)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q3").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetThrottle(90))));
+        assertThat(refusedWith(() -> arm(id, "c1", patchRuleOn(1, "r1", topicError("t", 3)))))
+                .as("a topic error is a Metadata patch: Fetch has none").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    // ---- C202 to C204 (#56, G08, G09, G23): a mutation as a rule's action, the targeted coordinator moves, and an error answer beside a patch.
+
+    private static RemoteProto.FaultRuleSpec mutationRule(int api, String ruleId, String group, RemoteProto.RequestPhase phase,
+            RemoteProto.MutateStep mutation) {
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(2)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        if (group != null) {
+            selector.setGroup(group);
+        }
+        RemoteProto.ApplyMutationAction.Builder action = RemoteProto.ApplyMutationAction.newBuilder();
+        if (mutation != null) {
+            action.setMutation(mutation);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector).setPhase(phase)
+                .setAction(RemoteProto.FaultAction.newBuilder().setApplyMutation(action)).build();
+    }
+
+    private static RemoteProto.MutateStep moveLeaderStep(Integer newLeader) {
+        RemoteProto.MoveLeaderMutation.Builder move = RemoteProto.MoveLeaderMutation.newBuilder()
+                .setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic("t").setPartition(0));
+        if (newLeader != null) {
+            move.setNewLeader(newLeader);
+        }
+        return RemoteProto.MutateStep.newBuilder().setMoveLeader(move).build();
+    }
+
+    private static RemoteProto.MutateStep moveGroupStep(String group, Integer broker) {
+        RemoteProto.MoveGroupCoordinatorMutation.Builder move = RemoteProto.MoveGroupCoordinatorMutation.newBuilder();
+        if (group != null) {
+            move.setGroup(group);
+        }
+        if (broker != null) {
+            move.setBrokerId(broker);
+        }
+        return RemoteProto.MutateStep.newBuilder().setMoveGroupCoordinator(move).build();
+    }
+
+    @Test
+    void c202_aMutationIsARulesActionArmedBeforeApplyWithEveryFieldStatedAndReachesTheBackendAsStatedASecretOrAnUnadvertisedCellIsRefused() {
+        String id = openWithFaults("k1");
+        RemoteProto.RequestPhase before = RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY;
+
+        assertThat(refusedWith(() -> arm(id, "a1", mutationRule(0, "m1", null, before, null))))
+                .as("an action that states no mutation").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a2", mutationRule(0, "m2", null, before, moveLeaderStep(null)))))
+                .as("a new leader not stated (0 is a real broker)").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(id, "a3", mutationRule(0, "m3", null, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_SEND, moveLeaderStep(1)))))
+                .as("a trigger completes before the response: its phase is before apply").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        RemoteProto.MutateStep secret = RemoteProto.MutateStep.newBuilder().setChangeScramCredential(
+                RemoteProto.ChangeScramCredentialMutation.newBuilder().setUser("u").setPassword("never-echoed")).build();
+        assertThat(refusedWith(() -> arm(id, "a4", mutationRule(0, "m4", null, before, secret))))
+                .as("a secret-bearing mutation is never a rule's action").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3", "a4"}) {
+            assertNoRecord(id, key);
+        }
+
+        assertThat(stateOf(arm(id, "b1", mutationRule(0, "q1", null, before, moveLeaderStep(1))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation(
+                new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0),
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(1))));
+        // A cell the session does not advertise (a leader move on Fetch) is refused naming its id.
+        assertThat(refusedWith(() -> arm(id, "c1", mutationRule(1, "r1", null, before, moveLeaderStep(1)))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    @Test
+    void c203_aGroupCoordinatorMoveIsARuleActionOrAMutationStatingItsGroupAndTheDestinationIsOptionalAndAnUnadvertisedTriggerIsRefused() {
+        String id = openWithFaults("k1");
+        RemoteProto.RequestPhase before = RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY;
+
+        assertThat(refusedWith(() -> arm(id, "a1", mutationRule(12, "m1", "g", before, moveGroupStep(null, null)))))
+                .as("a group not stated").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", mutationRule(12, "q1", "g", before, moveGroupStep("g", null))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation(
+                studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveGroupCoordinator.of("g")));
+        assertThat(backend.last().ruleOf("q1").selector().group()).contains("g");
+        assertThat(stateOf(arm(id, "b2", mutationRule(12, "q2", "h", before, moveGroupStep("h", 2))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation(
+                new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveGroupCoordinator("h",
+                        java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(2)))));
+        // The transaction coordinator trigger is not advertised by this session: refused naming its id.
+        RemoteProto.MutateStep txn = RemoteProto.MutateStep.newBuilder().setMoveTransactionCoordinator(
+                RemoteProto.MoveTransactionCoordinatorMutation.newBuilder().setTransactionalId("txn")).build();
+        assertThat(refusedWith(() -> arm(id, "c1", mutationRule(24, "r1", null, before, txn))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    @Test
+    void c204_aTypedErrorBeforeApplyAndAResponsePatchBeforeSendOnOneApiAreBothArmedAndReachTheBackendAsStated() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultRuleSpec error = RemoteProto.FaultRuleSpec.newBuilder().setRuleId("e")
+                .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(0).setOccurrence(1)
+                        .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(10)))
+                .build();
+        assertThat(stateOf(arm(id, "b1", error))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "b2", patchRuleOn(0, "p", partitionError("t2", 0, 19))))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("e").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY);
+        assertThat(backend.last().ruleOf("p").phase()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND);
+    }
+
+    // ---- C205 (#56): the broker predicate of a selector.
+
+    private static RemoteProto.FaultRuleSpec errorOnBroker(int api, String ruleId, Integer broker) {
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(api).setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        if (broker != null) {
+            selector.setBrokerId(broker);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector)
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(10)))
+                .build();
+    }
+
+    @Test
+    void c205_aSelectorMayNameTheBrokerThatReceivedARequestANegativeIdIsRefusedAndAnApiWithoutItsCellIsRefusedNamingTheId() {
+        String id = openWithFaults("k1");
+
+        assertThat(refusedWith(() -> arm(id, "a1", errorOnBroker(0, "p1", -1))))
+                .as("a negative broker id").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", errorOnBroker(0, "q1", 2)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").selector().broker()).contains(2);
+        assertThat(stateOf(arm(id, "b2", errorOnBroker(0, "q2", 0)))).as("0 is a real broker").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").selector().broker()).contains(0);
+        assertThat(stateOf(arm(id, "b3", errorOnBroker(0, "q3", null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q3").selector().broker()).isEmpty();
+        // The Fetch cell is not advertised by this session: refused naming its id.
+        assertThat(refusedWith(() -> arm(id, "c1", errorOnBroker(1, "r1", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "c1");
+    }
+
+    // ---- C209 to C211 (#56, Proposed): the group scope of a batched request, partial error -1 and the pending-request predicate ----
+
+    private static RemoteProto.FaultRuleSpec ruleOf(RemoteProto.FaultSelector.Builder selector, RemoteProto.RequestPhase phase,
+            RemoteProto.FaultAction.Builder action, String ruleId) {
+        return RemoteProto.FaultRuleSpec.newBuilder().setRuleId(ruleId).setSelector(selector).setPhase(phase).setAction(action).build();
+    }
+
+    @Test
+    void c209_aGroupSelectorWithAPartialErrorOnABatchedOffsetFetchIsArmedAsTheDomainRuleAndRefusedNamingEveryCellTheSessionLacks() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(9).setGroup("g-b").setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        RemoteProto.FaultAction.Builder action = RemoteProto.FaultAction.newBuilder().setReturnPartitionError(
+                RemoteProto.ReturnPartitionErrorAction.newBuilder().setErrorCode(14));
+
+        assertThat(stateOf(arm(id, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "g1"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        var held = backend.last().ruleOf("g1");
+        assertThat(held.selector().group()).contains("g-b");
+        assertThat(held.selector().api().value()).isEqualTo((short) 9);
+        assertThat(held.action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnPartitionError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(14)));
+        // An empty group is refused before any record, as for every API.
+        assertThat(refusedWith(() -> arm(id, "a2", ruleOf(selector.clone().setGroup(""), RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "g2"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a2");
+
+        backend.notAdvertised = Set.of("fault.before-apply.partial-error.api-9.code-14", "fault.match.api-9.group");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "g3"));
+            throw new AssertionError("a per-group error the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactlyInAnyOrder("fault.before-apply.partial-error.api-9.code-14", "fault.match.api-9.group");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c210_aPartialErrorMayCarryCodeMinusOneAndTheRuleHoldsExactlyThatCode() {
+        String id = openWithFaults("k1");
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(8).setTopic("t").setPartition(1)
+                .setOccurrence(1).setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        RemoteProto.FaultAction.Builder action = RemoteProto.FaultAction.newBuilder().setReturnPartitionError(
+                RemoteProto.ReturnPartitionErrorAction.newBuilder().setErrorCode(-1));
+
+        assertThat(stateOf(arm(id, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, action, "m1"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("m1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnPartitionError(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(-1)));
+        assertThat(studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities.required(backend.last().ruleOf("m1")).stream().map(c -> c.value()))
+                .contains("fault.before-apply.partial-error.api-8.code-neg1");
+    }
+
+    @Test
+    void c211_aSelectorMayAskForARequestAlreadyPendingOnlyWithAnErrorBeforeApplyOrObserveAndOnlyWhereTheSessionAdvertisesItNamingTheCell() {
+        String id = openWithFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.selector.pending.v1");
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder().setApiKey(1).setOccurrence(1)
+                .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER).setIncludePending(true);
+        RemoteProto.FaultAction.Builder error = RemoteProto.FaultAction.newBuilder().setReturnError(
+                RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(70));
+
+        assertThat(stateOf(arm(id, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe1"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("pe1").selector().includePending()).isTrue();
+        // Not set is false: only the requests that arrive after the arming.
+        assertThat(stateOf(arm(id, "a2", ruleOf(selector.clone().clearIncludePending(), RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe2"))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("pe2").selector().includePending()).isFalse();
+        // The retried arm of the same rule is the same request; the flag is part of it.
+        assertThat(refusedWith(() -> arm(id, "a1", ruleOf(selector.clone().clearIncludePending(), RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe1"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        // Nothing but an error before apply (or an observation) is proven on a request that was already being handled.
+        assertThat(refusedWith(() -> arm(id, "b1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY,
+                RemoteProto.FaultAction.newBuilder().setDisconnectConnection(RemoteProto.DisconnectConnectionAction.getDefaultInstance()), "pe3"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "b1");
+
+        backend.notAdvertised = Set.of("fault.match.api-1.pending");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", ruleOf(selector, RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY, error, "pe4"));
+            throw new AssertionError("a pending-request predicate the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.match.api-1.pending");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    // ---- C212 (#56, Proposed): a request hold that answers with an error when it is released ----
+
+    @Test
+    void c212_aHoldMayAnswerWithAnErrorWhenReleasedTheCodeIsPartOfTheRequestAndASessionLackingACellIsRefusedNamingEveryMissingId() {
+        String id = openWithHolds("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.hold.answer-error.v1");
+        RemoteProto.FaultRuleSpec answering = RemoteProto.FaultRuleSpec.newBuilder().setRuleId("h1").setSelector(produceOfT0())
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                        RemoteProto.HoldRequestAction.newBuilder().setAnswerOnReleaseErrorCode(10)))
+                .build();
+
+        assertThat(stateOf(arm(id, "a1", answering))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("h1").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest.answeringWith(
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(10)));
+        // 0 is a real code: set to 0 is an answer with NONE, not the absence of one.
+        RemoteProto.FaultRuleSpec zero = answering.toBuilder().setRuleId("h0").setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                RemoteProto.HoldRequestAction.newBuilder().setAnswerOnReleaseErrorCode(0))).build();
+        assertThat(refusedWith(() -> arm(id, "a0", zero))).as("a code this session has no cell for").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // The retried arm of the same rule without the answer is another request.
+        RemoteProto.FaultRuleSpec plain = answering.toBuilder().setAction(RemoteProto.FaultAction.newBuilder().setHoldRequest(
+                RemoteProto.HoldRequestAction.getDefaultInstance())).build();
+        assertThat(refusedWith(() -> arm(id, "a1", plain))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = Set.of("fault.before-apply.hold.api-0.answer-error");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", answering);
+            throw new AssertionError("a hold that answers the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-apply.hold.api-0.answer-error");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    // ---- C213 to C217 (#56, Proposed): the residual capabilities of the ORKA integration ----
+
+    private static RemoteProto.ResponsePatchSpec truncation(RemoteProto.FrameCorruption mode, Integer keepBytes) {
+        RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder().setMode(mode);
+        if (keepBytes != null) {
+            patch.setKeepBytes(keepBytes);
+        }
+        return RemoteProto.ResponsePatchSpec.newBuilder().setCorruptFrame(patch).build();
+    }
+
+    @Test
+    void c213_aTruncationMayKeepAnExactNumberOfBytesOnlyForTheTruncateModeWithinBoundsTheValueIsPartOfTheRequestAndASessionLackingTheCellIsRefused() {
+        String id = openWithFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.patch.keep-bytes.v1");
+        String keeping = id;
+
+        assertThat(refusedWith(() -> arm(keeping, "a1", patchRuleOn(3, "p1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_GARBAGE_BODY, 9)))))
+                .as("keep_bytes on another mode").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(keeping, "a2", patchRuleOn(3, "p2", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 0)))))
+                .as("0 bytes").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> arm(keeping, "a3", patchRuleOn(3, "p3", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, (1 << 20) + 1)))))
+                .as("beyond the bound").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        for (String key : new String[] {"a1", "a2", "a3"}) {
+            assertNoRecord(keeping, key);
+        }
+        assertThat(stateOf(arm(keeping, "b1", patchRuleOn(3, "q1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 9)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.truncateKeeping(9))));
+        assertThat(stateOf(arm(keeping, "b2", patchRuleOn(3, "q2", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, null)))))
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q2").action()).as("not set is the first half of the frame").isEqualTo(
+                new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(java.util.List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame(
+                                studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.CorruptFrame.Mode.TRUNCATE))));
+        assertThat(refusedWith(() -> arm(keeping, "b1", patchRuleOn(3, "q1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 10)))))
+                .as("the value is part of the request identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        // A session whose backend lacks the cell is refused naming it.
+        backend.notAdvertised = Set.of("fault.before-send.patch.api-3.truncate.keep-bytes");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", patchRuleOn(3, "p1", truncation(RemoteProto.FrameCorruption.FRAME_CORRUPTION_TRUNCATE, 9)));
+            throw new AssertionError("a truncation the backend cannot keep was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        }
+        assertNoRecord(lacking, "a1");
+        assertThat(id).isNotBlank();
+    }
+
+    @Test
+    void c214_aPatchMayNameTheControllerAnAnswerReportsWithTheBrokerStatedAndASessionLackingTheCellIsRefusedNamingItsId() {
+        String id = openWithFaults("k1");
+        RemoteProto.ResponsePatchSpec unstated = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.getDefaultInstance()).build();
+        RemoteProto.ResponsePatchSpec zero = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.newBuilder().setBrokerId(0)).build();
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(3, "p1", unstated)))).as("0 is a real broker, so not set is refused")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(3, "q1", zero)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetControllerId(0))));
+
+        backend.notAdvertised = Set.of("fault.before-send.patch.api-3.set-controller-id");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", patchRuleOn(3, "p1", zero));
+            throw new AssertionError("a controller patch the backend cannot make was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-send.patch.api-3.set-controller-id");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c217_aDescribeClusterPatchMayNameTheControllerTheAnswerReportsWithTheBrokerStatedAndASessionLackingTheCellIsRefusedNamingItsId() {
+        String id = openWithFaults("k1");
+        RemoteProto.ResponsePatchSpec unstated = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.getDefaultInstance()).build();
+        RemoteProto.ResponsePatchSpec zero = RemoteProto.ResponsePatchSpec.newBuilder()
+                .setSetControllerId(RemoteProto.SetControllerIdPatch.newBuilder().setBrokerId(0)).build();
+
+        assertThat(refusedWith(() -> arm(id, "a1", patchRuleOn(60, "p1", unstated)))).as("0 is a real broker, so not set is refused")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(arm(id, "b1", patchRuleOn(60, "q1", zero)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("q1").action()).isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse(
+                java.util.List.of(new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetControllerId(0))));
+
+        backend.notAdvertised = Set.of("fault.before-send.patch.api-60.set-controller-id");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", patchRuleOn(60, "p1", zero));
+            throw new AssertionError("a controller patch the backend cannot make was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-send.patch.api-60.set-controller-id");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c215_aConnectionSelectorMayIncludeOpenConnectionsOnlyForAStopReadingTheFlagIsPartOfTheRequestAndASessionLackingTheCellIsRefused() {
+        String id = openWithConnectionFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.connection.selector.open.v1");
+        RemoteProto.ConnectionRuleSpec open = connection("c1", 1, stopReading(500)).toBuilder()
+                .setSelector(RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setBrokerId(0).setIncludeOpen(true)).build();
+        RemoteProto.ConnectionRuleSpec refusingOpen = refusing("c2", 1).toBuilder()
+                .setSelector(RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setIncludeOpen(true)).build();
+
+        assertThat(refusedWith(() -> armConnection(id, "a1", refusingOpen))).as("include_open on a refusal")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "a1");
+        assertThat(stateOf(armConnection(id, "b1", open))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().connectionRuleOf("c1").selector()).isEqualTo(
+                studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule.ConnectionSelector
+                        .nextOn(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0), 1).includingOpen());
+        assertThat(refusedWith(() -> armConnection(id, "b1", open.toBuilder().setSelector(
+                RemoteProto.ConnectionSelectorSpec.newBuilder().setCount(1).setBrokerId(0)).build())))
+                .as("the flag is part of the request identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = Set.of("fault.connection.match.open");
+        String lacking = openWithConnectionFaults("k2");
+        try {
+            armConnection(lacking, "a1", open);
+            throw new AssertionError("a selector the backend cannot honour was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.connection.match.open");
+        }
+        assertNoRecord(lacking, "a1");
+    }
+
+    @Test
+    void c216_aBrokerMayBeAddedOnANewEndpointTheFlagIsPartOfTheRequestAndASessionLackingTheCellIsRefusedNamingIt() {
+        String id = openWithMutations("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("cluster.mutation.add-broker.new-endpoint.v1");
+        RemoteProto.MutateStep rehomed = RemoteProto.MutateStep.newBuilder().setAddBroker(
+                RemoteProto.AddBrokerMutation.newBuilder().setBrokerId(2).setNewEndpoint(true)).build();
+
+        RemoteProto.Operation first = mutate(id, "m1", rehomed);
+        assertThat(stateOf(first)).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(first.getExecuteMutation().getKind()).isEqualTo("add-broker");
+        assertThat(backend.mutationsApplied).containsExactly(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AddBroker.withIdOnNewEndpoint(2));
+        assertThat(refusedWith(() -> mutate(id, "m1", RemoteProto.MutateStep.newBuilder().setAddBroker(
+                RemoteProto.AddBrokerMutation.newBuilder().setBrokerId(2)).build())))
+                .as("the flag is part of the request identity").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        backend.notAdvertised = java.util.Set.of("cluster.mutation.add-broker.new-endpoint");
+        String lacking = openWithMutations("k2");
+        RemoteProto.ErrorKind kind = refusedWith(() -> mutate(lacking, "m1", rehomed));
+        assertThat(kind).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    // ---- C206 to C208 (#56, Proposed): retention of a withheld response across the peer's close (ORKA G07) ----
+
+    private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {
+        RemoteProto.WithholdResponseAction.Builder b = RemoteProto.WithholdResponseAction.newBuilder();
+        if (retainMillis != null) {
+            b.setRetainOnPeerCloseMillis(retainMillis);
+        }
+        if (releaseAfterMillis != null) {
+            b.setReleaseAfterMillis(releaseAfterMillis);
+        }
+        if (snapshot != null) {
+            b.setReplaceWithSnapshot(snapshot);
+        }
+        return withholdsResponse(ruleId).toBuilder().setAction(RemoteProto.FaultAction.newBuilder().setWithholdResponse(b)).build();
+    }
+
+    private static RemoteProto.ResponseDelivery remoteDelivery(
+            RemoteProto.ResponseDeliveryOutcome outcome, RemoteProto.PeerCloseKind peerClose, RemoteProto.WriteAttempt attempt,
+            String errorClass) {
+        RemoteProto.ResponseDelivery.Builder b = RemoteProto.ResponseDelivery.newBuilder().setOutcome(outcome).setAttempt(attempt);
+        if (peerClose != null) {
+            b.setPeerClose(peerClose);
+        }
+        if (errorClass != null) {
+            b.setErrorClass(errorClass);
+        }
+        return b.build();
+    }
+
+    @Test
+    void c206_aResponseIsRetainedAcrossThePeersCloseOnlyWithABoundInRangeAndNoReleaseBoundOrReplacementAndOnlyWhereTheSessionAdvertisesItNamingTheCell() {
+        String id = openWithHolds("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.hold.retain.v1");
+
+        assertThat(stateOf(arm(id, "a1", retaining("w1", 5000, null, null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "a2", retaining("w2", 60000, null, null)))).as("the longest bound").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "a3", retaining("w3", null, null, null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("w1").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse.retainingOnPeerClose(java.time.Duration.ofSeconds(5)));
+        assertThat(backend.last().ruleOf("w2").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse.retainingOnPeerClose(java.time.Duration.ofSeconds(60)));
+        assertThat(backend.last().ruleOf("w3").action()).as("not set is the default policy: a lost connection discards")
+                .isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse());
+        assertThat(arm(id, "a1", retaining("w1", 5000, null, null))).as("a retried arm returns the record").isNotNull();
+        assertThat(refusedWith(() -> arm(id, "a1", retaining("w1", 6000, null, null)))).as("the bound is part of the request")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        for (int bad : new int[] {0, 60001, -1}) {
+            assertThat(refusedWith(() -> arm(id, "b" + bad, retaining("w9", bad, null, null)))).as("retention bound " + bad + " ms")
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, "b" + bad);
+        }
+        assertThat(refusedWith(() -> arm(id, "c1", retaining("w8", 5000, 1000, null))))
+                .as("a retained response is released on signal: it has no release bound").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "c1");
+        assertThat(refusedWith(() -> arm(id, "c2", retaining("w7", 5000, null, "snapshot"))))
+                .as("a retained response is not replaced by a snapshot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "c2");
+
+        backend.notAdvertised = Set.of("fault.before-send.withhold.api-0.survive-peer-close");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", retaining("w4", 5000, null, null));
+            throw new AssertionError("a retention the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-send.withhold.api-0.survive-peer-close");
+        }
+        assertNoRecord(lacking, "a1");
+        assertThat(stateOf(arm(lacking, "a2", withholdsResponse("w5")))).as("the default withhold is still honoured")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c207_aReleaseOfARetainedResponseReportsWhatBecameOfItsWriteTheEventAgreesAndNothingIsClaimedAfterThePeerClosedOrWhenTheBoundDroppedIt() {
+        RemoteReader reader = new RemoteReader();
+        Object[][] cases = {
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.WRITTEN, null,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.ACCEPTED, null,
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN, null,
+                            RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null),
+                    RemoteReader.DeliveryReading.WRITTEN},
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.PeerClose.FIN,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.ACCEPTED, null,
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                            RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN, RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null),
+                    RemoteReader.DeliveryReading.PEER_CLOSED},
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.PeerClose.RST,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.NOT_ATTEMPTED, null,
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                            RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST, RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED, null),
+                    RemoteReader.DeliveryReading.PEER_CLOSED},
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.WRITE_FAILED, null,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.FAILED, "closed",
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED, null,
+                            RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED, "closed"),
+                    RemoteReader.DeliveryReading.WRITE_FAILED},
+        };
+        int n = 0;
+        for (Object[] c : cases) {
+            n++;
+            String id = openWithHolds("k" + n);
+            arm(id, "a1", retaining("w1", 5000, null, null));
+            studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery onRelease = new studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery(
+                    (studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome) c[0],
+                    java.util.Optional.ofNullable((studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.PeerClose) c[1]),
+                    (studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt) c[2], java.util.Optional.ofNullable((String) c[3]));
+            backend.last().retainResponse("w1", onRelease);
+            waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+            backend.last().loseConnections();
+            assertThat(waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 200).getResultCase())
+                    .as("a close of the peer resolves nothing for a retained response")
+                    .isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+
+            RemoteProto.Operation released = release(id, "x1", "w1");
+            RemoteProto.Operation again = release(id, "x2", "w1");
+            RemoteProto.ObservedEvent resolved = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+            List<RemoteProto.ObservedEvent> events = finishedEvents(id, "f");
+
+            RemoteProto.HoldOutcome outcome = released.getReleaseHold().getHolds(0);
+            assertThat(outcome.getState()).as("released says it left the hold, never that it was delivered")
+                    .isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+            assertThat(outcome.hasDelivery()).isTrue();
+            assertThat(outcome.getDelivery()).as("the release reports the backend's own record exactly").isEqualTo(c[4]);
+            assertThat(again.getReleaseHold()).as("a repeated release returns the established outcome with its delivery")
+                    .isEqualTo(released.getReleaseHold());
+            assertThat(resolved.getResponseReleased().hasDelivery()).isTrue();
+            assertThat(resolved.getResponseReleased().getDelivery()).as("the event says what the release answer says").isEqualTo(c[4]);
+            assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasResponseReleased).singleElement()
+                    .satisfies(e -> assertThat(e.getResponseReleased().getDelivery()).isEqualTo(c[4]));
+            assertThat(reader.deliveryReading(outcome.hasDelivery(), outcome.getDelivery())).isEqualTo(c[5]);
+            assertThat(reader.claimsWrite(outcome.hasDelivery(), outcome.getDelivery()))
+                    .as("only a written outcome claims a hand-off, and never after a close of the peer")
+                    .isEqualTo(c[5] == RemoteReader.DeliveryReading.WRITTEN);
+        }
+
+        // The bound drops it: a discard has no delivery, and a release after it returns the same discard.
+        String id = openWithHolds("k9");
+        arm(id, "a1", retaining("w1", 5000, null, null));
+        backend.last().retainResponse("w1", new studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery(
+                studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.WRITTEN, java.util.Optional.empty(),
+                studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.ACCEPTED, java.util.Optional.empty()));
+        waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        backend.last().expireRetention();
+        RemoteProto.ObservedEvent dropped = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        RemoteProto.Operation late = release(id, "x1", "w1");
+        assertThat(dropped.getResponseReleased().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_DISCARDED);
+        assertThat(dropped.getResponseReleased().getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED);
+        assertThat(dropped.getResponseReleased().hasDelivery()).as("nothing was written, so nothing is claimed").isFalse();
+        assertThat(late.getReleaseHold().getHolds(0).getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED);
+        assertThat(late.getReleaseHold().getHolds(0).hasDelivery()).isFalse();
+        assertThat(reader.isReleased(late)).as("a discard is never read as a release").isFalse();
+
+        // A response that was not retained claims nothing about its write.
+        String plain = openWithHolds("k10");
+        arm(plain, "a1", withholdsResponse("w1"));
+        backend.last().withholdResponse("w1");
+        waitFor(plain, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.HoldOutcome ordinary = release(plain, "x1", "w1").getReleaseHold().getHolds(0);
+        assertThat(ordinary.hasDelivery()).isFalse();
+        assertThat(reader.deliveryReading(ordinary.hasDelivery(), ordinary.getDelivery())).isEqualTo(RemoteReader.DeliveryReading.NOT_RETAINED);
+    }
+
+    @Test
+    void c208_aReaderNeverTakesAnUnsetOrUnknownDeliveryOrOneThatContradictsItselfOrAnAttemptAfterACloseAsAWriteTheBackendClaims() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ResponseDelivery written = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN, null,
+                RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null);
+        RemoteProto.ResponseDelivery failed = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED, null,
+                RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED, "reset");
+        RemoteProto.ResponseDelivery fin = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN, RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null);
+        RemoteProto.ResponseDelivery rst = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST, RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED, null);
+        assertThat(reader.deliveryReading(true, written)).isEqualTo(RemoteReader.DeliveryReading.WRITTEN);
+        assertThat(reader.deliveryReading(true, failed)).isEqualTo(RemoteReader.DeliveryReading.WRITE_FAILED);
+        assertThat(reader.deliveryReading(true, fin)).as("an attempt the socket accepted after a close is not a delivery")
+                .isEqualTo(RemoteReader.DeliveryReading.PEER_CLOSED);
+        assertThat(reader.deliveryReading(true, rst)).isEqualTo(RemoteReader.DeliveryReading.PEER_CLOSED);
+        assertThat(reader.deliveryReading(true, fin.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED).setErrorClass("closed").build()))
+                .isEqualTo(RemoteReader.DeliveryReading.PEER_CLOSED);
+        assertThat(reader.deliveryReading(false, RemoteProto.ResponseDelivery.getDefaultInstance()))
+                .as("absent is not retained, never written").isEqualTo(RemoteReader.DeliveryReading.NOT_RETAINED);
+
+        for (RemoteProto.ResponseDelivery bad : List.of(
+                RemoteProto.ResponseDelivery.getDefaultInstance(),
+                written.toBuilder().setOutcomeValue(77).build(),
+                written.toBuilder().setOutcome(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_UNSPECIFIED).build(),
+                written.toBuilder().setAttemptValue(77).build(),
+                written.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_UNSPECIFIED).build(),
+                written.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED).build(),
+                written.toBuilder().setPeerClose(RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN).build(),
+                written.toBuilder().setErrorClass("closed").build(),
+                failed.toBuilder().clearErrorClass().build(),
+                failed.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED).build(),
+                failed.toBuilder().setPeerClose(RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST).build(),
+                fin.toBuilder().clearPeerClose().build(),
+                fin.toBuilder().setPeerCloseValue(77).build(),
+                fin.toBuilder().setPeerClose(RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_UNSPECIFIED).build(),
+                fin.toBuilder().setErrorClass("closed").build(),
+                fin.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED).build())) {
+            assertThat(reader.deliveryReading(true, bad)).as("%s", bad).isEqualTo(RemoteReader.DeliveryReading.UNRECOGNISED);
+            assertThat(reader.claimsWrite(true, bad)).as("%s is never a delivery the backend claims", bad).isFalse();
+        }
+        assertThat(reader.claimsWrite(true, fin)).isFalse();
+        assertThat(reader.claimsWrite(true, rst)).isFalse();
+        assertThat(reader.claimsWrite(true, failed)).isFalse();
+        assertThat(reader.claimsWrite(true, written)).isTrue();
+
+        // An expired retention is a discard whose cause this reader knows; a release by it is not a release.
+        assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_DISCARDED, RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED))
+                .isEqualTo(RemoteReader.HoldReading.DISCARDED);
+        assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_RELEASED, RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED))
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_DISCARDED, RemoteProto.HoldCause.UNRECOGNIZED))
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
     }
 }

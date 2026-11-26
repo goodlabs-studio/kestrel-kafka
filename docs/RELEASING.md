@@ -13,14 +13,15 @@ One release version (`kestrel.version` in `gradle.properties`) names four Maven 
 | `kestrel-backend-kfake-sidecar` | the sidecar executable, one classified jar per platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
 | `kestrel-junit5` | the optional JUnit 5 adapter (`@Kestrel`, `Scenarios`); it brings `kestrel-core` and JUnit's API and chooses no backend |
 
-Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with `SHA256SUMS` and the release notes, to a GitHub Release, which is published only after Maven Central has published the artifacts. `kestrel-scenarios` does not exist yet, so it is not published.
+Each has a main jar, sources, Javadoc, a POM with the metadata Maven Central requires, checksums and (when signed) `.asc` signatures. The executables are also attached, with the complete pinned distribution archive `kestrel-pinned-<version>.tar.gz` (the same archive and format as a development pin, byte-reproducible; a consumer fetches it by tag `v<version>` and verifies it by its SHA-256, which `SHA256SUMS` lists), `SHA256SUMS` and the release notes, to a GitHub Release, which is published only after Maven Central has published the artifacts. `kestrel-scenarios` does not exist yet, so it is not published.
 
 ## Rehearse it (no credentials, nothing published)
 
 ```text
 ./gradlew :kestrel-dist:verifyDistribution     # publish to build/staging-repo and verify everything
 ./gradlew :kestrel-dist:releaseGates           # which gates are met and which are pending
-./gradlew :kestrel-dist:releaseAssets          # build/release/assets: executables, SHA256SUMS, release notes
+./gradlew :kestrel-dist:releaseAssets          # build/release/assets: executables, kestrel-pinned-<version>.tar.gz, SHA256SUMS, release notes
+./gradlew :kestrel-dist:verifyReleasePinnedAsset  # dry run of the archive asset (no gates, nothing published)
 ```
 
 `verifyDistribution` needs Go (it cross-compiles the sidecar) and checks:

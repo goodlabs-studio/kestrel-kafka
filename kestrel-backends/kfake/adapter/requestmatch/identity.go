@@ -61,7 +61,25 @@ func (p *ProducerIdentity) clone() *ProducerIdentity {
 const (
 	recordBatchHeaderLen = 57
 	recordBatchLenPrefix = 12 // FirstOffset and Length
+	// recordBatchAttributes is where the int16 attributes of a v2 batch start (FirstOffset 8, Length 4, LeaderEpoch 4, Magic 1,
+	// CRC 4); its low three bits are the compression codec.
+	recordBatchAttributes = 21
 )
+
+// nextBatch returns the first record batch of rest and what follows it. ok is false when rest does not hold a whole v2 batch:
+// the declared length does not fit the bytes present, it is too short to hold the header, or the magic is not 2 (a message set
+// of the old format), so what the batch declares cannot be read.
+func nextBatch(rest []byte) (batch, remaining []byte, ok bool) {
+	if len(rest) < recordBatchLenPrefix {
+		return nil, nil, false
+	}
+	length := int64(int32(binary.BigEndian.Uint32(rest[8:12])))
+	total := recordBatchLenPrefix + length
+	if length < recordBatchHeaderLen-recordBatchLenPrefix || total > int64(len(rest)) || rest[16] != 2 {
+		return nil, nil, false
+	}
+	return rest[:total], rest[total:], true
+}
 
 // identityOf reads the producer identity req carried, or nil if its kind, its version or its
 // bytes do not let it be read. Nil is "not reported": a field a request version does not carry is
@@ -117,14 +135,11 @@ func produceIdentity(c *kfake.Cluster, req *kmsg.ProduceRequest) *ProducerIdenti
 		name, unresolved := topicName(c, t.Topic, t.TopicID)
 		for _, p := range t.Partitions {
 			for rest := p.Records; len(rest) > 0; {
-				if len(rest) < recordBatchLenPrefix {
+				batch, remaining, ok := nextBatch(rest)
+				if !ok {
 					return nil
 				}
-				length := int64(int32(binary.BigEndian.Uint32(rest[8:12])))
-				total := recordBatchLenPrefix + length
-				if length < recordBatchHeaderLen-recordBatchLenPrefix || total > int64(len(rest)) || rest[16] != 2 {
-					return nil
-				}
+				rest = batch
 				id := int64(binary.BigEndian.Uint64(rest[43:51]))
 				epoch := int16(binary.BigEndian.Uint16(rest[51:53]))
 				if first {
@@ -140,7 +155,7 @@ func produceIdentity(c *kfake.Cluster, req *kmsg.ProduceRequest) *ProducerIdenti
 				} else {
 					out.BatchesOmitted++
 				}
-				rest = rest[total:]
+				rest = remaining
 			}
 		}
 	}

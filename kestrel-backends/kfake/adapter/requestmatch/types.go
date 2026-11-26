@@ -44,6 +44,14 @@ type Selector struct {
 	// Group, if set, selects only requests that carry this consumer group id (OffsetCommit and the other
 	// group requests). It is an exact match on the id, never a prefix.
 	Group string
+	// Broker, if set, selects only requests that the broker with this id received (a leader's Fetch and a follower's are two requests of
+	// two brokers). Any API: it is a property of the connection a request arrived on, not of its content.
+	Broker *int32
+	// IncludePending also selects a request that was already pending when the rule was armed (a long-poll Fetch parked at the broker),
+	// at the moment the broker completes it: before the request is answered, the rule counts it as one occurrence, as it would a request
+	// that had just arrived. Without it a rule acts only on requests that arrive after it is armed (ADR-0005). Only an API the broker
+	// can park (Fetch) has it.
+	IncludePending bool
 }
 
 // Entity is one topic-partition a request addresses.
@@ -73,6 +81,9 @@ type Request struct {
 	Version  int16
 	Node     int32    // the broker that received it
 	Entities []Entity // the topic-partitions it addresses; empty for APIs without a known shape
+	// Topics are the topics a request of a topic-naming API (Metadata) asks about, by name; none for a request for every topic and
+	// for any other API. A rule that selects a topic matches only a request that names it.
+	Topics []string
 	// Producer is the producer identity the request carried, nil for a kind that carries none or
 	// whose identity cannot be read. Read from the wire, never inferred.
 	Producer *ProducerIdentity
@@ -80,9 +91,16 @@ type Request struct {
 	// carried, nil for a request kind or version that carries none. Read from the wire.
 	FetchSession *FetchSession
 	Group        *GroupMember
+	// Details are the typed details its API and version carry (ADR-0006, amendment of #56), nil for a request that has none.
+	// Read from the wire, never defaulted.
+	Details *Details
 	// GroupID is the consumer group the request addresses, empty for a request that carries none. Unlike
 	// Group it is present in every version of the request kind (OffsetCommit version 0 has no member).
 	GroupID string
+	// GroupIDs are all the consumer groups the request names, in wire order: one for a request of one group, several for a batched
+	// OffsetFetch (version 8 and later) or a FindCoordinator that asks for several groups at once. A rule that selects a group matches
+	// a request when the group is GroupID or is among GroupIDs (ADR-0015 amendment, "group scope of a batched request").
+	GroupIDs []string
 	// ProduceAcks is the acknowledgment mode the Produce request carried (-1 all in-sync replicas, 0 none, 1 leader),
 	// nil for every other request. Decoded from the received request, never inferred from a client setting.
 	ProduceAcks *int16
@@ -101,8 +119,11 @@ type Request struct {
 // clone returns a copy that shares no memory with r.
 func (r Request) clone() Request {
 	r.Entities = append([]Entity(nil), r.Entities...)
+	r.Topics = append([]string(nil), r.Topics...)
+	r.GroupIDs = append([]string(nil), r.GroupIDs...)
 	r.Producer = r.Producer.clone()
 	r.Group = r.Group.clone()
+	r.Details = r.Details.clone()
 	if r.Connection != nil {
 		c := *r.Connection
 		r.Connection = &c
@@ -124,7 +145,10 @@ type Rule struct {
 	ID       string
 	Selector Selector
 	Nth      int // 1-based
-	Scope    Scope
+	// Times is how many matching requests the rule fires for, from the Nth on: 0 and 1 are once, N > 1 the next N, and a negative
+	// value every matching request until the rule is disarmed.
+	Times int
+	Scope Scope
 	// OnMatch is called synchronously, in kfake's request loop, before the request is
 	// processed. That is what lets an action be atomic with the request. It must be quick
 	// and must not wait for another request.
@@ -145,6 +169,6 @@ type Match struct {
 	// ScopeKey names the counted population: "cluster", "broker-<node>", or
 	// "<topic>-<partition>". A rule fires once per key.
 	ScopeKey string
-	// Count is the count at the match, always the rule's Nth.
+	// Count is the count at the match: the rule's Nth for its first firing, and later ones for a rule that repeats.
 	Count int
 }

@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  *   fault.before-send.withhold.&lt;api&gt;.signal    withhold the genuine response, release on signal
  *   fault.before-apply.hold.&lt;api&gt;.bound       hold, released after a bound (also on signal); withhold likewise at before-send
  *   fault.match.&lt;api&gt;.group                     the rule selects requests by consumer group
+ *   fault.match.&lt;api&gt;.pending                   the rule also acts on a request already pending when it was armed (a parked Fetch)
  * </pre>
  *
  * <p>{@code <phase>} is the kebab-case {@link RequestPhase}. {@code <api>} is
@@ -60,9 +61,39 @@ public final class FaultCapabilities {
         if (rule.selector().group().isPresent()) {
             required.add(id("fault.match." + api + ".group"));
         }
+        // The serving broker is a predicate of its own: a backend that cannot select it is refused, never left to match every broker.
+        if (rule.selector().broker().isPresent()) {
+            required.add(id("fault.match." + api + ".broker"));
+        }
+        // A request already pending when the rule is armed is a predicate of its own: a backend that cannot give a parked request to the rule is
+        // refused, never left to arm a rule that silently misses the request it was written for.
+        if (rule.selector().includePending()) {
+            required.add(id("fault.match." + api + ".pending"));
+        }
+        // A Metadata request names topics and no partitions; a rule that selects one needs its own predicate, so that a backend that
+        // predates it is refused and never matches every Metadata request.
+        if (rule.selector().topic().isPresent() && rule.selector().api().value() == 3) {
+            required.add(id("fault.match." + api + ".topic"));
+        }
+        // A rule that fires more than once needs the lifetime it asks for: a backend that cannot repeat a rule is refused, never
+        // left to fire it once and call that the rule.
+        if (rule.selector().occurrence().isPersistent()) {
+            required.add(id("fault.lifetime.persistent"));
+        } else if (rule.selector().occurrence().repeats()) {
+            required.add(id("fault.lifetime.counted"));
+        }
         RuleAction action = rule.action();
         if (action instanceof RuleAction.ReturnError returnError) {
             required.add(id(prefix + "error." + api + "." + code(returnError.error())));
+        } else if (action instanceof RuleAction.ReturnPartitionError partial) {
+            required.add(id(prefix + "partial-error." + api + "." + code(partial.error())));
+        } else if (action instanceof RuleAction.PatchResponse patch) {
+            patch.patches().forEach(p -> {
+                required.add(id(prefix + "patch." + api + "." + p.kind()));
+                if (p instanceof ResponsePatch.CorruptFrame c && c.keepBytes().isPresent()) {
+                    required.add(id(prefix + "patch." + api + ".truncate.keep-bytes"));
+                }
+            });
         } else if (action instanceof RuleAction.DisconnectConnection) {
             required.add(id(prefix + "disconnect." + api));
         } else if (action instanceof RuleAction.ResetConnection) {
@@ -72,8 +103,18 @@ public final class FaultCapabilities {
             required.add(id("fault.observe." + api));
         } else if (action instanceof RuleAction.HoldRequest hold) {
             required.add(id(prefix + "hold." + api + (hold.releaseAfter().isPresent() ? ".bound" : ".signal")));
+            // A hold that answers with an error on release needs that answer in its own right: the hold cell says the request can be held,
+            // the answer cell that its release is the error, and the error's cell that the backend can word that error for the API.
+            hold.answerOnRelease().ifPresent(error -> {
+                required.add(id(prefix + "hold." + api + ".answer-error"));
+                required.add(id(prefix + "error." + api + "." + code(error)));
+            });
         } else if (action instanceof RuleAction.WithholdResponse withhold) {
             required.add(id(prefix + "withhold." + api + (withhold.releaseAfter().isPresent() ? ".bound" : ".signal")));
+            withhold.replaceWithSnapshot().ifPresent(name -> required.add(id(prefix + "patch." + api + ".replay-response")));
+            // Retention is an explicit policy of its own: a backend that cannot keep the response across the peer's close is refused,
+            // never left to discard it at the close and call that the rule.
+            withhold.retainOnPeerClose().ifPresent(bound -> required.add(id(prefix + "withhold." + api + ".survive-peer-close")));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
             required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
         } else {

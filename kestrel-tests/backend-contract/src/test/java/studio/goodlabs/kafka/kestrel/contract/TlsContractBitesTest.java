@@ -43,7 +43,21 @@ class TlsContractBitesTest {
         /** The backend also serves plaintext on the TLS endpoint. */
         SERVES_PLAINTEXT,
         /** A served request is not observed: the transport saw only ciphertext. */
-        FRAMES_HIDDEN
+        FRAMES_HIDDEN,
+        /** No handshake is ever counted. */
+        HANDSHAKES_NEVER_COUNTED,
+        /** A failed handshake is counted as a completed one. */
+        FAILED_HANDSHAKE_COUNTED_AS_COMPLETED,
+        /** A plaintext connection to the TLS endpoint is not counted as a failed handshake. */
+        PLAINTEXT_NOT_COUNTED,
+        /** A completed handshake is counted twice. */
+        COMPLETION_COUNTED_TWICE,
+        /** A certificate replacement is acknowledged and changes nothing. */
+        REPLACEMENT_IGNORED,
+        /** After a replacement the old certificate is still presented too: a client that trusted it is still served. */
+        OLD_CERTIFICATE_STILL_PRESENTED,
+        /** A certificate replacement on a cluster without TLS is accepted as a no-op. */
+        REPLACEMENT_WITHOUT_TLS_ACCEPTED
     }
 
     private static final String GOOD = TlsFixtures.certificate("good");
@@ -54,9 +68,15 @@ class TlsContractBitesTest {
         Set<CapabilityId> ids = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
         if (advertised) {
             ids.add(CoreCapabilities.CLUSTER_TLS);
+            ids.add(TlsContract.TLS_HANDSHAKES);
+            ids.add(TlsContract.REPLACE_TLS_CERTIFICATE);
+            ids.add(BrokerAvailabilityContract.CONNECTION_STATS);
         }
         ObservingBackend inner = new ObservingBackend(ids, 128, ObservingBackend.Flaw.NONE);
         Map<String, String> served = new ConcurrentHashMap<>();
+        Map<String, String> replaced = new ConcurrentHashMap<>(); // the certificate a session presented before a replacement
+        Map<String, ClusterSession> inners = new ConcurrentHashMap<>(); // the double's own sessions, which its helpers need
+        java.util.function.UnaryOperator<ClusterSession> real = s -> inners.get(s.id().value());
         ClusterBackend backend = new ClusterBackend() {
             @Override
             public BackendCapabilities capabilities() {
@@ -71,14 +91,58 @@ class TlsContractBitesTest {
             @Override
             public ClusterSession start(ClusterSpecification spec) {
                 ClusterSession session = inner.start(spec);
+                inners.put(session.id().value(), session);
                 spec.security().tls().ifPresent(tls -> served.put(session.id().value(), tls.certificateChainPem()));
-                return session;
+                boolean tls = spec.security().tls().isPresent();
+                // The simulated cluster's own mutation: a certificate replacement changes what the endpoint presents.
+                studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort port = mutation -> {
+                    if (!(mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.ReplaceTlsCertificate swap)) {
+                        session.mutations().execute(mutation);
+                        return;
+                    }
+                    if (!tls) {
+                        if (flaw == Flaw.REPLACEMENT_WITHOUT_TLS_ACCEPTED) {
+                            return;
+                        }
+                        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.InvalidArgument(
+                                "the cluster does not terminate TLS, so it has no certificate to replace");
+                    }
+                    if (flaw == Flaw.REPLACEMENT_IGNORED) {
+                        return;
+                    }
+                    replaced.put(session.id().value(), served.get(session.id().value()));
+                    served.put(session.id().value(), swap.certificateChainPem());
+                };
+                return (ClusterSession) java.lang.reflect.Proxy.newProxyInstance(
+                        ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                            if (method.getName().equals("mutations") && method.getParameterCount() == 0) {
+                                return port;
+                            }
+                            try {
+                                return method.invoke(session, args);
+                            } catch (InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
             }
         };
         TlsContract.TlsClient client = new TlsContract.TlsClient() {
             @Override
             public TlsContract.TlsAttempt produce(ClusterSession session, String trusted, boolean verifyHostname) {
                 String presented = served.get(session.id().value());
+                String before = replaced.get(session.id().value());
+                if (flaw == Flaw.OLD_CERTIFICATE_STILL_PRESENTED && before != null && trusted.equals(before)) {
+                    presented = before;
+                }
+                if (flaw != Flaw.HANDSHAKES_NEVER_COUNTED) {
+                    boolean completes = (trusted.equals(presented) || trusted.equals(TlsFixtures.trustAnchor("expired")) && presented.equals(EXPIRED))
+                            && !(verifyHostname && presented.equals(WRONG_HOST)) && !presented.equals(EXPIRED);
+                    boolean counted = completes || flaw == Flaw.FAILED_HANDSHAKE_COUNTED_AS_COMPLETED;
+                    inner.recordTlsHandshake(real.apply(session), counted);
+                    if (completes && flaw == Flaw.COMPLETION_COUNTED_TWICE) {
+                        inner.recordTlsHandshakeAgain(real.apply(session), true);
+                    }
+                }
                 boolean trusts = trusted.equals(presented) || trusted.equals(TlsFixtures.trustAnchor("expired")) && presented.equals(EXPIRED);
                 if (!trusts && flaw != Flaw.SERVES_UNTRUSTED) {
                     return TlsContract.TlsAttempt.handshakeFailed("PKIX path building failed");
@@ -90,15 +154,18 @@ class TlsContractBitesTest {
                     return TlsContract.TlsAttempt.handshakeFailed("NotAfter: expired");
                 }
                 if (flaw != Flaw.FRAMES_HIDDEN) {
-                    inner.traffic().sendRequest(session);
+                    inner.traffic().sendRequest(real.apply(session));
                 }
                 return TlsContract.TlsAttempt.ok();
             }
 
             @Override
             public TlsContract.TlsAttempt producePlaintext(ClusterSession session) {
+                if (flaw != Flaw.HANDSHAKES_NEVER_COUNTED && flaw != Flaw.PLAINTEXT_NOT_COUNTED) {
+                    inner.recordTlsHandshake(real.apply(session), false);
+                }
                 if (flaw == Flaw.SERVES_PLAINTEXT) {
-                    inner.traffic().sendRequest(session);
+                    inner.traffic().sendRequest(real.apply(session));
                     return TlsContract.TlsAttempt.ok();
                 }
                 return TlsContract.TlsAttempt.failed("connection closed by the broker");
