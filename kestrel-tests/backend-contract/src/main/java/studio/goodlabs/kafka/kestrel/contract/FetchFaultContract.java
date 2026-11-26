@@ -55,9 +55,9 @@ public interface FetchFaultContract extends ObservationFixture {
     int FETCH_RECORDS = 3;
     /**
      * The errors a Kafka consumer retries by itself on a Fetch: it refreshes its metadata and asks again, or, for the session
-     * errors 70 and 71 that an answer carries as its own, drops its fetch session and fetches again.
+     * errors 70, 71 and 106 that an answer carries as its own, drops its fetch session and fetches again.
      */
-    Set<Integer> FETCH_RETRIED = Set.of(3, 6, 70, 71, 74, 100, 103);
+    Set<Integer> FETCH_RETRIED = Set.of(3, 6, 70, 71, 74, 100, 103, 106);
 
     Pattern FETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-1\\.code-(neg)?(\\d+)");
 

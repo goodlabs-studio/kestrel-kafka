@@ -40,7 +40,7 @@ class ControllerContractBitesTest {
         THE_FORMER_CONTROLLER_STILL_SERVES,
         THE_NEW_CONTROLLER_REFUSES,
         AN_UNKNOWN_BROKER_IS_ACCEPTED,
-        THE_CURRENT_CONTROLLER_CAN_BE_REMOVED,
+        THE_REMOVED_CONTROLLER_IS_STILL_THE_CONTROLLER,
         THE_FORMER_CONTROLLER_CANNOT_BE_REMOVED,
         A_REFUSED_CHANGE_STILL_MOVES_THE_CONTROLLER
     }
@@ -140,13 +140,15 @@ class ControllerContractBitesTest {
     }
 
     private static void removeBroker(Flaw flaw, Cluster cluster, int broker) {
-        if (broker == cluster.controller && flaw != Flaw.THE_CURRENT_CONTROLLER_CAN_BE_REMOVED) {
-            throw new BackendError.InvalidArgument("broker " + broker + " is the controller");
-        }
         if (broker != cluster.controller && flaw == Flaw.THE_FORMER_CONTROLLER_CANNOT_BE_REMOVED) {
             throw new BackendError.InvalidArgument("broker " + broker + " cannot be removed");
         }
         cluster.brokers.remove(broker);
+        if (broker == cluster.controller && flaw != Flaw.THE_REMOVED_CONTROLLER_IS_STILL_THE_CONTROLLER) {
+            // the removal of the controller selects the lowest surviving broker
+            cluster.controller = cluster.brokers.stream().min(Integer::compare).orElseThrow();
+            cluster.reportedByZero = cluster.controller;
+        }
     }
 
     private record Traffic(Flaw flaw, Map<String, Cluster> clusters) implements ControllerContract.ControllerTraffic {

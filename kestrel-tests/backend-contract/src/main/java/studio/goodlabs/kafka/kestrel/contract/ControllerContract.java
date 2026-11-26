@@ -109,7 +109,7 @@ public interface ControllerContract extends ObservationFixture {
     }
 
     @Test
-    default void theCurrentControllerCannotBeRemovedAndTheFormerOneCan() {
+    default void theCurrentControllerCanBeRemovedAndTheLowestSurvivingBrokerTakesItsPlace() {
         assumeAdvertised();
         Assumptions.assumeTrue(createBackend().capabilities().supports(BrokerLifecycleContract.REMOVE_BROKER), "broker removal is not advertised");
         ControllerTraffic traffic = requireControllerTraffic();
@@ -118,10 +118,15 @@ public interface ControllerContract extends ObservationFixture {
             int target = (before + 1) % 3;
             session.mutations().execute(new ClusterMutation.SetController(new BrokerId(target)));
 
-            assertThatThrownBy(() -> session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(target))))
-                    .as("the controller leaves no cluster without one").isInstanceOf(BackendError.class);
             session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(before)));
-            assertThat(traffic.controllerReportedBy(session, target)).as("the cluster is still led by the chosen controller").isEqualTo(target);
+            assertThat(traffic.controllerReportedBy(session, target)).as("a broker that is not the controller left: the chosen controller stays")
+                    .isEqualTo(target);
+
+            int lowest = java.util.stream.IntStream.range(0, 3).filter(id -> id != before && id != target).min().orElseThrow();
+            session.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(target)));
+            assertThat(traffic.controllerReportedBy(session, lowest))
+                    .as("the controller itself left: the cluster is led by the lowest surviving broker, never by a broker that is gone")
+                    .isEqualTo(lowest);
         }
     }
 
