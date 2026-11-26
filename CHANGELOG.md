@@ -13,6 +13,7 @@ none, and publishes this section as the release notes.
 
 ### Added
 
+- Retention of a withheld response across the peer's close, with a delivery record (`WithholdResponse.retainingOnPeerClose`, cells `fault.before-send.withhold.api-N.survive-peer-close` for Produce, Metadata, OffsetCommit and FindCoordinator on kfake, observation field `response-released.delivery`, remote feature `fault.hold.retain.v1`, rows C206 to C208; #56, ADR-0015 amendment, ORKA G07). The default (a lost connection discards the hold) is unchanged; under the policy a peer close is recorded and resolves nothing, and a release records one of `WRITTEN`, `WRITE_FAILED` or `PEER_CLOSED(FIN|RST)` with no delivery claimed after a close. `EventTrace` now refuses a `ResponseWritten` after the close of its connection.
 - A broker predicate on the request selector (`fault.match.api-N.broker`) and the error cells JoinGroup 30, Fetch -1 and OffsetCommit -1, proven from the bytes written (#56, ADR-0015 amendment).
 - Mutation triggers on the remote API (`FaultAction.apply_mutation`), targeted group and transaction coordinator moves (`ClusterMutation.MoveGroupCoordinator`, `MoveTransactionCoordinator`, kfake patch 4), the group selector on the remote `FaultSelector`, the composition of a before-apply error answer with a before-send response patch, and a FindCoordinator error entry that names no broker (#56, ADR-0015 amendment).
 

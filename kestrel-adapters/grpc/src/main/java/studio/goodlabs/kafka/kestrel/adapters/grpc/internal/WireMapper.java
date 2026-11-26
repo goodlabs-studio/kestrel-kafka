@@ -42,6 +42,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProduceCompression;
@@ -1036,6 +1037,7 @@ public final class WireMapper {
             ControlProto.RuleAction.WithholdResponse.Builder withhold = ControlProto.RuleAction.WithholdResponse.newBuilder();
             ((RuleAction.WithholdResponse) action).releaseAfter().ifPresent(d -> withhold.setReleaseAfterMillis((int) d.toMillis()));
             ((RuleAction.WithholdResponse) action).replaceWithSnapshot().ifPresent(withhold::setReplaceWithSnapshot);
+            ((RuleAction.WithholdResponse) action).retainOnPeerClose().ifPresent(d -> withhold.setRetainOnPeerCloseMillis((int) d.toMillis()));
             builder.setWithholdResponse(withhold);
         } else {
             throw new IllegalStateException("no wire mapping for rule action " + action.getClass().getName()
@@ -1243,7 +1245,9 @@ public final class WireMapper {
                         action.getWithholdResponse().hasReleaseAfterMillis()
                                 ? Optional.of(bound(action.getWithholdResponse().getReleaseAfterMillis())) : Optional.empty(),
                         action.getWithholdResponse().hasReplaceWithSnapshot()
-                                ? Optional.of(action.getWithholdResponse().getReplaceWithSnapshot()) : Optional.empty());
+                                ? Optional.of(action.getWithholdResponse().getReplaceWithSnapshot()) : Optional.empty(),
+                        action.getWithholdResponse().hasRetainOnPeerCloseMillis()
+                                ? Optional.of(bound(action.getWithholdResponse().getRetainOnPeerCloseMillis())) : Optional.empty());
             default:
                 throw new IllegalArgumentException("no rule action is set or it is not known to this version");
         }
@@ -1395,11 +1399,13 @@ public final class WireMapper {
             e.arming().ifPresent(withheld::setArming);
             builder.setResponseWithheld(withheld);
         } else if (event instanceof ScenarioEvent.ResponseReleased e) {
-            builder.setResponseReleased(ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
+            ControlProto.ScenarioEvent.ResponseReleased.Builder released = ControlProto.ScenarioEvent.ResponseReleased.newBuilder()
                     .setHoldId(e.holdId().value())
                     .setRequestId(e.requestId().value())
                     .setState(toWire(e.state()))
-                    .setCause(toWire(e.cause())));
+                    .setCause(toWire(e.cause()));
+            e.delivery().ifPresent(d -> released.setDelivery(toWire(d)));
+            builder.setResponseReleased(released);
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the control protocol and to WireMapper");
@@ -1831,7 +1837,8 @@ public final class WireMapper {
                             new RequestId(e.getRequestId()),
                             fromWire(e.getState()),
                             fromWire(e.getCause()),
-                            causedBy);
+                            causedBy,
+                            e.hasDelivery() ? Optional.of(fromWire(e.getDelivery())) : Optional.empty());
                 }
                 default:
                     throw new IllegalArgumentException("the event has no body or one this version does not know");
@@ -1873,6 +1880,8 @@ public final class WireMapper {
                 return ControlProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
             case BOUND_EXPIRED:
                 return ControlProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
+            case RETENTION_EXPIRED:
+                return ControlProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }
@@ -1888,18 +1897,21 @@ public final class WireMapper {
                 return HoldCause.SESSION_CLOSED;
             case HOLD_CAUSE_BOUND_EXPIRED:
                 return HoldCause.BOUND_EXPIRED;
+            case HOLD_CAUSE_RETENTION_EXPIRED:
+                return HoldCause.RETENTION_EXPIRED;
             default:
                 throw new IllegalArgumentException("the hold cause is not a known value: " + cause);
         }
     }
 
     public static ControlProto.HoldResolution toWire(HoldOutcome outcome) {
-        return ControlProto.HoldResolution.newBuilder()
+        ControlProto.HoldResolution.Builder out = ControlProto.HoldResolution.newBuilder()
                 .setHoldId(outcome.hold().value())
                 .setRequestId(outcome.request().value())
                 .setState(toWire(outcome.state()))
-                .setCause(toWire(outcome.cause()))
-                .build();
+                .setCause(toWire(outcome.cause()));
+        outcome.delivery().ifPresent(d -> out.setDelivery(toWire(d)));
+        return out.build();
     }
 
     public static HoldOutcome fromWire(ControlProto.HoldResolution resolution) {
@@ -1907,7 +1919,78 @@ public final class WireMapper {
                 new HoldId(resolution.getHoldId()),
                 new RequestId(resolution.getRequestId()),
                 fromWire(resolution.getState()),
-                fromWire(resolution.getCause())));
+                fromWire(resolution.getCause()),
+                resolution.hasDelivery() ? Optional.of(fromWire(resolution.getDelivery())) : Optional.empty()));
+    }
+
+    private static ControlProto.ResponseDelivery toWire(ResponseDelivery delivery) {
+        ControlProto.ResponseDelivery.Builder out = ControlProto.ResponseDelivery.newBuilder()
+                .setOutcome(switch (delivery.outcome()) {
+                    case WRITTEN -> ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN;
+                    case WRITE_FAILED -> ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED;
+                    case PEER_CLOSED -> ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED;
+                })
+                .setAttempt(switch (delivery.attempt()) {
+                    case NOT_ATTEMPTED -> ControlProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED;
+                    case ACCEPTED -> ControlProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED;
+                    case FAILED -> ControlProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+                });
+        delivery.peerClose().ifPresent(p -> out.setPeerClose(switch (p) {
+            case FIN -> ControlProto.PeerCloseKind.PEER_CLOSE_KIND_FIN;
+            case RST -> ControlProto.PeerCloseKind.PEER_CLOSE_KIND_RST;
+            case READ_ERROR -> ControlProto.PeerCloseKind.PEER_CLOSE_KIND_READ_ERROR;
+        }));
+        delivery.errorClass().ifPresent(out::setErrorClass);
+        return out.build();
+    }
+
+    private static ResponseDelivery fromWire(ControlProto.ResponseDelivery delivery) {
+        ResponseDelivery.Outcome outcome;
+        switch (delivery.getOutcome()) {
+            case RESPONSE_DELIVERY_OUTCOME_WRITTEN:
+                outcome = ResponseDelivery.Outcome.WRITTEN;
+                break;
+            case RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED:
+                outcome = ResponseDelivery.Outcome.WRITE_FAILED;
+                break;
+            case RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED:
+                outcome = ResponseDelivery.Outcome.PEER_CLOSED;
+                break;
+            default:
+                throw new IllegalArgumentException("the delivery outcome is not a known value: " + delivery.getOutcome());
+        }
+        ResponseDelivery.Attempt attempt;
+        switch (delivery.getAttempt()) {
+            case WRITE_ATTEMPT_NOT_ATTEMPTED:
+                attempt = ResponseDelivery.Attempt.NOT_ATTEMPTED;
+                break;
+            case WRITE_ATTEMPT_ACCEPTED:
+                attempt = ResponseDelivery.Attempt.ACCEPTED;
+                break;
+            case WRITE_ATTEMPT_FAILED:
+                attempt = ResponseDelivery.Attempt.FAILED;
+                break;
+            default:
+                throw new IllegalArgumentException("the write attempt is not a known value: " + delivery.getAttempt());
+        }
+        Optional<ResponseDelivery.PeerClose> peerClose = Optional.empty();
+        if (delivery.hasPeerClose()) {
+            switch (delivery.getPeerClose()) {
+                case PEER_CLOSE_KIND_FIN:
+                    peerClose = Optional.of(ResponseDelivery.PeerClose.FIN);
+                    break;
+                case PEER_CLOSE_KIND_RST:
+                    peerClose = Optional.of(ResponseDelivery.PeerClose.RST);
+                    break;
+                case PEER_CLOSE_KIND_READ_ERROR:
+                    peerClose = Optional.of(ResponseDelivery.PeerClose.READ_ERROR);
+                    break;
+                default:
+                    throw new IllegalArgumentException("the peer close is not a known value: " + delivery.getPeerClose());
+            }
+        }
+        return new ResponseDelivery(
+                outcome, peerClose, attempt, delivery.hasErrorClass() ? Optional.of(delivery.getErrorClass()) : Optional.empty());
     }
 
     // --- state witnesses (protocol version 2, #62) ---

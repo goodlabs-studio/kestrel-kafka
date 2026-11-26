@@ -25,7 +25,7 @@ func readHold(state remotev1.HoldState, cause remotev1.HoldCause) holdReading {
 		if state == remotev1.HoldState_HOLD_STATE_RELEASED {
 			return holdReleased
 		}
-	case remotev1.HoldCause_HOLD_CAUSE_CONNECTION_LOST, remotev1.HoldCause_HOLD_CAUSE_SESSION_CLOSED:
+	case remotev1.HoldCause_HOLD_CAUSE_CONNECTION_LOST, remotev1.HoldCause_HOLD_CAUSE_SESSION_CLOSED, remotev1.HoldCause_HOLD_CAUSE_RETENTION_EXPIRED:
 		if state == remotev1.HoldState_HOLD_STATE_DISCARDED {
 			return holdDiscarded
 		}

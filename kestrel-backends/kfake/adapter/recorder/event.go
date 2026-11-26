@@ -373,6 +373,12 @@ type Event struct {
 	HoldID    string
 	HoldState string
 	HoldCause string
+	// ResponseReleased only: what became of the write of a retained response that was released (ADR-0015 amendment). Empty means
+	// the response was not retained; the fields below are then all empty. DeliveryPeerClose is set for a peer-closed outcome only.
+	DeliveryOutcome    string
+	DeliveryPeerClose  string
+	DeliveryAttempt    string
+	DeliveryErrorClass string
 
 	// ResponseSnapshotAcquired: the name of the snapshot; API and Version say what it answers.
 	Snapshot string
@@ -436,6 +442,7 @@ func checkStructural(e *Event) error {
 		{"RuleID", e.RuleID}, {"RequestID", e.RequestID}, {"ScopeKey", e.ScopeKey},
 		{"Phase", e.Phase}, {"ActionKind", e.ActionKind}, {"CloseReason", e.CloseReason},
 		{"Snapshot", e.Snapshot}, {"ConnectionID", e.ConnectionID}, {"HoldID", e.HoldID}, {"HoldState", e.HoldState}, {"HoldCause", e.HoldCause},
+		{"DeliveryOutcome", e.DeliveryOutcome}, {"DeliveryPeerClose", e.DeliveryPeerClose}, {"DeliveryAttempt", e.DeliveryAttempt}, {"DeliveryErrorClass", e.DeliveryErrorClass},
 	} {
 		if len(f.value) > MaxStructuralBytes {
 			return fmt.Errorf("%w: %s is %d bytes", ErrFieldTooLong, f.name, len(f.value))

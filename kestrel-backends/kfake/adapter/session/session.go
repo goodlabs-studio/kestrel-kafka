@@ -97,6 +97,10 @@ type Rule struct {
 	// ReleaseAfter, if not zero, is the bound after which a hold or a withheld response is released by itself
 	// (ActionHoldRequest, ActionWithholdResponse; D2-09, D2-10).
 	ReleaseAfter time.Duration
+	// RetainOnPeerClose, for an ActionWithholdResponse, is the retention bound of a response retained across the peer's close (ADR-0015
+	// amendment): a close of the peer does not resolve the hold, and the response is dropped if nothing resolved it within the bound. 0 is
+	// no retention.
+	RetainOnPeerClose time.Duration
 	// ReplaceWith, for an ActionWithholdResponse, names the snapshot the withheld response is replaced by when it is released: a
 	// request held in flight that is then answered with what the cluster said earlier (a snapshot acquired or captured before).
 	ReplaceWith string
@@ -150,6 +154,9 @@ func (r Rule) Required() ([]string, error) {
 		} else {
 			ids = append(ids, capability.WithholdID(r.API))
 		}
+		if r.RetainOnPeerClose > 0 {
+			ids = append(ids, capability.SurvivePeerCloseID(r.API))
+		}
 		if r.ReplaceWith != "" {
 			ids = append(ids, capability.PatchID(r.Phase, r.API, "replay-response"))
 		}
@@ -171,6 +178,10 @@ type Session struct {
 
 	holds *hold.Registry // the requests held and the responses withheld, resolved once each
 
+	// retaining are the rules armed to retain a response across a peer close that have not yet retained one and were not disarmed: with
+	// the responses retained they are what the per-session limit counts, so arming past it is refused. Guarded by mu.
+	retaining map[string]struct{}
+
 	armMu   sync.Mutex // serialises the arming of rules, so a rule id is armed once across both kinds
 	mu      sync.Mutex
 	pending *pendingFault // set by a match and consumed by the executor in the same request-loop turn
@@ -186,6 +197,7 @@ type pendingFault struct {
 	action  ActionKind
 	code    int16
 	after   time.Duration    // the release bound of a timed hold, 0 for none
+	retain  time.Duration    // the retention bound of a response retained across a peer close, 0 for none
 	move    *MoveSpec        // the leader move an ActionApplyMutation applies
 	coord   *CoordinatorMove // the coordinator move an ActionApplyMutation applies
 	patches []cluster.PatchOp
@@ -284,6 +296,12 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		return 0, fmt.Errorf("%w: a frame corruption, a capture or a replay is the only patch of its rule", requestmatch.ErrInvalidRule)
 	case r.Action == ActionWithholdResponse && r.Phase != capability.PhaseBeforeSend:
 		return 0, fmt.Errorf("%w: a response is withheld before it is sent, not at %s", requestmatch.ErrInvalidRule, r.Phase)
+	case r.RetainOnPeerClose != 0 && r.Action != ActionWithholdResponse:
+		return 0, fmt.Errorf("%w: only a withheld response is retained across the peer's close", requestmatch.ErrInvalidRule)
+	case r.RetainOnPeerClose < 0 || r.RetainOnPeerClose > MaxRetentionBound || (r.RetainOnPeerClose > 0 && r.RetainOnPeerClose < time.Millisecond):
+		return 0, fmt.Errorf("%w: a retention bound is 1 to %d ms: %s", requestmatch.ErrInvalidRule, MaxRetentionBound.Milliseconds(), r.RetainOnPeerClose)
+	case r.RetainOnPeerClose > 0 && (r.ReleaseAfter > 0 || r.ReplaceWith != ""):
+		return 0, fmt.Errorf("%w: a response retained across the peer's close is released on signal: it has no release bound and no replacement", requestmatch.ErrInvalidRule)
 	}
 	if r.Times != 0 && r.Times != 1 {
 		switch r.Action {
@@ -316,10 +334,25 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		Times:    r.Times,
 		Scope:    r.Scope,
 	}
+	if r.RetainOnPeerClose > 0 {
+		// The limit counts what is retained and what armed rules may still retain: arming past it is refused, naming it.
+		s.mu.Lock()
+		outstanding := s.holds.RetainedOutstanding() + len(s.retaining)
+		if _, again := s.retaining[r.ID]; outstanding >= hold.MaxRetained && !again {
+			s.mu.Unlock()
+			return 0, fmt.Errorf("%w: at most %d responses are retained per session", hold.ErrRetentionLimit, hold.MaxRetained)
+		}
+		if s.retaining == nil {
+			s.retaining = map[string]struct{}{}
+		}
+		s.retaining[r.ID] = struct{}{}
+		s.mu.Unlock()
+	}
 	// Each arming is a distinct generation: the holds it makes are released only through it (ADR-0015 3a).
 	gen := s.holds.NextGeneration(r.ID)
 	cursor, err := s.obs.ArmWithAction(rule, gen, func(m requestmatch.Match, matched uint64) { s.matched(r, gen, m, matched) })
 	if err != nil {
+		s.retainFired(r.ID)
 		return 0, err
 	}
 	s.holds.Armed(r.ID, gen)
@@ -478,8 +511,20 @@ func (s *Session) Disarm(id string) error {
 	if !s.obs.Disarm(id) {
 		return fmt.Errorf("rule %q: %w", id, ErrNoSuchRule)
 	}
+	s.retainFired(id)
 	return nil
 }
+
+// retainFired takes a rule out of the count of the rules that may still retain a response: it retained one, or was disarmed.
+func (s *Session) retainFired(rule string) {
+	s.mu.Lock()
+	delete(s.retaining, rule)
+	s.mu.Unlock()
+}
+
+// MaxRetentionBound is the longest a response is retained across a peer close: as long as the longest stall (S4b), and never
+// for the whole session.
+const MaxRetentionBound = MaxStallBoundMillis * time.Millisecond
 
 // matched runs in the request loop when a rule's occurrence is reached. An observing rule is done:
 // its RuleMatched is the whole effect. A faulting rule hands its action to the executor, which runs
@@ -491,7 +536,7 @@ func (s *Session) matched(r Rule, gen uint64, m requestmatch.Match, matched uint
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
+	p := &pendingFault{rule: r.ID, request: m.Request.ID, phase: r.Phase, action: r.Action, code: r.ErrorCode, after: r.ReleaseAfter, retain: r.RetainOnPeerClose, matched: matched, gen: gen, move: r.Move, coord: r.Coordinator, patches: r.Patches, replaceWith: r.ReplaceWith, topic: r.Topic, part: partitionOrAny(r.Partition)}
 	switch {
 	case s.pending == nil:
 		s.pending = p
@@ -609,7 +654,13 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 	case ActionWithholdResponse:
 		// The request proceeds and is processed. Its response is retained when it is about to be written, which is
 		// where the fault is recorded, only if there is a response to retain.
-		tr.HoldResponse(p.request, func(lost <-chan struct{}, conn string) bool { return s.withholdResponse(p, lost, conn) })
+		if p.retain > 0 {
+			tr.HoldResponseRetained(p.request, func(conn string, size int, closedAlready bool) (bool, func(hold.Delivery)) {
+				return s.withholdRetained(p, conn, size, closedAlready)
+			})
+		} else {
+			tr.HoldResponse(p.request, func(lost <-chan struct{}, conn string) bool { return s.withholdResponse(p, lost, conn) })
+		}
 		if p.replaceWith != "" {
 			// Once released, the response that is written is the snapshot, not the answer the cluster gave when the request was
 			// handled: a request held in flight while the cluster changed gets what the cluster said before. The write is the one

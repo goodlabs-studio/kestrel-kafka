@@ -101,9 +101,11 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-send.withhold.api-0.signal"),
             new CapabilityId("fault.before-apply.hold.api-0.bound"),
             new CapabilityId("fault.before-send.withhold.api-0.bound"),
+            new CapabilityId("fault.before-send.withhold.api-0.survive-peer-close"),
             ObservationCapabilities.REQUEST_HOLD_RESOLVED,
             ObservationCapabilities.RESPONSE_WITHHELD,
-            ObservationCapabilities.RESPONSE_RELEASED);
+            ObservationCapabilities.RESPONSE_RELEASED,
+            ObservationCapabilities.RESPONSE_RELEASED_DELIVERY);
 
     /** What a backend that honours connection rules advertises on top of the faults (ADR-0017, connection rules): the five actions and the broker selector. */
     static final Set<CapabilityId> CONNECTION_FAULTS = Set.of(
@@ -352,6 +354,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             final int arming;
             EventId cause;
             HoldOutcome outcome;
+            /** What the scripted backend reports became of a retained response when it is released; null for a hold that is not retained. */
+            studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery deliveryOnRelease;
 
             Held(RuleId rule, RequestId request, boolean response) {
                 this.rule = rule;
@@ -401,11 +405,42 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
-        /** The data-plane connection of every held request is lost: each unresolved hold is discarded. */
+        /**
+         * The workload's Produce was applied and its response is retained across the peer's close: a release reports {@code onRelease}.
+         * Returns the request.
+         */
+        RequestId retainResponse(String rule, studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery onRelease) {
+            RequestId request = withholdResponse(rule);
+            synchronized (lock) {
+                for (Held held : holds) {
+                    if (held.request.equals(request)) {
+                        held.deliveryOnRelease = onRelease;
+                    }
+                }
+            }
+            return request;
+        }
+
+        /** The data-plane connection of every held request is lost: each unresolved hold is discarded, but a retained response is not. */
         void loseConnections() {
             synchronized (lock) {
                 for (Held held : holds) {
+                    if (held.deliveryOnRelease != null) {
+                        continue; // a close of the peer resolves nothing for a retained response
+                    }
                     resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+                lock.notifyAll();
+            }
+        }
+
+        /** The retention bound of every retained response passes: each unresolved one is dropped. */
+        void expireRetention() {
+            synchronized (lock) {
+                for (Held held : holds) {
+                    if (held.deliveryOnRelease != null) {
+                        resolve(held, HoldState.DISCARDED, HoldCause.RETENTION_EXPIRED);
+                    }
                 }
                 lock.notifyAll();
             }
@@ -416,11 +451,14 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             if (held.outcome != null) {
                 return held.outcome;
             }
-            held.outcome = new HoldOutcome(held.id, held.request, state, cause);
+            Optional<studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery> delivery =
+                    held.response && state == HoldState.RELEASED && held.deliveryOnRelease != null
+                            ? Optional.of(held.deliveryOnRelease) : Optional.empty();
+            held.outcome = new HoldOutcome(held.id, held.request, state, cause, delivery);
             long seq = log.size() + 1;
             if (held.response) {
                 log.add(new ScenarioEvent.ResponseReleased(
-                        new EventId("e" + seq), seq, Instant.now(), held.id, held.request, state, cause, Optional.of(held.cause)));
+                        new EventId("e" + seq), seq, Instant.now(), held.id, held.request, state, cause, Optional.of(held.cause), delivery));
             } else {
                 log.add(new ScenarioEvent.RequestHoldResolved(
                         new EventId("e" + seq), seq, Instant.now(), held.id, held.rule, held.request,

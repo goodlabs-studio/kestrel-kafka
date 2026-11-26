@@ -95,6 +95,9 @@ public final class FaultCapabilities {
         } else if (action instanceof RuleAction.WithholdResponse withhold) {
             required.add(id(prefix + "withhold." + api + (withhold.releaseAfter().isPresent() ? ".bound" : ".signal")));
             withhold.replaceWithSnapshot().ifPresent(name -> required.add(id(prefix + "patch." + api + ".replay-response")));
+            // Retention is an explicit policy of its own: a backend that cannot keep the response across the peer's close is refused,
+            // never left to discard it at the close and call that the rule.
+            withhold.retainOnPeerClose().ifPresent(bound -> required.add(id(prefix + "withhold." + api + ".survive-peer-close")));
         } else if (action instanceof RuleAction.ApplyMutation applyMutation) {
             required.add(id(prefix + "mutation." + api + "." + applyMutation.mutation().kind()));
         } else {

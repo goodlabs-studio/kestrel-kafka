@@ -107,25 +107,53 @@ public sealed interface RuleAction {
      * if nothing else resolved the hold first (cause {@code BOUND_EXPIRED}): a bounded latency of the response
      * (D2-09, D2-10). Capability {@code fault.before-send.withhold.<api>.bound}.
      */
-    record WithholdResponse(Optional<Duration> releaseAfter, Optional<String> replaceWithSnapshot) implements RuleAction {
+    record WithholdResponse(Optional<Duration> releaseAfter, Optional<String> replaceWithSnapshot, Optional<Duration> retainOnPeerClose)
+            implements RuleAction {
         public WithholdResponse {
             Objects.requireNonNull(releaseAfter, "releaseAfter");
             Objects.requireNonNull(replaceWithSnapshot, "replaceWithSnapshot");
+            Objects.requireNonNull(retainOnPeerClose, "retainOnPeerClose");
             releaseAfter.ifPresent(RuleAction::checkBound);
             replaceWithSnapshot.ifPresent(name -> {
                 if (name.isBlank()) {
                     throw new IllegalArgumentException("a snapshot has a name");
                 }
             });
+            retainOnPeerClose.ifPresent(bound -> {
+                if (bound.isNegative() || bound.isZero() || bound.compareTo(MAX_RETENTION) > 0 || bound.toMillis() < 1) {
+                    throw new IllegalArgumentException("a retention bound is at least 1 ms and at most " + MAX_RETENTION + ": " + bound);
+                }
+                if (releaseAfter.isPresent() || replaceWithSnapshot.isPresent()) {
+                    throw new IllegalArgumentException("a response retained across the peer's close is released on signal: "
+                            + "it has no release bound and no replacement");
+                }
+            });
         }
 
         /** A response released only on signal. */
         public WithholdResponse() {
-            this(Optional.empty(), Optional.empty());
+            this(Optional.empty(), Optional.empty(), Optional.empty());
         }
 
         public WithholdResponse(Optional<Duration> releaseAfter) {
-            this(releaseAfter, Optional.empty());
+            this(releaseAfter, Optional.empty(), Optional.empty());
+        }
+
+        public WithholdResponse(Optional<Duration> releaseAfter, Optional<String> replaceWithSnapshot) {
+            this(releaseAfter, replaceWithSnapshot, Optional.empty());
+        }
+
+        /**
+         * A response released on signal that a close of the peer's end does not discard: the backend records the close, keeps its
+         * own end of the connection open, and a release attempts the write and records what became of it ({@link
+         * studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery}); nothing is ever claimed on a connection whose close was
+         * observed first. Without this the default of ADR-0015 section 3a stands: a lost connection discards the hold and nothing is
+         * written. The response is dropped if nothing released it within {@code bound} (cause {@code RETENTION_EXPIRED}); the bound
+         * is required, 1 ms to {@link #MAX_RETENTION}. Capability {@code fault.before-send.withhold.<api>.survive-peer-close}
+         * (and the signal cell of the API), advertised with the observation field {@code response-released.delivery}.
+         */
+        public static WithholdResponse retainingOnPeerClose(Duration bound) {
+            return new WithholdResponse(Optional.empty(), Optional.empty(), Optional.of(bound));
         }
 
         /** A response released on signal or when {@code bound} has passed. */
@@ -139,12 +167,15 @@ public sealed interface RuleAction {
          * capability of the API as well as the withhold cell.
          */
         public WithholdResponse replacingWith(String name) {
-            return new WithholdResponse(releaseAfter, Optional.of(name));
+            return new WithholdResponse(releaseAfter, Optional.of(name), retainOnPeerClose);
         }
     }
 
     /** The longest bound a timed release may have: a bound is a delay, never a way to hold for the whole session. */
     Duration MAX_RELEASE_AFTER = Duration.ofMinutes(10);
+
+    /** The longest a response is retained across the peer's close: as long as the longest stall (S4b), never for the whole session. */
+    Duration MAX_RETENTION = Duration.ofSeconds(60);
 
     private static void checkBound(Duration bound) {
         Objects.requireNonNull(bound, "releaseAfter");

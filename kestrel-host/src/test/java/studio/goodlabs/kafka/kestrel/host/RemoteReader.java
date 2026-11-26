@@ -418,7 +418,8 @@ final class RemoteReader {
     HoldReading holdReading(RemoteProto.HoldState state, RemoteProto.HoldCause cause) {
         boolean knownCause = cause == RemoteProto.HoldCause.HOLD_CAUSE_RELEASE_REQUESTED
                 || cause == RemoteProto.HoldCause.HOLD_CAUSE_CONNECTION_LOST
-                || cause == RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED
+                || cause == RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED;
         if (!knownCause) {
             return HoldReading.UNRECOGNISED;
         }
@@ -430,6 +431,60 @@ final class RemoteReader {
             return HoldReading.DISCARDED;
         }
         return HoldReading.UNRECOGNISED;
+    }
+
+    /** What a consumer concludes about the delivery of a retained response that was released. */
+    enum DeliveryReading {
+        /** The backend's socket accepted every byte and no close of the peer was observed first. A hand-off, never receipt. */
+        WRITTEN,
+        /** No close of the peer was observed first and the write failed. */
+        WRITE_FAILED,
+        /** A close of the peer (a FIN or an RST) was observed before the write began: no delivery is claimed. */
+        PEER_CLOSED,
+        /** The response was not retained: nothing is claimed about its write. */
+        NOT_RETAINED,
+        UNRECOGNISED
+    }
+
+    /**
+     * Tier 2: only an outcome this reader knows, whose attempt and peer close agree with it, is a reading. An unset or newer
+     * value, a written outcome that names a peer close, a peer close that names none, a failed write without the class of its
+     * error and an attempt that contradicts its outcome are unrecognised, never read as written.
+     */
+    DeliveryReading deliveryReading(boolean present, RemoteProto.ResponseDelivery delivery) {
+        if (!present) {
+            return DeliveryReading.NOT_RETAINED;
+        }
+        boolean knownAttempt = delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED
+                || delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED
+                || delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+        if (!knownAttempt) {
+            return DeliveryReading.UNRECOGNISED;
+        }
+        boolean failed = delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+        switch (delivery.getOutcome()) {
+            case RESPONSE_DELIVERY_OUTCOME_WRITTEN:
+                return !delivery.hasPeerClose() && delivery.getAttempt() == RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED
+                                && !delivery.hasErrorClass()
+                        ? DeliveryReading.WRITTEN : DeliveryReading.UNRECOGNISED;
+            case RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED:
+                return !delivery.hasPeerClose() && !delivery.getAttempt().equals(RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED)
+                                && delivery.hasErrorClass() && !delivery.getErrorClass().isEmpty()
+                        ? DeliveryReading.WRITE_FAILED : DeliveryReading.UNRECOGNISED;
+            case RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED:
+                boolean knownClose = delivery.hasPeerClose()
+                        && (delivery.getPeerClose() == RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN
+                                || delivery.getPeerClose() == RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST
+                                || delivery.getPeerClose() == RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_READ_ERROR);
+                return knownClose && failed == delivery.hasErrorClass() ? DeliveryReading.PEER_CLOSED : DeliveryReading.UNRECOGNISED;
+            default:
+                return DeliveryReading.UNRECOGNISED;
+        }
+    }
+
+    /** Whether a reader may say the backend claims the response was handed to its socket: only a consistent written outcome. */
+    boolean claimsWrite(boolean present, RemoteProto.ResponseDelivery delivery) {
+        return deliveryReading(present, delivery) == DeliveryReading.WRITTEN;
     }
 
     /** The resolution a hold event states, or unrecognised when it is not a well formed one. */

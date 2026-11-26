@@ -109,6 +109,9 @@ public final class ContractRegistry {
      * rule from or cannot drive.
      */
     public static Optional<Class<? extends BackendContractFixture>> contractFor(CapabilityId capability) {
+        if (RetainedResponseContract.isRetentionId(capability)) {
+            return Optional.of(RetainedResponseContract.class);
+        }
         if (BrokerPredicateContract.isBrokerMatchId(capability)) {
             return Optional.of(BrokerPredicateContract.class);
         }

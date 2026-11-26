@@ -33,6 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.GroupMember;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.PartitionReference;
 import studio.goodlabs.kafka.kestrel.domain.event.ProducerIdentity;
@@ -286,6 +287,54 @@ class WireMapperTest {
                 .isInstanceOf(BackendError.TransportFailure.class);
         assertThatThrownBy(() -> WireMapper.fromWire(WireMapper.toWire(outcome).toBuilder().clearCause().build()))
                 .isInstanceOf(BackendError.TransportFailure.class);
+    }
+
+    @Test
+    void aRetentionAcrossThePeersCloseItsDeliveryAndItsExpirySurviveTheTripAndAContradictoryDeliveryIsAProtocolViolation() {
+        RequestSelector selector = RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.CLUSTER));
+        FaultRule retaining = new FaultRule(new RuleId("retain"), selector, RequestPhase.BEFORE_SEND,
+                RuleAction.WithholdResponse.retainingOnPeerClose(java.time.Duration.ofSeconds(5)));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(retaining))).isEqualTo(retaining);
+        assertThat(WireMapper.toWire(retaining).getAction().getWithholdResponse().hasRetainOnPeerCloseMillis()).isTrue();
+        assertThat(WireMapper.toWire(new FaultRule(new RuleId("plain"), selector, RequestPhase.BEFORE_SEND,
+                        new RuleAction.WithholdResponse())).getAction().getWithholdResponse().hasRetainOnPeerCloseMillis())
+                .as("not set is the default policy").isFalse();
+
+        RequestId request = new RequestId("req-1");
+        for (ResponseDelivery delivery : List.of(
+                new ResponseDelivery(ResponseDelivery.Outcome.WRITTEN, Optional.empty(), ResponseDelivery.Attempt.ACCEPTED, Optional.empty()),
+                new ResponseDelivery(ResponseDelivery.Outcome.WRITE_FAILED, Optional.empty(), ResponseDelivery.Attempt.FAILED, Optional.of("closed")),
+                new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.FIN),
+                        ResponseDelivery.Attempt.ACCEPTED, Optional.empty()),
+                new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.RST),
+                        ResponseDelivery.Attempt.NOT_ATTEMPTED, Optional.empty()),
+                new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.READ_ERROR),
+                        ResponseDelivery.Attempt.FAILED, Optional.of("reset")))) {
+            ScenarioEvent released = new ScenarioEvent.ResponseReleased(new EventId("e6"), 7, WHEN, new HoldId("hold-2"), request,
+                    HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(new EventId("e4")), Optional.of(delivery));
+            assertThat(WireMapper.fromWire(WireMapper.toWire(released))).as("%s", delivery).isEqualTo(released);
+            HoldOutcome outcome = new HoldOutcome(new HoldId("hold-2"), request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(delivery));
+            assertThat(WireMapper.fromWire(WireMapper.toWire(outcome))).as("%s", delivery).isEqualTo(outcome);
+        }
+        ScenarioEvent expired = new ScenarioEvent.ResponseReleased(new EventId("e6"), 7, WHEN, new HoldId("hold-2"), request,
+                HoldState.DISCARDED, HoldCause.RETENTION_EXPIRED, Optional.of(new EventId("e4")));
+        assertThat(WireMapper.fromWire(WireMapper.toWire(expired))).isEqualTo(expired);
+        assertThat(WireMapper.toWire(expired).getResponseReleased().hasDelivery()).as("nothing written, nothing claimed").isFalse();
+
+        ControlProto.ScenarioEvent good = WireMapper.toWire(new ScenarioEvent.ResponseReleased(new EventId("e6"), 7, WHEN, new HoldId("hold-2"),
+                request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED, Optional.of(new EventId("e4")),
+                Optional.of(new ResponseDelivery(ResponseDelivery.Outcome.WRITTEN, Optional.empty(), ResponseDelivery.Attempt.ACCEPTED, Optional.empty()))));
+        ControlProto.ResponseDelivery delivery = good.getResponseReleased().getDelivery();
+        for (ControlProto.ResponseDelivery bad : List.of(
+                delivery.toBuilder().clearOutcome().build(),
+                delivery.toBuilder().clearAttempt().build(),
+                delivery.toBuilder().setPeerClose(ControlProto.PeerCloseKind.PEER_CLOSE_KIND_FIN).build(),
+                delivery.toBuilder().setOutcomeValue(77).build(),
+                delivery.toBuilder().setOutcome(ControlProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED).build())) {
+            assertThatThrownBy(() -> WireMapper.fromWire(good.toBuilder()
+                            .setResponseReleased(good.getResponseReleased().toBuilder().setDelivery(bad)).build()))
+                    .as("%s", bad).isInstanceOf(BackendError.TransportFailure.class);
+        }
     }
 
     @Test

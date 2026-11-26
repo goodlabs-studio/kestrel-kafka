@@ -116,9 +116,24 @@ public record EventMatch(
         throw new IllegalArgumentException("an event type EventMatch does not know: " + event.getClass().getName());
     }
 
+    /**
+     * Whether {@code event} is of {@code wanted}. The hold events (a request hold's resolution, a withheld response and its release)
+     * are outside this closed vocabulary: they are waited for through {@code FaultHandle.waitResolved}, and they simply are not any of
+     * its types, so a type filter never matches one and never fails on one (a wait for a connection close in a session that holds
+     * responses must not be defeated by the holds it also contains).
+     */
+    private static boolean isOfType(ScenarioEvent event, Type wanted) {
+        if (event instanceof ScenarioEvent.RequestHoldResolved
+                || event instanceof ScenarioEvent.ResponseWithheld
+                || event instanceof ScenarioEvent.ResponseReleased) {
+            return false;
+        }
+        return typeOf(event) == wanted;
+    }
+
     /** Whether {@code event} satisfies every filter present. */
     public boolean matches(ScenarioEvent event) {
-        if (type.isPresent() && type.get() != typeOf(event)) {
+        if (type.isPresent() && !isOfType(event, type.get())) {
             return false;
         }
         if (request.isPresent() && !request.equals(requestOf(event))) {

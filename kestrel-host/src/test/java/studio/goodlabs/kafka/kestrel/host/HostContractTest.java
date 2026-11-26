@@ -7176,5 +7176,225 @@ class HostContractTest {
         assertThat(refusedWith(() -> arm(id, "c1", errorOnBroker(1, "r1", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertNoRecord(id, "c1");
     }
-}
 
+    // ---- C206 to C208 (#56, Proposed): retention of a withheld response across the peer's close (ORKA G07) ----
+
+    private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {
+        RemoteProto.WithholdResponseAction.Builder b = RemoteProto.WithholdResponseAction.newBuilder();
+        if (retainMillis != null) {
+            b.setRetainOnPeerCloseMillis(retainMillis);
+        }
+        if (releaseAfterMillis != null) {
+            b.setReleaseAfterMillis(releaseAfterMillis);
+        }
+        if (snapshot != null) {
+            b.setReplaceWithSnapshot(snapshot);
+        }
+        return withholdsResponse(ruleId).toBuilder().setAction(RemoteProto.FaultAction.newBuilder().setWithholdResponse(b)).build();
+    }
+
+    private static RemoteProto.ResponseDelivery remoteDelivery(
+            RemoteProto.ResponseDeliveryOutcome outcome, RemoteProto.PeerCloseKind peerClose, RemoteProto.WriteAttempt attempt,
+            String errorClass) {
+        RemoteProto.ResponseDelivery.Builder b = RemoteProto.ResponseDelivery.newBuilder().setOutcome(outcome).setAttempt(attempt);
+        if (peerClose != null) {
+            b.setPeerClose(peerClose);
+        }
+        if (errorClass != null) {
+            b.setErrorClass(errorClass);
+        }
+        return b.build();
+    }
+
+    @Test
+    void c206_aResponseIsRetainedAcrossThePeersCloseOnlyWithABoundInRangeAndNoReleaseBoundOrReplacementAndOnlyWhereTheSessionAdvertisesItNamingTheCell() {
+        String id = openWithHolds("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.hold.retain.v1");
+
+        assertThat(stateOf(arm(id, "a1", retaining("w1", 5000, null, null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "a2", retaining("w2", 60000, null, null)))).as("the longest bound").isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(stateOf(arm(id, "a3", retaining("w3", null, null, null)))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(backend.last().ruleOf("w1").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse.retainingOnPeerClose(java.time.Duration.ofSeconds(5)));
+        assertThat(backend.last().ruleOf("w2").action())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse.retainingOnPeerClose(java.time.Duration.ofSeconds(60)));
+        assertThat(backend.last().ruleOf("w3").action()).as("not set is the default policy: a lost connection discards")
+                .isEqualTo(new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse());
+        assertThat(arm(id, "a1", retaining("w1", 5000, null, null))).as("a retried arm returns the record").isNotNull();
+        assertThat(refusedWith(() -> arm(id, "a1", retaining("w1", 6000, null, null)))).as("the bound is part of the request")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        for (int bad : new int[] {0, 60001, -1}) {
+            assertThat(refusedWith(() -> arm(id, "b" + bad, retaining("w9", bad, null, null)))).as("retention bound " + bad + " ms")
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertNoRecord(id, "b" + bad);
+        }
+        assertThat(refusedWith(() -> arm(id, "c1", retaining("w8", 5000, 1000, null))))
+                .as("a retained response is released on signal: it has no release bound").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "c1");
+        assertThat(refusedWith(() -> arm(id, "c2", retaining("w7", 5000, null, "snapshot"))))
+                .as("a retained response is not replaced by a snapshot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "c2");
+
+        backend.notAdvertised = Set.of("fault.before-send.withhold.api-0.survive-peer-close");
+        String lacking = open("k2").getSessionId();
+        try {
+            arm(lacking, "a1", retaining("w4", 5000, null, null));
+            throw new AssertionError("a retention the backend lacks was armed");
+        } catch (StatusRuntimeException refused) {
+            assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList())
+                    .containsExactly("fault.before-send.withhold.api-0.survive-peer-close");
+        }
+        assertNoRecord(lacking, "a1");
+        assertThat(stateOf(arm(lacking, "a2", withholdsResponse("w5")))).as("the default withhold is still honoured")
+                .isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+    }
+
+    @Test
+    void c207_aReleaseOfARetainedResponseReportsWhatBecameOfItsWriteTheEventAgreesAndNothingIsClaimedAfterThePeerClosedOrWhenTheBoundDroppedIt() {
+        RemoteReader reader = new RemoteReader();
+        Object[][] cases = {
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.WRITTEN, null,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.ACCEPTED, null,
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN, null,
+                            RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null),
+                    RemoteReader.DeliveryReading.WRITTEN},
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.PeerClose.FIN,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.ACCEPTED, null,
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                            RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN, RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null),
+                    RemoteReader.DeliveryReading.PEER_CLOSED},
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.PeerClose.RST,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.NOT_ATTEMPTED, null,
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                            RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST, RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED, null),
+                    RemoteReader.DeliveryReading.PEER_CLOSED},
+            {studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.WRITE_FAILED, null,
+                    studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.FAILED, "closed",
+                    remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED, null,
+                            RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED, "closed"),
+                    RemoteReader.DeliveryReading.WRITE_FAILED},
+        };
+        int n = 0;
+        for (Object[] c : cases) {
+            n++;
+            String id = openWithHolds("k" + n);
+            arm(id, "a1", retaining("w1", 5000, null, null));
+            studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery onRelease = new studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery(
+                    (studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome) c[0],
+                    java.util.Optional.ofNullable((studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.PeerClose) c[1]),
+                    (studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt) c[2], java.util.Optional.ofNullable((String) c[3]));
+            backend.last().retainResponse("w1", onRelease);
+            waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+            backend.last().loseConnections();
+            assertThat(waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 200).getResultCase())
+                    .as("a close of the peer resolves nothing for a retained response")
+                    .isEqualTo(RemoteProto.WaitFaultResponse.ResultCase.TIMED_OUT);
+
+            RemoteProto.Operation released = release(id, "x1", "w1");
+            RemoteProto.Operation again = release(id, "x2", "w1");
+            RemoteProto.ObservedEvent resolved = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+            List<RemoteProto.ObservedEvent> events = finishedEvents(id, "f");
+
+            RemoteProto.HoldOutcome outcome = released.getReleaseHold().getHolds(0);
+            assertThat(outcome.getState()).as("released says it left the hold, never that it was delivered")
+                    .isEqualTo(RemoteProto.HoldState.HOLD_STATE_RELEASED);
+            assertThat(outcome.hasDelivery()).isTrue();
+            assertThat(outcome.getDelivery()).as("the release reports the backend's own record exactly").isEqualTo(c[4]);
+            assertThat(again.getReleaseHold()).as("a repeated release returns the established outcome with its delivery")
+                    .isEqualTo(released.getReleaseHold());
+            assertThat(resolved.getResponseReleased().hasDelivery()).isTrue();
+            assertThat(resolved.getResponseReleased().getDelivery()).as("the event says what the release answer says").isEqualTo(c[4]);
+            assertThat(events).filteredOn(RemoteProto.ObservedEvent::hasResponseReleased).singleElement()
+                    .satisfies(e -> assertThat(e.getResponseReleased().getDelivery()).isEqualTo(c[4]));
+            assertThat(reader.deliveryReading(outcome.hasDelivery(), outcome.getDelivery())).isEqualTo(c[5]);
+            assertThat(reader.claimsWrite(outcome.hasDelivery(), outcome.getDelivery()))
+                    .as("only a written outcome claims a hand-off, and never after a close of the peer")
+                    .isEqualTo(c[5] == RemoteReader.DeliveryReading.WRITTEN);
+        }
+
+        // The bound drops it: a discard has no delivery, and a release after it returns the same discard.
+        String id = openWithHolds("k9");
+        arm(id, "a1", retaining("w1", 5000, null, null));
+        backend.last().retainResponse("w1", new studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery(
+                studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.WRITTEN, java.util.Optional.empty(),
+                studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Attempt.ACCEPTED, java.util.Optional.empty()));
+        waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        backend.last().expireRetention();
+        RemoteProto.ObservedEvent dropped = waitFor(id, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_RESOLVED, 10_000).getFired();
+        RemoteProto.Operation late = release(id, "x1", "w1");
+        assertThat(dropped.getResponseReleased().getState()).isEqualTo(RemoteProto.HoldState.HOLD_STATE_DISCARDED);
+        assertThat(dropped.getResponseReleased().getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED);
+        assertThat(dropped.getResponseReleased().hasDelivery()).as("nothing was written, so nothing is claimed").isFalse();
+        assertThat(late.getReleaseHold().getHolds(0).getCause()).isEqualTo(RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED);
+        assertThat(late.getReleaseHold().getHolds(0).hasDelivery()).isFalse();
+        assertThat(reader.isReleased(late)).as("a discard is never read as a release").isFalse();
+
+        // A response that was not retained claims nothing about its write.
+        String plain = openWithHolds("k10");
+        arm(plain, "a1", withholdsResponse("w1"));
+        backend.last().withholdResponse("w1");
+        waitFor(plain, "w1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
+        RemoteProto.HoldOutcome ordinary = release(plain, "x1", "w1").getReleaseHold().getHolds(0);
+        assertThat(ordinary.hasDelivery()).isFalse();
+        assertThat(reader.deliveryReading(ordinary.hasDelivery(), ordinary.getDelivery())).isEqualTo(RemoteReader.DeliveryReading.NOT_RETAINED);
+    }
+
+    @Test
+    void c208_aReaderNeverTakesAnUnsetOrUnknownDeliveryOrOneThatContradictsItselfOrAnAttemptAfterACloseAsAWriteTheBackendClaims() {
+        RemoteReader reader = new RemoteReader();
+        RemoteProto.ResponseDelivery written = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN, null,
+                RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null);
+        RemoteProto.ResponseDelivery failed = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED, null,
+                RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED, "reset");
+        RemoteProto.ResponseDelivery fin = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN, RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED, null);
+        RemoteProto.ResponseDelivery rst = remoteDelivery(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED,
+                RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST, RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED, null);
+        assertThat(reader.deliveryReading(true, written)).isEqualTo(RemoteReader.DeliveryReading.WRITTEN);
+        assertThat(reader.deliveryReading(true, failed)).isEqualTo(RemoteReader.DeliveryReading.WRITE_FAILED);
+        assertThat(reader.deliveryReading(true, fin)).as("an attempt the socket accepted after a close is not a delivery")
+                .isEqualTo(RemoteReader.DeliveryReading.PEER_CLOSED);
+        assertThat(reader.deliveryReading(true, rst)).isEqualTo(RemoteReader.DeliveryReading.PEER_CLOSED);
+        assertThat(reader.deliveryReading(true, fin.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED).setErrorClass("closed").build()))
+                .isEqualTo(RemoteReader.DeliveryReading.PEER_CLOSED);
+        assertThat(reader.deliveryReading(false, RemoteProto.ResponseDelivery.getDefaultInstance()))
+                .as("absent is not retained, never written").isEqualTo(RemoteReader.DeliveryReading.NOT_RETAINED);
+
+        for (RemoteProto.ResponseDelivery bad : List.of(
+                RemoteProto.ResponseDelivery.getDefaultInstance(),
+                written.toBuilder().setOutcomeValue(77).build(),
+                written.toBuilder().setOutcome(RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_UNSPECIFIED).build(),
+                written.toBuilder().setAttemptValue(77).build(),
+                written.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_UNSPECIFIED).build(),
+                written.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED).build(),
+                written.toBuilder().setPeerClose(RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN).build(),
+                written.toBuilder().setErrorClass("closed").build(),
+                failed.toBuilder().clearErrorClass().build(),
+                failed.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED).build(),
+                failed.toBuilder().setPeerClose(RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST).build(),
+                fin.toBuilder().clearPeerClose().build(),
+                fin.toBuilder().setPeerCloseValue(77).build(),
+                fin.toBuilder().setPeerClose(RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_UNSPECIFIED).build(),
+                fin.toBuilder().setErrorClass("closed").build(),
+                fin.toBuilder().setAttempt(RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED).build())) {
+            assertThat(reader.deliveryReading(true, bad)).as("%s", bad).isEqualTo(RemoteReader.DeliveryReading.UNRECOGNISED);
+            assertThat(reader.claimsWrite(true, bad)).as("%s is never a delivery the backend claims", bad).isFalse();
+        }
+        assertThat(reader.claimsWrite(true, fin)).isFalse();
+        assertThat(reader.claimsWrite(true, rst)).isFalse();
+        assertThat(reader.claimsWrite(true, failed)).isFalse();
+        assertThat(reader.claimsWrite(true, written)).isTrue();
+
+        // An expired retention is a discard whose cause this reader knows; a release by it is not a release.
+        assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_DISCARDED, RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED))
+                .isEqualTo(RemoteReader.HoldReading.DISCARDED);
+        assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_RELEASED, RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED))
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+        assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_DISCARDED, RemoteProto.HoldCause.UNRECOGNIZED))
+                .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+    }
+}

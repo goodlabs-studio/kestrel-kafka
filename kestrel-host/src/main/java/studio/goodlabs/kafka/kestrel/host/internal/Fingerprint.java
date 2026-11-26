@@ -409,7 +409,9 @@ final class Fingerprint {
                 return "withhold-response:" + (action.getWithholdResponse().hasReleaseAfterMillis()
                         ? Integer.toUnsignedString(action.getWithholdResponse().getReleaseAfterMillis()) : "signal")
                         + (action.getWithholdResponse().hasReplaceWithSnapshot()
-                                ? ":replace:" + framed(action.getWithholdResponse().getReplaceWithSnapshot()) : "");
+                                ? ":replace:" + framed(action.getWithholdResponse().getReplaceWithSnapshot()) : "")
+                        + (action.getWithholdResponse().hasRetainOnPeerCloseMillis()
+                                ? ":retain:" + Integer.toUnsignedString(action.getWithholdResponse().getRetainOnPeerCloseMillis()) : "");
             case RESET_CONNECTION:
                 return "reset-connection";
             default:

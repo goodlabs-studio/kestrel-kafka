@@ -162,7 +162,7 @@ func classify(err error) (codes.Code, *wire.ControlError) {
 		return codes.NotFound, detail(wire.ControlError_KIND_NOT_FOUND)
 	case errors.Is(err, requestmatch.ErrInvalidRule), errors.Is(err, requestmatch.ErrUnmatchable), errors.Is(err, cluster.ErrInvalid):
 		return codes.InvalidArgument, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
-	case errors.Is(err, session.ErrExhausted):
+	case errors.Is(err, session.ErrExhausted), errors.Is(err, hold.ErrRetentionLimit):
 		return codes.ResourceExhausted, detail(wire.ControlError_KIND_RESOURCE_EXHAUSTED)
 	case errors.Is(err, cluster.ErrUnsupportedRelease):
 		return codes.FailedPrecondition, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
@@ -377,11 +377,63 @@ func (s *Server) ReleaseHold(ctx context.Context, req *wire.ReleaseHoldRequest) 
 	}
 	out := &wire.ReleaseHoldResponse{}
 	for _, r := range resolved {
-		out.Holds = append(out.Holds, &wire.HoldResolution{
+		resolution := &wire.HoldResolution{
 			HoldId: r.Hold.ID(), RequestId: r.Hold.Request(), State: holdStateEnum(r.Resolution.State), Cause: holdCauseEnum(r.Resolution.Cause),
-		})
+		}
+		if d := r.Delivery; d != nil {
+			resolution.Delivery = deliveryWire(d.Outcome, d.PeerClose, d.Attempt, d.ErrorClass)
+		}
+		out.Holds = append(out.Holds, resolution)
 	}
 	return out, nil
+}
+
+// retentionBound is the retention bound of a response retained across the peer's close: at least 1 ms and at most the longest
+// stall, never 0 and never silently clamped.
+func retentionBound(millis uint32) (time.Duration, error) {
+	if millis < 1 || millis > session.MaxStallBoundMillis {
+		return 0, fmt.Errorf("a retention bound is 1 to %d ms: %d", session.MaxStallBoundMillis, millis)
+	}
+	return time.Duration(millis) * time.Millisecond, nil
+}
+
+// deliveryWire is the wire form of what became of a retained response's write, nil for a response that was not retained.
+func deliveryWire(outcome, peerClose, attempt, errorClass string) *wire.ResponseDelivery {
+	if outcome == "" {
+		return nil
+	}
+	out := &wire.ResponseDelivery{}
+	switch outcome {
+	case hold.DeliveryWritten:
+		out.Outcome = wire.ResponseDeliveryOutcome_RESPONSE_DELIVERY_OUTCOME_WRITTEN
+	case hold.DeliveryWriteFailed:
+		out.Outcome = wire.ResponseDeliveryOutcome_RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED
+	case hold.DeliveryPeerClosed:
+		out.Outcome = wire.ResponseDeliveryOutcome_RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED
+	}
+	switch peerClose {
+	case hold.PeerFIN:
+		k := wire.PeerCloseKind_PEER_CLOSE_KIND_FIN
+		out.PeerClose = &k
+	case hold.PeerRST:
+		k := wire.PeerCloseKind_PEER_CLOSE_KIND_RST
+		out.PeerClose = &k
+	case hold.PeerReadError:
+		k := wire.PeerCloseKind_PEER_CLOSE_KIND_READ_ERROR
+		out.PeerClose = &k
+	}
+	switch attempt {
+	case hold.AttemptNone:
+		out.Attempt = wire.WriteAttempt_WRITE_ATTEMPT_NOT_ATTEMPTED
+	case hold.AttemptAccepted:
+		out.Attempt = wire.WriteAttempt_WRITE_ATTEMPT_ACCEPTED
+	case hold.AttemptFailed:
+		out.Attempt = wire.WriteAttempt_WRITE_ATTEMPT_FAILED
+	}
+	if errorClass != "" {
+		out.ErrorClass = &errorClass
+	}
+	return out
 }
 
 func holdStateEnum(s hold.State) wire.HoldState {
@@ -414,6 +466,8 @@ func holdCauseEnum(c hold.Cause) wire.HoldCause {
 		return wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED
 	case hold.CauseBoundExpired:
 		return wire.HoldCause_HOLD_CAUSE_BOUND_EXPIRED
+	case hold.CauseRetentionExpired:
+		return wire.HoldCause_HOLD_CAUSE_RETENTION_EXPIRED
 	}
 	return wire.HoldCause_HOLD_CAUSE_UNSPECIFIED
 }
@@ -978,7 +1032,8 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 			HoldId: e.HoldID, RuleId: e.RuleID, RequestId: e.RequestID, Arming: armingOf(e.Arming)}}
 	case recorder.KindResponseReleased:
 		out.Body = &wire.ScenarioEvent_ResponseReleased_{ResponseReleased: &wire.ScenarioEvent_ResponseReleased{
-			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause))}}
+			HoldId: e.HoldID, RequestId: e.RequestID, State: holdStateToken(e.HoldState), Cause: holdCauseEnum(hold.Cause(e.HoldCause)),
+			Delivery: deliveryWire(e.DeliveryOutcome, e.DeliveryPeerClose, e.DeliveryAttempt, e.DeliveryErrorClass)}}
 	case recorder.KindControllerRequestDelegated:
 		out.Body = &wire.ScenarioEvent_ControllerRequestDelegated_{ControllerRequestDelegated: &wire.ScenarioEvent_ControllerRequestDelegated{
 			RequestId: e.RequestID, ApiKey: int32(e.API), FromBroker: uint32(e.Broker), ToBroker: uint32(e.DelegatedTo)}}
@@ -1265,6 +1320,13 @@ func ruleOf(r *wire.FaultRule) (session.Rule, error) {
 		}
 		rule.ReleaseAfter = bound
 		rule.ReplaceWith = a.WithholdResponse.GetReplaceWithSnapshot()
+		if a.WithholdResponse.RetainOnPeerCloseMillis != nil {
+			retain, err := retentionBound(a.WithholdResponse.GetRetainOnPeerCloseMillis())
+			if err != nil {
+				return session.Rule{}, err
+			}
+			rule.RetainOnPeerClose = retain
+		}
 	default:
 		return session.Rule{}, errors.New("the rule names no action")
 	}

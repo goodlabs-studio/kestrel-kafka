@@ -334,7 +334,29 @@ final class RemoteFaults {
 
     private static RuleAction withholdResponse(RemoteProto.WithholdResponseAction wire) {
         return new RuleAction.WithholdResponse(bound(wire.hasReleaseAfterMillis(), wire.getReleaseAfterMillis()),
-                wire.hasReplaceWithSnapshot() ? java.util.Optional.of(wire.getReplaceWithSnapshot()) : java.util.Optional.empty());
+                wire.hasReplaceWithSnapshot() ? java.util.Optional.of(wire.getReplaceWithSnapshot()) : java.util.Optional.empty(),
+                bound(wire.hasRetainOnPeerCloseMillis(), wire.getRetainOnPeerCloseMillis()));
+    }
+
+    static RemoteProto.ResponseDelivery toWire(studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery delivery) {
+        RemoteProto.ResponseDelivery.Builder out = RemoteProto.ResponseDelivery.newBuilder()
+                .setOutcome(switch (delivery.outcome()) {
+                    case WRITTEN -> RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITTEN;
+                    case WRITE_FAILED -> RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_WRITE_FAILED;
+                    case PEER_CLOSED -> RemoteProto.ResponseDeliveryOutcome.RESPONSE_DELIVERY_OUTCOME_PEER_CLOSED;
+                })
+                .setAttempt(switch (delivery.attempt()) {
+                    case NOT_ATTEMPTED -> RemoteProto.WriteAttempt.WRITE_ATTEMPT_NOT_ATTEMPTED;
+                    case ACCEPTED -> RemoteProto.WriteAttempt.WRITE_ATTEMPT_ACCEPTED;
+                    case FAILED -> RemoteProto.WriteAttempt.WRITE_ATTEMPT_FAILED;
+                });
+        delivery.peerClose().ifPresent(p -> out.setPeerClose(switch (p) {
+            case FIN -> RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_FIN;
+            case RST -> RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_RST;
+            case READ_ERROR -> RemoteProto.PeerCloseKind.PEER_CLOSE_KIND_READ_ERROR;
+        }));
+        delivery.errorClass().ifPresent(out::setErrorClass);
+        return out.build();
     }
 
     static RemoteProto.HoldState toWire(studio.goodlabs.kafka.kestrel.domain.event.HoldState state) {
@@ -358,6 +380,8 @@ final class RemoteFaults {
                 return RemoteProto.HoldCause.HOLD_CAUSE_SESSION_CLOSED;
             case BOUND_EXPIRED:
                 return RemoteProto.HoldCause.HOLD_CAUSE_BOUND_EXPIRED;
+            case RETENTION_EXPIRED:
+                return RemoteProto.HoldCause.HOLD_CAUSE_RETENTION_EXPIRED;
             default:
                 throw new IllegalStateException("unmapped hold cause " + cause);
         }

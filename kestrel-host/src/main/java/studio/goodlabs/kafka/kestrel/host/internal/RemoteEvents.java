@@ -187,11 +187,13 @@ final class RemoteEvents {
             e.arming().ifPresent(withheld::setArming);
             builder.setResponseWithheld(withheld);
         } else if (event instanceof ScenarioEvent.ResponseReleased e) {
-            builder.setResponseReleased(RemoteProto.ObservedEvent.ResponseReleased.newBuilder()
+            RemoteProto.ObservedEvent.ResponseReleased.Builder released = RemoteProto.ObservedEvent.ResponseReleased.newBuilder()
                     .setHoldId(e.holdId().value())
                     .setRequestId(e.requestId().value())
                     .setState(RemoteFaults.toWire(e.state()))
-                    .setCause(RemoteFaults.toWire(e.cause())));
+                    .setCause(RemoteFaults.toWire(e.cause()));
+            e.delivery().ifPresent(d -> released.setDelivery(RemoteFaults.toWire(d)));
+            builder.setResponseReleased(released);
         } else {
             throw new IllegalStateException("no wire mapping for event " + event.getClass().getName()
                     + ": add it to the remote schema and to RemoteEvents");

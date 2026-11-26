@@ -131,6 +131,7 @@ class KfakeBackendContractTest
                 AfterApplyFaultContract,
                 OffsetCommitFaultContract,
                 HoldContract,
+                studio.goodlabs.kafka.kestrel.contract.RetainedResponseContract,
                 studio.goodlabs.kafka.kestrel.contract.ReadHoldContract,
                 studio.goodlabs.kafka.kestrel.contract.FollowerFetchContract,
                 studio.goodlabs.kafka.kestrel.contract.CompactionContract,
@@ -338,6 +339,16 @@ class KfakeBackendContractTest
     @Override
     public Optional<studio.goodlabs.kafka.kestrel.contract.ReadHoldContract.ReadHoldTraffic> readHoldTraffic() {
         return Optional.of(traffic());
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.RetentionTraffic> retentionTraffic() {
+        return Optional.of(new RawRetentionTraffic());
+    }
+
+    @Override
+    public int retentionRaceRounds() {
+        return 200;
     }
 
     @Override

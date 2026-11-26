@@ -19,6 +19,10 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 - Go: in `kestrel-backends/kfake`, `go test ./adapter/cluster/ -run '<name>' -count=1` and `go vet ./...` (after `:kestrel-backends:kfake:generateGoWire` in a fresh checkout).
 - Backend contract against the real sidecar, about 5 minutes: `:kestrel-tests:kfake-backend:test --tests '*KfakeBackendContractTest*'`. The counts are in `kestrel-tests/kfake-backend/build/test-results/test/TEST-*KfakeBackendContractTest.xml`. The skipped tests are the conditional ones for capabilities kfake does not advertise; check that they are before accepting a run.
 
+- Remote Go suite, a few rows: `.\gradlew.bat :kestrel-tests:remote-go:goTest '-Pkestrel.goRun=TestC20[678]_'`. A `|` in the expression is split on the way from PowerShell to the wrapper (`'TestC113' is not recognized`): use a character class. After a change of `remote.proto`, `generateRemoteBindings` and `checkRemoteBindings` are two Gradle invocations (Gradle refuses both in one).
+- `:kestrel-tests:backend-contract:test` takes about 14 minutes (the bites tests of each contract wait out their timeouts per deliberate flaw). For one contract, `--tests '*RetainedResponseContractBitesTest*'` runs its bites and the flawless double. A `--tests` filter after a task name applies to that task only, so one invocation can run a filtered task beside whole ones.
+- A Go change under `kestrel-backends/kfake` is checked first with `go test ./adapter/... -count=1` and `go vet ./...` in that directory; do not run `gofmt -w adapter` over the tree (it reformats test files this change does not own): format only the files you edited.
+
 ## Pins
 
 - A pin is built from a committed revision: `writePinManifest` refuses a dirty tree (`-Pkestrel.pin.allowDirty` exists for a local experiment and never for a pin).
