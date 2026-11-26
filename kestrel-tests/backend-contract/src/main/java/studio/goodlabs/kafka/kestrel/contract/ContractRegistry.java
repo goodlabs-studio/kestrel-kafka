@@ -112,6 +112,9 @@ public final class ContractRegistry {
         if (RetainedResponseContract.isRetentionId(capability)) {
             return Optional.of(RetainedResponseContract.class);
         }
+        if (PendingRequestContract.isPendingMatchId(capability)) {
+            return Optional.of(PendingRequestContract.class);
+        }
         if (BrokerPredicateContract.isBrokerMatchId(capability)) {
             return Optional.of(BrokerPredicateContract.class);
         }

@@ -98,7 +98,8 @@ public final class HostCore {
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
             "fault.action.reset-connection.v1", "fault.action.return-partition-error.v1",
             "fault.lifetime.counted.v1", "fault.lifetime.persistent.v1", "fault.action.patch-response.v1",
-            "fault.action.apply-mutation.v1", "fault.selector.group.v1", "fault.selector.broker.v1");
+            "fault.action.apply-mutation.v1", "fault.selector.group.v1", "fault.selector.broker.v1",
+            "fault.selector.pending.v1");
     /** What a host that serves the fault API adds for connection rules (ADR-0017, Proposed): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
             java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();

@@ -997,6 +997,9 @@ public final class WireMapper {
         selector.partition().ifPresent(wireSelector::setPartition);
         selector.group().ifPresent(wireSelector::setGroup);
         selector.broker().ifPresent(wireSelector::setBrokerId);
+        if (selector.includePending()) {
+            wireSelector.setIncludePending(true);
+        }
         if (selector.occurrence().times() != 1) {
             wireSelector.setOccurrenceTimes(selector.occurrence().times());
         }
@@ -1205,7 +1208,8 @@ public final class WireMapper {
                     selector.hasGroup() ? Optional.of(selector.getGroup()) : Optional.empty(),
                     new Occurrence(selector.getOccurrenceNth(), fromWire(selector.getOccurrenceScope()),
                             selector.hasOccurrenceTimes() ? selector.getOccurrenceTimes() : 1),
-                    selector.hasBrokerId() ? Optional.of(selector.getBrokerId()) : Optional.empty());
+                    selector.hasBrokerId() ? Optional.of(selector.getBrokerId()) : Optional.empty(),
+                    selector.getIncludePending());
             return new FaultRule(
                     new RuleId(rule.getRuleId()), domainSelector, fromWire(rule.getPhase()), fromWire(rule.getAction()));
         });

@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
  *   fault.before-send.withhold.&lt;api&gt;.signal    withhold the genuine response, release on signal
  *   fault.before-apply.hold.&lt;api&gt;.bound       hold, released after a bound (also on signal); withhold likewise at before-send
  *   fault.match.&lt;api&gt;.group                     the rule selects requests by consumer group
+ *   fault.match.&lt;api&gt;.pending                   the rule also acts on a request already pending when it was armed (a parked Fetch)
  * </pre>
  *
  * <p>{@code <phase>} is the kebab-case {@link RequestPhase}. {@code <api>} is
@@ -63,6 +64,11 @@ public final class FaultCapabilities {
         // The serving broker is a predicate of its own: a backend that cannot select it is refused, never left to match every broker.
         if (rule.selector().broker().isPresent()) {
             required.add(id("fault.match." + api + ".broker"));
+        }
+        // A request already pending when the rule is armed is a predicate of its own: a backend that cannot give a parked request to the rule is
+        // refused, never left to arm a rule that silently misses the request it was written for.
+        if (rule.selector().includePending()) {
+            required.add(id("fault.match." + api + ".pending"));
         }
         // A Metadata request names topics and no partitions; a rule that selects one needs its own predicate, so that a backend that
         // predates it is refused and never matches every Metadata request.

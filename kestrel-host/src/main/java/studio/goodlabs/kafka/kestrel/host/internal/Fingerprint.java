@@ -290,6 +290,9 @@ final class Fingerprint {
         if (selector.hasBrokerId()) {
             field(canonical, "broker", Integer.toString(selector.getBrokerId()));
         }
+        if (selector.hasIncludePending()) {
+            field(canonical, "pending", Boolean.toString(selector.getIncludePending())); // only when stated, so an arm without one keeps its identity
+        }
         field(canonical, "scope", Integer.toString(selector.getScopeValue()));
         field(canonical, "times", selector.hasOccurrenceTimes() ? Integer.toString(selector.getOccurrenceTimes()) : "once");
     }

@@ -284,6 +284,44 @@ final class NativeProduceProbe {
         return response.responses().get(0).partitions().get(0).errorCode();
     }
 
+    /**
+     * ONE Fetch of {@code topic}-0 from offset 0 (version 7) that waits up to eight seconds for at least one byte, sent on a connection of
+     * its own now; the answer is read as encoded when it arrives.
+     */
+    static java.util.concurrent.CompletableFuture<studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.FetchAnswer> startFetch(
+            String address, String topic) {
+        org.apache.kafka.common.message.FetchRequestData data = new org.apache.kafka.common.message.FetchRequestData()
+                .setReplicaId(-1)
+                .setMaxWaitMs(8_000)
+                .setMinBytes(1)
+                .setMaxBytes(1 << 20)
+                .setIsolationLevel((byte) 0)
+                .setSessionId(0)
+                .setSessionEpoch(-1)
+                .setTopics(java.util.List.of(new org.apache.kafka.common.message.FetchRequestData.FetchTopic()
+                        .setTopic(topic)
+                        .setPartitions(java.util.List.of(new org.apache.kafka.common.message.FetchRequestData.FetchPartition()
+                                .setPartition(0)
+                                .setFetchOffset(0)
+                                .setPartitionMaxBytes(1 << 20)
+                                .setLogStartOffset(-1)
+                                .setCurrentLeaderEpoch(-1)))));
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            ByteBuffer answer = exchange(address, ApiKeys.FETCH, new org.apache.kafka.common.requests.FetchRequest(data, VERSION));
+            org.apache.kafka.common.message.FetchResponseData response =
+                    new org.apache.kafka.common.message.FetchResponseData(new ByteBufferAccessor(answer), VERSION);
+            int partitionCode = 0;
+            int records = 0;
+            for (var topicResponse : response.responses()) {
+                for (var partition : topicResponse.partitions()) {
+                    partitionCode = partition.errorCode();
+                    records += partition.records() == null ? 0 : partition.records().sizeInBytes();
+                }
+            }
+            return new studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.FetchAnswer(response.errorCode(), partitionCode, records);
+        });
+    }
+
     /** The error code of the answer to one JoinGroup (version 5: not flexible) of {@code group} with an empty member id. */
     static int joinGroupError(String address, String group) {
         org.apache.kafka.common.message.JoinGroupRequestData data = new org.apache.kafka.common.message.JoinGroupRequestData()

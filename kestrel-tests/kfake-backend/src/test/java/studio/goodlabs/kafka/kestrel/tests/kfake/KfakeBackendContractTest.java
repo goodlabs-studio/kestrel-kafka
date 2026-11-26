@@ -106,6 +106,7 @@ class KfakeBackendContractTest
                 studio.goodlabs.kafka.kestrel.contract.CoordinatorMoveContract,
                 studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract,
                 studio.goodlabs.kafka.kestrel.contract.BrokerPredicateContract,
+                studio.goodlabs.kafka.kestrel.contract.PendingRequestContract,
                 EndpointsContract,
                 TopicsContract,
                 ObservationContract,
@@ -312,6 +313,32 @@ class KfakeBackendContractTest
             @Override
             public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
                 return traffic().lastRecordedSequence(session);
+            }
+        });
+    }
+
+    @Override
+    public Optional<studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.PendingTraffic> pendingTraffic() {
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.PendingTraffic() {
+            @Override
+            public studio.goodlabs.kafka.kestrel.contract.PendingRequestContract.PendingFetch startFetch(
+                    studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                var answer = NativeProduceProbe.startFetch(session.bootstrapEndpoints().addresses().get(0), "contract-topic");
+                return timeout -> {
+                    try {
+                        return answer.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+                        throw new AssertionError("the Fetch was not answered", e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                };
+            }
+
+            @Override
+            public void produceOne(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                NativeProduceProbe.produceCodes(session.bootstrapEndpoints().addresses().get(0), "contract-topic", 0);
             }
         });
     }
