@@ -27,13 +27,26 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
         StateWitnessContract,
         OffsetCommitFaultContract,
         HoldContract,
+        RetainedResponseContract,
         ConnectionFaultContract,
         TransactionVisibilityContract {
 
     private static final int RETENTION = 64;
 
     private final ObservingBackend backend = new ObservingBackend(
-            ObservingBackend.ALL_CAPABILITIES, RETENTION, ObservingBackend.Flaw.NONE);
+            retentionCapabilities(), RETENTION, ObservingBackend.Flaw.NONE);
+
+    /** Everything the double does, and the retention of a response across a peer close, which a test class proves by implementing its contract. */
+    static Set<CapabilityId> retentionCapabilities() {
+        Set<CapabilityId> all = new java.util.HashSet<>(ObservingBackend.ALL_CAPABILITIES);
+        all.addAll(ObservingBackend.ALL_RETENTION);
+        return all;
+    }
+
+    @Override
+    public Optional<RetentionTraffic> retentionTraffic() {
+        return Optional.of(backend.retentionTraffic());
+    }
 
     @Override
     public Optional<HoldTraffic> holdTraffic() {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -83,13 +84,33 @@ func (c *tconn) retainResponse(f *frame, size int) (bool, func()) {
 	}
 	f.noDelivery = peer != ""
 	_ = c.Conn.SetWriteDeadline(time.Now().Add(retainedWriteLimit))
-	return true, func() {
+	attempt := &retainedAttempt{end: func() {
 		_ = c.Conn.SetWriteDeadline(time.Time{})
 		c.mu.Lock()
 		c.probe = nil
 		c.mu.Unlock()
 		finish(probe.delivery(peer))
+	}}
+	f.attempt = attempt
+	return true, func() {
+		// A write that did not complete, or never started, ends here; one that did ended before its response was recorded.
+		attempt.run()
 		c.endRetained()
+	}
+}
+
+// retainedAttempt is the end of the write attempt of one retained response: its delivery is recorded once, either right after the
+// socket accepted the response (before the ResponseWritten it describes is recorded, so a release is always recorded before the
+// response it released) or when the attempt ended without one.
+type retainedAttempt struct {
+	once sync.Once
+	end  func()
+}
+
+// run ends the attempt; a nil attempt (a response that is not retained) and a second call do nothing.
+func (a *retainedAttempt) run() {
+	if a != nil {
+		a.once.Do(a.end)
 	}
 }
 

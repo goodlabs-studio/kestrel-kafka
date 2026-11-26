@@ -307,6 +307,8 @@ type frame struct {
 	// noDelivery is set when a peer close was observed before the retained response's write began: the write is attempted and
 	// recorded as an attempt, and no ResponseWritten is recorded, because no delivery is claimed on a terminated connection.
 	noDelivery bool
+	// attempt is the end of the write attempt of a retained response, nil for any other (retained.go).
+	attempt *retainedAttempt
 }
 
 func (t *Transport) observer() TransportObserver {
@@ -905,6 +907,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 			n, werr := c.writeThrough(replaced)
 			if werr == nil && n == len(replaced) {
 				n = len(wire) // the caller wrote what kfake gave it, whole
+				f.attempt.run()
 				if c.observed && !f.noDelivery {
 					if obs := c.t.observer(); obs != nil {
 						errs, derr := decodeResponse(f.api, f.version, replaced[4:], c.t.resolve)
@@ -942,6 +945,9 @@ func (c *tconn) Write(p []byte) (int, error) {
 	n, err := c.writeThrough(p)
 	if err == nil && n == len(p) && len(p) != len(orig) {
 		n = len(orig) // the caller wrote what kfake gave it, whole
+	}
+	if err == nil && n == len(orig) {
+		f.attempt.run() // a retained response's release is recorded before the response it released
 	}
 	if err == nil && n == len(orig) && c.observed && !f.noDelivery {
 		if obs := c.t.observer(); obs != nil {

@@ -162,7 +162,7 @@ func classify(err error) (codes.Code, *wire.ControlError) {
 		return codes.NotFound, detail(wire.ControlError_KIND_NOT_FOUND)
 	case errors.Is(err, requestmatch.ErrInvalidRule), errors.Is(err, requestmatch.ErrUnmatchable), errors.Is(err, cluster.ErrInvalid):
 		return codes.InvalidArgument, detail(wire.ControlError_KIND_INVALID_ARGUMENT)
-	case errors.Is(err, session.ErrExhausted):
+	case errors.Is(err, session.ErrExhausted), errors.Is(err, hold.ErrRetentionLimit):
 		return codes.ResourceExhausted, detail(wire.ControlError_KIND_RESOURCE_EXHAUSTED)
 	case errors.Is(err, cluster.ErrUnsupportedRelease):
 		return codes.FailedPrecondition, detail(wire.ControlError_KIND_INVALID_ARGUMENT)

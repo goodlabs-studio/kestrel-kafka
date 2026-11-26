@@ -109,11 +109,13 @@ func TestAReleaseOfARetainedResponseBeforeAnyCloseIsWrittenAndTheClientReadsIt(t
 	if got := deliveryOf(t, r); got.Outcome != d.Outcome || r.HoldId != withheld.GetResponseWithheld().HoldId {
 		t.Fatalf("the event says what the release answer says: %v %v", r, d)
 	}
-	events := tl.snapshot()
-	if !hasWritten(events, r.RequestId) {
-		t.Fatalf("a WRITTEN delivery has its ResponseWritten: %v", summary(events))
+	written := tl.await("a WRITTEN delivery has its ResponseWritten", func(ev *wire.ScenarioEvent) bool {
+		return ev.GetResponseWritten() != nil && ev.GetResponseWritten().RequestId == r.RequestId
+	})
+	if ev.Sequence >= written.Sequence {
+		t.Fatalf("the release is recorded before the response it released")
 	}
-	assertNoDeliveryOnATerminatedConnection(t, events)
+	assertNoDeliveryOnATerminatedConnection(t, tl.snapshot())
 }
 
 // Given a retained response whose peer closed in order, when it is released, then the close was recorded when it was seen, the
@@ -350,7 +352,7 @@ func TestArmingARetentionTheBackendCannotHonourIsRefusedNamingWhy(t *testing.T) 
 		}
 	}
 	err, _ = arm(produceRule("r64", wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND, retainAction(500)))
-	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "at most 64 responses are retained per session") {
+	if status.Code(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "at most 64 responses are retained per session") {
 		t.Errorf("the 65th retention is refused naming the limit: %v", err)
 	}
 	if _, err := h.client.DisarmRule(context.Background(), &wire.DisarmRuleRequest{SessionId: "s1", RuleId: "r0"}); err != nil {
@@ -430,4 +432,3 @@ func TestAReleaseRacedAgainstAPeerCloseHasOneResolutionAndNeverClaimsADeliveryAf
 	}
 	t.Logf("%d rounds: %d WRITTEN, %d PEER_CLOSED", rounds, written, peerClosed)
 }
-

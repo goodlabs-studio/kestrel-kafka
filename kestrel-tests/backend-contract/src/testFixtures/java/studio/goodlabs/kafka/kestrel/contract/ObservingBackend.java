@@ -35,6 +35,7 @@ import studio.goodlabs.kafka.kestrel.domain.event.RequestDetails;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestGroups;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
+import studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery;
 import studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
@@ -319,7 +320,68 @@ public final class ObservingBackend implements ClusterBackend {
             ObservationCapabilities.RESPONSE_WITHHELD,
             ObservationCapabilities.RESPONSE_RELEASED);
 
+    private static boolean retains(FaultRule rule) {
+        return rule.action() instanceof RuleAction.WithholdResponse w && w.retainOnPeerClose().isPresent();
+    }
+
     private volatile HoldFlaw holdFlaw = HoldFlaw.NONE;
+
+    /**
+     * One deliberate departure from the retention contract (ADR-0015 amendment, "retention across a peer close"): each must be
+     * caught by {@link RetainedResponseContract}.
+     */
+    public enum RetentionFlaw {
+        NONE,
+        /** A close of the peer resolves a retained hold at once, discarded for the lost connection: the default policy, not the explicit one. */
+        PEER_CLOSE_DISCARDS,
+        /** The close of the peer is not recorded when it is seen. */
+        PEER_CLOSE_NOT_RECORDED,
+        /** A release after a close is recorded as WRITTEN, and the response is recorded as written after the close of its connection. */
+        CLAIMS_WRITTEN_AFTER_CLOSE,
+        /** After a FIN nothing is attempted. */
+        FIN_NOT_ATTEMPTED,
+        /** After an RST the write is attempted and accepted. */
+        RST_IS_ATTEMPTED,
+        /** The backend's own failing socket is reported as written. */
+        WRITE_FAILURE_IS_WRITTEN,
+        /** The backend's own failing socket is reported as a peer close. */
+        WRITE_FAILURE_IS_PEER_CLOSED,
+        /** The retention bound never passes. */
+        RETENTION_NEVER_EXPIRES,
+        /** An expired retention is recorded as a lost connection. */
+        RETENTION_EXPIRY_IS_CONNECTION_LOST,
+        /** An expired retention writes the response instead of dropping it. */
+        RETENTION_EXPIRY_RELEASES,
+        /** The limit of retained responses is not enforced. */
+        LIMIT_NOT_ENFORCED,
+        /** A repeated release returns the outcome without its delivery. */
+        REPEATED_RELEASE_DROPS_DELIVERY,
+        /** The release event carries no delivery. */
+        EVENT_WITHOUT_DELIVERY,
+        /** Closing the session releases and writes a retained response instead of discarding it. */
+        SESSION_CLOSE_WRITES,
+        /** A retention on a cell the backend does not advertise is armed instead of refused. */
+        ARMS_UNADVERTISED_RETENTION
+    }
+
+    /** What the double can do about retention: the cells of Produce and OffsetCommit and the delivery field. */
+    public static final Set<CapabilityId> ALL_RETENTION = Set.of(
+            new CapabilityId("fault.before-send.withhold.api-0.survive-peer-close"),
+            new CapabilityId("fault.before-send.withhold.api-8.survive-peer-close"),
+            ObservationCapabilities.RESPONSE_RELEASED_DELIVERY);
+
+    private volatile RetentionFlaw retentionFlaw = RetentionFlaw.NONE;
+
+    /** This double, with this deliberate departure from the retention contract. */
+    public ObservingBackend withRetentionFlaw(RetentionFlaw retentionFlaw) {
+        this.retentionFlaw = retentionFlaw;
+        return this;
+    }
+
+    /** What a backend's test class supplies so the double retains responses across a peer close. */
+    public RetentionTraffic retentionTraffic() {
+        return (session, api) -> ((Session) session).startRetained(api);
+    }
 
     /** One deliberate departure from the connection fault contract (D2-01): each must be caught by {@link ConnectionFaultContract}. */
     public enum ConnectionFlaw {
@@ -1563,13 +1625,21 @@ public final class ObservingBackend implements ClusterBackend {
                         Set<CapabilityId> lacking = new java.util.HashSet<>(FaultCapabilities.required(rule));
                         lacking.removeAll(advertised);
                         boolean armedAnyway = hold
-                                ? holdFlaw == HoldFlaw.UNADVERTISED_CELL_ARMED
+                                ? holdFlaw == HoldFlaw.UNADVERTISED_CELL_ARMED || retentionFlaw == RetentionFlaw.ARMS_UNADVERTISED_RETENTION
                                 : commitFlaw == CommitFlaw.UNADVERTISED_CELL_ARMED;
                         if (!lacking.isEmpty() && !armedAnyway) {
                             throw new BackendError.CapabilityMissing(lacking, "observing double does not provide " + lacking);
                         }
                     }
                     synchronized (lock) {
+                        if (retains(rule) && retentionFlaw != RetentionFlaw.LIMIT_NOT_ENFORCED) {
+                            long retaining = armedRules.stream().filter(ObservingBackend::retains).count()
+                                    + holds.stream().filter(h -> h.retain.isPresent() && h.outcome == null
+                                            && armedRules.stream().noneMatch(r -> r.id().equals(h.rule.id()))).count();
+                            if (retaining >= 64) {
+                                throw new BackendError.ResourceExhausted("at most 64 responses are retained per session");
+                            }
+                        }
                         if (armedRules.stream().anyMatch(r -> r.id().equals(rule.id()))) {
                             throw flaw == Flaw.DUPLICATE_ARM_UNTYPED
                                     ? new BackendError.TransportFailure("rule " + rule.id() + " is already armed", null)
@@ -2330,7 +2400,11 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 if (holdFlaw != HoldFlaw.CLOSE_DOES_NOT_DISCARD) {
                     for (Held held : List.copyOf(holds)) {
-                        resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
+                        if (retentionFlaw == RetentionFlaw.SESSION_CLOSE_WRITES && held.retain.isPresent()) {
+                            resolve(held, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
+                        } else {
+                            resolve(held, HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
+                        }
                     }
                 }
                 for (StallClient stalled : List.copyOf(stallClients)) {
@@ -3043,8 +3117,15 @@ public final class ObservingBackend implements ClusterBackend {
             final EventId observed;
             EventId cause;
             HoldOutcome outcome;
+            /** The retention bound of a response retained across the peer's close, empty for any other hold. */
+            final Optional<java.time.Duration> retain;
+            /** How the peer closed, as the double has seen it: 0 not, 1 an end of stream, 2 a reset. */
+            volatile int peer;
+            /** The double's own socket is made to fail. */
+            volatile boolean writeFails;
 
             Held(FaultRule rule, RequestId request, boolean response, HoldTraffic.Api api, long connection, Pending pending, EventId matched, EventId observed) {
+                this.retain = rule != null && rule.action() instanceof RuleAction.WithholdResponse w ? w.retainOnPeerClose() : Optional.empty();
                 this.rule = rule;
                 this.request = request;
                 this.id = new HoldId("hold-" + (++holdNumber));
@@ -3096,6 +3177,140 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                 }
             }
+        }
+
+        /** Starts the clock of the retention of a response across a peer close: past it, the response is dropped. */
+        private void startRetention(Held held) {
+            if (held.retain.isEmpty() || retentionFlaw == RetentionFlaw.RETENTION_NEVER_EXPIRES) {
+                return;
+            }
+            boundTimer.schedule(new java.util.TimerTask() {
+                @Override
+                public void run() {
+                    synchronized (lock) {
+                        if (closed || held.outcome != null) {
+                            return;
+                        }
+                        if (retentionFlaw == RetentionFlaw.RETENTION_EXPIRY_RELEASES) {
+                            resolve(held, HoldState.RELEASED, HoldCause.BOUND_EXPIRED);
+                        } else {
+                            resolve(held, HoldState.DISCARDED, retentionFlaw == RetentionFlaw.RETENTION_EXPIRY_IS_CONNECTION_LOST
+                                    ? HoldCause.CONNECTION_LOST : HoldCause.RETENTION_EXPIRED);
+                        }
+                    }
+                }
+            }, held.retain.get().toMillis());
+        }
+
+        /** One request of {@code key} whose response a rule may retain, and the raw peer that sent it. */
+        RetentionTraffic.RetainedPeer startRetained(int key) {
+            HoldTraffic.Api api = key == 0 ? HoldTraffic.Api.PRODUCE : key == 8 ? HoldTraffic.Api.OFFSET_COMMIT : null;
+            Pending pending = (Pending) startHoldable(api, key);
+            return new RetentionTraffic.RetainedPeer() {
+                @Override
+                public boolean answered() {
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
+                }
+
+                @Override
+                public boolean awaitAnswer(java.time.Duration timeout) {
+                    long deadline = System.nanoTime() + timeout.toNanos();
+                    while (pending.client == null && System.nanoTime() < deadline) {
+                        try {
+                            Thread.sleep(2);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
+                }
+
+                @Override
+                public void close() {
+                    peerCloses(pending, 1);
+                }
+
+                @Override
+                public void halfClose() {
+                    peerCloses(pending, 1);
+                }
+
+                @Override
+                public void reset() {
+                    peerCloses(pending, 2);
+                }
+
+                @Override
+                public void failBackendWrite(ClusterSession session) {
+                    synchronized (lock) {
+                        if (pending.held != null) {
+                            pending.held.writeFails = true;
+                        }
+                    }
+                }
+            };
+        }
+
+        /** The peer's end closes: a retained hold records it and stays; any other hold is lost with its connection. */
+        private void peerCloses(Pending pending, int kind) {
+            synchronized (lock) {
+                Held held = pending.held;
+                if (held == null) {
+                    return;
+                }
+                if (held.retain.isEmpty()) {
+                    pending.loseConnection();
+                    return;
+                }
+                held.peer = kind;
+                if (retentionFlaw != RetentionFlaw.PEER_CLOSE_NOT_RECORDED
+                        && advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
+                    record(seq -> new ScenarioEvent.ConnectionClosed(
+                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, held.connection), Optional.empty()));
+                }
+                if (retentionFlaw == RetentionFlaw.PEER_CLOSE_DISCARDS && held.outcome == null) {
+                    resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                }
+            }
+        }
+
+        /** What became of the write of a retained response that is released now, from what the double has seen of its peer. */
+        private ResponseDelivery deliveryOf(Held held) {
+            ResponseDelivery written = new ResponseDelivery(ResponseDelivery.Outcome.WRITTEN, Optional.empty(),
+                    ResponseDelivery.Attempt.ACCEPTED, Optional.empty());
+            int peer = held.peer;
+            if (peer != 0) {
+                if (retentionFlaw == RetentionFlaw.CLAIMS_WRITTEN_AFTER_CLOSE) {
+                    return written;
+                }
+                ResponseDelivery.PeerClose how = peer == 2 ? ResponseDelivery.PeerClose.RST : ResponseDelivery.PeerClose.FIN;
+                if (peer == 2) {
+                    return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(how),
+                            retentionFlaw == RetentionFlaw.RST_IS_ATTEMPTED
+                                    ? ResponseDelivery.Attempt.ACCEPTED : ResponseDelivery.Attempt.NOT_ATTEMPTED, Optional.empty());
+                }
+                if (held.writeFails) {
+                    return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(how),
+                            ResponseDelivery.Attempt.FAILED, Optional.of("closed"));
+                }
+                return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(how),
+                        retentionFlaw == RetentionFlaw.FIN_NOT_ATTEMPTED
+                                ? ResponseDelivery.Attempt.NOT_ATTEMPTED : ResponseDelivery.Attempt.ACCEPTED, Optional.empty());
+            }
+            if (held.writeFails) {
+                if (retentionFlaw == RetentionFlaw.WRITE_FAILURE_IS_WRITTEN) {
+                    return written;
+                }
+                if (retentionFlaw == RetentionFlaw.WRITE_FAILURE_IS_PEER_CLOSED) {
+                    return new ResponseDelivery(ResponseDelivery.Outcome.PEER_CLOSED, Optional.of(ResponseDelivery.PeerClose.FIN),
+                            ResponseDelivery.Attempt.FAILED, Optional.of("closed"));
+                }
+                return new ResponseDelivery(ResponseDelivery.Outcome.WRITE_FAILED, Optional.empty(),
+                        ResponseDelivery.Attempt.FAILED, Optional.of("closed"));
+            }
+            return written;
         }
 
         private boolean selectsHoldable(FaultRule rule, int key) {
@@ -3276,6 +3491,7 @@ public final class ObservingBackend implements ClusterBackend {
                 holds.add(held);
                 pending.held = held;
                 startBound(held);
+                startRetention(held);
                 return pending;
             }
         }
@@ -3300,19 +3516,31 @@ public final class ObservingBackend implements ClusterBackend {
                     held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
                     return new HoldOutcome(held.id, held.request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
                 }
+                if (retentionFlaw == RetentionFlaw.REPEATED_RELEASE_DROPS_DELIVERY && held.outcome.delivery().isPresent()) {
+                    return new HoldOutcome(held.id, held.request, held.outcome.state(), held.outcome.cause());
+                }
                 return held.outcome;
             }
-            held.outcome = new HoldOutcome(held.id, held.request, state, why);
+            ResponseDelivery delivery = held.response && state == HoldState.RELEASED && held.retain.isPresent() ? deliveryOf(held) : null;
+            held.outcome = new HoldOutcome(held.id, held.request, state, why, Optional.ofNullable(delivery));
             if (held.response) {
+                // A retained response's release is recorded when its write attempt has ended, before the response it describes.
+                Optional<ResponseDelivery> recorded = retentionFlaw == RetentionFlaw.EVENT_WITHOUT_DELIVERY
+                        ? Optional.empty() : Optional.ofNullable(delivery);
                 record(seq -> new ScenarioEvent.ResponseReleased(
-                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause)));
+                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause), recorded));
                 if (state == HoldState.RELEASED) {
                     if (holdFlaw == HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
                         applyEffect(held.api);
                     }
-                    // A response that was withheld is written as the request's own: its cause is the request.
-                    respond(held, held.observed);
-                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    if (delivery == null || delivery.claimsWrite() || retentionFlaw == RetentionFlaw.CLAIMS_WRITTEN_AFTER_CLOSE) {
+                        // A response that was withheld is written as the request's own: its cause is the request.
+                        respond(held, held.observed);
+                        held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    } else {
+                        // The backend attempted, or could not, and claims no delivery: the request was never answered.
+                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    }
                 } else {
                     if (holdFlaw == HoldFlaw.LOSS_UNDOES_THE_EFFECT) {
                         undoEffect(held.api);

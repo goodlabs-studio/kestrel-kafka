@@ -340,7 +340,7 @@ func (s *Session) Arm(r Rule) (uint64, error) {
 		outstanding := s.holds.RetainedOutstanding() + len(s.retaining)
 		if _, again := s.retaining[r.ID]; outstanding >= hold.MaxRetained && !again {
 			s.mu.Unlock()
-			return 0, fmt.Errorf("%w: %w: at most %d responses are retained per session", requestmatch.ErrInvalidRule, hold.ErrRetentionLimit, hold.MaxRetained)
+			return 0, fmt.Errorf("%w: at most %d responses are retained per session", hold.ErrRetentionLimit, hold.MaxRetained)
 		}
 		if s.retaining == nil {
 			s.retaining = map[string]struct{}{}

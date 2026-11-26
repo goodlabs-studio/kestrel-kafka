@@ -73,6 +73,31 @@ public final class HonestyCheck {
                 }
             }
         }
+        // Retention of a withheld response across the peer's close is advertisable only with what makes its claims attributable (ADR-0015
+        // amendment): the events that record the hold, the close of the peer and the delivery, and the ordinary withhold cell of its API.
+        for (CapabilityId capability : backend.capabilities().supported()) {
+            java.util.regex.Matcher survive = RetainedResponseContract.SURVIVE.matcher(capability.value());
+            if (!survive.matches()) {
+                continue;
+            }
+            List<CapabilityId> evidence = new ArrayList<>(List.of(
+                    CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.FAULT_APPLIED,
+                    ObservationCapabilities.REQUEST_CONNECTION,
+                    ObservationCapabilities.RESPONSE_WITHHELD,
+                    ObservationCapabilities.RESPONSE_RELEASED,
+                    ObservationCapabilities.REQUEST_HOLD_RESOLVED,
+                    ObservationCapabilities.CONNECTION_CLOSED,
+                    ObservationCapabilities.CONNECTION_CLOSED_CONNECTION,
+                    ObservationCapabilities.RESPONSE_RELEASED_DELIVERY,
+                    new CapabilityId("fault.before-send.withhold.api-" + survive.group(1) + ".signal")));
+            for (CapabilityId needed : evidence) {
+                if (!backend.capabilities().supports(needed)) {
+                    violations.add("advertises '" + capability + "' without '" + needed + "': a retention across the peer's close is "
+                            + "advertised only together with the evidence that makes its claims attributable");
+                }
+            }
+        }
         // A witness kind or a guarantee is read through state inspection, so neither can be used alone (#62).
         boolean state = backend.capabilities().supports(CoreCapabilities.STATE_INSPECTION);
         for (CapabilityId capability : backend.capabilities().supported()) {
