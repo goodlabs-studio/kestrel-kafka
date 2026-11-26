@@ -148,6 +148,19 @@ public interface PendingRequestContract extends ObservationFixture {
                 FetchAnswer genuine = traffic.startFetch(session).await(Duration.ofSeconds(20));
                 assertThat(genuine.topLevelCode()).as("%s: then the answer is genuine", id).isZero();
                 assertThat(genuine.records()).as("%s: and reads the record", id).isPositive();
+
+                // Exactly one answer for the parked request, the fault's: never the data as well, whenever the broker would have written it.
+                if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                    assertThat(probe.events().stream()
+                                    .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(fetchObserved.requestId()))
+                                    .count())
+                            .as("%s: exactly one response is recorded for the parked request (the fault's, not the data as well)", id)
+                            .isEqualTo(1);
+                    assertThat(probe.events().stream()
+                                    .filter(e -> e instanceof ScenarioEvent.FaultApplied f && f.requestId().equals(fetchObserved.requestId()))
+                                    .count())
+                            .as("%s: exactly one fault is applied to the parked request", id).isEqualTo(1);
+                }
             }
         }
     }
