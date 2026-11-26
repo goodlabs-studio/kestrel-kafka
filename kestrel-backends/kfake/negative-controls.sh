@@ -11,8 +11,8 @@
 set -u
 cd "$(dirname "$0")"
 
-if [ -n "$(git status --porcelain -- adapter third_party)" ]; then
-  echo "refusing to run: adapter/ or third_party/ has uncommitted changes" >&2
+if [ -n "$(git status --porcelain --untracked-files=no -- adapter third_party)" ]; then
+  echo "refusing to run: adapter/ or third_party/ has uncommitted changes to tracked files" >&2
   exit 2
 fi
 
@@ -71,5 +71,17 @@ control "coordinator move: a move to the same broker is accepted" $CLUSTER \
 control "coordinator move: the next broker is the same broker" $CLUSTER \
   'if id > from {' 'if id >= from {' \
   ./adapter/control/ -run 'TestTheNthHeartbeatMovesOnlyThatGroupsCoordinatorNatively|TestAStandaloneCoordinatorMove'
+
+# Raw error codes (G11): the JoinGroup answer loses its code; a Fetch/OffsetCommit answer words -1 as another code.
+control "raw error code: the JoinGroup answer loses its code" $CLUSTER   $'resp.SetVersion(join.GetVersion())
+		resp.ErrorCode = code' $'resp.SetVersion(join.GetVersion())
+		resp.ErrorCode = 0'   ./adapter/control/ -run 'TestAJoinGroupAnsweredWith'
+control "raw error code: the Fetch answer words every code as 0" $CLUSTER   $'rp.ErrorCode = code
+				rp.HighWatermark = -1' $'rp.ErrorCode = 0
+				rp.HighWatermark = -1'   ./adapter/control/ -run 'TestAFetchAndAnOffsetCommitAnsweredWith|TestARuleArmedWhileAFetchIsParked'
+
+# Composition of a typed error with a response patch on one request: the patch is dropped when the error is armed first.
+control "composition: the pair never composes" adapter/session/session.go   'func composes(a, b *pendingFault) bool {' $'func composes(a, b *pendingFault) bool {
+	return false'   ./adapter/control/ -run 'TestAnErrorAnswerAndAThrottlePatchComposeOnOneRequestInEitherArmOrder'
 
 exit $bad
