@@ -40,7 +40,7 @@ fun goBuildTask(name: String, goos: String, goarch: String, output: Provider<Reg
         environment("GOARCH", goarch)
         environment("CGO_ENABLED", "0")
         commandLine(
-            "go", "build", "-trimpath",
+            "go", "build", "-trimpath", "-buildvcs=false",
             "-ldflags", "-s -w -buildid= -X main.version=$releaseVersion",
             "-o", output.get().asFile.absolutePath, "./cmd/kestrel-kfake",
         )
