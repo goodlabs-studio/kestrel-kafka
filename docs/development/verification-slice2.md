@@ -178,5 +178,4 @@ not applied, the rule fired once).
 3. No Java doubles for `BrokerPredicateContract`, `CoordinatorMoveContract`, `RawErrorCodeContract` or the composition (Go controls
    stand in; a Java double would let them be bitten from the contract itself).
 4. `state.read.log` and `cluster.mutation.expand-partitions` are not advertised by kfake (4 skipped contract tests): real gaps, not hidden.
-5. The sidecar-level run of the strengthened `PendingRequestContract` is recorded in the run log of the verification (see the report);
-   the real-Kafka behaviour of these mechanisms was not in scope.
+5. Real-Kafka behaviour of these mechanisms was not in scope (kfake only). The strengthened `PendingRequestContract` passes against the sidecar (`KfakeBackendContractTest` 353 run, 14 skipped, 0 failed, rerun after the change).
