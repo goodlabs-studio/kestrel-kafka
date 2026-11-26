@@ -5,12 +5,14 @@
 //
 //   ./gradlew :kestrel-dist:verifyDistribution      publish to build/staging-repo and check it
 //   ./gradlew :kestrel-dist:releaseGates            the release gates table, and what is still pending
-//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, SHA256SUMS, notes
+//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, the pinned distribution archive, SHA256SUMS, notes
+//   ./gradlew :kestrel-dist:verifyReleasePinnedAsset  dry run of the archive asset: staged, listed in SHA256SUMS, consumed by the pin script; nothing published
 //
 // Properties: -Pkestrel.requireSignatures (every artifact must be signed; needs KESTREL_SIGNING_KEY),
 // -Pkestrel.release.mode=publish (the strict mode the publishing job uses), -Pkestrel.release.tag=v<version>,
 // -Pkestrel.release.acceptPending=<gate ids> (pre-releases only).
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
@@ -779,10 +781,22 @@ val releaseNotes by tasks.registering {
     }
 }
 
+/**
+ * The complete pinned distribution as a release asset: the archive `pinnedArchive` makes (the same format and contents as a development
+ * pin, byte-reproducible), copied unchanged under the name a consumer fetches by tag, `kestrel-pinned-<version>.tar.gz` of `v<version>`.
+ * Returns its line of SHA256SUMS.
+ */
+fun stagePinnedAsset(assets: File): String {
+    val archive = pinnedArchive.get().archiveFile.get().asFile
+    val staged = File(assets, pinArchiveName)
+    archive.copyTo(staged, overwrite = true)
+    return sha256(staged) + "  " + staged.name + "\n"
+}
+
 val releaseAssets by tasks.registering {
-    description = "The files of the GitHub Release: the executables, SHA256SUMS and the release notes."
+    description = "The files of the GitHub Release: the executables, the pinned distribution archive, SHA256SUMS and the release notes."
     group = "release"
-    dependsOn(verifyDistribution, releaseNotes)
+    dependsOn(verifyDistribution, releaseNotes, pinnedArchive)
     doLast {
         val assets = File(releaseDir.get().asFile, "assets")
         assets.deleteRecursively()
@@ -796,7 +810,50 @@ val releaseAssets by tasks.registering {
             src.copyTo(dst)
             sums.append(sha256(dst)).append("  ").append(dst.name).append("\n")
         }
+        sums.append(stagePinnedAsset(assets))
         File(assets, "SHA256SUMS").writeText(sums.toString())
         File(releaseDir.get().asFile, "RELEASE_NOTES.md").copyTo(File(assets, "RELEASE_NOTES.md"), overwrite = true)
+    }
+}
+
+// The dry run of the archive asset, independent of the release gates (which a development version never passes): the asset is staged
+// exactly as `releaseAssets` stages it, its line of SHA256SUMS must carry the checksum of the pin the archive task recorded, and the pin
+// script must accept it by that checksum, as a consumer that fetched it from a release does. A copy with one byte changed must be refused
+// under the same checksum. Nothing is published, tagged or uploaded.
+val verifyReleasePinnedAsset by tasks.registering {
+    description = "Dry run: the pinned distribution archive as a release asset, listed in SHA256SUMS and consumed by the pin script."
+    group = "verification"
+    dependsOn(pinnedArchive)
+    doLast {
+        val dry = File(releaseDir.get().asFile, "dry-run")
+        dry.deleteRecursively()
+        dry.mkdirs()
+        val line = stagePinnedAsset(dry)
+        File(dry, "SHA256SUMS").writeText(line)
+        val asset = File(dry, pinArchiveName)
+        val listed = File(dry, "SHA256SUMS").readLines().single { it.endsWith("  $pinArchiveName") }.substringBefore("  ")
+        val recorded = File(pinDir.get().asFile, "$pinArchiveName.sha256").readText().substringBefore(" ")
+        if (listed != recorded || sha256(asset) != recorded) {
+            throw GradleException("the release asset $pinArchiveName is not the pinned archive: SHA256SUMS says $listed, the pin recorded $recorded, the file is ${sha256(asset)}")
+        }
+        fun consume(archive: File, into: File): Int {
+            val command = mutableListOf(pinBash, pinScript.invariantSeparatorsPath, "consume", "--archive", archive.invariantSeparatorsPath,
+                "--version", releaseVersion, "--sha256", listed, "--into", into.invariantSeparatorsPath)
+            if (isSnapshot) command += "--allow-snapshot"
+            return ProcessBuilder(command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor()
+        }
+        if (consume(asset, File(dry, "consumed")) != 0) throw GradleException("the pin script refused the release asset $pinArchiveName by its listed checksum")
+        val damaged = File(dry, "damaged/$pinArchiveName")
+        damaged.parentFile.mkdirs()
+        asset.copyTo(damaged)
+        RandomAccessFile(damaged, "rw").use { f ->
+            val middle = f.length() / 2
+            f.seek(middle)
+            val b = f.read()
+            f.seek(middle)
+            f.write(b xor 1)
+        }
+        if (consume(damaged, File(dry, "damaged-consumed")) == 0) throw GradleException("the pin script accepted a damaged copy of the release asset: the checksum is not enforced")
+        println("release asset: $pinArchiveName sha256=$listed (consumed by the pin script; a damaged copy is refused)")
     }
 }
