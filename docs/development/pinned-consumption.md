@@ -79,7 +79,7 @@ Permanent pin archives are to be stored as **release assets in a separate privat
 
 Reported by `./gradlew :kestrel-dist:releaseGates` and listed in `kestrel-dist/pending-gates.properties`:
 
-- `real-kafka-conformance` (#26, waivable): no outcome has been compared against real Kafka. A pre-release may accept it explicitly; a stable release cannot.
+- `real-kafka-conformance` (#26, waivable): two fault-free baseline scenarios are Reproduced against Apache Kafka 3.9.0, but no fault scenario has been compared against real Kafka. A pre-release may accept it explicitly; a stable release cannot.
 - No mandatory gate is pending, but the first alpha has not been released: a pin does not satisfy any release step (the release PR, the draft and its publication, `docs/RELEASING.md`).
 
 Using a pin in a consumer's CI does not weaken, bypass or satisfy any of them, and all of them still apply to a public release.
