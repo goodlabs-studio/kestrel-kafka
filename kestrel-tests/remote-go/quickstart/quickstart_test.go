@@ -211,17 +211,31 @@ func TestQuickstart_aProducerThatRetriesRecoversFromARetriableErrorAndTheRunPass
 	// --8<-- [end:quickstart-run]
 	// --8<-- [start:quickstart-verdict]
 
-	// Only PASSED is success, and only when at least one assertion was judged and every assertion held.
+	// Only PASSED is success, and only when exactly the assertions the scenario states were judged and every one held:
+	// a pass that judged fewer, more or other assertions than the definition asked for is not the evidence it claims.
 	outcome := finished.GetOutcome()
 	if outcome.GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED {
 		t.Fatalf("the run is not a pass: %v (%s)", outcome.GetKind(), outcome.GetDetail())
 	}
-	if len(outcome.GetAssertions()) == 0 {
-		t.Fatal("a pass that judged no assertion is not a pass")
-	}
+	judged := map[string]int{}
 	for _, assertion := range outcome.GetAssertions() {
+		judged[assertion.GetName()]++
 		if !assertion.GetPassed() {
 			t.Errorf("an assertion did not hold: %v", assertion)
+		}
+	}
+	// The names the host gives the three assertions of the definition: request_observed, fault_applied and recovery.
+	expected := map[string]int{
+		"request-observed:api-0>=2":                               1,
+		"fault-applied:r1=1":                                      1,
+		"after rule r1 was applied, API 0 recovered within PT30S": 1,
+	}
+	if len(judged) != len(expected) {
+		t.Errorf("the scenario states %d assertions, the verdict judged %v", len(expected), judged)
+	}
+	for name, count := range expected {
+		if judged[name] != count {
+			t.Errorf("assertion %q was judged %d times, want %d (judged: %v)", name, judged[name], count, judged)
 		}
 	}
 	// --8<-- [end:quickstart-verdict]
