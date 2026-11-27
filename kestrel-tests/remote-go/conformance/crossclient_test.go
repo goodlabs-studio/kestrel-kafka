@@ -16,6 +16,7 @@ import (
 // a catalogue row (a row is implemented in both suites under one id by the same kind of test; here the clients differ and the
 // definition is the shared part), so the honesty check does not count it; the file is the single place the assertions live.
 
+// --8<-- [start:remote-load-scenario]
 func sharedScenario(t *testing.T) *remotev1.ScenarioDefinition {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("..", "contracts", "cross-client.textproto"))
@@ -28,7 +29,9 @@ func sharedScenario(t *testing.T) *remotev1.ScenarioDefinition {
 	}
 	return d
 }
+// --8<-- [end:remote-load-scenario]
 
+// --8<-- [start:remote-run-test]
 func TestCrossClient_franzGoRunsTheSharedScenarioAndEveryAssertionOfItPasses(t *testing.T) {
 	f := newFixture(t)
 	d := sharedScenario(t)
@@ -55,3 +58,4 @@ func TestCrossClient_franzGoRunsTheSharedScenarioAndEveryAssertionOfItPasses(t *
 		t.Logf("shared scenario digest %s", run.GetProvenance().GetDigest())
 	}
 }
+// --8<-- [end:remote-run-test]

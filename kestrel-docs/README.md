@@ -21,9 +21,21 @@ Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **P
 | `buf lint` of the schemas | `protoLint` (rules in `kestrel-protocol/buf.yaml`) |
 | a wire-incompatible schema change against `main` | `protoBreaking` (`buf breaking`, `WIRE_JSON`; needs `origin/main`, or `-Pkestrel.docs.breakingAgainst=<buf input>`) |
 | a broken link, anchor or navigation entry | `docsSite` (`mkdocs build --strict`) |
-| a missing entry point, or a local link or resource of the built site that does not resolve | `docsVerify` |
+| a missing entry point, or a local link, fragment (authored pages) or resource of the built site that does not resolve | `docsVerify` |
+| a missing, duplicated or malformed snippet region, an include that resolves to nothing, a snippet source CI does not run, or code written in a guide page | `docsSnippets` (`scripts/check_snippets.py`) |
+| a regression in any of those checks | `docsTest` (`scripts/tests/`, run on every `docs`) |
 
 A deliberate, owner-approved break of a Proposed message is recorded as a reviewed `breaking.ignore_only` entry in `kestrel-protocol/buf.yaml`, in the same PR, with its reference.
+
+## Code samples in the guide
+
+No code is written in a guide page. A sample is a named region of a canonical source file that CI compiles and runs,
+delimited by `--8<-- [start:name]` and `--8<-- [end:name]` in a comment, and included with
+`--8<-- "<repo-relative path>:name"` in a fenced block (MkDocs `pymdownx.snippets`). `snippet-sources.txt` lists the
+sources; `docsStage` copies them verbatim into the staged tree, `check_snippets.py` validates the regions and every
+include, and `mkdocs build --strict` fails on a missing file. To show new code, mark a region in a test that CI already
+runs, add the file to `snippet-sources.txt` and include it; never paste code into a page. A documentation-only change
+cannot skip the tests that run the examples: the CI job `docs-examples-gate` requires the jobs that run them.
 
 ## Output
 
@@ -48,6 +60,7 @@ Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with h
 | `../docs/index.md`, `../docs/reference/` | the few authored pages that introduce the surfaces; they describe scope and point at the ADRs, and list no API element |
 | `tools/` | the Go module that pins Buf and protoc-gen-doc |
 | `requirements.in`, `requirements.txt` | the Python toolchain; `requirements.txt` is `uv pip compile --generate-hashes --universal --python-version 3.11 requirements.in` |
-| `scripts/` | the site verification and the manifest |
+| `scripts/` | the site verification, the snippet check, the manifest, and the tests of the checks (`scripts/tests/`) |
+| `snippet-sources.txt` | the canonical sources the guide shows code from |
 
 Publication is not configured here: the site is built and uploaded as a CI artifact only.

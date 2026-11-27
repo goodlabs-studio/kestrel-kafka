@@ -176,7 +176,8 @@ public interface RetainedResponseContract extends ObservationFixture {
             session.faults().arm(rule);
             this.peer = traffic.start(session, api);
             this.rule = rule;
-            this.withheld = probe.awaitFirst(ScenarioEvent.ResponseWithheld.class, timeout).orElseThrow(() -> new AssertionError(
+            // The probe may be shared by several rounds of a test: the withholding awaited is the one of this rule, never an earlier round's.
+            this.withheld = probe.awaitFirst(ScenarioEvent.ResponseWithheld.class, w -> w.ruleId().equals(rule.id()), timeout).orElseThrow(() -> new AssertionError(
                     api + ": the withholding of " + rule.id() + " was never recorded; trace: " + probe.events()));
             ScenarioEvent.RequestObserved request = probe.events().stream()
                     .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.requestId().equals(withheld.requestId()))

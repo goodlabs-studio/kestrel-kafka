@@ -53,6 +53,7 @@ func (f *fixture) createRunOn(key string, d *remotev1.ScenarioDefinition, target
 	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target})
 }
 
+// --8<-- [start:remote-run-helpers]
 func (f *fixture) createRun(t *testing.T, key string, d *remotev1.ScenarioDefinition) string {
 	t.Helper()
 	op, err := f.createRunRaw(key, d)
@@ -113,6 +114,7 @@ func (f *fixture) signalWorkload(t *testing.T, id string) *remotev1.Run {
 	}
 	return run
 }
+// --8<-- [end:remote-run-helpers]
 
 func (f *fixture) cancelRun(t *testing.T, id string) *remotev1.Run {
 	t.Helper()

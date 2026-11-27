@@ -1,0 +1,200 @@
+# Quickstart: test a Kafka producer's resilience from Java and JUnit
+
+This page takes you from nothing to a passing JUnit test in which an **unmodified Apache Kafka producer** is answered
+with a retriable error and has to recover, and to the two ways such a test fails. Everything you run here is an
+excerpt or a complete file of a test that KESTREL's own CI compiles and runs; see
+[how the examples are kept true](#how-these-examples-are-kept-true).
+
+KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a *pin* (see below).
+
+## What you will build
+
+A test that, with a single-broker cluster and a topic `orders`:
+
+1. injects a retriable `NOT_LEADER_OR_FOLLOWER` error on the first Produce request;
+2. runs your producer, which retries as an application normally does;
+3. checks the evidence recorded by the cluster (the fault was applied once, and the client sent the Produce again)
+   and the application's own view (every record was acknowledged);
+4. passes only if both hold.
+
+## Prerequisites
+
+| Need | Why |
+|---|---|
+| Java 17 or later (`JAVA_HOME` set) | the KESTREL artifacts target Java 17 |
+| Gradle 8.x (or the Gradle wrapper of your project) | the build below is a Gradle build |
+| `bash`, `tar` and `sha256sum` or `shasum` | the pin script uses them (on Windows, Git Bash) |
+| A KESTREL pin: an archive, its version and its SHA-256 | how KESTREL reaches you until it is published |
+
+You do **not** need Go, Docker or a Kafka installation: the test backend (a Kafka protocol simulator, `kfake`) ships
+inside the pin as a per-platform executable that KESTREL extracts, verifies and starts for you, and stops when the
+test run ends.
+
+A pin is produced by the KESTREL maintainers (see [Pinned consumption](../../development/pinned-consumption.md) for
+what it is, how it is produced and its limits: it is not a release, it is not signed, and only `linux-amd64` is
+exercised by KESTREL's CI). That page is the authority on the commands below.
+
+## 1. Obtain KESTREL from the pin
+
+Vendor [`kestrel-pin.sh`](../../../kestrel-consumer-acceptance/pin/kestrel-pin.sh) into your project, then:
+
+```sh
+bash kestrel-pin.sh consume --archive kestrel-pinned-<version>.tar.gz --version <version> --sha256 <64 hex digits> --into build/kestrel
+```
+
+The last line printed is `repo=build/kestrel/repo`: a Maven repository that holds only KESTREL. The script verifies
+the archive's SHA-256 and every file in it, and leaves nothing behind if anything fails.
+
+## 2. The build
+
+A consumer project is an ordinary Gradle project. This is the one KESTREL's packaged-consumer acceptance test uses.
+
+```kotlin title="settings.gradle.kts (complete file)"
+--8<-- "kestrel-consumer-acceptance/settings.gradle.kts"
+```
+
+```kotlin title="build.gradle.kts (excerpt of the acceptance project's build)"
+--8<-- "kestrel-consumer-acceptance/build.gradle.kts:consumer-build"
+```
+
+```kotlin title="build.gradle.kts (excerpt: compiler and test task settings)"
+--8<-- "kestrel-consumer-acceptance/build.gradle.kts:consumer-tasks"
+```
+
+The two excerpts belong in the same `build.gradle.kts`, in this order. The KESTREL dependencies are `kestrel-core`,
+`kestrel-junit5` (the JUnit adapter), `kestrel-backend-kfake` and the platform's sidecar artifact. Your system under
+test is the ordinary `kafka-clients` dependency.
+
+The complete file the acceptance project uses also sets up its isolation checks, which you do not need:
+
+??? example "The acceptance project's complete build.gradle.kts"
+
+    ```kotlin title="build.gradle.kts (complete file)"
+    --8<-- "kestrel-consumer-acceptance/build.gradle.kts"
+    ```
+
+## 3. The test
+
+Save the following as `src/test/java/example/consumer/PackagedScenarioTest.java`. It is a **complete file**: it
+compiles against the dependencies above with no other class.
+
+??? example "Complete test file (about 270 lines): the four tests and their helpers"
+
+    ```java title="PackagedScenarioTest.java (complete file)"
+    --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java"
+    ```
+
+The rest of this page walks through its parts as excerpts. They are lines of that file, not separate code.
+
+### The application under test
+
+An ordinary Kafka producer that retries, wrapped as a *workload* that records how each record ended:
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:workload"
+```
+
+`WorkloadDriver` receives the bootstrap servers of the KESTREL cluster. Point your own client at them the way you
+would at any Kafka cluster.
+
+### The fault and the scenario
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:scenario-recovers"
+```
+
+The rule matches the **first** Produce request for `orders` partition 0 and answers it with
+`NOT_LEADER_OR_FOLLOWER` *before the broker applies it*, so no record is written by that attempt. The second step
+waits until the client has sent a Produce again.
+
+### What to assert
+
+A fault alone proves nothing. Two assertions judge the run, one on the recorded protocol evidence and one on what
+the application saw:
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:assertion-protocol"
+```
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:assertion-application"
+```
+
+### The test itself
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-passes"
+```
+
+`@Kestrel(backend = "kfake")` on the class makes the JUnit extension own the backend registry, and `Scenarios` is
+injected into the test method. The extension starts the sidecar the first time it is needed and stops it, with
+every cluster still open, when the test run ends. You do not start or stop anything yourself.
+
+## 4. Run it
+
+```sh
+gradle test -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
+```
+
+(Use `./gradlew` if your project has the wrapper.) The test report is under `build/reports/tests/test/index.html`.
+A passing run ends with `BUILD SUCCESSFUL` and the four tests of the file passed.
+
+## What a result means
+
+Only **`Passed`** is success. The JUnit adapter maps every other outcome to a test that does not pass, and says why:
+
+| Outcome | What the adapter does | Meaning |
+|---|---|---|
+| `Passed` | the test passes | the scenario ran and **every** assertion held |
+| `Failed` | throws `ScenarioFailedError` | the scenario ran and an assertion did not hold |
+| `Unsupported` | throws `ScenarioNotVerifiedError` | the backend cannot honour something the scenario needs; nothing was proven |
+| `Inapplicable` | fails (or aborts, if you choose) | the scenario does not apply to the Kafka version you target |
+| `Invalid` | fails | the scenario is mis-defined; never skippable |
+| infrastructure error | fails | the backend could not start (for example, no sidecar) |
+
+The next two tests of the same file show the first two failure paths.
+
+A producer that does **not** retry loses the first record, so the application assertion fails and the test fails
+with the record that was lost:
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-fails"
+```
+
+A scenario that needs a fault the backend does not provide is **not** a pass, and the message names what is missing:
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-unsupported"
+```
+
+If your suite must run on backends with different capabilities, you may choose to turn an unsupported scenario into
+an explicit JUnit *abort*, which is reported as skipped and is never a pass:
+
+```java title="PackagedScenarioTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-skip"
+```
+
+## Common problems
+
+* **`kestrel.staging is not set` or `kestrel.version is not set`** - pass both `-P` properties to Gradle.
+* **A KESTREL artifact cannot be resolved** - the build resolves the group `studio.goodlabs.kafka.kestrel` only from
+  `build/kestrel/repo`; check that the pin was consumed and the version matches.
+* **`no kestrel sidecar is packaged for ...`** - the pin does not cover your operating system or architecture
+  (`KESTREL_PIN_PLATFORM` overrides detection; see [Pinned consumption](../../development/pinned-consumption.md)).
+* **A scenario is `Unsupported`** - read the message: it names the missing capability. See
+  [Capabilities and unsupported operations](../concepts/capabilities.md) and the
+  [unsupported-capabilities recipe](../recipes/unsupported-capabilities.md).
+
+## How these examples are kept true
+
+The code above is not written in this page. Each block is extracted verbatim from
+[`PackagedScenarioTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java)
+and [`build.gradle.kts`](../../../kestrel-consumer-acceptance/build.gradle.kts), which KESTREL's CI compiles and runs
+against the packaged artifacts (`./gradlew :kestrel-dist:acceptConsumer`). If the public API changes incompatibly, the
+file stops compiling and CI fails; the page cannot drift from it.
+
+## Next
+
+* [Recipes](../recipes/index.md): the same test as problem-oriented recipes.
+* [Core concepts](../concepts/index.md): scenarios, faults, evidence, outcomes.
+* [Java consumer API reference](../../reference/java-api.md).

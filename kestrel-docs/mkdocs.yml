@@ -37,6 +37,13 @@ markdown_extensions:
   - toc:
       permalink: true
   - pymdownx.superfences
+  - pymdownx.details
+  # Code in the guide is never written in a page: it is a named region of a canonical source that CI compiles and runs
+  # (#267). A missing file fails the build here; scripts/check_snippets.py also fails a missing or malformed region.
+  - pymdownx.snippets:
+      base_path: build/docs/stage/snippets-src
+      check_paths: true
+      dedent_subsections: true
 
 validation:
   omitted_files: info
@@ -44,34 +51,51 @@ validation:
   unrecognized_links: warn
   anchors: warn
 
-# The generated references are static trees (Javadoc) and Markdown pages (the protobuf reference). Nothing here
+# The guide leads (what a Kafka developer wants to do); the references follow; everything about how KESTREL is built is
+# last. The generated references are static trees (Javadoc) and Markdown pages (the protobuf reference). Nothing here
 # lists an API element: only the entry points of the generated trees are named.
 nav:
   - Home: index.md
-  - Reference:
+  - What can I test?: guide/what-can-i-test.md
+  - Getting started:
+      - "Quickstart: Java and JUnit": guide/getting-started/java.md
+      - "Quickstart: remote control": guide/getting-started/remote.md
+  - Testing recipes:
+      - Recipes: guide/recipes/index.md
+      - Producer recovers from a retriable error: guide/recipes/producer-recovers.md
+      - Detect a producer that does not recover: guide/recipes/producer-does-not-recover.md
+      - Verify the fault was applied: guide/recipes/verify-fault-applied.md
+      - Unsupported capabilities: guide/recipes/unsupported-capabilities.md
+      - A complete remote-control scenario: guide/recipes/remote-scenario.md
+  - Core concepts:
+      - Overview: guide/concepts/index.md
+      - Scenarios and steps: guide/concepts/scenarios.md
+      - Cluster and topics: guide/concepts/cluster.md
+      - Fault rules: guide/concepts/faults.md
+      - Capabilities and unsupported operations: guide/concepts/capabilities.md
+      - Observations and evidence: guide/concepts/evidence.md
+      - Assertions and outcomes: guide/concepts/outcomes.md
+      - Lifecycle, cleanup and concurrency: guide/concepts/lifecycle.md
+  - API reference:
       - Overview: reference/index.md
-      - Java consumer API:
-          - Scope: reference/java-api.md
+      - Java consumer API: reference/java-api.md
       - Remote consumer API (kestrel.remote.v1):
           - Scope and status: reference/remote-api.md
           - Schema reference (generated): generated/proto/remote-v1/remote-v1.md
-      - Backend SPI and adapters:
-          - Scope: reference/backend-spi.md
-      - Remote host (Java):
-          - Scope: reference/remote-host.md
+  - Advanced and internal:
+      - Backend SPI and adapters: reference/backend-spi.md
+      - Remote host (Java): reference/remote-host.md
       - Internal sidecar protocol (kestrel.control.v1):
           - Scope and status: reference/sidecar-protocol.md
           - Schema reference (generated): generated/proto/control-v1/control-v1.md
-  - Architecture:
-      - Overview: ARCHITECTURE.md
+      - Architecture: ARCHITECTURE.md
       - Architecture decisions: adr/README.md
-  - Policy:
       - Project principles: policy/PROJECT_PRINCIPLES.md
       - Architecture policy: policy/ARCHITECTURE.md
       - API design: policy/API_DESIGN.md
       - Development method: policy/DEVELOPMENT_METHOD.md
-  - Development:
       - AI-assisted workflow: development/ai-workflow.md
       - Pinned consumption: development/pinned-consumption.md
+      - Usability findings from the guide: development/docs-usability-findings.md
       - Releasing: RELEASING.md
       - Changes before the first release: development/pre-release-changes.md

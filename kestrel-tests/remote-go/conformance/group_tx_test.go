@@ -395,6 +395,7 @@ func armProduceError(rule string, code int32, occurrence uint32) *remotev1.Scena
 	return &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: spec}}}
 }
 
+// --8<-- [start:remote-franz-go-workload]
 // produceRetrying is one unmodified franz-go produce whose error, if any, the caller sees (franz-go retries retriable errors itself).
 func produceRetrying(t *testing.T, bootstrap string) error {
 	t.Helper()
@@ -408,6 +409,7 @@ func produceRetrying(t *testing.T, bootstrap string) error {
 	defer cancel()
 	return cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr()
 }
+// --8<-- [end:remote-franz-go-workload]
 
 func TestC112_aRunJudgesRecoveryOnTheTraceOfARealRetryingClientPassesWhenItGotACleanResponseAfterTheFaultFailsWhenItNeverDidAndIsNeverAPassForAFaultThatNeverApplied(t *testing.T) {
 	f := newFixture(t)

@@ -9,6 +9,7 @@
 # The fault: the first Produce of t-0 is answered NOT_LEADER_OR_FOLLOWER (6) before it is applied, a retriable error. A client
 # that retries is answered cleanly afterwards.
 
+# --8<-- [start:remote-scenario-definition]
 schema_version: 1
 name: "cross-client-retry-after-a-retriable-error"
 cluster {
@@ -31,3 +32,4 @@ assertions { fault_applied { rule_id: "r1" exactly: 1 } }
 assertions { recovery { rule_id: "r1" api_key: 0 within_millis: 30000 } }
 deadline_millis: 120000
 external_workload: true
+# --8<-- [end:remote-scenario-definition]
