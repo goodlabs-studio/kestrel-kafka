@@ -6,7 +6,7 @@ consumer of the remote API (ORKA's harness, for one) takes the client and messag
 
 - The files are generated: `./gradlew :kestrel-tests:remote-go:generateRemoteBindings` writes them and
   `:kestrel-tests:remote-go:checkRemoteBindings` fails the build when they are stale. Never edit them by hand.
-- The API is **Proposed** (ADR-0017): its messages may still change incompatibly, and the module carries no compatibility promise.
+- The API is **Experimental** and pre-1.0 (ADR-0017 accepted it, the extensions on 2026-11-27): its messages may still change incompatibly, and the module carries no compatibility promise.
 - **Not published.** No version is tagged and nothing is pushed to a module proxy: a consumer resolves it through a `replace` to a
   checkout or to the contents of a development pin until publication is authorised (#122). A permanent module version, and a pin
   hosted at a stable address, wait for that decision.

@@ -11,7 +11,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
  * The mapping between the remote connection-rule messages and the domain's {@link ConnectionRule} (ADR-0017, "Decisions for
- * review (connection rules)", Proposed). Like {@link RemoteFaults}, nothing is defaulted: a count, a byte boundary or a
+ * review (connection rules)"). Like {@link RemoteFaults}, nothing is defaulted: a count, a byte boundary or a
  * release bound that is not set is refused {@code INVALID_ARGUMENT} (0 is a real boundary for an output stall, so the fields
  * are {@code optional}), a stall without its bound is refused because a stall can never leak, and an action this host does not
  * know is refused rather than read as another one. The domain's own checks (a count of 1 to 1000, a bound of 1 ms to 60 s) are

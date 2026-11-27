@@ -431,7 +431,7 @@ final class Fingerprint {
     }
 
     /**
-     * The identity of a scenario definition (D9, Proposed): every field that decides what the run does, in a fixed order, with
+     * The identity of a scenario definition (D9): every field that decides what the run does, in a fixed order, with
      * maps sorted, the order of steps and assertions kept (it is meaning), a topic list sorted like a session's, and nothing
      * that is not part of the definition. Never the serialised bytes, which differ across languages and library versions
      * and carry unknown fields. Versioned, so two versions never compare equal by accident.

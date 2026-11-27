@@ -12,7 +12,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C209 to C211 (#56, Proposed): the group scope of a batched request, a partial error of code -1 and the pending-request predicate,
+// C209 to C211 (#56): the group scope of a batched request, a partial error of code -1 and the pending-request predicate,
 // over the remote protocol against the real sidecar.
 
 func openWithTopic(t *testing.T, f *fixture, partitions uint32) *remotev1.Opened {
@@ -278,7 +278,7 @@ func TestC211_aRuleThatAsksForARequestAlreadyPendingAnswersAParkedFetchWhenDataA
 	}
 }
 
-// C212 (#56, Proposed): a held request that is answered with an error when it is released, over the remote protocol, against the real
+// C212 (#56): a held request that is answered with an error when it is released, over the remote protocol, against the real
 // sidecar and an unmodified client.
 func TestC212_aHoldMayAnswerWithAnErrorWhenReleasedTheRequestIsNeverAppliedAndTheClientIsToldTheErrorWhileACodeWithoutACellIsRefusedNamingIt(t *testing.T) {
 	f := newFixture(t)

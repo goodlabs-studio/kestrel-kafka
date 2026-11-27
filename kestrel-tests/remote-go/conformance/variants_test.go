@@ -10,7 +10,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The variant and definition provenance rows of the shared contract (C95 to C98; D8-15, D8-19, Proposed): a real host, the real
+// The variant and definition provenance rows of the shared contract (C95 to C98; D8-15, D8-19): a real host, the real
 // kfake sidecar and an unmodified Kafka client for the traffic. The Java suite implements the same ids.
 
 func u32p(n uint32) *uint32 { return &n }

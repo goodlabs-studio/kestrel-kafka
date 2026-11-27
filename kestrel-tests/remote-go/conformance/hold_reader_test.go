@@ -6,7 +6,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The reader row of the hold contract (C67, C2b, Proposed): how a Go consumer reads a hold resolution and the outcome of a
+// The reader row of the hold contract (C67, C2b): how a Go consumer reads a hold resolution and the outcome of a
 // release, asserted on crafted messages so that an older or newer schema is represented without a second host.
 
 type holdReading int

@@ -105,7 +105,7 @@ final class RemoteReader {
                 && detail.getKind() != RemoteProto.ErrorKind.ERROR_KIND_UNSPECIFIED;
     }
 
-    // ---- state witnesses (B4b, Proposed): tier 2 for the answer, the value and the guarantee ---------------------------
+    // ---- state witnesses (B4b): tier 2 for the answer, the value and the guarantee ---------------------------
 
     /** What a consumer concludes about a witness it received. */
     enum WitnessReading {
@@ -177,7 +177,7 @@ final class RemoteReader {
                 && guarantee != RemoteProto.StateGuarantee.STATE_GUARANTEE_UNSPECIFIED;
     }
 
-    // ---- faults (B5, Proposed): tier 2 for a wait result, a fault state and a disarm report ---------------------------------
+    // ---- faults (B5): tier 2 for a wait result, a fault state and a disarm report ---------------------------------
 
     /** What a consumer concludes about a wait on a fault. */
     enum FaultWaitReading {
@@ -533,7 +533,7 @@ final class RemoteReader {
         return true;
     }
 
-    // ---- scenario runs (D9, Proposed) ----------------------------------------------------------------------------------
+    // ---- scenario runs (D9) ----------------------------------------------------------------------------------
 
     /** What a consumer concludes about a received run. */
     enum RunReading {
@@ -576,7 +576,7 @@ final class RemoteReader {
         }
     }
 
-    // ---- the run event stream (D9-09, D9-10; Proposed) ------------------------------------------------------------------
+    // ---- the run event stream (D9-09, D9-10) ------------------------------------------------------------------
 
     /** What a consumer concludes about the events of a run stream it has read. */
     enum RunStreamResult {

@@ -20,7 +20,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
  * The mapping between the remote witness messages and the domain's {@link StateRequest} and {@link StateSnapshot}
- * (B4b, Proposed). No semantics live here beyond the representation rules of the schema: nothing is defaulted (an
+ * (B4b). No semantics live here beyond the representation rules of the schema: nothing is defaulted (an
  * absent frontier, last stable offset, key or value stays absent), a request that does not say what it asks is refused
  * {@code INVALID_ARGUMENT} and never read as a default, and a domain value this mapping does not know is reported as an
  * infrastructure failure, never as a present witness.

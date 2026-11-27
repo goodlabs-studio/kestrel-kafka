@@ -10,7 +10,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The transaction state witness rows of the shared contract (C155, C156; Proposed, witness.query.transaction-state.v1): a real host,
+// The transaction state witness rows of the shared contract (C155, C156; witness.query.transaction-state.v1): a real host,
 // the real kfake sidecar and an unmodified franz-go transactional client. The sidecar reads the state by putting a request to its own
 // cluster; the client never sees it. The Java suite implements the same ids against a scripted backend.
 

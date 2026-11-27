@@ -24,7 +24,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// G4 item 6 (host death), rows C71 and C72 (Proposed). The host is a child process; here it is killed hard, with no signal
+// G4 item 6 (host death), rows C71 and C72. The host is a child process; here it is killed hard, with no signal
 // handler, no shutdown hook and no chance to end its owner's input, while a client has an open session, an armed rule and
 // calls in flight. What a client of a dead host may rely on is stated by the row: every pending call fails closed and
 // within its deadline, with the transport's unavailable status and no typed result, so it can never be read as a success,

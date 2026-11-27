@@ -12,7 +12,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
  * The mapping between the remote security messages and the domain's {@link ClusterSecurity} (ADR-0017, "Decisions for
- * review (session security)", Proposed). The private key and the passwords are write-only: this class reads them once, to
+ * review (session security)"). The private key and the passwords are write-only: this class reads them once, to
  * build the domain value, and writes none of them anywhere; what it returns to the wire is {@link #opened}, the public part
  * only. A value the host does not know (an unspecified or unknown mechanism, resource, pattern or operation) is refused, never
  * read as another one, and no message built here names a secret.

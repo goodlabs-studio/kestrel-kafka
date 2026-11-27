@@ -17,7 +17,7 @@ func withTimes(rule *remotev1.FaultRuleSpec, times *int32) *remotev1.FaultRuleSp
 	return rule
 }
 
-// The rule lifetime row of the shared consumer contract (C149, Proposed): a rule that fires for more than one matching request.
+// The rule lifetime row of the shared consumer contract (C149): a rule that fires for more than one matching request.
 func TestC149_aRuleLifetimeIsArmedAsStatedFiresForTheRequestsItNamesAndAZeroOrNegativeCountIsRefusedBeforeAnyRecord(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")

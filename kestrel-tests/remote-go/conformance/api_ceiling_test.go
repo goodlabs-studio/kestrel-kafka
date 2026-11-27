@@ -13,7 +13,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The version ceiling row of the shared consumer contract (C147, Proposed): a ceiling lowers what a broker ADVERTISES in
+// The version ceiling row of the shared consumer contract (C147): a ceiling lowers what a broker ADVERTISES in
 // ApiVersions and nothing else, read by hand on the wire so no client library clamps what is sent.
 
 func ceilingStep(broker, api, max *int32) *remotev1.MutateStep {

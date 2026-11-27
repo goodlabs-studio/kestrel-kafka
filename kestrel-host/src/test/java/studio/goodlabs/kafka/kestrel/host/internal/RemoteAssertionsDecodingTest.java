@@ -20,7 +20,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
- * The decoding of the evidence assertions and mutations of a definition (S10a, Proposed): every assertion of the wire becomes the
+ * The decoding of the evidence assertions and mutations of a definition (S10a): every assertion of the wire becomes the
  * domain's own oracle, with the witnesses it reads, so what a run judges is exactly what the Java engine judges. The oracles over
  * the workload report and the log (no loss, no unjustified duplicates, fault effectiveness) cannot be driven to a pass against
  * kfake, which does not serve the log, so their mapping is checked here and their refusals in the shared rows.

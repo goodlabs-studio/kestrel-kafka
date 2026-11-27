@@ -27,7 +27,7 @@ KESTREL has two consumer API surfaces (the Java API and the versioned remote API
 
 ## Not decided
 
-Publication and hosting, how versions of the documentation are kept per release, and whether `buf breaking` should become stricter (FILE) once the remote schema leaves Proposed.
+Publication and hosting, how versions of the documentation are kept per release, and whether `buf breaking` should become stricter (FILE) once the remote schema leaves Experimental (pre-1.0).
 
 ## Verified by
 

@@ -13,7 +13,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C200 and C201 (#56, G12 and G13, Proposed): the Metadata, Fetch, Produce and administrative response patches over the remote
+// C200 and C201 (#56, G12 and G13): the Metadata, Fetch, Produce and administrative response patches over the remote
 // protocol, against the real sidecar and with requests written by hand, so no client interprets, retries or corrects an answer.
 // These two rows are the slice's own range (C200 and up), apart from the rows other changes add in the C16x range.
 

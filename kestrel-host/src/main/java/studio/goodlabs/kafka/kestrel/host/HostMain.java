@@ -23,7 +23,7 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * surface only (no state witness API), which is what a consumer of an older host sees; {@code --no-faults} starts a host
  * without the fault API, which is the surface before B5; {@code --no-holds} starts a host with the fault API but without the
  * hold actions, the release of a hold and the wait for its resolution, which is the fault surface before C2b.
- * {@code --no-scenarios} starts a host without the scenario-run service (D9, Proposed), which is the surface before it;
+ * {@code --no-scenarios} starts a host without the scenario-run service (D9), which is the surface before it;
  * {@code --max-runs N}, {@code --max-concurrent-runs N} and {@code --max-definition-bytes N}, {@code --max-run-events N} and {@code --max-run-streams N} lower its advertised limits.
  */
 public final class HostMain {

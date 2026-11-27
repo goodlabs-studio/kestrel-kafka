@@ -10,7 +10,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The scenario-composition rows of the shared contract (C84 to C89; S9b, D8 and D9, Proposed): a real host, the real kfake
+// The scenario-composition rows of the shared contract (C84 to C89; S9b, D8 and D9): a real host, the real kfake
 // sidecar and an unmodified Kafka client for the traffic. The Java suite implements the same ids.
 
 func u64(n uint64) *uint64 { return &n }

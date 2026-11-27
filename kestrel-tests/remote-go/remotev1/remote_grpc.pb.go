@@ -5,12 +5,14 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
-// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
-// release of a hold and the hold events, and (D9, Proposed) the Scenarios service that runs a portable scenario definition
-// as a run. Topology and the run observation stream are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
-// before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
-// (B4b)" and "Decisions for review (B5)").
+// await, Operation.Get, and (additive) the State service that reads a state witness (B4b) and the Faults
+// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b) the hold actions, the
+// release of a hold and the hold events, and (D9) the Scenarios service that runs a portable scenario definition
+// as a run, the Cluster service (mutations, including a mutation as a rule's action through apply_mutation), the run event stream
+// and the witness reads of group state and topology. There is no separate topology resource. The whole schema is ACCEPTED by
+// ADR-0017 as the EXPERIMENTAL, pre-1.0 kestrel.remote.v1 (baseline 2026-11-23, extensions of 2026-11-27): accepted is not stable,
+// and it may still change by a reviewed, owner-approved change; the sections of ADR-0017 titled "Decisions for review (...)" keep
+// those titles so references stay valid.
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -729,12 +731,12 @@ type FaultsClient interface {
 	GetFault(ctx context.Context, in *GetFaultRequest, opts ...grpc.CallOption) (*FaultStatus, error)
 	// The rules armed through this service and not known to be disarmed. A read.
 	ListFaults(ctx context.Context, in *ListFaultsRequest, opts ...grpc.CallOption) (*ListFaultsResponse, error)
-	// C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+	// C2b. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
 	// conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
 	// reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
 	// sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
 	ReleaseHold(ctx context.Context, in *ReleaseHoldRequest, opts ...grpc.CallOption) (*Operation, error)
-	// ---- Connection rules (ADR-0017, "Decisions for review (connection rules)", Proposed; feature fault.connection.v1) ----
+	// ---- Connection rules (ADR-0017, "Decisions for review (connection rules)"; feature fault.connection.v1) ----
 	// A connection rule acts on the next N accepted connections, not on a request: it has no API key, no phase, no RuleMatched
 	// and no FaultApplied. Its rule id shares the namespace and the conflict boundary of request rules. DisarmAllFaults and
 	// ListFaults do NOT cover connection rules (the ledger of this family is its own); a session close ends every one.
@@ -899,12 +901,12 @@ type FaultsServer interface {
 	GetFault(context.Context, *GetFaultRequest) (*FaultStatus, error)
 	// The rules armed through this service and not known to be disarmed. A read.
 	ListFaults(context.Context, *ListFaultsRequest) (*ListFaultsResponse, error)
-	// C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+	// C2b. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
 	// conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
 	// reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
 	// sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
 	ReleaseHold(context.Context, *ReleaseHoldRequest) (*Operation, error)
-	// ---- Connection rules (ADR-0017, "Decisions for review (connection rules)", Proposed; feature fault.connection.v1) ----
+	// ---- Connection rules (ADR-0017, "Decisions for review (connection rules)"; feature fault.connection.v1) ----
 	// A connection rule acts on the next N accepted connections, not on a request: it has no API key, no phase, no RuleMatched
 	// and no FaultApplied. Its rule id shares the namespace and the conflict boundary of request rules. DisarmAllFaults and
 	// ListFaults do NOT cover connection rules (the ledger of this family is its own); a session close ends every one.
@@ -1271,7 +1273,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Proposed (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
+// Accepted (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
 // of the Java ClusterMutationPort. A mutation takes effect on the cluster outside the request path of any rule, so it is never
 // observed or counted by one; what it did is read through a witness and the trace.
 type ClusterClient interface {
@@ -1304,7 +1306,7 @@ func (c *clusterClient) ExecuteMutation(ctx context.Context, in *ExecuteMutation
 // All implementations must embed UnimplementedClusterServer
 // for forward compatibility.
 //
-// Proposed (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
+// Accepted (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
 // of the Java ClusterMutationPort. A mutation takes effect on the cluster outside the request path of any rule, so it is never
 // observed or counted by one; what it did is read through a witness and the trace.
 type ClusterServer interface {
@@ -1413,13 +1415,13 @@ type ScenariosClient interface {
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*Run, error)
-	// The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+	// The run's own events (D9-09, D9-10; feature `scenario.events.v1`), from a cursor, live until the run is
 	// TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
 	// terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
 	// retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
 	// event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
 	StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error)
-	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; Proposed, feature `scenario.report.v1`; before
+	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
 	// went: the terminal outcome, the verdict assertions and, separately, the diagnostic ones, what became of each step, the variant
 	// that was selected, the definition provenance (what was run) and the execution provenance (where; public, never a secret), and
@@ -1543,13 +1545,13 @@ type ScenariosServer interface {
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	CancelRun(context.Context, *CancelRunRequest) (*Run, error)
-	// The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+	// The run's own events (D9-09, D9-10; feature `scenario.events.v1`), from a cursor, live until the run is
 	// TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
 	// terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
 	// retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
 	// event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
 	StreamRunEvents(*StreamRunEventsRequest, grpc.ServerStreamingServer[RunEvent]) error
-	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; Proposed, feature `scenario.report.v1`; before
+	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
 	// went: the terminal outcome, the verdict assertions and, separately, the diagnostic ones, what became of each step, the variant
 	// that was selected, the definition provenance (what was run) and the execution provenance (where; public, never a secret), and

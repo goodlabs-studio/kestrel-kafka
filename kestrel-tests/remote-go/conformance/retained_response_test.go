@@ -15,7 +15,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C206 to C208 (#56, Proposed): the retention of a withheld response across the peer's close (ORKA G07, ADR-0015 amendment) over
+// C206 to C208 (#56): the retention of a withheld response across the peer's close (ORKA G07, ADR-0015 amendment) over
 // the remote protocol, against the real host and the real kfake sidecar. A raw TCP peer sends one Metadata request and decides how
 // its end ends (closed in order, half closed, reset); the delivery of the release and the finished complete trace are what is read.
 

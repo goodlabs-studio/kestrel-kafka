@@ -6,7 +6,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// Response capture and replay of the shared consumer contract (C160, Proposed): a capture keeps the genuine answer of one request and
+// Response capture and replay of the shared consumer contract (C160): a capture keeps the genuine answer of one request and
 // delivers it unchanged, a replay answers a later request with that snapshot while the cluster has moved on.
 
 func snapshotPatchSpec(capture bool, snapshot *string) *remotev1.ResponsePatchSpec {

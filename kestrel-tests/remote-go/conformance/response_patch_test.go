@@ -8,7 +8,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The response patch row of the shared consumer contract (C150, Proposed): a rule changes only what one answer reports.
+// The response patch row of the shared consumer contract (C150): a rule changes only what one answer reports.
 
 func metadataPatchRule(id string, phase remotev1.RequestPhase, patches ...*remotev1.ResponsePatchSpec) *remotev1.FaultRuleSpec {
 	api := int32(3)

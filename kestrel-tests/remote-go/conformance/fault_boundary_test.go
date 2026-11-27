@@ -19,7 +19,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The refusals, boundaries, cancellation and failure rows of the fault contract (C44 to C53, B5, Proposed). The rows that
+// The refusals, boundaries, cancellation and failure rows of the fault contract (C44 to C53, B5). The rows that
 // need a backend that fails (an effect-unknown arm, a disarm that cannot be done) are produced on the real sidecar by ending
 // its process under the host.
 

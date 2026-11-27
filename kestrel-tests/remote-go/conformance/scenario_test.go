@@ -13,7 +13,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The scenario-run rows of the shared contract (C74 to C83, D9, Proposed): a real host, the real kfake sidecar and an
+// The scenario-run rows of the shared contract (C74 to C83, D9): a real host, the real kfake sidecar and an
 // unmodified Kafka client for the traffic. A run advances on its own thread and the surface has no run stream (D9-09 is not
 // built), so a test learns that it advanced only by reading it again; awaitRun's bound is a failure, never a pause.
 

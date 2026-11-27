@@ -10,7 +10,7 @@ import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
- * The concurrency slot of a run is released before its terminal state can be seen (D9, Proposed). A client that reads a run
+ * The concurrency slot of a run is released before its terminal state can be seen (D9). A client that reads a run
  * as terminal and immediately creates the next one, under a cap of one, must never be refused for the run that just ended.
  * It was: the run became visible as terminal under its own monitor and the slot was released only after leaving it, so a
  * reader could win the race (an intermittent CI failure of the Go form of contract row C80, "1 runs are active").

@@ -28,7 +28,7 @@ import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
- * The runs of a host (D9, Proposed): a run is a resource of its own, owned by the principal, executed by the step engine on
+ * The runs of a host (D9): a run is a resource of its own, owned by the principal, executed by the step engine on
  * a bounded executor, and retained in memory for the host's life (never evicted, never durable).
  *
  * <p>Admission of a creation (the key lookup, the caps and the reservation) is one step under {@link #lock}, which never

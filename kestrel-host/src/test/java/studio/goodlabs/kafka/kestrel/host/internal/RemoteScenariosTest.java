@@ -14,7 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
- * The mapping of a run's outcome and the identity of a definition (D9, Proposed). The outcome mapping is exhaustive over the
+ * The mapping of a run's outcome and the identity of a definition (D9). The outcome mapping is exhaustive over the
  * domain's sealed hierarchy, so a new kind of outcome fails this build instead of being mapped by accident or read as a pass.
  */
 class RemoteScenariosTest {

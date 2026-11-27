@@ -5,12 +5,14 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
-// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
-// release of a hold and the hold events, and (D9, Proposed) the Scenarios service that runs a portable scenario definition
-// as a run. Topology and the run observation stream are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
-// before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
-// (B4b)" and "Decisions for review (B5)").
+// await, Operation.Get, and (additive) the State service that reads a state witness (B4b) and the Faults
+// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b) the hold actions, the
+// release of a hold and the hold events, and (D9) the Scenarios service that runs a portable scenario definition
+// as a run, the Cluster service (mutations, including a mutation as a rule's action through apply_mutation), the run event stream
+// and the witness reads of group state and topology. There is no separate topology resource. The whole schema is ACCEPTED by
+// ADR-0017 as the EXPERIMENTAL, pre-1.0 kestrel.remote.v1 (baseline 2026-11-23, extensions of 2026-11-27): accepted is not stable,
+// and it may still change by a reviewed, owner-approved change; the sections of ADR-0017 titled "Decisions for review (...)" keep
+// those titles so references stay valid.
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -898,7 +900,7 @@ const (
 	ConnectionCloseReason_CONNECTION_CLOSE_REASON_PEER           ConnectionCloseReason = 2
 	ConnectionCloseReason_CONNECTION_CLOSE_REASON_SHUTDOWN       ConnectionCloseReason = 3
 	ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED ConnectionCloseReason = 4
-	// A connection rule closed it at accept, before any byte was read (armed through ArmConnectionRule; Proposed).
+	// A connection rule closed it at accept, before any byte was read (armed through ArmConnectionRule).
 	ConnectionCloseReason_CONNECTION_CLOSE_REASON_REFUSED ConnectionCloseReason = 5
 	// The broker stayed a member of the cluster but an explicit availability transition closed the connection in order.
 	ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE ConnectionCloseReason = 6
@@ -1177,7 +1179,7 @@ const (
 	// Until the rule fired: for an acting rule its action was recorded as executed (FaultApplied); for an observe-only rule
 	// its match.
 	FaultWaitKind_FAULT_WAIT_KIND_FIRED FaultWaitKind = 2
-	// C2b, Proposed. Until the hold the rule made has its terminal resolution RECORDED (RequestHoldResolved for a request
+	// C2b. Until the hold the rule made has its terminal resolution RECORDED (RequestHoldResolved for a request
 	// hold, ResponseReleased for a withheld response). Only a hold rule can wait for it. Like every wait it is a read of the
 	// trace: a timeout is not "never".
 	FaultWaitKind_FAULT_WAIT_KIND_RESOLVED FaultWaitKind = 3
@@ -2371,16 +2373,16 @@ type Limits struct {
 	// The most serialized bytes a FinishSession result may occupy; a larger trace is reported incomplete the same way.
 	MaxFinishBytes uint32 `protobuf:"varint,8,opt,name=max_finish_bytes,json=maxFinishBytes,proto3" json:"max_finish_bytes,omitempty"`
 	// The most serialized bytes a state witness may occupy; a read that would exceed it is refused RESOURCE_EXHAUSTED and
-	// never shortened (B4b, Proposed).
+	// never shortened (B4b).
 	MaxWitnessBytes uint32 `protobuf:"varint,9,opt,name=max_witness_bytes,json=maxWitnessBytes,proto3" json:"max_witness_bytes,omitempty"`
-	// D9, Proposed (feature scenario.v1). A lifetime cap per host lifetime, like the session cap: runs are never evicted,
+	// D9 (feature scenario.v1). A lifetime cap per host lifetime, like the session cap: runs are never evicted,
 	// so a new key at the cap is RESOURCE_EXHAUSTED. 0 means the host does not serve scenario runs.
 	MaxRunsPerPrincipal uint32 `protobuf:"varint,10,opt,name=max_runs_per_principal,json=maxRunsPerPrincipal,proto3" json:"max_runs_per_principal,omitempty"`
 	// Runs that are not yet TERMINAL at one time; a new run over it is RESOURCE_EXHAUSTED (retryable once one ends).
 	MaxConcurrentRuns uint32 `protobuf:"varint,11,opt,name=max_concurrent_runs,json=maxConcurrentRuns,proto3" json:"max_concurrent_runs,omitempty"`
 	// The most serialized bytes a scenario definition may occupy; a larger one is refused RESOURCE_EXHAUSTED, never truncated.
 	MaxDefinitionBytes uint32 `protobuf:"varint,12,opt,name=max_definition_bytes,json=maxDefinitionBytes,proto3" json:"max_definition_bytes,omitempty"`
-	// D9-09/10/18, Proposed (feature scenario.events.v1). The most events a run keeps for replay; an older one is dropped and a
+	// D9-09/10/18 (feature scenario.events.v1). The most events a run keeps for replay; an older one is dropped and a
 	// stream asking for it is OBSERVATION_LOST, never silently shortened. 0 means the host serves no run event stream.
 	MaxRunEvents uint32 `protobuf:"varint,13,opt,name=max_run_events,json=maxRunEvents,proto3" json:"max_run_events,omitempty"`
 	// The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
@@ -2707,7 +2709,7 @@ type Operation_FinishSession struct {
 }
 
 type Operation_ArmFault struct {
-	// B5, Proposed: the results of the fault commands (the Faults service).
+	// B5: the results of the fault commands (the Faults service).
 	ArmFault *ArmFaultResult `protobuf:"bytes,13,opt,name=arm_fault,json=armFault,proto3,oneof"`
 }
 
@@ -2720,17 +2722,17 @@ type Operation_DisarmAllFaults struct {
 }
 
 type Operation_ReleaseHold struct {
-	// C2b, Proposed: the result of a hold release (the Faults service).
+	// C2b: the result of a hold release (the Faults service).
 	ReleaseHold *ReleaseHoldResult `protobuf:"bytes,16,opt,name=release_hold,json=releaseHold,proto3,oneof"`
 }
 
 type Operation_CreateRun struct {
-	// D9, Proposed: the result of creating a scenario run (the Scenarios service).
+	// D9: the result of creating a scenario run (the Scenarios service).
 	CreateRun *CreateRunResult `protobuf:"bytes,17,opt,name=create_run,json=createRun,proto3,oneof"`
 }
 
 type Operation_ArmConnectionRule struct {
-	// Proposed (ADR-0017, connection rules): the results of the connection-rule commands (the Faults service).
+	// Accepted (ADR-0017, connection rules): the results of the connection-rule commands (the Faults service).
 	ArmConnectionRule *ArmConnectionRuleResult `protobuf:"bytes,18,opt,name=arm_connection_rule,json=armConnectionRule,proto3,oneof"`
 }
 
@@ -2739,7 +2741,7 @@ type Operation_DisarmConnectionRule struct {
 }
 
 type Operation_ExecuteMutation struct {
-	// Proposed (the Cluster service): the result of a cluster mutation.
+	// Accepted (the Cluster service): the result of a cluster mutation.
 	ExecuteMutation *ExecuteMutationResult `protobuf:"bytes,20,opt,name=execute_mutation,json=executeMutation,proto3,oneof"`
 }
 
@@ -2881,7 +2883,7 @@ type GetOperationRequest_CreationScope struct {
 }
 
 type GetOperationRequest_RunCreationScope struct {
-	// The principal's own RUN creation key (Scenarios.CreateRun; Proposed, D9, #205). A separate namespace from `creation_scope`:
+	// The principal's own RUN creation key (Scenarios.CreateRun; D9, #205). A separate namespace from `creation_scope`:
 	// a session creation key and a run creation key never name each other's record. The principal's credential authorises it.
 	// A read of the retained operation: it never creates or reruns a scenario, and an unknown key, a key of the other
 	// namespace and an unauthorised caller all get the same NOT_FOUND. The run itself is read through Scenarios.GetRun.
@@ -2960,7 +2962,7 @@ type CreateSessionRequest struct {
 	// REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
 	// response loses nothing.
 	SessionCredentialVerifier *CredentialVerifier `protobuf:"bytes,8,opt,name=session_credential_verifier,json=sessionCredentialVerifier,proto3" json:"session_credential_verifier,omitempty"`
-	// Optional: a read-only RECOVERY credential for the terminal record after closure (Proposed, #205). Absent means none is
+	// Optional: a read-only RECOVERY credential for the terminal record after closure (#205). Absent means none is
 	// registered. With the secret it was made from, and only through Operations.Get in the session scope, it reads the retained
 	// terminal CloseSession or FinishSession operation of THIS session once the session has ended, so a lost close or finish
 	// acknowledgment is reconcilable by a client that holds nothing else. It authorises no mutation, inspection, state read,
@@ -3303,7 +3305,7 @@ type ClusterSpec struct {
 	BrokerSettings    map[string]string      `protobuf:"bytes,4,rep,name=broker_settings,json=brokerSettings,proto3" json:"broker_settings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Endpoints         *EndpointSpec          `protobuf:"bytes,5,opt,name=endpoints,proto3" json:"endpoints,omitempty"`
 	TopicAutoCreation *TopicAutoCreation     `protobuf:"bytes,6,opt,name=topic_auto_creation,json=topicAutoCreation,proto3" json:"topic_auto_creation,omitempty"`
-	// Proposed (ADR-0017, "Decisions for review (session security)"; feature session.security.v1): what the data plane protects.
+	// Accepted (ADR-0017, "Decisions for review (session security)"; feature session.security.v1): what the data plane protects.
 	// Absent is plaintext with no authentication and no authorisation. WRITE-ONLY secrets inside: see SecuritySpec.
 	Security      *SecuritySpec `protobuf:"bytes,7,opt,name=security,proto3" json:"security,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -3904,7 +3906,7 @@ type Opened struct {
 	// What clients connect to: the advertised bootstrap servers.
 	BootstrapServers []string `protobuf:"bytes,2,rep,name=bootstrap_servers,json=bootstrapServers,proto3" json:"bootstrap_servers,omitempty"`
 	CapabilityIds    []string `protobuf:"bytes,3,rep,name=capability_ids,json=capabilityIds,proto3" json:"capability_ids,omitempty"`
-	// Proposed (feature session.security.v1): set only when the session was created with security. Public material only.
+	// Accepted (feature session.security.v1): set only when the session was created with security. Public material only.
 	Security      *OpenedSecurity `protobuf:"bytes,4,opt,name=security,proto3" json:"security,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5558,7 +5560,7 @@ type ObservedEvent_ConnectionClosed_ struct {
 }
 
 type ObservedEvent_RequestHoldResolved_ struct {
-	// C2b, Proposed: the three hold events (ADR-0006, ADR-0015 section 3a). A reader that does not know one counts it and
+	// C2b: the three hold events (ADR-0006, ADR-0015 section 3a). A reader that does not know one counts it and
 	// advances the cursor; an unspecified or unknown state or cause inside one is unrecognised, never read as released.
 	RequestHoldResolved *ObservedEvent_RequestHoldResolved `protobuf:"bytes,16,opt,name=request_hold_resolved,json=requestHoldResolved,proto3,oneof"`
 }
@@ -5572,22 +5574,22 @@ type ObservedEvent_ResponseReleased_ struct {
 }
 
 type ObservedEvent_ConnectionStalled_ struct {
-	// Proposed: a connection rule held an accepted connection back (accept-then-silence). Caused by the RuleArmed of the rule.
+	// Accepted: a connection rule held an accepted connection back (accept-then-silence). Caused by the RuleArmed of the rule.
 	ConnectionStalled *ObservedEvent_ConnectionStalled `protobuf:"bytes,19,opt,name=connection_stalled,json=connectionStalled,proto3,oneof"`
 }
 
 type ObservedEvent_ResponseSnapshotAcquired_ struct {
-	// Proposed: a response snapshot was acquired on purpose (an explicit capture by a request of the backend's own).
+	// Accepted: a response snapshot was acquired on purpose (an explicit capture by a request of the backend's own).
 	ResponseSnapshotAcquired *ObservedEvent_ResponseSnapshotAcquired `protobuf:"bytes,20,opt,name=response_snapshot_acquired,json=responseSnapshotAcquired,proto3,oneof"`
 }
 
 type ObservedEvent_ControllerRequestDelegated_ struct {
-	// Proposed: a broker that was not the controller executed a controller request by delegating it to the controller.
+	// Accepted: a broker that was not the controller executed a controller request by delegating it to the controller.
 	ControllerRequestDelegated *ObservedEvent_ControllerRequestDelegated `protobuf:"bytes,21,opt,name=controller_request_delegated,json=controllerRequestDelegated,proto3,oneof"`
 }
 
 type ObservedEvent_ControllerMoved_ struct {
-	// Proposed (#56): the native controller moved because it was removed (a deterministic selection of the lowest surviving broker, not an
+	// Accepted (#56): the native controller moved because it was removed (a deterministic selection of the lowest surviving broker, not an
 	// election). No cause event: the removal is a mutation, and the removed broker's `connection-closed` (BROKER_REMOVED) events are its other record.
 	ControllerMoved *ObservedEvent_ControllerMoved `protobuf:"bytes,22,opt,name=controller_moved,json=controllerMoved,proto3,oneof"`
 }
@@ -5974,8 +5976,8 @@ func (x *FetchSession) GetForgottenPartitions() uint32 {
 	return 0
 }
 
-// The details of a request that its API and version carry (ADR-0006, amendment of #56; PROPOSED with the rest of this API until
-// its review), one optional member for each session capability observation.field.request-observed.<name>: read from the frame
+// The details of a request that its API and version carry (ADR-0006, amendment of #56; accepted with the rest of this API as Experimental),
+// one optional member for each session capability observation.field.request-observed.<name>: read from the frame
 // of the request, never defaulted, and typed by API and version. A member that is NOT SET was not reported (the API or version
 // has none, or the session does not advertise the capability): a reader never reads it as zero, false, empty or complete. A
 // member that is set is what the wire carried, including values that look like defaults (acks 0, a commit flag of false, key
@@ -6570,7 +6572,7 @@ type StateQuery_Log struct {
 }
 
 type StateQuery_GroupState struct {
-	// Proposed (D4-02, D1-11; features `witness.query.group-state.v1` and `witness.query.topology.v1`).
+	// Accepted (D4-02, D1-11; features `witness.query.group-state.v1` and `witness.query.topology.v1`).
 	GroupState *GroupStateQuery `protobuf:"bytes,4,opt,name=group_state,json=groupState,proto3,oneof"`
 }
 
@@ -6579,12 +6581,12 @@ type StateQuery_Topology struct {
 }
 
 type StateQuery_ConnectionStats struct {
-	// Proposed (feature `witness.query.connection-stats.v1`).
+	// Accepted (feature `witness.query.connection-stats.v1`).
 	ConnectionStats *ConnectionStatsQuery `protobuf:"bytes,6,opt,name=connection_stats,json=connectionStats,proto3,oneof"`
 }
 
 type StateQuery_TransactionState struct {
-	// Proposed (feature `witness.query.transaction-state.v1`).
+	// Accepted (feature `witness.query.transaction-state.v1`).
 	TransactionState *TransactionStateQuery `protobuf:"bytes,7,opt,name=transaction_state,json=transactionState,proto3,oneof"`
 }
 
@@ -7966,20 +7968,20 @@ type FaultSelector struct {
 	// The nth (1-based) matching request within `scope`; 0 is refused.
 	Occurrence uint32          `protobuf:"varint,4,opt,name=occurrence,proto3" json:"occurrence,omitempty"`
 	Scope      OccurrenceScope `protobuf:"varint,5,opt,name=scope,proto3,enum=kestrel.remote.v1.OccurrenceScope" json:"scope,omitempty"`
-	// Proposed (features fault.lifetime.counted.v1 and fault.lifetime.persistent.v1): how long the rule goes on firing from the
+	// Accepted (features fault.lifetime.counted.v1 and fault.lifetime.persistent.v1): how long the rule goes on firing from the
 	// `occurrence`. Not set is once. N > 1 is the next N matching requests; -1 is every matching request until the rule is
 	// disarmed. 0 and anything below -1 are refused, never read as once. A hold or a mutation trigger fires once and is refused if it
 	// repeats. The counting unit is still the request.
 	OccurrenceTimes *int32 `protobuf:"varint,6,opt,name=occurrence_times,json=occurrenceTimes,proto3,oneof" json:"occurrence_times,omitempty"`
-	// Proposed (feature `fault.selector.group.v1`, per cell `fault.match.api-N.group`; #56): only the requests that carry this consumer group (the Java
+	// Accepted (feature `fault.selector.group.v1`, per cell `fault.match.api-N.group`; #56): only the requests that carry this consumer group (the Java
 	// RequestSelector's group, now on the remote API). Not set is any group; set and empty is refused invalid-argument. A backend that does not
 	// advertise the cell for the API refuses the rule unsupported naming its id; a selector is never narrowed or ignored.
 	Group *string `protobuf:"bytes,7,opt,name=group,proto3,oneof" json:"group,omitempty"`
-	// Proposed (feature `fault.selector.broker.v1`, per cell `fault.match.api-N.broker`; #56): only the requests the broker with this id received,
+	// Accepted (feature `fault.selector.broker.v1`, per cell `fault.match.api-N.broker`; #56): only the requests the broker with this id received,
 	// so a rule can act on the leader's answers and leave a follower's untouched. Not set is any broker; a negative id is refused invalid-argument.
 	// A backend that does not advertise the cell for the API refuses the rule unsupported naming its id.
 	BrokerId *int32 `protobuf:"varint,8,opt,name=broker_id,json=brokerId,proto3,oneof" json:"broker_id,omitempty"`
-	// Proposed (feature `fault.selector.pending.v1`, per cell `fault.match.api-N.pending`; #56): the rule also acts on a request of the API that was
+	// Accepted (feature `fault.selector.pending.v1`, per cell `fault.match.api-N.pending`; #56): the rule also acts on a request of the API that was
 	// already pending when it was armed (a long-poll Fetch parked at the broker), when the broker completes it, counting it as one occurrence. Not set
 	// and false are the same: only requests that arrive after the arming (ADR-0005). Only a rule that returns an error before the request is applied,
 	// or observes, may set it; any other action is refused invalid-argument. A backend that does not advertise the cell for the API refuses the rule
@@ -8237,25 +8239,25 @@ type FaultAction_Observe struct {
 }
 
 type FaultAction_HoldRequest struct {
-	// C2b, Proposed (feature fault.action.hold-request.v1): delay the request before it is applied, until it is released
+	// C2b (feature fault.action.hold-request.v1): delay the request before it is applied, until it is released
 	// on signal. Its phase is BEFORE_APPLY. Only the cells the session advertises are armed.
 	HoldRequest *HoldRequestAction `protobuf:"bytes,4,opt,name=hold_request,json=holdRequest,proto3,oneof"`
 }
 
 type FaultAction_WithholdResponse struct {
-	// C2b, Proposed (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
+	// C2b (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
 	// it is released. Its phase is BEFORE_SEND. The effect is applied and never undone.
 	WithholdResponse *WithholdResponseAction `protobuf:"bytes,5,opt,name=withhold_response,json=withholdResponse,proto3,oneof"`
 }
 
 type FaultAction_ResetConnection struct {
-	// Proposed (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
+	// Accepted (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
 	// at the phase the rule states (as disconnect_connection).
 	ResetConnection *ResetConnectionAction `protobuf:"bytes,6,opt,name=reset_connection,json=resetConnection,proto3,oneof"`
 }
 
 type FaultAction_ReturnPartitionError struct {
-	// Proposed (feature fault.action.return-partition-error.v1): answer with the error for only the partitions the selector
+	// Accepted (feature fault.action.return-partition-error.v1): answer with the error for only the partitions the selector
 	// names, before the request is applied; the others execute normally and the answer reports the genuine outcome for them. The
 	// selected partitions are not applied. A selector that names no partition selects every partition (the full error).
 	// Its phase is BEFORE_APPLY, and only the cells the session advertises are armed.
@@ -8263,7 +8265,7 @@ type FaultAction_ReturnPartitionError struct {
 }
 
 type FaultAction_PatchResponse struct {
-	// Proposed (feature fault.action.patch-response.v1): change what the genuine response of the matched request REPORTS, after the
+	// Accepted (feature fault.action.patch-response.v1): change what the genuine response of the matched request REPORTS, after the
 	// request was handled natively, and nothing of the cluster. A closed set of typed operations; its phase is BEFORE_SEND. Only the
 	// cells the session advertises (`fault.before-send.patch.api-N.<op>`) are armed; an operation that does not belong to the
 	// rule's API is refused unsupported naming its id, never ignored.
@@ -8271,7 +8273,7 @@ type FaultAction_PatchResponse struct {
 }
 
 type FaultAction_ApplyMutation struct {
-	// Proposed (feature fault.action.apply-mutation.v1, #56, G08): apply a cluster mutation when the Nth matching request arrives (a counted
+	// Accepted (feature fault.action.apply-mutation.v1, #56, G08): apply a cluster mutation when the Nth matching request arrives (a counted
 	// trigger with a completion barrier). Its phase is BEFORE_APPLY: the request is handled natively and the mutation completes before
 	// the response that concludes the request is written, so a wait for the rule's fire is the barrier. Only the cells the session
 	// advertises (`fault.before-apply.mutation.api-N.<kind>`) are armed; a kind or an API that does not have one is refused unsupported
@@ -8659,17 +8661,17 @@ type ResponsePatchSpec_SetThrottle struct {
 }
 
 type ResponsePatchSpec_CorruptFrame struct {
-	// Proposed (feature `fault.action.patch-response.v1`, per cell `fault.before-send.patch.api-N.<mode>`).
+	// Accepted (feature `fault.action.patch-response.v1`, per cell `fault.before-send.patch.api-N.<mode>`).
 	CorruptFrame *FrameCorruptionPatch `protobuf:"bytes,6,opt,name=corrupt_frame,json=corruptFrame,proto3,oneof"`
 }
 
 type ResponsePatchSpec_SetCoordinatorError struct {
-	// Proposed (per cell `fault.before-send.patch.api-10.set-coordinator-error`).
+	// Accepted (per cell `fault.before-send.patch.api-10.set-coordinator-error`).
 	SetCoordinatorError *SetCoordinatorErrorPatch `protobuf:"bytes,7,opt,name=set_coordinator_error,json=setCoordinatorError,proto3,oneof"`
 }
 
 type ResponsePatchSpec_SetHighWatermark struct {
-	// Proposed (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
+	// Accepted (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
 	SetHighWatermark *SetHighWatermarkPatch `protobuf:"bytes,8,opt,name=set_high_watermark,json=setHighWatermark,proto3,oneof"`
 }
 
@@ -8678,17 +8680,17 @@ type ResponsePatchSpec_SetLastStableOffset struct {
 }
 
 type ResponsePatchSpec_SetPreferredReadReplica struct {
-	// Proposed (per cell `fault.before-send.patch.api-1.set-preferred-read-replica`).
+	// Accepted (per cell `fault.before-send.patch.api-1.set-preferred-read-replica`).
 	SetPreferredReadReplica *SetPreferredReadReplicaPatch `protobuf:"bytes,12,opt,name=set_preferred_read_replica,json=setPreferredReadReplica,proto3,oneof"`
 }
 
 type ResponsePatchSpec_SetPartitionReplicas struct {
-	// Proposed (per cell `fault.before-send.patch.api-3.set-partition-replicas`).
+	// Accepted (per cell `fault.before-send.patch.api-3.set-partition-replicas`).
 	SetPartitionReplicas *SetPartitionReplicasPatch `protobuf:"bytes,13,opt,name=set_partition_replicas,json=setPartitionReplicas,proto3,oneof"`
 }
 
 type ResponsePatchSpec_CaptureResponse struct {
-	// Proposed (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
+	// Accepted (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
 	CaptureResponse *CaptureResponsePatch `protobuf:"bytes,10,opt,name=capture_response,json=captureResponse,proto3,oneof"`
 }
 
@@ -8697,7 +8699,7 @@ type ResponsePatchSpec_ReplayResponse struct {
 }
 
 type ResponsePatchSpec_SetTopicError struct {
-	// Proposed (#56, G12/G13; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
+	// Accepted (#56, G12/G13; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
 	// apply to Fetch and Produce, and to Fetch, Metadata and CreateTopics, by the rule's API).
 	SetTopicError *SetTopicErrorPatch `protobuf:"bytes,14,opt,name=set_topic_error,json=setTopicError,proto3,oneof"`
 }
@@ -8723,7 +8725,7 @@ type ResponsePatchSpec_StripRecords struct {
 }
 
 type ResponsePatchSpec_SetControllerId struct {
-	// Proposed (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
+	// Accepted (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
 	// answer names. The native controller and every other answer are untouched.
 	SetControllerId *SetControllerIdPatch `protobuf:"bytes,20,opt,name=set_controller_id,json=setControllerId,proto3,oneof"`
 }
@@ -10097,12 +10099,12 @@ func (*ResetConnectionAction) Descriptor() ([]byte, []int) {
 	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{104}
 }
 
-// Proposed (feature fault.hold.timed.v1). Not set: released on signal only. Set: also released by itself that many milliseconds after
+// Accepted (feature fault.hold.timed.v1). Not set: released on signal only. Set: also released by itself that many milliseconds after
 // it started holding (cause BOUND_EXPIRED); 1 to 600000, anything else is INVALID_ARGUMENT and 0 is not "no bound".
 type HoldRequestAction struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	ReleaseAfterMillis *uint32                `protobuf:"varint,1,opt,name=release_after_millis,json=releaseAfterMillis,proto3,oneof" json:"release_after_millis,omitempty"`
-	// Proposed (feature `fault.hold.answer-error.v1`, per cells `fault.before-apply.hold.api-N.answer-error` and `fault.before-apply.error.api-N.code-M`;
+	// Accepted (feature `fault.hold.answer-error.v1`, per cells `fault.before-apply.hold.api-N.answer-error` and `fault.before-apply.error.api-N.code-M`;
 	// #56): when the hold is released the request is not processed but answered with this error code, decided from the request alone, so a
 	// change of the cluster while it was held (a leader or a coordinator moved) does not reach the answer (ORKA HoldFaultedResponse). 0 is a real
 	// code, so not set is the previous behaviour: the released request is processed. A backend without the cells refuses the rule unsupported
@@ -10159,10 +10161,10 @@ func (x *HoldRequestAction) GetAnswerOnReleaseErrorCode() int32 {
 type WithholdResponseAction struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	ReleaseAfterMillis *uint32                `protobuf:"varint,1,opt,name=release_after_millis,json=releaseAfterMillis,proto3,oneof" json:"release_after_millis,omitempty"`
-	// Proposed: the response written when the hold is released is the snapshot of this name (acquired or captured earlier), not the
+	// Accepted: the response written when the hold is released is the snapshot of this name (acquired or captured earlier), not the
 	// genuine one. Needs `fault.before-send.patch.api-N.replay-response` as well as the withhold cell.
 	ReplaceWithSnapshot *string `protobuf:"bytes,2,opt,name=replace_with_snapshot,json=replaceWithSnapshot,proto3,oneof" json:"replace_with_snapshot,omitempty"`
-	// Proposed (feature `fault.hold.retain.v1`, per cell `fault.before-send.withhold.api-N.survive-peer-close`; ADR-0015 amendment): a close of
+	// Accepted (feature `fault.hold.retain.v1`, per cell `fault.before-send.withhold.api-N.survive-peer-close`; ADR-0015 amendment): a close of
 	// the peer's end does not resolve the hold; the session records the close and keeps its end open, and a release attempts the write and
 	// records what became of it (`ResponseDelivery`). The bound is the longest the response is retained: 1 to 60000 ms, anything else is
 	// INVALID_ARGUMENT, and when it passes with the hold unresolved the response is dropped (cause RETENTION_EXPIRED). Not set is the default:
@@ -11808,12 +11810,12 @@ type ConnectionActionSpec_Blackhole struct {
 }
 
 type ConnectionActionSpec_FragmentOutput struct {
-	// Proposed (feature fault.connection.fragment-output.v1).
+	// Accepted (feature fault.connection.fragment-output.v1).
 	FragmentOutput *FragmentOutputAction `protobuf:"bytes,6,opt,name=fragment_output,json=fragmentOutput,proto3,oneof"`
 }
 
 type ConnectionActionSpec_ThrottleOutput struct {
-	// Proposed (feature fault.connection.throttle-output.v1).
+	// Accepted (feature fault.connection.throttle-output.v1).
 	ThrottleOutput *ThrottleOutputAction `protobuf:"bytes,7,opt,name=throttle_output,json=throttleOutput,proto3,oneof"`
 }
 
@@ -13777,14 +13779,14 @@ type ScenarioDefinition struct {
 	// True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
 	// closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
 	ExternalWorkload bool `protobuf:"varint,9,opt,name=external_workload,json=externalWorkload,proto3" json:"external_workload,omitempty"`
-	// Composition (S9b, Proposed; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
+	// Composition (S9b; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
 	// ids may refer to as ${name}, the arguments bound to them (a parameter with no argument takes its default and is otherwise
 	// required; an argument that is not a parameter or breaks its constraint is refused), and fragments (D8-13) the steps may
 	// invoke. Everything is expanded when the definition is decoded: the engine runs plain steps and has no variable.
 	Parameters []*ParameterDecl  `protobuf:"bytes,10,rep,name=parameters,proto3" json:"parameters,omitempty"`
 	Arguments  map[string]string `protobuf:"bytes,11,rep,name=arguments,proto3" json:"arguments,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Fragments  []*FragmentDecl   `protobuf:"bytes,12,rep,name=fragments,proto3" json:"fragments,omitempty"`
-	// Variants (D8-15, Proposed; feature `scenario.variants.v1`, ADR-0007). A definition with variants states no `steps` of its own
+	// Variants (D8-15; feature `scenario.variants.v1`, ADR-0007). A definition with variants states no `steps` of its own
 	// (each variant has its steps; the assertions stay shared). The host selects exactly one variant on the compatibility it
 	// establishes (never by order, never a fallback); a selection that cannot be established is a run that ends UNSUPPORTED,
 	// INAPPLICABLE or INVALID, never a run of some other variant. `requirements` are shared by every variant.
@@ -13793,7 +13795,7 @@ type ScenarioDefinition struct {
 	// What the workload's client selects, declared by the caller (a claim; a client requirement is evaluated against it, and
 	// with none stated every client requirement is undecided). Not set: undeclared.
 	Client *ClientProfileSpec `protobuf:"bytes,15,opt,name=client,proto3" json:"client,omitempty"`
-	// Provenance (D8-19, Proposed; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
+	// Provenance (D8-19; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
 	// a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
 	Revision      string `protobuf:"bytes,16,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -14766,7 +14768,7 @@ type ScenarioStep_ReleaseHold struct {
 }
 
 type ScenarioStep_Parallel struct {
-	// Composition (Proposed, `scenario.composition.v1`).
+	// Composition (`scenario.composition.v1`).
 	Parallel *ParallelStep `protobuf:"bytes,4,opt,name=parallel,proto3,oneof"`
 }
 
@@ -14797,7 +14799,7 @@ type ScenarioStep_Witness struct {
 }
 
 type ScenarioStep_Mutate struct {
-	// Apply a cluster mutation directly (S10a, Proposed; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
+	// Apply a cluster mutation directly (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
 	// run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
 	Mutate *MutateStep `protobuf:"bytes,11,opt,name=mutate,proto3,oneof"`
 }
@@ -15221,7 +15223,7 @@ func (x *InvokeFragmentStep) GetArguments() map[string]string {
 }
 
 // Takes a witness and keeps it as `name`. Either `partitions` (the partition-offsets witness, as before, unordered) or `query` with
-// its `minimum` (S10a, Proposed; feature `scenario.witness.v2`: any query kind of the State service and the weakest guarantee the
+// its `minimum` (S10a; feature `scenario.witness.v2`: any query kind of the State service and the weakest guarantee the
 // scenario accepts; an unspecified or unknown `minimum` is refused, never read as the weakest). Not both.
 type WitnessStep struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -15594,67 +15596,67 @@ type MutateStep_RehashCoordinators struct {
 }
 
 type MutateStep_SetBrokerAvailability struct {
-	// Proposed (feature `cluster.mutation.set-broker-availability.v1`).
+	// Accepted (feature `cluster.mutation.set-broker-availability.v1`).
 	SetBrokerAvailability *SetBrokerAvailabilityMutation `protobuf:"bytes,9,opt,name=set_broker_availability,json=setBrokerAvailability,proto3,oneof"`
 }
 
 type MutateStep_SetApiVersionCeiling struct {
-	// Proposed (feature `cluster.mutation.set-api-version-ceiling.v1`).
+	// Accepted (feature `cluster.mutation.set-api-version-ceiling.v1`).
 	SetApiVersionCeiling *SetApiVersionCeilingMutation `protobuf:"bytes,10,opt,name=set_api_version_ceiling,json=setApiVersionCeiling,proto3,oneof"`
 }
 
 type MutateStep_SetAdvertisedHost struct {
-	// Proposed (feature `cluster.mutation.set-advertised-host.v1`).
+	// Accepted (feature `cluster.mutation.set-advertised-host.v1`).
 	SetAdvertisedHost *SetAdvertisedHostMutation `protobuf:"bytes,11,opt,name=set_advertised_host,json=setAdvertisedHost,proto3,oneof"`
 }
 
 type MutateStep_SetFollowers struct {
-	// Proposed (feature `cluster.mutation.set-followers.v1`).
+	// Accepted (feature `cluster.mutation.set-followers.v1`).
 	SetFollowers *SetFollowersMutation `protobuf:"bytes,12,opt,name=set_followers,json=setFollowers,proto3,oneof"`
 }
 
 type MutateStep_CompactLogs struct {
-	// Proposed (feature `cluster.mutation.compact-logs.v1`).
+	// Accepted (feature `cluster.mutation.compact-logs.v1`).
 	CompactLogs *CompactLogsMutation `protobuf:"bytes,13,opt,name=compact_logs,json=compactLogs,proto3,oneof"`
 }
 
 type MutateStep_SetController struct {
-	// Proposed (feature `cluster.mutation.set-controller.v1`).
+	// Accepted (feature `cluster.mutation.set-controller.v1`).
 	SetController *SetControllerMutation `protobuf:"bytes,14,opt,name=set_controller,json=setController,proto3,oneof"`
 }
 
 type MutateStep_AcquireResponseSnapshot struct {
-	// Proposed (feature `cluster.mutation.acquire-response-snapshot.v1`).
+	// Accepted (feature `cluster.mutation.acquire-response-snapshot.v1`).
 	AcquireResponseSnapshot *AcquireResponseSnapshotMutation `protobuf:"bytes,15,opt,name=acquire_response_snapshot,json=acquireResponseSnapshot,proto3,oneof"`
 }
 
 type MutateStep_SetControllerForwarding struct {
-	// Proposed (feature `cluster.mutation.set-controller-forwarding.v1`).
+	// Accepted (feature `cluster.mutation.set-controller-forwarding.v1`).
 	SetControllerForwarding *SetControllerForwardingMutation `protobuf:"bytes,16,opt,name=set_controller_forwarding,json=setControllerForwarding,proto3,oneof"`
 }
 
 type MutateStep_ChangeScramCredential struct {
-	// Proposed (feature `cluster.mutation.change-scram-credential.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
+	// Accepted (feature `cluster.mutation.change-scram-credential.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
 	ChangeScramCredential *ChangeScramCredentialMutation `protobuf:"bytes,17,opt,name=change_scram_credential,json=changeScramCredential,proto3,oneof"`
 }
 
 type MutateStep_ReplaceTlsCertificate struct {
-	// Proposed (feature `cluster.mutation.replace-tls-certificate.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
+	// Accepted (feature `cluster.mutation.replace-tls-certificate.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
 	ReplaceTlsCertificate *ReplaceTlsCertificateMutation `protobuf:"bytes,18,opt,name=replace_tls_certificate,json=replaceTlsCertificate,proto3,oneof"`
 }
 
 type MutateStep_CloseBrokerConnections struct {
-	// Proposed (feature `cluster.mutation.close-broker-connections.v1`).
+	// Accepted (feature `cluster.mutation.close-broker-connections.v1`).
 	CloseBrokerConnections *CloseBrokerConnectionsMutation `protobuf:"bytes,19,opt,name=close_broker_connections,json=closeBrokerConnections,proto3,oneof"`
 }
 
 type MutateStep_MoveGroupCoordinator struct {
-	// Proposed (feature `cluster.mutation.move-group-coordinator.v1`).
+	// Accepted (feature `cluster.mutation.move-group-coordinator.v1`).
 	MoveGroupCoordinator *MoveGroupCoordinatorMutation `protobuf:"bytes,20,opt,name=move_group_coordinator,json=moveGroupCoordinator,proto3,oneof"`
 }
 
 type MutateStep_MoveTransactionCoordinator struct {
-	// Proposed (feature `cluster.mutation.move-transaction-coordinator.v1`).
+	// Accepted (feature `cluster.mutation.move-transaction-coordinator.v1`).
 	MoveTransactionCoordinator *MoveTransactionCoordinatorMutation `protobuf:"bytes,21,opt,name=move_transaction_coordinator,json=moveTransactionCoordinator,proto3,oneof"`
 }
 
@@ -16008,12 +16010,12 @@ func (x *SetControllerMutation) GetBrokerId() int32 {
 	return 0
 }
 
-// Proposed. Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions and the SCRAM credential
+// Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions and the SCRAM credential
 // changes): with it on, a broker that is not the controller executes such a request by delegating it to the controller, as a request of
 // the backend's own, and answers with the controller's answer; each delegation is an observed event `controller-request-delegated`. Off,
 // it answers NOT_CONTROLLER. A backend-local delegation, not Kafka's broker-to-broker forwarding protocol. `enabled` is `optional`:
 // not set is not stated and is refused, never read as off.
-// Proposed. Replaces the password of a SCRAM principal the cluster already authenticates (a rotation: an authenticated connection stays so, the
+// Replaces the password of a SCRAM principal the cluster already authenticates (a rotation: an authenticated connection stays so, the
 // next authentication needs the new password; a user the cluster does not have is an error, never a created principal). `password` is
 // WRITE-ONLY: it is never returned, logged or echoed, not in an Operation, GetOperation, error, capability id, event or trace, and the request
 // identity keeps only a keyed digest of it. A portable scenario definition carrying this step is refused INVALID_ARGUMENT (a secret belongs to
@@ -16079,7 +16081,7 @@ func (x *ChangeScramCredentialMutation) GetPassword() string {
 	return ""
 }
 
-// Proposed. Makes the cluster's TLS endpoints present another certificate to every connection accepted from then on (an accepted connection
+// Makes the cluster's TLS endpoints present another certificate to every connection accepted from then on (an accepted connection
 // keeps the one it handshook with). `private_key_pem` is WRITE-ONLY, with the same guarantees as a password; the chain is public material the
 // caller supplied. Refused INVALID_ARGUMENT inside a scenario definition (#205). The cluster must terminate TLS.
 type ReplaceTlsCertificateMutation struct {
@@ -17323,7 +17325,7 @@ type ScenarioAssertion_RequestObserved struct {
 }
 
 type ScenarioAssertion_Count struct {
-	// Evidence assertions (S10a, Proposed; feature `scenario.assert.v2`): the domain's oracles over the complete trace, the witnesses
+	// Evidence assertions (S10a; feature `scenario.assert.v2`): the domain's oracles over the complete trace, the witnesses
 	// the run took and, for the three that read it, the workload's report. Fail closed exactly as in Java: a witness no step took
 	// is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
 	// is not complete is never judged.
@@ -17359,7 +17361,7 @@ type ScenarioAssertion_FaultEffectiveness struct {
 }
 
 type ScenarioAssertion_GroupRecovery struct {
-	// Proposed: the group and the transaction oracles over state witnesses of the same definition. Features
+	// Accepted: the group and the transaction oracles over state witnesses of the same definition. Features
 	// `scenario.assert.group-recovery.v1` and `scenario.assert.transaction-visibility.v1`.
 	GroupRecovery *GroupRecoveryAssertion `protobuf:"bytes,11,opt,name=group_recovery,json=groupRecovery,proto3,oneof"`
 }
@@ -19111,7 +19113,7 @@ type SignalWorkloadRequest struct {
 	// Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
 	// definition does not await is refused. Idempotent: a signal is given once and stays given.
 	Barrier string `protobuf:"bytes,4,opt,name=barrier,proto3" json:"barrier,omitempty"`
-	// With the final signal only (barrier empty; S10a, Proposed, feature `scenario.assert.v2`): what the workload reports, for the
+	// With the final signal only (barrier empty; S10a, feature `scenario.assert.v2`): what the workload reports, for the
 	// assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
 	// ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
 	Report        *WorkloadReport `protobuf:"bytes,5,opt,name=report,proto3,oneof" json:"report,omitempty"`
@@ -19457,10 +19459,10 @@ type RunOutcome struct {
 	Detail string `protobuf:"bytes,2,opt,name=detail,proto3" json:"detail,omitempty"`
 	// UNSUPPORTED: what the backend lacks.
 	MissingCapabilityIds []string `protobuf:"bytes,3,rep,name=missing_capability_ids,json=missingCapabilityIds,proto3" json:"missing_capability_ids,omitempty"`
-	// The VERDICT assertions (Proposed, #205): the assertions that were evaluated on a trace the backend completed, and so the
+	// The VERDICT assertions (#205): the assertions that were evaluated on a trace the backend completed, and so the
 	// reasoning of a PASSED or FAILED outcome. Empty for every other kind: a consumer that reads a verdict reads only this field.
 	Assertions []*AssertionOutcome `protobuf:"bytes,4,rep,name=assertions,proto3" json:"assertions,omitempty"`
-	// DIAGNOSTIC assertions (Proposed, #205): what had been decided when a CANCELLED run or an INFRASTRUCTURE_ERROR run ended,
+	// DIAGNOSTIC assertions (#205): what had been decided when a CANCELLED run or an INFRASTRUCTURE_ERROR run ended,
 	// never a verdict and never evidence that the run would have passed or failed. Empty when nothing had been decided: an
 	// assertion that never ran is absent, never reported as `passed = false`. UNSUPPORTED, INAPPLICABLE and INVALID carry neither
 	// field (nothing was judged). Before #205 these were carried in `assertions`; a reader of the earlier surface must not read
@@ -19949,7 +19951,7 @@ func (x *ObservedEvent_ConnectionStalled) GetConnectionId() string {
 type ObservedEvent_RuleArmed struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	RuleId string                 `protobuf:"bytes,1,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
-	// C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+	// C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
 	// (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
 	// observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
 	Arming        *uint64 `protobuf:"varint,2,opt,name=arming,proto3,oneof" json:"arming,omitempty"`
@@ -20160,7 +20162,7 @@ type ObservedEvent_RuleMatched struct {
 	RuleId    string                 `protobuf:"bytes,1,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
 	RequestId string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	ScopeKey  string                 `protobuf:"bytes,3,opt,name=scope_key,json=scopeKey,proto3" json:"scope_key,omitempty"`
-	// C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+	// C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
 	// (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
 	// observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
 	Arming        *uint64 `protobuf:"varint,4,opt,name=arming,proto3,oneof" json:"arming,omitempty"`
@@ -20232,7 +20234,7 @@ type ObservedEvent_FaultApplied struct {
 	RequestId  string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	Phase      RequestPhase           `protobuf:"varint,3,opt,name=phase,proto3,enum=kestrel.remote.v1.RequestPhase" json:"phase,omitempty"`
 	ActionKind string                 `protobuf:"bytes,4,opt,name=action_kind,json=actionKind,proto3" json:"action_kind,omitempty"`
-	// C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+	// C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
 	// (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
 	// observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
 	Arming        *uint64 `protobuf:"varint,5,opt,name=arming,proto3,oneof" json:"arming,omitempty"`
@@ -20453,7 +20455,7 @@ type ObservedEvent_RequestHoldResolved struct {
 	ConnectionId string    `protobuf:"bytes,4,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
 	State        HoldState `protobuf:"varint,5,opt,name=state,proto3,enum=kestrel.remote.v1.HoldState" json:"state,omitempty"`
 	Cause        HoldCause `protobuf:"varint,6,opt,name=cause,proto3,enum=kestrel.remote.v1.HoldCause" json:"cause,omitempty"`
-	// C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+	// C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
 	// (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
 	// observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
 	Arming        *uint64 `protobuf:"varint,7,opt,name=arming,proto3,oneof" json:"arming,omitempty"`
@@ -20547,7 +20549,7 @@ type ObservedEvent_ResponseWithheld struct {
 	HoldId    string                 `protobuf:"bytes,1,opt,name=hold_id,json=holdId,proto3" json:"hold_id,omitempty"`
 	RuleId    string                 `protobuf:"bytes,2,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
 	RequestId string                 `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	// C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+	// C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
 	// (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
 	// observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
 	Arming        *uint64 `protobuf:"varint,4,opt,name=arming,proto3,oneof" json:"arming,omitempty"`
@@ -21176,7 +21178,7 @@ type ConnectionStatsValue_Broker struct {
 	Accepted *int64                 `protobuf:"varint,2,opt,name=accepted,proto3,oneof" json:"accepted,omitempty"`
 	Rejected *int64                 `protobuf:"varint,3,opt,name=rejected,proto3,oneof" json:"rejected,omitempty"`
 	Open     *int64                 `protobuf:"varint,4,opt,name=open,proto3,oneof" json:"open,omitempty"`
-	// Proposed (capability `state.field.connection-stats.tls-handshakes`): the TLS handshakes of the admitted connections that
+	// Accepted (capability `state.field.connection-stats.tls-handshakes`): the TLS handshakes of the admitted connections that
 	// completed and that did not. Not set is not reported, never 0.
 	TlsHandshakesCompleted *int64 `protobuf:"varint,5,opt,name=tls_handshakes_completed,json=tlsHandshakesCompleted,proto3,oneof" json:"tls_handshakes_completed,omitempty"`
 	TlsHandshakesFailed    *int64 `protobuf:"varint,6,opt,name=tls_handshakes_failed,json=tlsHandshakesFailed,proto3,oneof" json:"tls_handshakes_failed,omitempty"`

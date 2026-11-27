@@ -25,7 +25,7 @@ Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **P
 | a missing, duplicated or malformed snippet region, an include that resolves to nothing, a snippet source CI does not run, or code written in a guide page | `docsSnippets` (`scripts/check_snippets.py`) |
 | a regression in any of those checks | `docsTest` (`scripts/tests/`, run on every `docs`) |
 
-A deliberate, owner-approved break of a Proposed message is recorded as a reviewed `breaking.ignore_only` entry in `kestrel-protocol/buf.yaml`, in the same PR, with its reference.
+A deliberate, owner-approved break of an Experimental, pre-1.0 message is recorded as a reviewed `breaking.ignore_only` entry in `kestrel-protocol/buf.yaml`, in the same PR, with its reference.
 
 ## Code samples in the guide
 

@@ -8,7 +8,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The FindCoordinator and Fetch patches of the shared consumer contract (C158, Proposed): a rule changes only what one answer
+// The FindCoordinator and Fetch patches of the shared consumer contract (C158): a rule changes only what one answer
 // reports, for one coordinator key or one partition, and the next answer and the cluster are the genuine ones.
 
 func patchRuleOn(api int32, id string, patches ...*remotev1.ResponsePatchSpec) *remotev1.FaultRuleSpec {
