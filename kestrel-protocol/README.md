@@ -7,7 +7,7 @@ This module holds the schema only. It has no build of its own: `kestrel-adapters
 ## Rules (enforced)
 
 - The schema is an **infrastructure contract**, not the domain model. Ids are opaque strings and Kafka API keys and error codes are plain numbers, so the vocabulary can grow without a schema change and unknown values stay representable.
-- Generated types never cross into `kestrel-domain`, `kestrel-application` or `kestrel-scenarios`. Only `kestrel-adapters/grpc` and the Go backend (`adapter/control`) may depend on them; ArchUnit rules fail the build otherwise, and so does a transport library on the core's runtime classpath.
+- Generated types never cross into `kestrel-domain` or `kestrel-application`. Only `kestrel-adapters/grpc` and the Go backend (`adapter/control`) may depend on them; ArchUnit rules fail the build otherwise, and so does a transport library on the core's runtime classpath.
 - Domain to wire mapping lives in exactly one place, `WireMapper` in the gRPC adapter.
 - A backend written in Java can implement the application's ports directly and never touch this schema.
 - The control plane carries setup, rules, mutations, observations and results. It never carries Kafka request traffic: the system under test talks to simulated brokers over ordinary TCP.

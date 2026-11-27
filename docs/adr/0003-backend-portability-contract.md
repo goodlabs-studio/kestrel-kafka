@@ -1,8 +1,8 @@
 # ADR-0003: Backend portability contract
 
-**Status:** Accepted. The ports are provisional and will be refined by the first vertical slice.
+**Status:** Accepted.
 
-**Implementation:** Partial. Sessions, rules, event identity and ordering, and the transport phases are implemented and exercised by the in-memory double and the kfake backend. The portability claim itself is not proven: one request-processing backend exists, and the in-memory double tests orchestration, not Kafka request processing.
+**Implementation:** Partial. Sessions, rules, event identity and ordering, and the request phases are implemented and exercised by the in-memory double and the kfake backend, and the shared contract suite runs against both. The portability claim itself is not proven: one request-processing backend exists, and the in-memory double tests orchestration, not Kafka request processing.
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
@@ -53,11 +53,11 @@ Stream policy: bounded retention, replay from a sequence number, no silent loss 
 
 ### Transport
 
-Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, not the domain model. Generated types never cross into the core, and a Java backend implements the ports directly without them. The schema was **deferred** until the first vertical slice so that we did not freeze a second, premature copy of the domain model before the Java ports had been exercised and kfake's interception hooks validated; it is now authored (#35, [ADR-0010](0010-control-protocol.md)) from what the spike showed. Kafka request traffic never passes through the control plane.
+Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, not the domain model. Generated types never cross into the core, and a Java backend implements the ports directly without them. The schema was authored (#35, [ADR-0010](0010-control-protocol.md)) only after the Java ports had been exercised and kfake's interception hooks validated, so as not to freeze a premature second copy of the domain model. Kafka request traffic never passes through the control plane.
 
 ### Proof of portability
 
-An in-memory stub validates Java orchestration but is **not** evidence of portability: it processes no requests. The portability proof is a later vertical slice that runs the same scenario against kfake and a second backend that does process requests, with no change to the scenario or application code.
+An in-memory stub validates Java orchestration but is **not** evidence of portability: it processes no requests. The portability proof is still outstanding: running the same scenario against kfake and a second backend that does process requests, with no change to the scenario or application code.
 
 ## Consequences
 

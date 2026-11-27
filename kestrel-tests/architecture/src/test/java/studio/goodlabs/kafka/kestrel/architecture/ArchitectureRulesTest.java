@@ -24,7 +24,7 @@ import java.util.List;
  * The dependency rule, enforced. Gradle module boundaries stop the wrong module being on a
  * classpath; these rules cover what Gradle cannot: which packages may use which.
  *
- * <p>Rules that select a package nothing occupies yet (scenarios, generated protocol classes)
+ * <p>Rules that select a package nothing occupies yet (generated protocol classes)
  * allow an empty selection, so they hold from day one and bite as soon as code appears.
  */
 @AnalyzeClasses(packages = "studio.goodlabs.kafka.kestrel", importOptions = ImportOption.DoNotIncludeTests.class)
@@ -138,7 +138,6 @@ class ArchitectureRulesTest {
             .resideInAnyPackage(
                     "studio.goodlabs.kafka.kestrel.domain..",
                     "studio.goodlabs.kafka.kestrel.application..",
-                    "studio.goodlabs.kafka.kestrel.scenarios..",
                     "studio.goodlabs.kafka.kestrel.bootstrap..")
             .should()
             .dependOnClassesThat()
@@ -193,23 +192,10 @@ class ArchitectureRulesTest {
                     "java..");
 
     @ArchTest
-    static final ArchRule scenarios_use_only_domain_and_inbound_ports = classes()
-            .that()
-            .resideInAPackage("studio.goodlabs.kafka.kestrel.scenarios..")
-            .should()
-            .onlyDependOnClassesThat()
-            .resideInAnyPackage(
-                    "studio.goodlabs.kafka.kestrel.scenarios..",
-                    "studio.goodlabs.kafka.kestrel.domain..",
-                    "studio.goodlabs.kafka.kestrel.application.port.in..",
-                    "java..")
-            .allowEmptyShould(true);
-
-    @ArchTest
     static final ArchRule core_never_references_a_specific_simulator = noClasses()
             .that()
             .resideInAnyPackage(
-                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.application..", "studio.goodlabs.kafka.kestrel.scenarios..")
+                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.application..")
             .should()
             .dependOnClassesThat()
             .resideInAnyPackage(BACKEND_SPECIFIC);
@@ -218,7 +204,7 @@ class ArchitectureRulesTest {
     static final ArchRule core_does_not_know_implementations = noClasses()
             .that()
             .resideInAnyPackage(
-                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.application..", "studio.goodlabs.kafka.kestrel.scenarios..")
+                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.application..")
             .should()
             .dependOnClassesThat()
             .resideInAnyPackage(

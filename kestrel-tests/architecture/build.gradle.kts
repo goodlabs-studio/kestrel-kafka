@@ -30,7 +30,6 @@ val coreRuntime by configurations.creating {
 dependencies {
     coreRuntime(project(":kestrel-domain"))
     coreRuntime(project(":kestrel-application"))
-    coreRuntime(project(":kestrel-scenarios"))
 }
 
 tasks.test {

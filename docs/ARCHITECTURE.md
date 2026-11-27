@@ -1,7 +1,7 @@
 # KESTREL architecture
 
 **Project:** [kestrel-kafka](../README.md)
-**Status:** Foundation in place (modules, contracts, architecture tests, in-memory stub), the control protocol (versions 1 and 2) with its Java gRPC adapter ([ADR-0010](adr/0010-control-protocol.md)), the production kfake backend ([ADR-0011](adr/0011-kfake-backend.md)), the scenario runner ([ADR-0012](adr/0012-scenario-runner.md)) and the transport view ([ADR-0013](adr/0013-kfake-transport-view.md)). The JUnit 5 adapter exists ([ADR-0008](adr/0008-consumer-api-distribution-release.md), #99) and is accepted from the staged artifacts; the Java host `kestrel-host` serves a first slice of the remote consumer API ([ADR-0017](adr/0017-remote-control-api.md); accepted on 2026-11-23 as an Experimental pre-1.0 API, not a stable release); there is no scenario catalog, scenario file format or CLI, and nothing is published. Each ADR has a decision status and an implementation status: see the [ADR index](adr/README.md).
+**Status:** Experimental, pre-1.0. The Java core, the capability-gated scenario runner, the cluster handle, the JUnit 5 adapter, the production kfake backend and its control protocol, and the remote consumer API served by `kestrel-host` are implemented. Nothing is published; a consumer pins a checksummed archive. Each ADR has a decision status and, separately, an implementation status: the [ADR index](adr/README.md) is the one place that states them, and this overview does not repeat them.
 
 The normative map of boundaries, dependency rules and invariants is [`policy/ARCHITECTURE.md`](policy/ARCHITECTURE.md); the other project policies are in [`policy/`](policy/) (principles, API design, development method).
 
@@ -20,23 +20,25 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0011](adr/0011-kfake-backend.md): The production kfake backend
 - [ADR-0012](adr/0012-scenario-runner.md): The scenario runner
 - [ADR-0013](adr/0013-kfake-transport-view.md): The transport view of the kfake backend
-- [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test (accepted; the shared gate, `OpenCluster` and `ClusterHandle` exist, the handle awaits by position and finishes a trace (B1 stage 1, #54), the registry owns and shuts down what it starts, and the kfake provider launches and stops the sidecar; accepted from the staged artifacts by a separate consumer project)
-- [ADR-0015](adr/0015-fault-model.md): The fault model (accepted, partly implemented: the fault lifecycle of #68 and, on kfake, request and response holds (C2, #125) exist, the rest is planned; the four dimensions, phase guarantees, one withholding family, fault mechanism versus error origin, the evidence each record may prove; #119)
-- [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API (accepted as the foundation at the G2 review of 2026-11-19, not implemented: resources, evidence, identity, lifetimes, retry-safety invariant; #54)
-- [ADR-0017](adr/0017-remote-control-api.md): The remote control API (foundation accepted at the G2 review of 2026-11-19, not implemented: hosting, gRPC transport usable directly through generated bindings, attachment-based authorisation, idempotency-key retry safety, the tiered rule for unknown items; the whole remote surface accepted on 2026-11-23 as an Experimental pre-1.0 API; topology as a rule action, durable recovery, shared mode and TLS are not built; #130, #131)
+- [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test
+- [ADR-0015](adr/0015-fault-model.md): The fault model: dimensions, phase guarantees, withholding, mechanism versus error origin, the evidence each record may prove
+- [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API
+- [ADR-0017](adr/0017-remote-control-api.md): The remote control API (`kestrel.remote.v1`, Experimental)
+- [ADR-0018](adr/0018-kfake-extension-strategy.md): The kfake extension strategy and its individually authorised patches
+- [ADR-0019](adr/0019-documentation-toolchain.md): The documentation toolchain
 
 ## Context
 
 KESTREL tests Kafka clients, applications, Kafka Streams, Flink Kafka integrations and proxies under normal and pathological cluster behavior. Real-broker tests remain valuable but are expensive to start, resource-intensive and hard to make repeatable under precisely timed faults.
 
-[kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake) is the initial simulator. It must **not** become a dependency of scenarios or orchestration. We may later use a Java-native simulator, a custom engine or a real Kafka cluster. The scenario catalog and execution semantics are the stable product; simulators are replaceable infrastructure.
+[kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake) is the initial simulator. It must **not** become a dependency of scenarios or orchestration. We may later use a Java-native simulator, a custom engine or a real Kafka cluster. Scenario semantics and execution are the stable product (a reusable scenario catalog is intended but not built); simulators are replaceable infrastructure.
 
 ## Structure
 
 The core is Java, organised as ports and adapters. Dependencies point inward.
 
 ```text
-   Driving adapters       JUnit 5 | kestrel-host (remote API, gRPC) | CLI (later) | scenario files (later)
+   Driving adapters       JUnit 5 | kestrel-host (remote API, gRPC) | CLI and scenario files (not built)
           |
           v
    +-----------------------------------------------------------+
@@ -61,7 +63,7 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
    System under test ---- Kafka wire protocol (TCP) ----> simulated brokers   (never through the control plane)
 ```
 
-`kestrel-host` (B1, #54, [ADR-0017](adr/0017-remote-control-api.md)) is a driving adapter beside JUnit: it serves the versioned consumer API `kestrel.remote.v1` over gRPC on loopback and maps each command onto the same `OpenCluster` and `ClusterHandle` the Java API uses (`events().await`, `finish()`), so Java owns the semantics and a Go test, or any language with gRPC, uses them through generated bindings. It is the second place permitted to use gRPC and protobuf (the first is the backend adapter), it is not a published artifact yet, and what exists is the walking skeleton and the accepted surfaces on top of it: sessions, the trace finisher, an observation stream, a bounded await, idempotency keys with `Operation.Get`, and, (B4b, #62) `State.ReadState`, a read of one state witness (a record of its own, never an observation event, with no key and no operation record; absent, unsupported and unavailable stay representable and nothing is defaulted to zero) behind the `witness.v1` feature, and (B5, #68, #143) the `Faults` service, the remote projection of the B3 fault lifecycle: arm, disarm and disarm-all are mutations (key, record, per-rule conflict boundary, an unknown effect is `UNRESOLVED` and holds that rule's boundary until the session ends), wait, state and list are reads (a wait replays from the arming cursor and says nothing about absence; only the complete trace of a finish shows a rule never matched), and what a session cannot honour is refused `unsupported` naming the missing capability ids, behind the `fault.v1` feature; the end to end path (arm, fire on an unmodified client's Produce, wait, read a partition offsets witness, finish) is verified against the real sidecar; and (C2b, #125, #58) the hold surface of the same service (the actions `HoldRequest` and `WithholdResponse`, `ReleaseHold` as a mutation, the `RESOLVED` wait and the three hold events, behind `fault.hold.v1`; a release resolves only the holds of the arming of the rule it goes through, ADR-0015 section 3a), verified end to end against the real sidecar with an unmodified Kafka client. And (D9, #144) a first cut of remote scenario runs: the `Scenarios` service validates a closed, versioned scenario definition (steps `WaitFor`, `Arm` and `ReleaseHold`; the two portable protocol assertions `FaultAppliedAssertion` and `RequestObservedAssertion`) and runs it through the same step engine as a run resource of the principal (`CREATED`, `RUNNING`, `TERMINAL` with an immutable outcome of the seven domain kinds, created idempotently by key and canonical definition, with an external workload that is signalled when its traffic is done, cancellation and caps), behind `scenario.v1`. Topology (and so a rule whose action is a cluster mutation), the rest of remote scenario execution (the run observation stream, durable recovery, parallel and conditional steps), remote oracles and the Python suite are not built remotely; the G4 automated integration gate over the surfaces above was accepted on 2026-11-20 and is a gate, not the decision; the surfaces are accepted by ADR-0017. The shared consumer contract that keeps the Java and remote surfaces from diverging is `kestrel-tests/remote-go/contracts/contracts.tsv`, implemented by both suites.
+`kestrel-host` ([ADR-0017](adr/0017-remote-control-api.md)) is a driving adapter beside JUnit. It serves the versioned consumer API `kestrel.remote.v1` over gRPC on loopback and maps each command onto the same `OpenCluster` and `ClusterHandle` the Java API uses, so Java owns the semantics and a Go test, or any language with gRPC, uses them through generated bindings. It is the second place permitted to use gRPC and protobuf (the first is the backend adapter). It is not a published artifact: it travels only in a pin, as a self-contained jar. Its services cover sessions, observation, state witnesses, faults and holds, and scenario runs; which parts are accepted, Proposed or not built is stated by ADR-0017 and its "What is not built" section, and the API is Experimental. The shared consumer contract that keeps the Java and remote surfaces from diverging is `kestrel-tests/remote-go/contracts/contracts.tsv`, implemented by both suites.
 
 The diagram shows module dependencies. Who drives the system under test, and which plane carries what, is in [Customer testing model](#customer-testing-model).
 
@@ -69,20 +71,20 @@ The diagram shows module dependencies. Who drives the system under test, and whi
 | --- | --- | --- |
 | `kestrel-domain` | Scenario intent, rules, events, capabilities, outcomes | Anything outside the JDK |
 | `kestrel-application` | Capability gate, session lifecycle, the ports, the step engine | gRPC, JUnit, simulators, backend discovery |
-| `kestrel-scenarios` | Reusable scenarios and their required capabilities | Backend calls or transport |
-| `kestrel-adapters/*` | Entry points (driving) and transports (driven) | Scenario logic |
+| `kestrel-adapters/*` | JUnit 5 and compatibility registry; the gRPC transport (driven) | Scenario logic |
+| `kestrel-host` | The remote consumer API (driving, gRPC), unpublished | Scenario semantics |
 | `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
 | `kestrel-bootstrap` | Discovery and wiring | Business logic |
 | `kestrel-protocol` | The control-plane schema (`.proto`, versions 1 and 2, additive), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
-| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and release gates. Nothing is published yet; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
-| `kestrel-spikes/*` | Exploratory spikes, opt-in and excluded from the default build (a Java client against kfake) | Anything the production modules depend on |
-| `kestrel-tests/*` | Architecture rules, backend contract suite, later conformance and end-to-end | |
+| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and release gates. Nothing is published; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
+| `kestrel-spikes/*` | Opt-in or standalone spikes (a Java client against kfake; the admission model); excluded from the default build | Anything the production modules depend on |
+| `kestrel-tests/*` | Architecture rules, backend contract suite, kfake backend contracts, the Go remote consumer suite, simulator conformance, end-to-end | |
 
 ## Backend contract
 
 A `ClusterBackend` is a stateless handle that reports capabilities, answers preflight, and starts sessions. A `ClusterSession` is one isolated cluster for one test and exposes `faults()`, `mutations()`, `observations()` and `state()`. Every operation is scoped to a session, so concurrent tests cannot interfere. Optional ports reject operations when their capability is not advertised.
 
-The ports are deliberately small and provisional. They grow from executable scenarios; the first vertical slice is expected to refine them.
+The ports are deliberately small and grow from executable scenarios and contract tests, not ahead of them.
 
 ## Scenario semantics
 
@@ -90,7 +92,7 @@ A scenario defines the cluster it needs, the capabilities it requires, its steps
 
 ### Illustrative portable rule
 
-A design sketch, not an implemented DSL:
+A design sketch, not an implemented DSL (no scenario file format exists):
 
 ```yaml
 scenario: produce-ack-loss
@@ -145,7 +147,7 @@ The customer's test harness configures and drives the System Under Test (SUT), s
 ```text
    Customer test harness   (JUnit, pytest, any framework; owns the experiment and its verdict)
      |                                  |
-     | starts, stops, configures,       | Java API, or remote gRPC (first slice built, ADR-0017):
+     | starts, stops, configures,       | Java API, or remote gRPC (Experimental, ADR-0017):
      | drives the SUT and its           | open a cluster, arm faults, read observations
      | collaborators (mock provider)    v
      |                          KESTREL Java engine   (application core, ports, scenario runner)
@@ -157,7 +159,7 @@ The customer's test harness configures and drives the System Under Test (SUT), s
      +---- native Kafka protocol -------+   (data plane; the SUT never uses the control API)
 ```
 
-Two planes never mix. The **control plane** runs from the customer harness through KESTREL's Java engine to the backend SPI and internal wire. The **data plane** connects the SUT directly to the KESTREL-managed backend using native Kafka. The SUT never participates in the KESTREL control plane. A host-to-client coordination signal, such as the proposed remote `workload.start` of Journey 3, goes to the harness, which manages the SUT itself. KESTREL does not directly manage the SUT; in scenario-runner mode a caller-supplied `WorkloadDriver` may coordinate its lifecycle.
+Two planes never mix. The **control plane** runs from the customer harness through KESTREL's Java engine to the backend SPI and internal wire. The **data plane** connects the SUT directly to the KESTREL-managed backend using native Kafka. The SUT never participates in the KESTREL control plane. A host-to-client coordination signal, such as a remote workload-start signal, goes to the harness, which manages the SUT itself. KESTREL does not directly manage the SUT; in scenario-runner mode a caller-supplied `WorkloadDriver` may coordinate its lifecycle.
 
 ### Two orchestration models
 
@@ -184,7 +186,7 @@ KESTREL distinguishes customer-supplied evidence from protocol observations and 
 | The payment was charged exactly once | Customer | The customer's mock payment provider |
 | The SUT recovered and continued processing | Customer | SUT telemetry and harness observations |
 
-The acceptance workflow that exercises all four rows is W20 in [api-workflows.md](design/api-workflows.md).
+The state-witness rules behind the second row are in [ADR-0006](adr/0006-observation-contract.md) section 7.
 
 ## Capabilities and outcomes
 
@@ -197,10 +199,11 @@ Kafka compatibility (ADR-0007) is a separate axis, settled first and entirely be
 The feasibility spike ([report](spikes/kfake-feasibility.md)) tested kfake's public API against KESTREL's contracts. In summary:
 
 - **Supported through public API:** request matching and counting, before-apply faults, after-apply *errors* for a short allow-list of (API, error) pairs, leader changes (including atomically with a fault, and while a request is held), request holding, session isolation, and an unmodified Java client.
-- **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping the kfake listener (`ListenFn`), in production since #45 ([ADR-0013](adr/0013-kfake-transport-view.md)). It rests on undocumented behavior, so a documented upstream hook is the proper fix. Prefer narrowly scoped upstream contributions to an early fork.
+- **Workaround:** an after-apply *disconnect* or dropped response, which kfake's `Fault` and `ControlKey` cannot do, is achieved by wrapping the kfake listener (`ListenFn`), in production ([ADR-0013](adr/0013-kfake-transport-view.md)). It rests on undocumented behavior, so a documented upstream hook is the proper fix. The sidecar builds on a patched copy of kfake with individually authorised patches ([ADR-0018](adr/0018-kfake-extension-strategy.md), `kestrel-backends/kfake/third_party/kfake/PATCHES.md`); the general extension strategy there is still Proposed.
 - **Partial:** state inspection (no record contents: committed offsets and partition offsets are read as witnesses, the log is not, ADR-0006 section 7) and observation (no native event stream; events must be built from the transport layer).
 - **Extended (C1, #56, [ADR-0011](adr/0011-kfake-backend.md)):** OffsetCommit has topic-partition and consumer-group extraction and typed before-apply errors (codes 12, 15, 16, 29, 30) behind `fault.before-apply.error.api-8.code-N` and `fault.match.api-8.group`, proven by the generic `OffsetCommitFaultContract` against the double, the hosted double and the real sidecar; overlapping rules are decided by the earliest armed, and an error fault on an `acks=0` Produce fails the run instead of being substituted by a disconnect (ADR-0015 section 8). An after-apply error answer and a partial failure need response patching and stay refused.
-- **Resolved (#5, [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model, which records `RequestObserved`, `RuleArmed` and `RuleMatched` through a backend-local recorder (`adapter/recorder`, `adapter/observe`, [ADR-0006](adr/0006-observation-contract.md)).
+- **Resolved ([ADR-0005](adr/0005-request-identity-and-occurrence-counting.md)):** `Fault.When` is called once per entity, so occurrences are counted by a backend-local request engine instead (`adapter/requestmatch` in the kfake backend). An occurrence counts requests, never the entities inside them, and the same request identity is shared with the observation model, which records its events through a backend-local recorder (`adapter/recorder`, `adapter/observe`, [ADR-0006](adr/0006-observation-contract.md)).
+- **Request identity on the transport:** the transport view attributes each frame to its request using kfake's own request identity (patch 3, `Cluster.CurrentRequest()`), so byte-identical requests on separate connections are attributed exactly and a frame that cannot be attributed fails closed ([ADR-0013](adr/0013-kfake-transport-view.md)).
 
 The three request-lifecycle cases are not interchangeable and map to different mechanisms: answering **before** processing (`Fault`, `ControlKey`), changing state **then** altering the acknowledgment (`Fault` for allow-listed errors, the transport wrapper for disconnect and drop), and acting **after** a state transition. A scenario needing a stage the backend cannot honor is unsupported, and capabilities are qualified by phase, API and action so that nothing is overclaimed.
 
@@ -208,26 +211,15 @@ The three request-lifecycle cases are not interchangeable and map to different m
 
 Real Kafka remains the reference for protocol-visible behavior. For selected scenarios, run a controlled workload against real Kafka, run the same scenario against the simulator, and compare semantic invariants rather than broker-internal timing or an exact ordering of independent events. Document deviations and scope compatibility claims to the tested Kafka versions. Real-cluster tests are still needed for broker plugins, storage and replication behavior, true resource saturation and performance.
 
-What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md) (accepted; the harness is not built): semantic outcomes and correctness invariants, never identical traces or timings; real Kafka must pass first (a failing reference gives no verdict, and a subject failure against a passing reference is a deviation, never an equivalent failure); the intended fault must be shown to have occurred at the required stage on both sides, or the comparison is inconclusive; unsupported, inapplicable, invalid, cancelled and void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. Executable conformance waits for the production backend, control protocol and scenario runner (#35, #36, #37, #38); no harness is built around the spike broker.
+What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md): semantic outcomes and correctness invariants, never identical traces or timings; real Kafka must pass first (a failing reference gives no verdict, and a subject failure against a passing reference is a deviation, never an equivalent failure); the intended fault must be shown to have occurred at the required stage on both sides, or the comparison is inconclusive; unsupported, inapplicable, invalid, cancelled and void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. The harness lives in `kestrel-tests/simulator-conformance` with a real-Kafka reference fixture; two fault-free baseline scenarios are compared against Apache Kafka 3.9.0, and no fault scenario is, because the reference has no injection mechanism. The [fidelity catalogue](conformance/fidelity-catalogue.tsv) records each scenario's status.
 
-## What exists, and what is next
+## Remaining strategic work
 
-**Exists:** the Gradle multi-module build with a committed wrapper and CI; the minimal domain model; the session-scoped ports and the capability-gated `ScenarioExecutionService`; the composition root with `ServiceLoader` discovery; the in-memory stub; the layered backend contract suite with its honesty check; ArchUnit rules that fail the build; and the kfake feasibility spike (Go tests, a transport-level fault wrapper, and an opt-in Java client test).  The kfake backend is built (ADR-0011) and, with the scenario runner, the cluster handle and the JUnit 5 adapter, is described below.
-
-Kafka compatibility profiles and their evaluation exist in the core with a first registry adapter (`kestrel-adapters/compatibility-registry`, #24); scenario variants with exact three-valued selection, runtime premises and a recorded selection exist too (#25); the conformance matrix is #26.
-
-**First vertical slice (next):**
-
-1. ~~Build the observation model on the request identity from ADR-0005 (#6).~~ Done: the contract is [ADR-0006](adr/0006-observation-contract.md); the Java types and ports are in place and the kfake adapter has the recorder (`adapter/recorder`) and an observer over the request engine (`adapter/observe`). `FaultApplied` is recorded by the fault layer of the kfake backend (#36); `ResponseWritten` and `ConnectionClosed` by its transport view (#45, [ADR-0013](adr/0013-kfake-transport-view.md)). Typed, capability-gated fields on events start with the producer identity of a request (#61, [ADR-0006](adr/0006-observation-contract.md) "Typed fields").
-2. ~~Author the control protocol and the gRPC adapter from the spike's findings.~~ Done (#35): [ADR-0010](adr/0010-control-protocol.md). The adapter passes the backend contract suite against a Java host of the protocol and against the Go sidecar.
-3. ~~Implement the kfake backend (sidecar hosting one cluster per session) and run a real, unmodified Kafka producer through it.~~ Done (#36): [ADR-0011](adr/0011-kfake-backend.md). The backend contract suite passes against the real sidecar through the adapter, with an unmodified Kafka client making the traffic; it advertises only what a contract proves. The transport layer followed (#45, [ADR-0013](adr/0013-kfake-transport-view.md)): response and connection events and the loss of the acknowledgment of an applied Produce, with a contract that reads the log; before-send faults and after-apply error answers are still refused. Independent bind and advertised broker endpoints with pinned ports followed (#83, part of #55; topic administration followed in #84, and broker add and remove in #85; partition expansion and the lifecycle kfake cannot model are #90 and #91).
-   The scenario runner is done too (#37): [ADR-0012](adr/0012-scenario-runner.md). `StepScenarioRunner` runs a fault, an observation wait and assertions end to end on the in-memory double and the production sidecar; assertions are decided only on a trace the backend has completed, and every other way a run can end is its own outcome. The scenario run as a vertical slice is done (#38): `FirstVerticalSliceTest` runs one scenario (an error on the first Produce, a retrying unmodified client, and the recovery invariant) through `ScenarioExecutionService` on the sidecar and gets `Passed` from a trace the backend completed; the same `Scenario` on the in-memory double is `Unsupported(PREFLIGHT)`, and with a client that does not retry the invariant fails. It adds no contract or port. The fault lifecycle follows (#68): the runner judges the faults a scenario arms on the complete trace (a fault that never matched is `Invalid`, one that matched without executing is an `InfrastructureError`), disarms what it armed however the run ends, and `ClusterHandle.faultLifecycle()` gives a typed fault handle with hit counts and a bounded, race-safe wait ([ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md), [ADR-0012](adr/0012-scenario-runner.md), [ADR-0015](adr/0015-fault-model.md)).
-4. Write the capability contract tests (fault arming that proves the rule was active before traffic, the right occurrence matched, and the fault executed; observation replay and loss; network reachability and isolation) before the backend advertises anything.
-5. Add a second backend that processes requests, to prove portability for real.
+Implementation tracking is in GitHub issues; the [roadmap](design/kestrel-roadmap.md) keeps only the strategic items. Not built: a reusable scenario catalog, a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a second backend that processes Kafka requests (portability, [ADR-0003](adr/0003-backend-portability-contract.md), is unproven until one exists), fault conformance against real Kafka, and publication of a release.
 
 ## Consumption and distribution
 
-How a developer consumes KESTREL (JUnit 5, a programmatic API and a future CLI as driving adapters over `ExecuteScenario`), which artifacts are public, how the Go sidecar is packaged and launched without a local Go or Docker, how the four versions (release, control protocol, Kafka compatibility, client library) stay distinct, and the release policy are decided in [ADR-0008](adr/0008-consumer-api-distribution-release.md) (accepted, partially implemented). It changes no module, port or contract: it states what is published and how, and what a JUnit run does with each outcome (only `Passed` passes).
+How a developer consumes KESTREL (JUnit 5, a programmatic API, and a CLI that is not built, as driving adapters over `ExecuteScenario`), which artifacts are public, how the Go sidecar is packaged and launched without a local Go or Docker, how the four versions (release, control protocol, Kafka compatibility, client library) stay distinct, and the release policy are decided in [ADR-0008](adr/0008-consumer-api-distribution-release.md) ([ADR index](adr/README.md) for status; [pinned consumption](development/pinned-consumption.md) and [RELEASING](RELEASING.md) for procedure). It changes no module, port or contract: it states what is published and how, and what a JUnit run does with each outcome (only `Passed` passes).
 
 ## Alternatives considered
 
@@ -241,7 +233,7 @@ How a developer consumes KESTREL (JUnit 5, a programmatic API and a future CLI a
 
 ## Open questions
 
-- Which upstream kfake changes (a documented after-apply disconnect action, connection identity, a request-lifecycle callback) should we propose, and when?
+- Which of the kfake patches should be proposed upstream, and when ([ADR-0018](adr/0018-kfake-extension-strategy.md))?
 - What is the minimum useful inspection API for groups, transactions, records and offsets?
 - How should the runner represent acceptable concurrent outcomes and partial-order traces?
-- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) defines the compatibility model; the model is implemented (#24) with one verified fact, and the initial targets are chosen when the matrix is built (#26).
+- What are the initial Kafka versions and client/runtime compatibility targets? [ADR-0007](adr/0007-kafka-compatibility.md) defines the compatibility model; the initial targets are chosen when the matrix is built (#26).

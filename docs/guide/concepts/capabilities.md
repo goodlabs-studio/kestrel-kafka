@@ -21,7 +21,7 @@ The protocol assertion of the quickstart declares that it needs observation, and
 
 ## What an unsupported scenario looks like
 
-The next excerpt is a scenario that asks for a before-send fault, which the packaged kfake backend does not advertise. It is built to be refused.
+The next excerpt is a scenario that asks for a before-send error answer, which the packaged kfake backend does not advertise. It is built to be refused.
 
 ```java title="PackagedScenarioTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:scenario-unsupported"

@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | Java domain/application core | Scenarios, steps, semantic faults, capabilities, observations, outcomes, and execution orchestration | Must not depend on Go/kfake, gRPC, ORKA, or infrastructure-specific types |
 | Public Java consumer API | In-JVM access to the Java execution engine | Expresses domain semantics; not a façade over kfake internals |
-| Versioned external consumer control API | Intended non-JVM access to the **same Java engine** | Design as a first-class consumer surface; do not confuse with the backend wire protocol or assume its proposed form is accepted |
+| Versioned external consumer control API (`kestrel.remote.v1`) | Non-JVM access to the **same Java engine** | A first-class consumer surface; do not confuse it with the backend wire protocol. Its accepted baseline is Experimental and pre-1.0, and amendments beyond it stay Proposed until accepted (ADR-0017) |
 | Backend SPI / ports | Session-scoped contracts between Java orchestration and pluggable backends | Backend mechanics stay behind ports; unsupported capabilities are explicit |
 | Go kfake sidecar and backend wire | Initial programmable backend, including internal control transport | Internal implementation boundary, not the public consumer API |
 | Kafka data plane | Connections from Kafka clients to advertised broker endpoints | Native Kafka protocol; not tunneled through per-request consumer-control calls |
@@ -30,6 +30,6 @@ The public Java and future external APIs are **consumer boundaries**. The Java-t
 
 Consult the [ADR index](../adr/README.md), especially ADRs covering observations (0006), compatibility/variant selection (0007), consumer API/distribution (0008), endpoints/topics (0010/0011), step execution (0012), and response attribution (0013). The index and the ADR texts, not this abbreviated list, determine their current authority and implementation state.
 
-Do **not** promote unresolved proposals—such as consumer API details, launcher design, or the fault-model work in ADR-0015—into architectural facts. In particular, ADR-0015 (now Accepted, with most of it unimplemented) does not itself authorize a change to existing `acks=0` semantics beyond what it records. Amend the authoritative ADR and obtain acceptance before changing such a contract.
+Do **not** promote unresolved proposals into architectural facts, and do not treat implementation as acceptance: a Proposed amendment (for example, the remote API amendments pending owner review, or the general kfake extension strategy in ADR-0018) stays Proposed however much of it exists. Amend the authoritative ADR and obtain acceptance before changing a contract.
 
 For a new design, describe which boundary owns each operation and which accepted contract authorizes its behavior. If these cannot be answered, resolve the architecture before implementation.

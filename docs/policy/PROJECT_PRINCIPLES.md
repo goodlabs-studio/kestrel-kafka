@@ -33,3 +33,14 @@ Optimize for **correctness and architectural coherence**, then for **low context
 - Distinguish an ADR's **decision status** from its **implementation status**. Proposed designs are not binding contracts and must not be described as implemented.
 - If a new requirement conflicts with a principle or accepted ADR, surface the conflict and seek an explicit decision. Do not quietly redefine the contract in code, tests, or an issue.
 - When a discussion establishes a lasting rule, persist it in this document or an ADR rather than relying on chat history.
+
+## Where information lives
+
+Each kind of information has one authoritative home; other documents reference it instead of keeping a copy.
+
+- **Policies** (`docs/policy/`) define principles and ownership rules.
+- **ADRs** define the current decision and its rationale. An ADR is not an append-only development journal: when an amendment is accepted, fold it into the normative sections, keep the rationale, provenance and materially important rejected alternatives, and leave Proposed amendments clearly separate. Decision status stays independent of implementation status.
+- **Executable contracts** (tests, schemas, capability declarations) establish behavior.
+- **Consumer documentation** (`docs/guide/`, `docs/reference/`) explains usage and states only what is verified.
+- **GitHub issues** track planned work and unresolved requirements.
+- **Git history** preserves superseded designs, status reports and earlier revisions; do not keep them in an archive directory.

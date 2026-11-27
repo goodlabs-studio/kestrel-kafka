@@ -5,11 +5,11 @@ own Kafka client against the cluster the host opens, and reads the outcome of th
 example here is written in Go with [franz-go](https://github.com/twmb/franz-go); the Java quickstart is
 [Quickstart: Java and JUnit](java.md).
 
-!!! warning "Status: experimental, accepted contract, partial implementation, not published"
+!!! warning "Status: experimental, accepted contract, not published"
     The remote consumer API `kestrel.remote.v1` is **Accepted as an experimental, pre-1.0 API** in
     [ADR-0017](../../adr/0017-remote-control-api.md): the contract is accepted, but the wire may still change by a
-    reviewed, owner-approved change, and it is not a stable release. The **implementation is Partial**: the
-    [ADR index](../../adr/README.md) lists what is built and verified, and what is not (run expiry, shared hosting,
+    reviewed, owner-approved change, and it is not a stable release. The **implementation is complete only for the accepted surface**: the
+    [ADR index](../../adr/README.md) and ADR-0017 ("What is not built") list what is not (run expiry, shared hosting,
     host-listener TLS, durable recovery, topology rule actions, the run observation stream, attachments, a Python suite,
     real-Kafka conformance and publication of the host). **The host is not a published artifact**: it travels only in a
     pin, see [pinned consumption](../../development/pinned-consumption.md). Nothing on this page is available from

@@ -2,6 +2,7 @@
 
 **Issue:** [#3](https://github.com/goodlabs-studio/kestrel-kafka/issues/3)
 **Question:** Can kfake satisfy KESTREL's deterministic fault-execution needs through its **public API**?
+**Status:** a point-in-time feasibility record (kfake at the pseudo-version below), kept because the Go spike is a CI canary for kfake behavior. The verdicts say what is achievable through kfake's public API; they are not the current backend description. The decisions that followed are [ADR-0011](../adr/0011-kfake-backend.md), [ADR-0013](../adr/0013-kfake-transport-view.md) (the transport workaround, now production code) and [ADR-0018](../adr/0018-kfake-extension-strategy.md) (the extension strategy and the patches).
 **Short answer:** Mostly yes. Request matching, before-apply faults, after-apply *errors*, leader changes, request holding and session isolation all work through public API. The one need it cannot meet is an **after-apply disconnect or lost acknowledgment**. That works through a workaround on kfake's public `ListenFn` hook, and it is the one place we should ask kfake for an extension.
 
 ## What was tested

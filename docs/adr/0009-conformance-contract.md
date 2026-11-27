@@ -1,14 +1,14 @@
 # ADR-0009: Conformance matrix, comparison contract and result record
 
-**Status:** Accepted. (ADR-0008, the consumer API and distribution strategy, was reserved by #30 and now exists; this ADR took the next number so neither renumbered.)
+**Status:** Accepted.
 
-**Implementation:** Partial (#26). The result record, the verdict function (`Comparison`), the structured result (`kestrel.conformance-result.v1`), the validated fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`) and the real-Kafka reference fixture (one pinned `apache/kafka` broker in KRaft mode in a container, `RealKafkaFixture`) exist in `kestrel-tests/simulator-conformance`, and two differential comparisons run, `produce.acked-durable` and `txn.commit-abort-visibility`, on kfake against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 (`:kestrel-tests:kfake-backend:realKafkaConformance`, opt-in, Docker, never part of `build`), each classified **Reproduced** with its result retained; the evidence is a bounded physical-log scan (`PhysicalLogScan`) that reports completeness and never establishes anything from a partial read. Not done: any fault scenario against real Kafka (the reference has no injection mechanism, so such a comparison is `Inconclusive` by the rules above), a 4.x release, a second client, consumer-group comparisons.
+**Implementation:** Partial (#26). What is implemented is the comparison of two fault-free baseline scenarios; no fault scenario has been compared against real Kafka, and no claim of fault conformance is made. The result record, the verdict function (`Comparison`), the structured result (`kestrel.conformance-result.v1`), the validated fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`) and the real-Kafka reference fixture (one pinned `apache/kafka` broker in KRaft mode in a container, `RealKafkaFixture`) exist in `kestrel-tests/simulator-conformance`, and two differential comparisons run, `produce.acked-durable` and `txn.commit-abort-visibility`, on kfake against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 (`:kestrel-tests:kfake-backend:realKafkaConformance`, opt-in, Docker, never part of `build`), each classified **Reproduced** with its result retained; the evidence is a bounded physical-log scan (`PhysicalLogScan`) that reports completeness and never establishes anything from a partial read. Not done: any fault scenario against real Kafka (the reference has no injection mechanism, so such a comparison is `Inconclusive` by the rules above), a 4.x release, a second client, consumer-group comparisons.
 
 ## Context
 
 A simulator accepting an API version does not establish that its behavior matches real Kafka. Real Kafka is the reference for protocol-visible behavior (ADR-0002, `docs/ARCHITECTURE.md`), so KESTREL needs a repeatable way to check a simulator backend against representative real Kafka releases and client configurations (#26).
 
-Executing that check needs a production backend, a control protocol and a scenario runner. When this ADR was written none existed; they do now (#35, #36, #37, the vertical slice #38), and the harness is still not built. A harness built around the experimental spike broker would test the wrong implementation and need disposable orchestration, so none is built here. What can be settled now, and what a later harness must implement, is **what conformance compares** and **what a conformance run records**. This ADR defines only that. It adds no code.
+The check needs a production backend, a control protocol and a scenario runner, and those exist (#35, #36, #37, #38). A harness built around the experimental spike broker would have tested the wrong implementation, so the harness (`kestrel-tests/simulator-conformance`) runs against the production backend. This ADR defines **what conformance compares** and **what a conformance run records**; the Implementation line says how much of that is built.
 
 ## Decision
 
@@ -34,7 +34,7 @@ A scenario names a fault by its semantics (for example "the Produce is applied, 
 - A reference that **cannot induce or verify** the fault makes the comparison **inconclusive**: it is recorded `Unsupported` for the reference, never conformance.
 - **No conformance verdict from matching client outcomes alone** when the reference's fault was not established. A simulator that loses an acknowledgment while real Kafka delivers it normally can leave both clients successful; that proves nothing about conformance under acknowledgment loss.
 
-The real-Kafka fault-injection mechanism itself is deferred to #26.
+No real-Kafka fault-injection mechanism exists (it remains part of #26), so every fault comparison is currently `Inconclusive` and the fault scenarios of the fidelity catalogue are `Unverified`, never `Reproduced`.
 
 ### Only comparable runs are compared
 
@@ -54,16 +54,16 @@ Conformance compares a valid reference `Passed` with a subject `Passed` or `Fail
 
 A **deviation** is a comparable pair (valid reference `Passed`) in which the subject does not conform. Each is recorded with the scenario, variant, target and client, which assertion or observable differed, a classification (simulator defect, scenario assumption that real Kafka does not honor, or an accepted known difference) and a link to the tracking issue. A **known deviation** may be accepted and kept in the record, but it stays visible in every report and never turns a deviation into a match.
 
-### The initial matrix is small, explicit and unverified until run
+### The matrix is small, explicit and unverified until run
 
-The matrix is a set of cells over four axes: Kafka target, client library, backend and scenario variant. **Cells are generated as the product of the axes' values that apply to a scenario, and every generated cell starts as `not run`. A cell is not supported until a run has verified it.** The axes' initial candidates, to be confirmed against what the production backend can present once it exists:
+The matrix is a set of cells over four axes: Kafka target, client library, backend and scenario variant. **Cells are generated as the product of the axes' values that apply to a scenario, and every generated cell starts as `not run`. A cell is not supported until a run has verified it.** The axes' candidates, of which only Kafka 3.9.0 with `kafka-clients` 3.9.0 has been run (a 4.x target and a second client are not):
 
 | Axis | Initial values |
 | --- | --- |
 | Kafka target | the 3.9 and 4.0 releases |
 | Client library | the Java `kafka-clients` the repository builds against (3.9.x) and a 4.0.x client |
 | Backend | the production kfake backend, and real Kafka as the reference |
-| Scenario and variant | whichever scenario first becomes executable (the vertical slice, #38, is an unmodified producer under a deterministic fault); its variants, if any, are the scenario's own |
+| Scenario and variant | the scenarios of `docs/conformance/fidelity-catalogue.tsv`; their variants are the scenario's own |
 
 Consumer-group comparisons (the classic and KIP-848 variants of ADR-0007) are a later expansion of the matrix, once a consumer-group workload exists; they are not part of the initial matrix, and 4.0 is not initially claimed to exercise them. Adding a release or a scenario adds the cells it generates, each `not run`; no release database is maintained beyond the cells that have been run.
 
@@ -85,11 +85,11 @@ Every run, and each comparison, records enough to be reproduced and audited:
 
 ### Real-Kafka runs are opt-in
 
-Ordinary builds and PR CI never need a real Kafka. The lightweight checks (the matrix and the record format are well formed, a record round trips) can run in ordinary CI. Real-broker comparison runs are separate, explicitly requested, and report into the same record. The design accommodates later workloads (Kafka Streams, Flink, ORKA) because the record names the client and workload, not a client kind.
+Ordinary builds and PR CI never need a real Kafka. The lightweight checks (the matrix and the record format are well formed, a record round trips) can run in ordinary CI. Real-broker comparison runs are separate, explicitly requested (`:kestrel-tests:kfake-backend:realKafkaConformance`, or the `real-kafka-conformance` workflow started by hand or by a pull request label) and report into the same record. The design accommodates later workloads (Kafka Streams, Flink, ORKA) because the record names the client and workload, not a client kind.
 
 ### Clean Architecture
 
-Conformance is a test and reporting concern: it consumes `ScenarioResult`, drives backends only through the application ports, and never imports a simulator. The record is a plain data model; whether it lives as domain types or only as a report format is decided when the harness is built, so the model is not fixed before it has been exercised.
+Conformance is a test and reporting concern: it consumes `ScenarioResult`, drives backends only through the application ports, and never imports a simulator. The record is a plain data model in the test module (`RunRecord`, the structured result `kestrel.conformance-result.v1`), not domain types.
 
 ## Alternatives considered
 
@@ -99,14 +99,15 @@ Conformance is a test and reporting concern: it consumes `ScenarioResult`, drive
 
 ## Consequences
 
-- #26 stays open. Executable conformance becomes possible after #38, and this ADR is its contract.
+- #26 stays open: the baselines are compared, the fault comparisons are not. This ADR is the contract of both.
 - A deviation is a first-class, visible artefact, which keeps the simulator's fidelity claims honest.
-- Whether the record is domain types is deliberately deferred.
 
 ## Open questions
 
-Tolerances are settled above (a property of the assertion that states them). Reproduction metadata beyond the table (a scenario definition version or hash, workload identity, fault parameters, a run identifier and a reference/subject pairing identifier) is added when the record format is implemented; no schema is fixed here.
+Tolerances are settled above (a property of the assertion that states them).
 
+- Reproduction metadata beyond the record table (a scenario definition version or hash, workload identity, fault parameters, a run identifier and a reference/subject pairing identifier).
+- How to induce and verify a fault on real Kafka, so that a fault comparison can be conclusive (#26).
+- A 4.x reference, a second client and consumer-group comparisons.
 
-- How the reference run obtains an **effective** profile from a real broker (its `ApiVersions` and finalized features) for the record.
-- Whether the real-Kafka reference runs under Docker or a downloaded distribution; this depends on #30 and on the CI available.
+Resolved: the real-Kafka reference runs in a container (`RealKafkaFixture`, one pinned `apache/kafka` KRaft broker, Docker required) and its effective profile is read from the broker's own `ApiVersions` and finalized features.

@@ -26,6 +26,15 @@ import (
 // The way out is not to use kfake's option: the transport terminates TLS itself, on the accepted socket and
 // below the frame view, so what kfake reads and what the transport collects are plaintext frames.
 // The first test is the refutation of the naive route, the second the proof of the route that works.
+//
+// Consequences and limits. The handshake runs on the first read, inside kfake's reader of that connection:
+// a failed handshake is a failed read, the connection closes with reason PEER and no request is recorded
+// for it. A reset is set on the socket under the TLS layer (rawConn), not on the TLS connection. The
+// sidecar's own probes dial its listener with verification off: the peer is the listener this process
+// opened and the probe carries no client traffic. The caller supplies the certificate chain and key
+// (TlsSettings); KESTREL mints nothing. Mutual TLS, protocol-version and cipher refusals and a fault rule
+// for the handshake are not provided (D6-08 stays Partial). The real-sidecar TlsContract shows the same
+// attribution with an unmodified Kafka client.
 
 // selfSigned returns a server config for the hosts and the certificate pool a client trusts.
 func selfSigned(t *testing.T, hosts ...string) (*tls.Config, *x509.CertPool) {

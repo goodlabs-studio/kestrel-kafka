@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#37). It builds on ADR-0004 (capabilities and the no-silent-pass rule), ADR-0005 (occurrence counting) and ADR-0006 (observation), and uses the ports of ADR-0003.
 
-**Implementation:** Verified, including the S8b oracles and the evidence summary (`StateInvariantOracle`, `GroupRecoveryOracle`, `CountOracle`, `EvidenceExport`; `StateOraclesTest`, `CountOracleTest`, `EvidenceExportTest`, `EvidenceRunnerTest`) and composition (S9: parallel, conditional, repeat, barriers, external signals, fragments, per-step results; `CompositionTest`, `CompositionRunnerTest`), including holds (C2, #125: a `ReleaseHold` step, the unresolved-hold judgement and the deadline of a hold nobody releases, `HoldLifecycleTest`) and the fault lifecycle of #68 (`FaultLifecycleRunnerTest`). `StepScenarioRunner` (`StepScenarioRunnerTest`) runs scenarios end to end on the in-memory double and on the sidecar (`FirstVerticalSliceTest`). **The #133 amendment is implemented (B4, #62, #69):** the `Witness` step (`WHEN_REACHED` or `AFTER_WORKLOAD`), the evidence record, `EvidenceAssertion`, the failure mapping and close-before-drain are pinned by `WitnessRunnerTest`, and `StateWitnessScenarioTest` runs them on the real sidecar with an unmodified Kafka producer. Not implemented: host-evaluated declarative assertions and remote workloads (#144).
+**Implementation:** Verified. `StepScenarioRunner` runs scenarios end to end on the in-memory double and on the sidecar (`StepScenarioRunnerTest`, `FirstVerticalSliceTest`) with the faults, premises, evidence and completeness rules below. The #133 amendment (the `Witness` step, the evidence record, `EvidenceAssertion`, the failure mapping, close-before-drain; B4, #62, #69) is pinned by `WitnessRunnerTest` and `StateWitnessScenarioTest` on the real sidecar with an unmodified Kafka producer. Also verified: holds (`ReleaseHold`, the unresolved-hold judgement, `HoldLifecycleTest`), the fault lifecycle of #68 (`FaultLifecycleRunnerTest`), composition (S9: `CompositionTest`, `CompositionRunnerTest`), the oracles and the evidence summary and export (S8b: `StateOraclesTest`, `CountOracleTest`, `EvidenceExportTest`, `EvidenceRunnerTest`) and the aggregation of outcomes (`OutcomeAggregationTest`). Remote scenario execution is the `Scenarios` service of ADR-0017: it decodes a portable definition into these same steps and assertions and runs them through this runner, with an external workload that signals through `ExternalSignals` and a workload report for the client-reported oracles; it adds no runner semantics. Not implemented here: a scenario catalog, YAML and a CLI.
 
 > **See the [amendment of #133](#amendment-133-accepted-g-b4-2026-11-19)** (accepted at the G-B4 review of 2026-11-19) at the end of this ADR: a witness step and evidence record taken while the session is open, assertions evaluated after closure and drain, close-before-drain unchanged. Implemented by B4 (#62).
 
@@ -72,7 +72,7 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 ### What is deliberately not here
 
 - **A separate premise trace.** Runtime premises (ADR-0007) are checked by the runner itself (#34), on the run's own complete trace, after the completeness proof and before any assertion: a violated premise is `Invalid`, and a lost, gapped or incomplete trace is an `InfrastructureError` before any premise is read. The run's window is the one private session from sequence 1 to its completion; attribution to the workload is by session ownership, since events carry no client identity. `ScenarioRunner.verifiesPremises()` lets the service refuse a scenario with premises for a runner that does not do this.
-- A scenario catalog, YAML or a CLI (the composition below is in the engine; the JUnit adapter exists, ADR-0008).
+- A scenario catalog, YAML or a CLI: future capabilities, not built (the composition below is in the engine; the JUnit adapter exists, ADR-0008).
 - Evaluating assertions while the run is in progress. They are decided once, at the end, on the complete trace.
 
 ## Alternatives considered
@@ -91,7 +91,7 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 ## Open questions
 
-- Performance and resource bounds of the trace: `WaitFor` rescans the delivered events when it wakes, and the trace keeps every delivered event regardless of the backend's retention. Fine for the first vertical slice; large workloads need incremental rule-match indexing and a configurable trace-size limit with an explicit failure outcome.
+- Performance and resource bounds of the trace: `WaitFor` rescans the delivered events when it wakes, and the trace keeps every delivered event regardless of the backend's retention. Large workloads need incremental rule-match indexing and a configurable trace-size limit with an explicit failure outcome.
 - A bounded termination check for the workload thread, for lifecycle diagnostics.
 - Client or connection identity on `RequestObserved`, so a premise can be attributed to the workload rather than to the session. The producer identity of #61 (ADR-0006) narrows this for a Produce, since it names the producer, but a premise is still attributed to the workload by session ownership: connection identity (#120, ADR-0006) names a connection, which is not a client, so it does not change that.
 - A later `WaitFor` that must target something already past (needs a different barrier).
@@ -99,7 +99,7 @@ A scenario that asserts nothing proves nothing, so it cannot pass. A `WaitFor` w
 
 ## Amendment (#133, accepted, G-B4 2026-11-19)
 
-> **Accepted at the G-B4 review of 2026-11-19.** The runner obtains **witnesses while the session is open during execution**; assertions evaluate them **after session closure and trace drain** (close-before-drain is unchanged); a frontier is **backend-supplied and optional**, and an absent frontier cannot establish event ordering; consistency guarantees are **explicit, capability-qualified and verifiable**, and a backend refuses guarantees it cannot substantiate; unsupported, unavailable or absent evidence never becomes a pass. [ADR-0015](0015-fault-model.md) and [ADR-0016](0016-resource-model.md) (foundation) are Accepted. On remote workloads this remains a boundary only: remote scenario execution is decided by ADR-0017 and #144. Owner: #133 (part of #54); the state model is owned by #62 and implemented by B4 (see the implemented vocabulary in [ADR-0006 section 7](0006-observation-contract.md)).
+> **Accepted at the G-B4 review of 2026-11-19.** The runner obtains **witnesses while the session is open during execution**; assertions evaluate them **after session closure and trace drain** (close-before-drain is unchanged); a frontier is **backend-supplied and optional**, and an absent frontier cannot establish event ordering; consistency guarantees are **explicit, capability-qualified and verifiable**, and a backend refuses guarantees it cannot substantiate; unsupported, unavailable or absent evidence never becomes a pass. [ADR-0015](0015-fault-model.md) and [ADR-0016](0016-resource-model.md) (foundation) are Accepted. Remote scenario execution is decided by ADR-0017. Owner: #133 (part of #54); the state model is owned by #62 and implemented by B4 (see the implemented vocabulary in [ADR-0006 section 7](0006-observation-contract.md)).
 >
 > **"As of the frontier" is conditional.** An assertion may speak about state *as of a frontier* only when the witness actually supplied a frontier **and** a guarantee strong enough to order the witness against the trace (`ATOMIC_AT_FRONTIER`, or `AT_LEAST_FRONTIER` for a claim that tolerates later events). A witness with no frontier, or whose guarantee is `UNORDERED`, is evidence of state at some unstated time during the run: it may support a claim that does not depend on order (for example, a final count after a quiesced workload), and never a claim placed against an event.
 
@@ -127,15 +127,15 @@ Three ways were considered. The proposal takes the first and leaves the others t
 2. **Read through the cluster handle** ([ADR-0014](0014-cluster-handle.md)) in a test that orchestrates its own system. This needs no runner change: the handle keeps the session open and a caller reads a witness with ordinary test code. It is the other mode, not the scenario runner's, and what it reads carries the same provenance and frontier.
 3. **Keep the session open until the assertions finish (not taken).** It changes a verified decision, weakens "assertions run on a trace the backend completed", and invites state changing under an assertion. If it is ever wanted it needs a different completeness proof and its own amendment.
 
-### 2. Host-evaluated declarative assertions over provenance-labelled observations (a boundary only)
+### 2. Host-evaluated declarative assertions over provenance-labelled observations
 
 A portable assertion subset may be evaluated **by the host** over the trace, the witness records and **client-reported observations**, with the same completeness rule and precedence as today's assertions. The boundary this proposal draws:
 
 - A client-reported observation is **application evidence**. It keeps the label `client-reported` and is never presented as a broker witness or as a trace event. A declarative assertion names which kind of evidence it reads (see the table in the ADR-0006 amendment).
 - `ApplicationAssertion` over `WorkloadObservations` stays Java-only and does not serialise; the declarative subset is separate and smaller.
-- How a missing report, an explicit completion with observations missing, a consumer disconnect and an indeterminate host failure map onto the precedence is sketched in `docs/design/api-validation.md` (J4, J5) and is not decided here.
+- A missing report, an explicit completion with observations missing, a consumer disconnect and an indeterminate host failure map onto the precedence as ADR-0017 decides for runs (the workload report, `SignalWorkload`, the run outcomes).
 
-**Remote workload coordination is not decided here.** The signals (ready, start, finished, a replayable start signal), who receives them (the harness, which manages the system under test), the remote scenario definition and the portable assertion vocabulary belong to **#144** and the remote-control ADR ([ADR-0017](0017-remote-control-api.md)). This amendment fixes only that host-evaluated assertions keep close-before-drain, the precedence and the provenance labels, and duplicates nothing from #144.
+**Remote workload coordination is decided by [ADR-0017](0017-remote-control-api.md)**: the signals, who receives them (the harness, which manages the system under test), the remote scenario definition and the portable assertion vocabulary, implemented as the portable assertions of its `Scenarios` service over the same runner. This amendment fixes only that host-evaluated assertions keep close-before-drain, the precedence and the provenance labels.
 
 ### Owner issues and the contract that would prove it
 
@@ -143,13 +143,13 @@ A portable assertion subset may be evaluated **by the host** over the trace, the
 |---|---|---|
 | `Witness` step, evidence record, capability derivation | #133 (drafting), #62 (state model, witness kinds) | A `StepScenarioRunnerTest` case on the scripted cluster: a witness step during the steps is recorded with its frontier; no state call is observed after `close()`; an unsupported witness is refused at preflight; a witness refused after negotiation is an `InfrastructureError`; an assertion never passes on a record the backend did not give. Plus the `state.inspection` capability contracts of #62 in `backend-contract`. |
 | Close-before-drain unchanged | #133 | The existing `StepScenarioRunnerTest` cases stay green unchanged, plus one that fails if a state call is made after the session is closed. |
-| Host-evaluated declarative assertions | #144 (vocabulary, remote), #133 (the boundary only) | Decided by #144; not specified here. |
+| Host-evaluated declarative assertions | #144 (vocabulary, remote), #133 (the boundary) | ADR-0017 and its catalogue rows C74 to C104; the domain assertions and oracles above. |
 
 ### What this amendment does NOT decide
 
 - The witness query vocabulary, the consistency guarantees a backend can offer, or whether kfake can supply a frontier (#62, #121).
 - Any change to when the session closes, or keeping a cluster open for assertions.
-- The remote scenario definition, workload coordination signals, the portable assertion vocabulary, attachment permissions, or any wire or endpoint (#144, ADR-0017).
+- The remote scenario definition, workload coordination signals, the portable assertion vocabulary, attachment permissions, or any wire or endpoint (ADR-0017).
 - Hold events, connection identity and event-side fields (the ADR-0006 amendment).
 - Capability id spelling; any id written above is illustrative.
 - Compatibility consequences of adding a `Step` variant. `Step` is sealed, so a variant is additive before 1.0 and breaking after it (ADR-0008); `docs/design/api-validation.md` section 4.1 holds the working analysis, pending #132.

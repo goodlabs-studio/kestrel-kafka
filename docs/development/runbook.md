@@ -30,6 +30,18 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 - **Reproducibility:** build the same commit and version in a second, separate worktree, extract both archives into empty directories and `diff -rq`. What differs names the cause. This is a release-candidate check, not a per-iteration one.
 - Causes found so far (2026-11-25): `maven-metadata.xml` `<lastUpdated>` and its checksums (normalized to the commit time by `normalizeStagingMetadata`), and the host jars of earlier builds that stayed in `build/host-pin` and went into the next pin (the Sync now owns the whole directory). A pin built before that fix, including pin 13, carries old host versions.
 
+## Negative controls
+
+A contract that never fails proves nothing, so the request-scope capabilities of the kfake backend have Go negative controls: `bash negative-controls.sh` in `kestrel-backends/kfake`, on a clean tree and after `:kestrel-backends:kfake:generateGoWire`. Each control makes one deliberate departure in the production code (a broker predicate ignored, a group scope that searches no batch, an `include_pending` flag ignored, a hold answer that processes the request, a coordinator move to the same or a wrong broker, a raw error code lost, an error and a patch that never compose), runs the Go tests that must catch it, requires them to fail, and restores the file from Git. A control whose tests still pass means the tests do not bite, and the script exits non-zero. The Java contracts have their own bites tests (`*ContractBitesTest`) with deliberately flawed doubles; those show the contract bites, not that kfake is right, which the sidecar run and the Go controls do.
+
+Known verification gaps, stated rather than hidden:
+
+- A parked Fetch of a client that vanished still consumes an `include_pending` rule (documented; changing it is a counting-semantics decision).
+- The hold that answers with a typed error is advertised for Produce and OffsetCommit only; Heartbeat and EndTxn have no cell.
+- Nothing asserts that a group coordinator move leaves the same key's transaction coordinator alone (the key spaces are separate): untested, not claimed.
+- kfake does not advertise `state.read.log` or `cluster.mutation.expand-partitions`, so their contract tests skip as unadvertised capabilities. These are real gaps; the other contract skips are the absence tests that run against doubles advertising less on purpose, and the POSIX-only `SidecarExecutablesTest` cases that run on Linux CI.
+- Real-Kafka behavior of these mechanisms is not compared (kfake only).
+
 ## Known failures
 
 | Symptom | Cause | Resolution |

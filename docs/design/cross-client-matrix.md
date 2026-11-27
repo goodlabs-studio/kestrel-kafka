@@ -1,6 +1,6 @@
 # Cross-client matrix (S10a, D10a-01 to D10a-05, D6-06)
 
-Status: a record of what is exercised today, not a promise. Written 2026-11-21 from the test sources of the branch it ships with.
+Status: a record of what is exercised today, not a promise. Written 2026-11-21 from the test sources; the test names were re-checked against the tree on 2026-11-26.
 
 ## What the matrix is, and is not
 
@@ -13,7 +13,7 @@ It is **parallel evidence, not one contract run twice.** The Java capability con
 
 **One exception, narrow and real (added 2026-11-22):** the *cross-client scenario*. `kestrel-tests/remote-go/contracts/cross-client.textproto` is a single remote `ScenarioDefinition` (a retriable Produce error armed before apply, three assertions: at least two Produces observed, the fault applied exactly once, recovery within 30 s). The Go suite (`conformance/crossclient_test.go`, franz-go) and the Java suite (`kestrel-tests/kfake-backend`, `CrossClientScenarioTest`, an unmodified `kafka-clients` producer) each read that file, add only the sidecar executable, run it as an external-workload run against the **same kind of host over the real sidecar**, and require the same outcome: the run PASSED and the same three assertions passed. Both runs report the same definition digest (`sha-256:768cd168...`), because the host fingerprints the meaning of the definition, which is the evidence that the same scenario ran. What is shared is the definition and its assertions, judged by the host's one engine; the clients' own code is of course separate, and the file is the one place the assertions live. It covers this one behaviour (recovery from a retriable Produce error), not the matrix; every other cell below is still parallel evidence.
 
-A client that is not in the build (librdkafka and its wrappers, the Python and Node clients, the Kafka Streams and Connect runtimes) has **no evidence at all**, and none is claimed. Real Kafka as a second broker is blocked on #26.
+A client that is not in the build (librdkafka and its wrappers, the Python and Node clients, the Kafka Streams and Connect runtimes) has **no evidence at all**, and none is claimed. Real Kafka is compared only for two fault-free baselines and an opt-in witness (see below); it is not a second broker for the matrix.
 
 ## The matrix
 
@@ -41,5 +41,5 @@ A client that is not in the build (librdkafka and its wrappers, the Python and N
 
 - **No other client library.** D10a-01 to D10a-05 asked for more than the two clients available; nothing installable by the build exists for a third, and nothing is claimed.
 - **Flexible headers and per-version applicability across clients (D6-04, D6-05)** are exercised only as far as the two clients negotiate; neither is driven to older or newer protocol versions on purpose. Not verified.
-- **Real Kafka (D10a-06, D10a-07)** stays Blocked on #26 (hosting and a pinned Kafka). Until then every "verified" is about kfake and what a client does against it.
+- **Real Kafka (D10a-06, D10a-07)** is covered only in part: two fault-free baselines (`produce.acked-durable`, `txn.commit-abort-visibility`) are reproduced against Apache Kafka 3.9.0 (`docs/conformance/`, ADR-0009), and the opt-in `realKafkaConformance` witness compares hand-written answers and a few client scenarios. No fault scenario and no KESTREL scenario outcome is compared, and `real-kafka-conformance` stays a pending, waivable gate (#26). Every other "verified" here is about kfake and what a client does against it.
 - **A same-assertion run with both clients** (one contract body, a client factory) was not built: it would need the Java contracts' traffic classes ported to Go or the reverse, which is a rewrite, not a run.
