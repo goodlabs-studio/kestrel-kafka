@@ -155,9 +155,9 @@ Owner decision of 2026-11-27 (#280): every clause of the acceptance contracts in
 | AC | Status (8.2) | Required for alpha | Deferred or outside alpha scope | Required, not yet covered (alpha work list) |
 |---|---|---|---|---|
 | AC-01 | Partial | The retry rule; (a) two concurrent copies of one key; (b) a cancelled RPC or expired deadline mid-execution, then a repeat | none | The lost-acknowledgment add-broker example; (a) for a cluster mutation; (b) has no test |
-| AC-02 | Partial | Key reuse by a different request, including close and finish and an ordinary mutation against a close's key | Operation `cancel`: **outside** (the host has no operation-cancel command) | A close or cancel against an ordinary mutation's key, and the reverse |
+| AC-02 | Partial | Key reuse by a different request, including close and finish and an ordinary mutation against a close's key | Operation `cancel`: **outside** (the host has no operation-cancel command) | A close against an ordinary mutation's key, and the reverse (cancel is outside alpha scope and not on this list) |
 | AC-03 | Verified | All | none | none |
-| AC-04 | Verified | All | none | none (concurrent `busy` on the cluster-mutation boundary is not asserted) |
+| AC-04 | Verified (historical classification, kept) | All | none | **Required, unasserted:** concurrent `busy` on the cluster-mutation boundary (C144 asserts only the unresolved case). Decision: this is an outstanding alpha requirement, because cluster mutations are alpha-required and AC-04 is required; it needs a test and changes no classification of 8.2 |
 | AC-05 | Partial | Unresolved operation, locked resource, `unresolved-conflict`, never a success | "After resolution by inspection the resource is free": **deferred** (the boundary is held until the session ends; no resolve command) | none beyond the deferred clause |
 | AC-06 | Partial | All | none | A command needing several resources takes all its locks or none |
 | AC-07 | Verified | All | none | none |
@@ -178,7 +178,7 @@ Owner decision of 2026-11-27 (#280): every clause of the acceptance contracts in
 | AC-22 | Verified | All | none | none |
 | AC-23 | Partial | Session creation by the launcher's single provisioned principal, idempotent per key | Provisioning further principals: **deferred** (shared hosting); attachment secrets: **deferred** | none beyond the deferred clauses |
 | AC-24 | Partial | All | none | The refusal's lifetime hint; a creation key re-answered after its session closed |
-| AC-25 | Partial | All | none | One logical request serialised differently by two bindings, sent to one host |
+| AC-25 | Partial | All | none | One logical request serialised differently by two bindings, sent to one host; satisfied by the existing Java and Go bindings, not by the deferred Python suite (AC-DU2) |
 | AC-26 | Partial | Reads by the principal for a creation key, and by the retained recovery authority | Reads by an attachment with the right permission: **deferred** (attachments, permissions) | none beyond the deferred clause |
 | AC-DU1 | outside the 8.2 map | Go, plain generated bindings (M7) | none | Not mapped to rows by 8.2 |
 | AC-DU2 | outside the 8.2 map | none | **Deferred**: the Python interoperability suite | none |
