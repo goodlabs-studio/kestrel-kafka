@@ -18,4 +18,4 @@ If you have not run a test yet, start with the [Java quickstart](../getting-star
 
 ## A note on status
 
-The Java consumer API and the JUnit 5 adapter are implemented and verified by the packaged-consumer acceptance tests. The remote consumer API, `kestrel.remote.v1`, is accepted as an experimental, pre-1.0 contract with a partial implementation, and its host is not published ([ADR-0017](../../adr/0017-remote-control-api.md)). The [ADR index](../../adr/README.md) is the only place that states how far each decision is implemented.
+The Java consumer API and the JUnit 5 adapter are implemented and verified by the packaged-consumer acceptance tests. The remote consumer API, `kestrel.remote.v1`, is accepted as an experimental, pre-1.0 contract, implemented except for what ADR-0017 lists under "What is not built", and its host is not published ([ADR-0017](../../adr/0017-remote-control-api.md)). The [ADR index](../../adr/README.md) is the only place that states how far each decision is implemented.

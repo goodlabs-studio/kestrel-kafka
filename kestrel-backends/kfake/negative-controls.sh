@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Negative controls of the slice-2 request-scope capabilities (verification of #56, docs/development/verification-slice2.md).
+# Negative controls of the slice-2 request-scope capabilities (verification of #56; see "Negative controls" in docs/development/runbook.md).
 #
 # Each control makes ONE deliberate departure in the production code, runs the Go tests that must catch it, and requires them to FAIL; the
 # file is then restored from Git. A control whose tests still pass means the tests do not bite and the script exits non-zero. Run it from

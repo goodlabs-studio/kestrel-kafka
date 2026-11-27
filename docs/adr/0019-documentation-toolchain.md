@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#242, owner review of PR #243). It records the toolchain chosen for the unified documentation site and the rules that keep the generated references honest. It does not change any API, schema or other ADR, and it decides nothing about where the site is hosted.
 
-**Implementation:** Implemented (#242). `./gradlew docs` builds the site locally; the `docs` job of `.github/workflows/build.yml` builds, checks and uploads it. Not built: publication of any kind (the repository is private), versioned documentation per release, and executable examples.
+**Implementation:** Implemented (#242, executable examples #267). `./gradlew docs` builds the site locally; the `docs` job of `.github/workflows/build.yml` builds, checks and uploads it, and the `docs-examples-gate` job refuses a build in which the documentation or a job that runs a documented example did not succeed. Not built: publication of any kind (the repository is private) and versioned documentation per release.
 
 ## Context
 
@@ -17,6 +17,7 @@ KESTREL has two consumer API surfaces (the Java API and the versioned remote API
 5. **Lint and compatibility are build failures.** `buf lint` runs with the STANDARD rules, except four RPC and service naming rules and the enum value prefix rule, which the existing v1 schemas deliberately do not follow and which cannot be changed without renaming published wire names; each exception is recorded in `kestrel-protocol/buf.yaml` with its reason. `buf breaking` (WIRE_JSON) compares the schemas with `main`. A deliberate, owner-approved break of a Proposed message is a reviewed `ignore_only` entry in the same PR.
 6. **One entry point, no hosting.** `./gradlew docs` is the build and `./gradlew docsPreview` serves it on the loopback address. The site is a static tree that opens from a file system. CI uploads it as an artifact; GitHub Pages and any other hosting are not configured.
 7. **Documentation is checked where the source is.** A change to a public Java API or a versioned schema keeps its source comments true; the references are generated from them.
+8. **An example the documentation shows is a line of a test that CI compiles or runs (#267).** A page includes a named region of a canonical source (`--8<-- "<path>:<region>"`), never a copy. The canonical sources are listed in `kestrel-docs/snippet-sources.txt`; each is staged verbatim into the build, `kestrel-docs/scripts/check_snippets.py` enforces that it is a file CI compiles or executes and that every included region exists, and the `docs-examples-gate` job requires the `docs`, `jvm`, `dist` and `remote-integration-acceptance` jobs, which run those sources (the packaged-consumer acceptance, the pinned consumption, the Go conformance suite and the remote quickstart), to have succeeded, so a documentation-only change cannot be accepted while an example it shows has not compiled and run.
 
 ## Consequences
 
@@ -26,8 +27,8 @@ KESTREL has two consumer API surfaces (the Java API and the versioned remote API
 
 ## Not decided
 
-Publication and hosting, how versions of the documentation are kept per release, executable examples compiled and run in CI, and whether `buf breaking` should become stricter (FILE) once the remote schema leaves Proposed.
+Publication and hosting, how versions of the documentation are kept per release, and whether `buf breaking` should become stricter (FILE) once the remote schema leaves Proposed.
 
 ## Verified by
 
-`./gradlew docs` (Javadoc with `-Xdoclint:all,-missing -Werror`, Buf lint and breaking, `mkdocs build --strict`, the offline check of the built site by `kestrel-docs/scripts/verify_site.py`), `.github/scripts/docs-reproducibility.sh`, and the `docs` CI job. The checks were shown to fail on a broken `{@link}`, a deleted proto field and a bad enum.
+`./gradlew docs` (Javadoc with `-Xdoclint:all,-missing -Werror`, Buf lint and breaking, `mkdocs build --strict`, the offline check of the built site by `kestrel-docs/scripts/verify_site.py`), `.github/scripts/docs-reproducibility.sh`, `kestrel-docs/scripts/check_snippets.py`, and the `docs` and `docs-examples-gate` CI jobs. The checks were shown to fail on a broken `{@link}`, a deleted proto field and a bad enum.

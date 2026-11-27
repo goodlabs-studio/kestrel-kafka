@@ -2,11 +2,10 @@
 
 **Project:** Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab (KESTREL)  
 **Baseline date:** 2026-11-20  
-**Document status:** **D0 architectural directions approved; autonomous D0–D10 design, BDD, and implementation authorized; details remain subject to accepted ADRs and final human review**  
-**Intended repository location:** `docs/design/milestone-d-design-baseline.md`  
-**Purpose:** Preserve the design work already completed, establish a coherent Milestone D functional scope, and supply an actionable starting point for ADR reconciliation, complete API design, executable BDD specification, and autonomous implementation.
+**Document status:** Historical capability catalogue and traceability index. The D0 directions DEC-D01 to DEC-D20 were approved by the owner on 2026-11-20. Capability ids (D1-01 and so on) are cited by tests and by [the traceability matrix](milestone-d-traceability.md), which is the authority for what is built; accepted ADRs and executable contracts control semantics.  
+**Purpose:** Keep the Milestone D capability catalogue, its approved directions and its representative BDD examples. The execution mandate, sequencing and audit tables of the original baseline were removed once the work was delivered; Git history has them.
 
-> **Status is intentionally precise.** The project owner approved the **direction of decisions DEC-D01–DEC-D20** and expressly authorized the repository-connected AI agent to **complete the designs, write executable BDD tests, implement the Milestone D target capabilities, and verify the result without an intermediate human review gate**. The agent may finalize remaining design details autonomously where consistent with accepted ADRs and project policies. It must document consequential choices and leave the completed work for final human review. The catalogue and test families are proposed starting material, not claims of implementation or conformance. No live repository/CI/GitHub verification was performed in preparing this document.
+> **Status.** The owner approved the *direction* of DEC-D01 to DEC-D20 on 2026-11-20; accepted ADRs control semantics. The catalogue below is the scope that was proposed at the baseline date, not a claim of implementation or conformance: [milestone-d-traceability.md](milestone-d-traceability.md) states what is built and verified, and ADR-0017 what is accepted.
 
 ## 1. Executive intent
 
@@ -838,20 +837,6 @@ An autonomous agent assignment should specify approved capability/scenario IDs, 
 
 **Exceptional blockers to flag in the final handoff:** irreconcilable accepted-ADR/architecture conflict; material public/portable API compatibility risk that cannot be safely resolved within current authority; need to weaken an approved behavioral guarantee; inability to verify a claimed capability with sufficient evidence. Do not stop unrelated work while waiting for human review. Routine design decisions, API refinements within existing compatibility policy, implementation choices, tests and refactoring are autonomous.
 
-## 12. Proposed execution dependencies
-
-| Wave | Cohesive capability groups | Why |
-|---|---|---|
-| Foundations A | D1 topology, D5b state witnesses, D7 evidence/oracles | Shared authoritative state and proof model for later fault/recovery claims. |
-| Foundations B | D8 scenario composition, D9 remote execution | Whole-surface scenario model and consistent lifecycle before feature-specific endpoint growth. |
-| Resilience A | D2 transport, D5a response controls | Common fault composition, connection/response attribution and lifecycle. |
-| Resilience B | D4 group coordination | Coordinator state/protocol-specific group behavior and real-client recovery. |
-| Advanced correctness | D3 producer transactions | Requires strong producer/log/transaction witnesses and versioned protocol semantics. |
-| Compatibility | D6 security and protocol version faults | Requires precise API-version and security capability profiles. |
-| Continuous | D10a client/conformance, D10b backend hardening | Verify each advertised capability during its implementation, not as an afterthought. |
-
-This ordering is provisional. Decide actual dependency graph from code/ADRs and backend feasibility. Groups can overlap where contracts are settled.
-
 ## 13. Explicit exclusions (X)
 
 This baseline does **not** promise:
@@ -869,59 +854,6 @@ This baseline does **not** promise:
 - Exactly-once or transaction claims without authoritative state/evidence.
 - Treating security fault testing as a security audit or penetration-testing platform.
 - Making all D1–D10 targets a precondition of `0.1.0-alpha.1` or G6.
-
-## 14. Decisions and details still requiring repository-grounded finalization
-
-The 20 **directions** are approved. The agent should finish the following specifics without reopening the direction absent a substantive conflict:
-
-| Area | Required final artifact or check | Status at baseline |
-|---|---|---|
-| Repository authority | Reconcile current ADR-0006/0007/0008/0010–0015 and newer accepted ADRs, tests and implementation; identify exact conflicts. | **Not audited** |
-| Existing APIs | Inventory actual Java types, gRPC/proto messages and backend SPI; map into one complete future consumer API without unnecessary breaking changes. | **Not audited** |
-| Fault composition D04 | Complete compatibility matrix, ordered effect model, match-accounting and close/hold/cancel races. | **Direction approved; detailed matrix proposed** |
-| Scenario and remote D09–D15 | Final state machine, definitions/schema, Java API sketch, protobuf sketch, semantic mapping, remote ownership/idempotency/retention. | **Direction approved; final API pending** |
-| Outcome D16 | Central stage-based algorithm with exact precedence against accepted ADRs, plus complete table-driven BDD tests. | **Direction approved; precedence pending** |
-| Capability D17–D18 | Typed vocabulary, manifest representation, operation constraints, version evolution and test obligations. | **Direction approved; representations pending** |
-| Catalogue | Confirm all IDs/classes against real roadmap and issues; deduplicate already implemented capabilities; identify backend feasibility. | **Proposed scope; current support unknown** |
-| BDD | Expand scenario families into complete unambiguous Given/When/Then, evidence, expected outcome and test-layer mappings. | **Scenario families + examples drafted; not executable** |
-| Client/real-Kafka proof | Select pinned Kafka/client versions and the meaningful comparable conformance matrix. | **Not selected here** |
-| Release | Keep D design separate from G6, first-release capability profile and alpha waivers. | **Explicit separation; no G6 decision made** |
-
-**Known important feasibility distinctions:** existing kfake may expose coordinator rehashing without targeted per-group relocation, and an initial backend may refuse authoritative log reads. Do not infer capability support from upstream method names, observed request events or an older PR summary. Inspect current pinned implementations and verify behavior.
-
-## 15. Autonomous D0–D10 execution mandate and completion criteria
-
-**The project owner has removed the intermediate human review gate.** Complete the work end to end. Do not stop after a documentation-only design PR or wait for approval before creating tests or implementing behavior. The human will review **completed, verified work afterward**. Do not merge into protected or production branches without separately established permission; work on appropriately isolated feature branches and open reviewable PRs if tooling permits. PR review is a final handoff, not a prerequisite to continuing independent implementation.
-
-### 15.1 Execution sequence — perform all stages autonomously
-
-1. **Audit and reconcile** the current repository, accepted ADRs, roadmap, existing source/test capabilities, open PRs/issues, and pinned dependencies. Preserve accepted architectural boundaries and report conflicts. The current document is a starting baseline, not a substitute for inspecting the repo.
-2. **Finalize the coherent design** covering all T capabilities and credible E evolution pressures: fault composition and ordering, scenario and remote lifecycle, Java/remote API mapping, seven-outcome aggregation, capabilities/variants and compatibility, resource/evidence semantics. Record nontrivial decisions and amend ADRs/documentation where required by repository governance. Do not redefine accepted contracts silently.
-3. **Write executable BDD tests before the corresponding implementation**, verifying meaningful behavioral red failures (not missing fixtures, compilation errors, unadvertised capabilities, or skipped tests). Keep planned future tests out of normal CI failures while making active work-unit acceptance mandatory.
-4. **Implement complete vertical slices** across the Java core, Java consumer API, versioned remote API, backend SPI and relevant Go sidecar integration, observations, oracles, tests, build/distribution and documentation as required. Prefer cohesive capability groups over small issues or repeated approval cycles.
-5. **Verify until green**: run relevant JUnit/Gradle, Go/race, contract, remote, real-client and meaningful conformance tests; run the applicable full CI/build matrix as practical. Address regressions and lifecycle races; repeat flaky tests and stabilize them. Record exact commands and results. Never weaken BDD assertions or capability declarations to manufacture passing tests.
-6. **Reconcile actual support and coverage**: every T capability should have a traced design, executable acceptance criteria, actual implementation/verification status and precise backend support or an explicit, evidenced limitation. E capabilities need coherent representation and negative/unsupported behavior, not blanket implementation. Do not claim the entire milestone verified if target capabilities remain unimplemented.
-7. **Deliver a final review package**: branches/PRs or commits, stable capability-to-scenario-to-test mapping, new and amended ADRs, API compatibility notes, verified matrix, outstanding limitations/blockers, and a concise summary of decisions made autonomously. Request human review only when the work is complete or when no further useful independent progress is possible.
-
-### 15.2 Scope and realism
-
-- **Target (T)**: Attempt full implementation throughout D1–D10, not merely design or a demonstration. Sequence by actual dependencies and implement feasible groups in parallel only when isolation and API coherence are preserved. If a T feature cannot be implemented faithfully using the selected backend or violates an accepted constraint, provide honest `Unsupported` behavior, tests and detailed evidence; investigate reasonable alternatives consistent with the no-fork/backend-independent strategy before declaring a blocker. Explicitly identify incomplete T coverage in the final report.
-- **Extension (E)**: Design for these features, preserve capability discrimination and compatibility, but do not implement them unless needed to fulfill T contracts or a concrete scenario justifies the additional work.
-- **Release**: Do not expand G6, alpha or stable release requirements by implication; do not block separate release readiness work on the entire D milestone.
-- **Final human review**: The user reviews the completed branch/PR package after autonomous implementation. No advance approval is required for routine architectural refinements that remain compatible with authoritative project contracts. Any required changes to accepted contracts must be explicitly identified and handled according to existing repository authority, not masqueraded as preapproved.
-
-### 15.3 Terminal completeness criteria
-
-- All D1–D10 T capability families have definitive supported/unsupported status by backend and consumer surface, with implementation and executable evidence for supported claims.
-- Necessary design details are committed: composition matrix, scenario/run state machines, complete Java/remote contract surface, centralized outcome algorithm, capability manifest/evolution and evidence models.
-- BDD acceptance tests are executable with actual red-before-green evidence for implemented work units, and applicable positive/negative, cancellation, lifecycle, concurrency, retry and ambiguity cases pass.
-- Existing accepted behavior and release gates are not silently changed; all applicable builds and CI checks are reported accurately.
-- Remaining limitations, unimplemented T capabilities or irreconcilable conflicts are documented precisely rather than hidden behind skipped tests, vague work tracking or permissive capability manifests.
-- The final PR(s) contain the implementation and verification evidence required for human review **after** the work, not a request for an intermediate design review.
-
-## 16. Minimal next-agent instruction — autonomous delivery
-
-> Read `docs/design/milestone-d-design-baseline.md`, repository policies, relevant Accepted ADRs, roadmap, implementation and tests. The project owner has approved DEC-D01–DEC-D20 **as directions** and authorized **end-to-end autonomous Milestone D delivery with no intermediate human review gate**. Treat this document as an existing design baseline, not a request to recreate the catalogue. Audit and reconcile current authority, finish coherent Java/remote/fault/outcome/capability design, establish executable BDD tests and demonstrate meaningful red failures for each active capability, implement the D1–D10 **T** target functionality in complete vertical slices, and verify until green. Maintain precise support declarations and real evidence; implement E features only when justified. Make routine decisions without asking; log consequential choices. If a target cannot be faithfully implemented, preserve truthful `Unsupported` behavior and document the exact blocker while continuing independent work. Open reviewable implementation PR(s) and provide a final capability/evidence/verification report **after the completed work**. Do not merge protected branches unless separately authorized. Never silently violate accepted ADRs, weaken approved acceptance criteria or fabricate a conformance claim.
 
 ---
 

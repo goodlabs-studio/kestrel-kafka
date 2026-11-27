@@ -5,7 +5,7 @@ reported honestly, never as a pass, and what are my choices for a suite that run
 
 ## Scenario
 
-* **Given** a scenario whose rule uses the `before-send` phase, which the `kfake` backend does not advertise;
+* **Given** a scenario whose rule returns an error at the `before-send` phase, which the `kfake` backend does not advertise (it advertises only typed response patches at that phase);
 * **When** the scenario is run;
 * **Then** KESTREL stops at preflight, before any cluster is started, with outcome `Unsupported`; the test fails and
   its message names the missing capability.
@@ -58,7 +58,7 @@ In no configuration does an unsupported scenario count as a pass.
   nothing.
 * The set of capabilities a backend advertises is declared by the backend itself (for `kfake`, in
   [`capability.go`](../../../kestrel-backends/kfake/adapter/capability/capability.go)) and may grow; this recipe uses
-  the absence of before-send faults only as an example that is true of the packaged backend today.
+  the absence of a before-send error answer only as an example that is true of the packaged backend today.
 
 ## Related APIs
 

@@ -31,7 +31,7 @@ Assertions are judged only on a trace known to be complete. When the steps and w
 
 ## Unknown attribution
 
-Occasionally the backend cannot tie a response to a particular request, for example when several byte-identical requests are outstanding on the same connection (ApiVersions and Metadata are the tolerated cases). The trace says so, with a marker that a request's response attribution is unknown, rather than guessing. A response is never silently attributed to the wrong request, and an assertion that needs the attribution cannot treat an unknown as a known ([ADR-0006](../../adr/0006-observation-contract.md), [ADR-0013](../../adr/0013-kfake-transport-view.md)).
+A backend may be unable to tie a response to a particular request. The kfake backend attributes each request by kfake's own request identity, so it distinguishes even byte-identical requests and does not currently set the marker, but the model keeps it for backends that cannot. When it applies, the trace says so, with a marker that a request's response attribution is unknown, rather than guessing. A response is never silently attributed to the wrong request, and an assertion that needs the attribution cannot treat an unknown as a known ([ADR-0006](../../adr/0006-observation-contract.md), [ADR-0013](../../adr/0013-kfake-transport-view.md)).
 
 For the remote API, items in a trace that a client does not recognise are handled by a tiered rule: informational ones are counted and preserved, and anything that could affect a verdict (outcome kinds, terminal states, error kinds) makes the client fail closed rather than treat it as success ([ADR-0017](../../adr/0017-remote-control-api.md), experimental).
 

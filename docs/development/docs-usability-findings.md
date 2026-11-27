@@ -5,6 +5,8 @@ against the real, current APIs exposed the points below. They are findings, not 
 for the documentation (#267). Each has a concrete example and a suggested direction, for a reviewed API decision
 ([API design policy](../policy/API_DESIGN.md)).
 
+**Tracking.** Finding 6 is tracked by #122 and #263 (pinned distribution and release sequencing) and finding 8 belongs to #54 (the supported out-of-process consumer path). Findings 1 to 5 (Java author ergonomics) and 7 (publishing the Go bindings) have no issue of their own yet; when one is filed, replace this note with its number. Until then this page is their record, and it holds no decision: any change needs a reviewed API decision.
+
 ## Java consumer API
 
 1. **A passing assertion takes about forty lines.** The example's protocol assertion is an anonymous

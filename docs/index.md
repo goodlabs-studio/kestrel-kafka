@@ -7,9 +7,10 @@ producer retried, that no record was lost, and that the cluster saw the requests
 
 !!! warning "Experimental"
     KESTREL is pre-1.0 and experimental. It is not published to Maven Central; you consume it as a pinned archive.
-    The remote API (`kestrel.remote.v1`) is accepted as an experimental contract and only partially implemented.
-    Only a small set of failure behaviours is verified end to end. [What can I test?](guide/what-can-i-test.md) says
-    exactly which.
+    The remote API (`kestrel.remote.v1`) is an accepted experimental contract: its wire may still change by a
+    reviewed decision, and its host is not published. The backend implements a broad set of faults, holds, witnesses
+    and cluster changes, but only a few have runnable guide examples. [What can I test?](guide/what-can-i-test.md)
+    says exactly which.
 
 ## Start here
 
@@ -35,8 +36,9 @@ producer retried, that no record was lost, and that the cluster saw the requests
 
 A real Kafka cluster remains the place to learn how Kafka itself behaves. KESTREL's current backend is a Kafka
 *protocol simulator* ([kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake)): it shows how your client
-reacts to the responses a cluster could give, not whether a real broker would give them. Conformance against real
-Kafka is not yet established, and the pages above state limits wherever they matter.
+reacts to the responses a cluster could give, not whether a real broker would give them. Two fault-free baselines
+have been reproduced against Apache Kafka 3.9.0; fault behaviour has not been compared with real Kafka, and the
+pages above state limits wherever they matter.
 
 ## What kinds of tests it enables
 

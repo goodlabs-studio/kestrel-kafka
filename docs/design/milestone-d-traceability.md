@@ -4,16 +4,16 @@ Maintained by every Milestone D slice. Columns: capability id (from [the baselin
 
 Feasibility: **N** native upstream call, **W** via the existing wrapper or engine, **X** infeasible on the pinned kfake. Status: `Exists`, `NotStarted`, `Red`, `Implementing`, `Verified`, `Blocked`, `Deferred`, `Unsupported`.
 
-## Summary of remaining gaps (non-X rows), 2026-11-22 (see also [`milestone-d-status.md`](milestone-d-status.md))
+## Summary of remaining gaps (non-X rows), 2026-11-22
 
 Rows that stay open after the last slice, by why. Everything marked X in the feasibility column is `Unsupported` and is not listed (never faked).
 
 - **Not built, left on purpose:** D1-12 and D5a-07 (stale metadata: a hold on Metadata needs a contract kind of its own, see the row), D6-04 and D6-05 (flexible headers and families across clients). D3-05, D3-06, D5b-11 and D6-02 are Verified locally and D6-03 Partial since the last round of Milestone D.
 - **Partial on purpose, limits stated in the row:** D3-02/03/04 (no out-of-sequence injection), D3-08 and D3-09 to D3-11 (no epoch transitions witnessed), D4-02 to D4-04, D4-08, D4-12, D4-14/15 (no stale-generation or instance fencing, consumer protocol epochs only through the heartbeat), D5a-01/02, D5a-09/10 (after-apply and other codes refused), D5b-02, D5b-05, D5b-09, D5b-13, D6-06 and D10a-01..05 (two clients only, parallel evidence), D6-02 and D6-03 (a fault applies at an older Produce version; an unsupported version closes the connection, no explicit UNSUPPORTED_VERSION answer), D6-08 (no mutual TLS or cipher refusals), D7-05 (no topology oracle), D7-08, D7-14 (the log witness is refused by kfake), D8-01..04, D8-12, D9-04, D9-12/13, D9-16, D9-17/18 (retention is the host's life).
-- **Projected on the remote wire as Proposed designs (decided by the implementing agent, awaiting owner review):** connection-scoped rules (`ConnectionRule` family on the `Faults` service) and TLS, SASL and ACL options on session creation with write-only secrets. See ADR-0017, "Decisions for review (connection rules and session security)".
+- **Connection-scoped rules and session security on the remote wire:** the `ConnectionRule` family on the `Faults` service and TLS, SASL and ACL options on session creation with write-only secrets are part of the surface ADR-0017 accepted on 2026-11-23 (rows C115 to C123).
 - **Deferred:** D9-21 durable run recovery (Milestone E), remote topology as a rule action, shared mode, TLS on the host listener, publication of the host, the Python suite.
 - **Blocked:** D10a-06 and D10a-07 (real-Kafka comparison) on #26.
-- **Proposed, not accepted:** every remote message of this milestone (witness, fault, hold, scenario, composition, evidence, group, topology, transaction and recovery rows) stays Proposed until its sketch is reviewed (ADR-0017).
+- **Decision status of the remote rows:** ADR-0017 accepted the remote surface of catalogue rows C01 to C138 on 2026-11-23 (Experimental, pre-1.0). The extensions C139 to C217 remain **Proposed** until the owner review (#264). Where a row below says "Proposed", it records the status at the time of its slice; the ADR index and ADR-0017 are authoritative.
 
 ## D1 topology
 
@@ -23,8 +23,8 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D1-02 remove broker | N | exists (#85); controller removal refused | Exists |
 | D1-03 restart keeping identity | X | none | Unsupported |
 | D1-04 targeted leader move | N | exists (`MoveLeader`) | Exists |
-| D1-05 targeted group coordinator move | X | none | Unsupported |
-| D1-06 targeted txn coordinator move | X | none | Unsupported |
+| D1-05 targeted group coordinator move | N (patch 4) | exists (`MoveGroupCoordinator`, `CoordinatorMoveContract`) | Exists |
+| D1-06 targeted txn coordinator move | N (patch 4) | exists (`MoveTransactionCoordinator`, `CoordinatorMoveContract`) | Exists |
 | D1-07 global coordinator redistribution | N | S1 | Verified (`CoordinatorRehashContract`, real sidecar) |
 | D1-08 topic recreate, new incarnation | N | `TopicIncarnationContract` | Verified for offsets and committed offsets on one partition (new topic id was already verified by `TopicsContract`); live-client recreate under traffic (D1.B07) is not exercised | Partial |
 | D1-09 partition expansion | X | none (#90) | Unsupported |
@@ -92,7 +92,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D5a-07 stale metadata | W (timing) | after S4 | NotStarted, same reason as D1-12 |
 | D5a-08 FindCoordinator rewriting | X | none | Unsupported |
 | D5a-09 / 10 ListOffsets, Fetch errors | N | S2c | ListOffsets (3, 6, 29, `ListOffsetsFaultContract`) and Fetch (1, 6, 29, `FetchFaultContract`) verified for before-apply errors; after-apply, watermark and session faults not done | Partial |
-| D5a-11 schema-aware patching | X now | none (#59) | Unsupported |
+| D5a-11 schema-aware patching | W | typed patches per API in `PatchOps`; per-key results and field validation remain (#59) | Implementing |
 | D5a-12 provenance | W | exists | Exists |
 
 ## D5b log and state
@@ -119,7 +119,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D6-01 ApiVersions range | N | exists (ADR-0007) | Exists |
 | D6-02 / 03 per-version applicability | N | S2 | Partial, verified locally (`version_applicability_test.go`): D6-02 a fault rule applies to a Produce at the version an older client speaks (franz-go pinned to the Kafka 2.0 versions, Produce v6) and at the newest, once each, and `RequestObserved` records the version the client spoke; D6-03 a request at a version the broker does not speak (ApiVersions v99, Produce v99) is never served as another version: kfake closes the connection with no answer where the protocol asks for UNSUPPORTED_VERSION on ApiVersions, the request is observed with its version and the close is recorded, nothing is written. The explicit UNSUPPORTED_VERSION answer is not available from this backend. Message-structure applicability (flexible headers, tagged fields: D6-04) is not driven |
 | D6-04 / 05 / 06 flexible headers, families, client matrix | N | S10a | D6-06 Partial: two clients (Java and franz-go) have client-driven tests per behaviour family, recorded in `cross-client-matrix.md` as parallel evidence, and for one behaviour (recovery from a retriable Produce error) a real same-assertion run: one shared scenario definition run by both clients against the host over the real sidecar with the same outcome and digest (`CrossClientScenarioTest`, `crossclient_test.go`); D6-04 and D6-05 (older and newer protocol versions, flexible headers across client families) are NotStarted |
-| D6-07 TLS endpoint (caller-supplied certificate) | N | S7a | Verified locally: `TlsContract` against the real sidecar with an unmodified Kafka client, frames observed and attributed under TLS (`docs/spikes/kfake-tls-frame-visibility.md`) |
+| D6-07 TLS endpoint (caller-supplied certificate) | N | S7a | Verified locally: `TlsContract` against the real sidecar with an unmodified Kafka client, frames observed and attributed under TLS (`adapter/cluster/tls_visibility_test.go`) |
 | D6-08 certificate, trust, hostname and handshake failures | N | S7a | Partial: untrusted authority, wrong host, expired certificate and plaintext on a TLS endpoint are real client failures and never a pass; mutual TLS, protocol-version and cipher refusals and a server-side handshake fault rule are not provided |
 | D6-09 SASL mechanisms | N | S7b | Verified locally: PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512 (`cluster.security.sasl.<mechanism>`) through `SecurityContract` with an unmodified Kafka client; no re-authentication, OAUTHBEARER or GSSAPI |
 | D6-10 authentication failures | N | S7b | Verified locally: a wrong password or unknown user is answered SASL_AUTHENTICATION_FAILED and a mechanism no user has UNSUPPORTED_SASL_MECHANISM (the transport gives the answers kfake does not: it closes without a word and accepts any mechanism at the handshake); a client without SASL is closed and never served |

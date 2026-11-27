@@ -32,20 +32,17 @@ import (
 //     correlation id;
 //   - a request is applied before its response is written.
 //
-// Attributing a frame to the engine's request id is the delicate part. kfake gives a control the
-// parsed request and no connection, so the wrapper parses the same frames in the same way, remembers
-// the frames of every connection, in order, and, in the request loop and before the engine
-// assigns the id, claims the connection whose oldest unanswered frame is this request (same API,
-// version and encoded body). Two connections whose oldest frames are byte-identical cannot be told
-// apart, and the wrapper does not guess: it claims nothing and reports a defect, which fails the
-// session's observation. A response it cannot attribute is a defect too.
+// Attributing a frame to the engine's request id uses the identity kfake gives the request (Cluster.CurrentRequest,
+// KESTREL patch 3, ADR-0018): the connection it was read from and its position among that connection's requests. The
+// wrapper parses the frames of every connection, in order, and in the request loop, before the engine assigns the id,
+// attributes the request to the frame of that connection at that position (stage, stageExact). Nothing is inferred from a
+// request's bytes, so byte-identical requests of separate connections are attributed exactly. The wrapper does not guess:
+// a cluster that gives no identity, a frame that disagrees with the request (API, version or correlation id), a request
+// no connection holds and a response it cannot attribute are defects, which fail the session's observation.
 //
-// Every accepted connection is given an opaque id (conn-N) at accept, before a frame is read, from a
-// counter that only grows, so no id is reused in a session (#120). A request is bound to a connection
-// exactly when one candidate held its frame; the binding is the claimed frame's connection and never
-// changes. The tolerated ambiguities (ApiVersions, Metadata) have none and are recorded without one:
-// fingerprint attribution is unchanged, and replacing it needs an id from kfake itself (#121).
-// ResponseWritten carries the connection of the frame it answers, and each connection reports one
+// Every accepted connection is given an opaque id (conn-N) at accept, before a frame is read, from a counter that only
+// grows, so no id is reused in a session (#120). A request is bound to the connection kfake read it from, and the binding
+// never changes. ResponseWritten carries the connection of the frame it answers, and each connection reports one
 // ConnectionClosed with its id, whatever closed it.
 
 // CloseReason says why the transport saw a connection close.

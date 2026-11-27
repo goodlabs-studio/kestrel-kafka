@@ -1,16 +1,29 @@
 # ADR-0018: The kfake extension strategy
 
-**Status:** Proposed (#121). Nothing here is accepted. It decides **per capability** how each thing kfake cannot do today is reached: upstream contribution, maintained fork, KESTREL-side wrapper, another backend, or a declared capability boundary. It builds on ADR-0011 (the backend), ADR-0013 (the transport wrapper) and ADR-0015 (the fault model, section 10 and open questions 1, 7 and 8), and it is bounded by ADR-0003 (portability), ADR-0004 (no silent pass) and ADR-0009 (conformance).
+**Status:** Proposed (#121) as a general strategy. Nothing in the routing policy below is accepted as a whole. It decides **per capability** how each thing kfake cannot do today is reached: upstream contribution, maintained fork, KESTREL-side wrapper, another backend, or a declared capability boundary. It builds on ADR-0011 (the backend), ADR-0013 (the transport wrapper) and ADR-0015 (the fault model, section 10 and open questions 1, 7 and 8), and it is bounded by ADR-0003 (portability), ADR-0004 (no silent pass) and ADR-0009 (conformance).
+
+**What is accepted, individually.** Eight patches to kfake exist (`kestrel-backends/kfake/third_party/kfake/PATCHES.md`), each authorised by the owner decision recorded in the amendment named below, within the "Fork discipline" section. Their acceptance does not accept this strategy, a fork in general, any upstream proposal or a second backend, and the next patch needs its own authorisation.
+
+| Patch | What kfake gains | Authorised by |
+|---|---|---|
+| 1 | A connection its owner vouches for (`KestrelTrusted`): SASL complete, every ACL passes, no user | Amendment of 2026-11-24 (second) |
+| 2 | `Cluster.SetController`: a controller chosen natively | Amendment of 2026-11-24 (second) |
+| 3 | `Cluster.CurrentRequest`: the connection, position and ids of the request a control handles | Third amendment (2026-11-25) |
+| 4 | `Cluster.SetCoordinator`: one key's coordinator moved natively | The removal of the cap (third amendment, 2026-11-25), as recorded in route 6; no separate acceptance record |
+| 5 | A parked Fetch given to the controls that ask for it again | Amendment of 2026-11-26 (patch 5) |
+| 6 | A connection opened for a principal that already authenticated | Amendment of 2026-11-26 (patch 6) |
+| 7 | The protocol kfake holds for a group (`GroupInfo.Type`) | Amendment of 2026-11-26 (patch 7) |
+| 8 | An administrative call reports whether it ran (`ErrStopped`) | Amendment of 2026-11-26 (patch 8) |
 
 **Review:** the G3 review (2026-11-19) approves the **routing policy**: capability-specific routes, the existing wrapper where proven, **no maintained fork now** (a fork is approved separately), and unverified holds stay unsupported. It does not approve unverified implementation claims. Moving the decision status to Accepted is a separate step.
 
-**Implementation:** Partial (third amendment of 2026-11-25: request identity from kfake, patch cap removed). **C2 (#125, #58) implements routes 5 and 5b and 8 as wrappers over documented kfake controls and the listener wrapper:** the request hold (`SleepControl`, one compare-and-set, discard on the loss of the connection or the close) and the response hold (the response retained in the connection's writer), advertised for Produce and OffsetCommit only after both required tests exist as production tests: a held request does not block unrelated requests (`TestAHeldRequestDoesNotBlockUnrelatedRequests`, `HoldContract.aRequestIsServedWhileAnotherIsHeld`) and the loss of the data-plane connection is detected while a request is held, including with a request pipelined behind it (`TestTheLossOfTheConnectionOfAHeldProduceDiscardsItAndItIsNeverProcessed`, `TestTheLossIsDetectedWhileAnotherRequestIsPipelinedBehindTheHeldOne`). The spike files stay as canaries. No fork, no upstream proposal and no second backend: nothing here left the repository. The other routes are unchanged and unimplemented. **Update of 2026-11-24:** one patch set now exists (`kestrel-backends/kfake/third_party/kfake`, a trusted own connection; see the second amendment), so "no fork" holds for the other routes only.
+**Implementation:** Partial. The wrapper routes 5, 5b and 8 (request hold, response hold) are implemented by C2 (#125, #58) behind both required tests (see "Implementation notes"), and the eight patches above are implemented and regression-tested. The sidecar therefore builds against a patched copy of kfake, so "no fork" holds only for the routes that name no patch. No upstream issue or proposal has been made, no fork repository exists and no second backend exists: nothing here left the repository. The per-capability routes that name an upstream proposal, a fork repository or another backend, and the boundaries, are otherwise unimplemented.
 
 ## Context
 
 Several needed behaviours cannot be done with kfake today, and each issue waited on "upstream kfake" without a shared decision about how. The ORKA extraction guidance is that where kfake cannot provide faithful behaviour, KESTREL extends it through a maintained integration or implements another backend behind the existing ports. Until now there was no decision between those routes, no criteria and no owner (#121). #7 covered only the after-apply upstream proposal.
 
-kfake is `github.com/twmb/franz-go/pkg/kfake`, pinned in `kestrel-backends/kfake/go.mod` as a pseudo-version (`v0.0.0-20261109062748-d6ea02a174bc`, franz-go v1.22.3, kmsg v1.15.1). It is pre-1.0 and has no release tags (`docs/spikes/kfake-feasibility.md`, "What was tested"). Its licence is BSD-3-Clause (the franz-go `LICENSE`, "Copyright 2020, Travis Bischel"), so a vendored or forked copy is permitted with attribution and the licence text kept.
+kfake is `github.com/twmb/franz-go/pkg/kfake`, pinned in `kestrel-backends/kfake/go.mod` as a pseudo-version (`v0.0.0-20261109062748-d6ea02a174bc`, franz-go v1.22.3, kmsg v1.15.1) and resolved through a `replace` to the patched copy in `third_party/kfake` (see the patches above). It is pre-1.0 and has no release tags (`docs/spikes/kfake-feasibility.md`, "What was tested"). Its licence is BSD-3-Clause (the franz-go `LICENSE`, "Copyright 2020, Travis Bischel"), so a vendored or forked copy is permitted with attribution and the licence text kept.
 
 ## Decision
 
@@ -32,16 +45,18 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 ### Summary
 
+The route analysis below was written when each capability was first considered (#121); where it says a capability "stays refused" or is "unadvertised until a route exists", read it as the analysis of that route. What a backend advertises today is `capability.Advertised()` and the verified state is in ADR-0011, ADR-0013 and ADR-0015; this ADR decides routes, not support.
+
 | # | Limitation | Recommended route | Owner |
 |---|---|---|---|
 | 1 | After-apply acknowledgment loss | Wrapper (stays experimental); upstream proposal drafted as hardening | #7 |
-| 2 | Connection identity, request lifecycle | Wrapper mints identity; removing the fingerprint claim needs upstream; fail closed meanwhile | #120 (identity), #7 (upstream) |
+| 2 | Connection identity, request lifecycle | **Resolved by patch 3** (native request identity); the wrapper mints connection ids (#120) | #120, #121 |
 | 3 | Expand partitions outside the request path | Upstream (one public call); boundary until then | #90 |
-| 4a | Controller election on removal | Upstream; boundary until then | #91 |
+| 4a | Controller election on removal | Upstream; boundary until then (patch 2 chooses a controller; no election is simulated) | #91 |
 | 4b | Unavailable broker, restart keeping data | **Unsupported boundary**; a bounded wrapper spike is the only next step | #91 |
 | 5 | Hold or delay a response, same-connection ordering | Wrapper; the ordering is real Kafka behaviour, surfaced not fixed | #58 |
-| 5b | Response retention and release (`BEFORE_SEND`) | Wrapper, only with its own contract; refused until it has one | #58, #68 |
-| 6 | Move one group's coordinator in isolation | **Unsupported boundary**; narrow upstream draft only if a scenario needs it | #57 |
+| 5b | Response retention and release (`BEFORE_SEND`) | Wrapper, only with its own contract; implemented by C2 (#58) behind `HoldContract` | #58, #68 |
+| 6 | Move one group's coordinator in isolation | **Superseded by patch 4** (native per-key coordinator); formerly an Unsupported boundary | #57, #56 |
 | 7 | Faithful ISR, replication, storage | **Unsupported boundary** on kfake; fidelity cases go to a real-Kafka backend via #26 | #65, #26 |
 | 8 | `BEFORE_APPLY` request hold with connection-loss detection | Wrapper over documented kfake controls; advertise only if the contract proves it | #125 |
 | 9 | Request-triggered mutation atomicity | Public API called inside a control; per-capability verification, no kfake change | #57 |
@@ -54,17 +69,13 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Recommended.** Keep the **wrapper** as the supported route; it works, is contract-proven for one client family and fails closed. Draft the upstream proposal (a documented after-apply disconnect or drop) as **hardening that would turn three undocumented assumptions into contract**, not as a blocker. No fork: the wrapper already delivers the behaviour, so a fork would add maintenance for no new capability. Promotion from experimental needs the second client (#7), independent of this ADR.
 
-**Boundary.** None. Before-send faults and after-apply error answers beyond the allow-list stay refused (ADR-0013 "Not done").
+**Boundary.** None for the acknowledgment loss. An after-apply error answer outside the advertised allow-list stays refused (`capability.Advertised()`, ADR-0013 "Not done").
 
 ### 2. Connection identity and request lifecycle (#120, #7 comment)
 
-**Current state.** A control receives the parsed request and no connection (ADR-0013). The wrapper therefore attributes a frame to a request by **fingerprint**: `Transport.stage` (`transport.go`, around line 502) claims the connection whose oldest unanswered frame has the same API, version and body digest, and fails closed when two are identical. Only `ApiVersions` and `Metadata` are tolerated as ambiguous (`tolerableAmbiguity`, line 174; #71, #94); every other API fails the session. `RequestObserved` carries no connection identity (#120).
+**Resolved (patch 3, third amendment of 2026-11-25).** kfake already knew which connection and which position a request had and discarded it at the processing boundary; patch 3 (`Cluster.CurrentRequest`) hands it to the control that handles the request, and the production transport attributes by that identity (ADR-0013). Byte-identical requests of separate connections are attributed correctly, the tolerated ambiguity of ApiVersions and Metadata is gone, and the session fails closed only for a request it cannot identify at all.
 
-**Options.** (a) Mint an opaque connection id in the wrapper, which owns the `net.Conn`s (`ListenFn`), and put it on events: needs no kfake change. (b) Removing the claim step needs kfake to hand the connection (or a request id) to a control or a lifecycle callback: upstream, or a small fork patch. (c) Keep the tolerance and fail closed.
-
-**Recommended.** Do (a) under #120: it gives scenarios an identity without waiting for anyone. Be explicit that **identity of a connection is not attribution of a request to it**; (a) alone does not remove the byte-identical ambiguity, so the tolerance and the fail-closed rule stay until (b). Draft (b) as an upstream proposal (a connection or request-lifecycle handle on controls). A **fork is the fallback only if** a consumer scenario needs a non-tolerated API to be attributed under byte-identical concurrency and upstream has not answered in the stated time.
-
-**Boundary.** Byte-identical requests of any other API on several connections remain a fail-closed session until (b) exists; this is stated, not hidden.
+**Original analysis (before patch 3).** A control received the parsed request and no connection, so the wrapper attributed a frame to a request by fingerprint (API, version and body digest) and failed closed when two connections held identical oldest frames; only ApiVersions and Metadata were tolerated (#71, #94). The options were (a) mint an opaque connection id in the wrapper (done under #120: identity of a connection is not attribution of a request to it), (b) obtain the connection or a request id from kfake (upstream or a small patch; patch 3 is this), (c) keep the tolerance. The patch was the fallback for a consumer scenario that needs byte-identical concurrent requests attributed. No upstream proposal has been made.
 
 ### 3. Expand partitions outside the request path (#90)
 
@@ -80,7 +91,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Current state.** kfake sets the controller once, to the last broker (`kfake` `cluster.go`, `c.controller = c.bs[len(c.bs)-1]`), and its only node operations are `AddNode` and `RemoveNode`. `RemoveNode` closes the listener only. The sidecar ends a removed broker's connections itself and refuses to remove the controller, the last broker or an unknown one (`adapter/cluster/cluster.go`, `RemoveBroker`, ADR-0011 "Broker lifecycle"). An unavailable broker and a restart that keeps state are not modelled, in the backend or the domain. ORKA's `availability_test.go` depends on them (#91).
 
-**4a. Controller election on removal.** Upstream: when the controller node is removed, elect another (the lowest remaining id is enough). This is a semantic change to kfake, but small and one a Kafka user would expect. A wrapper would have to rewrite Metadata responses, which is response patching (#59) and a fidelity risk. **Recommended: upstream, then the sidecar's refusal is lifted.** Until then the refusal stays.
+**4a. Controller election on removal.** Upstream: when the controller node is removed, elect another (the lowest remaining id is enough). This is a semantic change to kfake, but small and one a Kafka user would expect. A wrapper would have to rewrite Metadata responses, which is response patching (#59) and a fidelity risk. **Recommended: upstream, then the sidecar's refusal is lifted.** Until then the refusal stays. Patch 2 (`SetController`) lets a scenario choose the controller natively; no election is simulated and the controller still cannot be removed.
 
 **4b. Unavailable and restarted brokers keeping data.** kfake has no node state between present and gone. Options: upstream (a node up/down state is a large change to kfake's model and not obviously wanted); fork (we would own a new lifecycle state in someone else's simulator: the worst maintenance profile in this ADR); wrapper (the transport already owns listeners and connections, so refusing a node's connections while kfake keeps the node and its data is conceivable, with leaders moved away through the public `MoveTopicPartition`, but Metadata would still list the broker, a Kafka-visible deviation that is **unverified**); real Kafka (restart fidelity is exactly what a real cluster has). **Recommended: an Unsupported boundary.** The only next step is a **bounded wrapper spike under #91** that must state what a client sees compared with a stopped real broker; a fork is **not** recommended; a real-Kafka backend is the right home for fidelity here and waits for #26. ORKA's availability scenarios stay re-expressed only for what kfake supports (#55).
 
@@ -100,7 +111,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Recommended.** **Wrapper** extension, in the same file as the after-apply drop, advertised **only** with its own contract (retention bounded, release on signal and on session close, no stranded socket, the retained bytes released unchanged). It inherits the same three undocumented assumptions as route 1, so it is experimental on the same terms and covered by the same canary. Whether a blocked `Write` stalls only its own connection or kfake's request loop is **not established here**; #58 proves it first, and if it stalls the loop the capability is refused rather than approximated. Typed patching (#59) is a separate decision: it needs re-encoding and is not recommended from this ADR.
 
-**Boundary.** `BEFORE_SEND` stays refused until the contract exists.
+**Boundary.** `BEFORE_SEND` was refused until the contract existed; it is advertised now that `HoldContract` proves it.
 
 ### 6. Move one group's coordinator in isolation (#57)
 
@@ -136,7 +147,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 ### Pinning and canary policy
 
-**What is pinned.** kfake, franz-go and kmsg are pinned in `go.mod` (a pseudo-version, no tags). The Go version is whatever kfake requires and `go.mod` states (CI reads it). Nothing tracks kfake's head; `go get -u` on kfake is never routine.
+**What is pinned.** kfake, franz-go and kmsg are pinned in `go.mod` (a pseudo-version, no tags), kfake through the patched copy of `third_party/kfake`, which a bump re-vendors and re-patches (`PATCHES.md`, "Re-vendoring"). The Go version is whatever kfake requires and `go.mod` states (CI reads it). Nothing tracks kfake's head; `go get -u` on kfake is never routine.
 
 **What the wrapper assumes** (each must have a test that fails if it stops being true; the first three exist today, the rest are to be added by the owner issue when the capability is built):
 
@@ -153,7 +164,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 If a canary fails on a bump, in order: (1) keep the old pin (the sidecar is unchanged); (2) a wrapper adaptation is allowed only if the capability's own contract still passes unchanged; (3) if it cannot be adapted in a bounded time, **withdraw the capability** (it is not advertised, so it is `Unsupported`, never silently weaker; `HonestyCheck` fails the build for an advertised capability without a passing contract) and stay on the old pin, recording why on the owner issue. A pin is reviewed for a bump when a Go or security reason requires it, or at least before each KESTREL release, and the result recorded in the release notes. At runtime the wrapper already **fails closed** on any frame or response it cannot attribute (ADR-0013): an undetected kfake change shows as a failed session, not a wrong pass.
 
-**Fork discipline, if one is ever approved.** The fork is a patch set against a recorded upstream commit, kept in this organisation, vendored or resolved through a `replace`; each patch has an upstream issue or a stated reason it will not be offered; the number of patches is bounded (a stated cap, set when the fork is approved); it is rebased on the cadence above; the BSD-3-Clause licence and copyright notice stay intact; and the release verification (ADR-0008, `verifyDistribution`) is extended to check what `go.mod` resolved. A fork that is not rebased within its cadence is withdrawn, not left to rot.
+**Fork discipline.** (Applied to the patch set of `third_party/kfake` by the second and third amendments; a fork repository is still not approved.) The patch set is against a recorded upstream commit, kept in this repository and resolved through a `replace`; each patch has an upstream issue or a stated reason it will not be offered; the number of patches was bounded by a cap, which the third amendment removed in favour of the test that a patch must lower the total complexity; it is rebased on the cadence above; the BSD-3-Clause licence and copyright notice stay intact; and the release verification (ADR-0008, `verifyDistribution`) is extended to check what `go.mod` resolved. A fork that is not rebased within its cadence is withdrawn, not left to rot.
 
 **Time bound for upstream.** An upstream proposal that has had no answer after a period fixed when it is approved (eight weeks, set by the G3 review of 2026-11-19; it applies to an upstream proposal once that proposal is separately approved) is treated as declined **for the purpose of choosing the next rung**; it is not closed, and a later upstream change replaces the local mechanism.
 
@@ -161,10 +172,10 @@ If a canary fails on a bump, in order: (1) keep the old pin (the sidecar is unch
 
 This ADR drafts; it does not authorise. Each of these is **outward-facing or large** and needs its own approval before it exists:
 
-- **Any upstream issue or pull request** to kfake or franz-go (routes 1, 2b, 3, 4a, and 6 if triggered). The proposals are not drafted here as text; drafting them as files is a follow-up under #7 and #90.
-- **A fork** of kfake or franz-go, or a vendored patched copy.
+- **Any upstream issue or pull request** to kfake or franz-go (routes 1, 3, 4a, and any patch above that would be offered upstream). The proposals are not drafted here as text; drafting them as files is a follow-up under #7 and #90.
+- **A fork repository** of kfake or franz-go, or a patch beyond the eight listed above.
 - **A second backend**, including a real Kafka/KRaft one (route 7), and the bounded wrapper spike of 4b is the only item here that stays inside the repository and needs no outward step.
-- Any **change of an accepted ADR**: ADR-0011 and ADR-0013 receive only a pointer to this ADR while it is Proposed. They are reconciled when it is accepted.
+- Any **change of an accepted ADR** beyond a pointer to this ADR and the facts the eight patches changed; the rest is reconciled when this ADR is accepted.
 
 Accepting this ADR does not by itself approve any of the above.
 
@@ -180,13 +191,13 @@ Accepting this ADR does not by itself approve any of the above.
 
 - Every limitation has a route, an owner and, where no route is justified, an explicit boundary; #7, #90, #91, #57, #58, #65, #120 and #125 can be linked to it and their "blocked on upstream" text replaced when this ADR is accepted.
 - The wrapper becomes the most-used mechanism, so its assumptions and canaries are a first-class maintenance cost; the policy above makes that cost explicit.
-- Nothing is built, proposed or published by this ADR; routes needing approval stay drafts until approved.
+- Nothing outside the repository is built, proposed or published by this ADR; routes needing approval stay drafts until approved.
 - A real-Kafka backend is named as the destination for fidelity cases and is deferred to #26.
 
 ## Open questions
 
 1. **Upstream receptiveness** is unknown. The order of the proposals (3 and 4a are the smallest, 1 and 2b the most useful) is a recommendation, not a plan.
-2. **The fork patch cap** is set only if a fork is ever approved. The eight-week upstream time bound is set (G3 review, 2026-11-19).
+2. The eight-week upstream time bound is set (G3 review, 2026-11-19); the patch cap is removed (third amendment).
 3. **Block behaviour of a held `Write`** (route 5b) and **non-blocking holds** (route 8): to be established by #58 and #125 respectively before either capability is built.
 4. **The wrapper spike for 4b**: whether it is worth running depends on whether ORKA's availability scenarios need more than what #91 offers.
 5. **`docs/ARCHITECTURE.md`** ("kfake integration strategy") is reconciled with this ADR on acceptance, not before.
@@ -195,7 +206,7 @@ Accepting this ADR does not by itself approve any of the above.
 
 - **Route 8 (`BEFORE_APPLY` hold) holds on the production transport, as the spike predicted, under stated characteristics.** Detection is of a closed or reset connection (never a half-open peer); a hold reorders across connections and, with `SleepOutOfOrder`, a pipelined request behind a held one is applied while it waits; `Cluster.Close` does not hang (the session discards first, which wakes the sleeping control and any blocked write). The race the spike left open (a request kfake read from a connection that closed at that instant) is covered with the production transport and recorder (`TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied`): it is held as lost and discarded, never applied. It needed one correction found by repeating it (the frame of a bound request whose connection closes is kept for the hold in the same step as its forgetting).
 - **Route 5b (response retention) stalls only its own connection, as the spike showed, and needs no kfake change.** The response is retained inside `tconn.Write` after the transport attributed it; release writes it, a discard returns an error from the write. It inherits the three undocumented properties of route 1, so it stays **experimental on the same terms** (it is covered by the same canary and contract). `PatchResponse` and replacement stay refused.
-- **Not established:** Linux behaviour (the tests ran on Windows 11 only; this change has not been through CI), TLS or SASL connections, a Fetch hold (kfake's long-poll waiting), more than a few holds at once, behaviour under load.
+- **Not established by C2:** TLS or SASL connections (TLS termination came later, ADR-0013), a Fetch hold (kfake's long-poll waiting), more than a few holds at once, behaviour under load.
 
 ## Amendment: the backend's own requests (protocol-test capabilities, #56)
 

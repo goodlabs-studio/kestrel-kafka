@@ -7,7 +7,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The core modules (domain, application, scenarios) have no third-party runtime dependency, and in
+ * The core modules (domain, application) have no third-party runtime dependency, and in
  * particular none of the transport libraries: the control protocol is an adapter concern (ADR-0010).
  */
 class CoreDependenciesTest {

@@ -28,7 +28,7 @@ const (
 	TopicMaxMessageBytes = "cluster.topic.config.max-message-bytes"
 
 	// Broker lifecycle (#85). Only what kfake models: a broker joins or leaves for good. A broker that is
-	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
+	// restarted with its state has no capability here because kfake cannot do it (an unavailable broker is SetBrokerAvailability).
 	AddBroker = "cluster.mutation.add-broker"
 
 	// AddBrokerNewEndpoint is an add whose broker listens on a port chosen afresh instead of the one its id maps to: a broker re-homed.
@@ -211,8 +211,8 @@ const (
 // HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the ones with a
 // witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets; EndTxn: the last stable
 // offset, D3-12), proven by the hold
-// contract. ApiVersions and Metadata are not here by design: their connection cannot be attributed, and a request
-// without a binding is never held (ADR-0015 section 3a).
+// contract. ApiVersions and Metadata are not here because their hold has no witness of its effect; they are held by
+// SignalHoldAPIs below. A request without a binding to one connection is never held (ADR-0015 section 3a).
 var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
 // SignalHoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld, released on
@@ -406,11 +406,12 @@ var AfterApplyErrorCodes = map[int16][]int16{
 }
 
 // OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
-// every partition of the request carrying the code and the commit not applied (#56). Each was driven through an
-// unmodified Kafka client by the offset-commit fault contract: 12 and 29 and 30 surface to the application as an
-// exception, 15 and 16 are retriable so the client retries and the next commit succeeds. The set is finite and
-// proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
-// concern a member of a group, which no contract drives yet.
+// every partition of the request carrying the code and the commit not applied (#56). The offset-commit fault contract
+// drives each through an unmodified Kafka client where the client's reading of the code is meaningful: 12 and 29 and 30
+// surface to the application as an exception, 15 and 16 are retriable so the client retries and the next commit
+// succeeds. -1 is proven by the raw error-code contract instead, because a client's reading of it does not establish the
+// code. The set is finite and proven, not an open family. UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
+// concern a member of a group, which no contract drives through a rebalance yet.
 var OffsetCommitErrorCodes = []int16{
 	-1, // UNKNOWN_SERVER_ERROR (proven by the raw error code contract: a client's reading of it is not the code)
 	14, // COORDINATOR_LOAD_IN_PROGRESS (retriable)

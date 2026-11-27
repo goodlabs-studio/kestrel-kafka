@@ -1,10 +1,8 @@
 # KESTREL API: validation, gap analysis and staged plan (A9, step 4)
 
-**Status:** working draft for review (#54), accepted in direction as a **provisional A9 baseline** and corrected after review (section 4.1 compatibility classifications, J6 mechanism, post-close recovery authority, stage refinements). Design only. This closes the A9 design loop: provisional resolution of J1-J6, two adversarial interaction sketches for the areas the journeys did not exercise, the formal W1-W19 expressibility assessment, the gap analysis against existing Java types and ADRs, the tradeoffs and unresolved decisions, and a staged implementation plan. **No signature or endpoint is settled.** ADR-0015 remains a provisional baseline pending acceptance.
+**Status:** the validation of the API design against the existing public types, and the compatibility analysis (section 4.1) that ADR-0012 and #132 cite. It is design analysis, not an accepted contract: ADR-0016 and ADR-0017 decide the semantics and the remote surface, and the ADR index states what is accepted. Section numbers are kept from the original; its section 2 (two adversarial interaction sketches), section 6 (staged implementation plan) and section 7 (reviewer questions) were removed once the surface was built (Git history has them). The remote retry-safety contract is ADR-0017's client-supplied idempotency key with `Operation.Get`, with admission on the server.
 
-> **Superseded in part.** The remote-operation sketches in this document (operation ids with per-principal sequences, streams, epochs, a low-water mark, `retry-unsafe` and the reconcile read of a stream) are **design history**. The remote retry-safety contract is now a **client-supplied idempotency key plus `Operation.Get`**, with admission, conflict locks and settlement on the server: see `docs/design/remote-control-foundation.md` and the proposed ADR-0017. ADR-0017 is **Proposed**: its current proposal supersedes these illustrative sketches **for design purposes**, without becoming an accepted contract. The semantics (resources, evidence, lifetimes) of the resource model are unchanged.
-
-Companion documents: `api-audit-and-principles.md` (audit, principles, decision register), `api-workflows.md` (W1-W19, R1-R19), `api-resource-model.md` (resource model, E3/E4/E6/E15), `api-journeys.md` (illustrative journeys, J1-J6).
+Companion documents: `api-workflows.md` (W1-W20, R1-R19) and ADR-0016 (the resource model, which absorbed the audit, principles and resource-model drafts).
 
 ## 1. Provisional resolution of J1-J6
 
@@ -18,59 +16,6 @@ Chosen as **design directions**; final representations wait for consolidation.
 | **J4** workload assertions | **Host evaluates declarative assertions** over typed, provenance-labelled workload observations, combined with trace assertions, premises and the ADR-0012 precedence | A client-reported observation is **client evidence**, not an authoritative broker witness, and keeps that provenance. A portable assertion subset is defined; more expressive Java-only `ApplicationAssertion`s are extensions and do not serialise automatically. A consumer-supplied verdict would need its own trust and evidence semantics: out of scope |
 | **J5** missing report | ADR-0012 precedence: a missing report at the deadline is `Failed(DEADLINE_EXCEEDED)` unless cancellation already won; an explicit completion with required observations missing is an `InfrastructureError`; a consumer disconnect alone is **not** a workload failure; an unrecoverable host failure gives the remote consumer an **indeterminate** answer, not an outcome | Coordination has defined ordering and retry: `ready`, `start` (authorisation), acknowledgment, `finished`. The **start signal is replayable** after reconnection, and a repeated notification never starts a second workload |
 | **J6** operation ids (*superseded by ADR-0017's idempotency key*) | **Mandatory on every remote state-changing command**, including naturally idempotent ones | A resource id identifies the *resource*; an operation id identifies one *attempt*. Uniform tracing, authorisation and audit. Session and execution creation use host scope per principal. **Normative requirement (the only part fixed now):** *a remote mutation is never re-executed as a retry when the host cannot establish that re-execution is safe; deduplication guarantees are explicitly scoped and bounded; once they are unavailable the host refuses the retry or reports an indeterminate result.* **The mechanism is open** (see 5, E15-M): a sequenced command stream with epoch and fencing, server-issued admission windows, or another bounded strategy |
-
-## 2. Two adversarial interaction sketches
-
-These probe the five areas not exercised by the journeys. They are not new workflows: W8, W9, W10, W13 and W17 already establish the requirements.
-
-### 2.1 Control-plane compatibility and authorisation (version handshake, revocation, recovery)
-
-> **Design history.** The `HELLO` handshake, host sequence numbers and operation ids below are superseded for design purposes by the proposed [ADR-0017](../adr/0017-remote-control-api.md): ordinary gRPC versioning and a client-supplied idempotency key with `Operation.Get`. The properties they illustrate (version negotiation before any command, a linearised revocation point, recovery authority separate from attachments) are the intent; the exchanges are not the proposal.
-
-Illustrative exchanges.
-
-```text
-→ HELLO       {client:"go-harness/0.4", apiVersions:[1,2], knownEventTypes:[...], knownActions:[...]}
-← HELLO-OK    {apiVersion:2, host:"kestrel-host/0.7", capabilityVocabulary:"..."}
-   (no overlap)           ← REFUSED {error:"incompatible", hostRange:[3,4]}     # before any command is accepted
-   (unknown action later) → PUT rule {action:{futureAction:{}}}
-                          ← 422 {error:"unsupported-action", names:"futureAction"}   # nothing changed (W13, newer client / older host)
-
-owner revokes a-2 at linearisation point L (host sequence 118)
-   a-2 has a command committed at 117        → remains effective
-   a-2 sends a new command (seq 119)         → 403 {error:"revoked", at:118}
-   a-2's event subscription                  → final event {type:"revoked", at:118}, then closed
-
-client reconnects after the session closed (owner attachment revoked by the close):
-→ GET /terminal/sessions/s-7f   (recovery authority established at session creation, not at close)  → 200 {final:"closed", operations:[...]}
-   (recovery capability expired)                                       → 404 {error:"history-unavailable"}   # not "failed"
-→ GET /terminal/sessions/s-7f   (only the session id)                  → 401/403
-```
-
-**Shows:** version negotiation precedes every command; an unknown *action requested by a client* is refused before any change, while an unknown *event received by a client* is the client's compatibility policy (W13's two directions); revocation is a point in the host's own order; recovery authority is separate from the closed session's attachments; "history unavailable" is distinct from "failed".
-
-### 2.2 Concurrent execution and cluster administration (topology queries, isolation, cancellation)
-
-> **Design history.** `operationId` and `seq` in these exchanges follow the superseded sequenced-operation sketch; the current proposal is ADR-0017's idempotency key. Isolation, topology sources and linearised races are unaffected.
-
-```text
-→ POST /executions {executionId:"x-5", operationId:"op-31", seq:31,
-                    isolation:{scope:"session", level:"guaranteed"}, scenario:{...}}
-← 202 {state:"preflight"}                    (or) 422 {error:"isolation-unsupported", offered:"best-effort"}   # never silently weaker
-
-→ GET /sessions/s-9/topology?source=observed         ← {source:"observed", asOfPosition:230, brokers:[...], leaders:[...]}
-→ GET /sessions/s-9/topology?source=authoritative    ← {source:"authoritative", ...}   (or) 422 {error:"unsupported", source:"authoritative"}
-   # intended / observed / authoritative are different answers and are labelled; a backend that has only one says so
-
-racing commands on hold h-9:
-   T1 release(h-9, op-40)   and   T2 cancel(x-5, op-41)
-   host order: cancel linearises first (position 305) → hold abandoned by cancellation
-   release(h-9, op-40)   → 200 {state:"abandoned", cause:"execution-cancelled", at:305}   # the established result, not an error
-   cancel(x-5, op-41)    → 200 {state:"terminal", outcome:"cancelled"}
-   trace: hold.abandoned{holdId:h-9, cause:"execution-cancelled"} at 305
-```
-
-**Shows:** isolation is requested with a scope and a level and is enforced or refused; topology answers name their source; racing operations have a defined linearisation point and each caller gets the already-established result, observable in the trace. Cancellation of an execution is the same kind of command as every other (operation id, rights, linearisation).
 
 ## 3. Formal expressibility assessment (W1-W19)
 
@@ -184,40 +129,14 @@ A change being *conceptually additive* does not establish Java **source** or **b
 - **Typed composable query vocabulary** (portable, one await) versus **expressiveness** of arbitrary Java predicates (kept local).
 - **Bounded retention** of terminal records and operation records (resource limits) versus **a gap** where history is unavailable; the API answers that honestly instead of guessing.
 
-### Unresolved (carried forward, each with an owner)
+### Unresolved (carried forward)
+
+Decided since this analysis: host and transport, authorisation (the host mints a session credential; attachments and grants are not built, ADR-0017 "What is not built"), the admission mechanism (E15-M: idempotency key, boundary locks and settlement on the server, with adversarial models in `kestrel-spikes/admission-model`), distribution of the host (ADR-0008, a pin) and kfake witness support (ADR-0018 patches).
+
 | ID | Decision | Owner / next step |
 |---|---|---|
-| E1 | Host and transport | score against W1-W19 and the binding constraints; remote-control-API ADR |
-| E2 (mechanism) | Bearer attachment credentials vs authenticated principals with grants | same ADR |
-| E7 | Isolation models beyond "session per execution" | consolidation; isolation request is in scope, mechanism is not |
-| E10 | Remote forward-compatibility rules; break policy after 1.0 | ADR-0008 decision |
-| **E15-M** | Admission mechanism that upholds the retry-safety invariant: sequenced command stream with epoch/fencing, server-issued admission windows, or another bounded strategy. Concerns to test adversarially: concurrent clients sharing a principal, out-of-order arrival, eviction and watermark invariants under quotas, epochs after reconnect | separate design issue and adversarial BDD contract; belongs in the remote-control ADR, **not** the resource-model ADR |
-| E14 | Host distribution and version coupling | with E1 |
-| New | Borrowed-session execution: supported or not (first slice: not) | after the first host slice |
-| New | Portable assertion vocabulary and observation format (#69) | scenario-definition design with #54 |
-| New | Durable terminal/operation storage for external persistent backends | only if such a backend is adopted |
-| Backend | Whether kfake can supply witness frontiers and holds without upstream changes | #121, #62 |
-
-## 6. Staged implementation plan
-
-Each stage ends with its acceptance contracts (BDD, per AGENTS.md) as failing tests written against the intended public surface first. **No stage starts before the design it implements is reviewed and the relevant ADR is accepted or amended.** Stages 2 and 4 may proceed in parallel after stage 1.
-
-| Stage | Scope | Acceptance contracts | Gates |
-|---|---|---|---|
-| **0. Decide and document** | Accept ADR-0015 (explicit decision); accept resource-model ADR (narrow normative scope); prepare the remote-control ADR comparison, the E15-M design issue and the compatibility register; fix ADR doc drift D3-D6; record `acks=0` amendment path; create tracked issues for stage items | none (documents) | review of A9 |
-| **1. Java API alignment and compatibility** | Contains **intentional breaking changes** (notably `ClusterMutationPort.execute` and removal of `ResetCluster`). `ClusterHandle` additions (await by position with a typed query, trace finisher, thread-safety contract), mutation effects, typed `BackendError` kinds **together with the backend-wire error taxonomy** (typed `ControlError` kinds and the adapter mapping, so distinct errors reach Java), `EventTrace` scope, JUnit handle injection | W1 (events only), W4, W5, W6 (cases 1-3), W7, W17 (effects) | ADR-0014 extension; sealed-type and binary/source compatibility register accurate; release notes |
-| **2. Fault-engine slices (ADR-0015)** | #56 (matching, `acks=0`), #57, #58, #125, #63, #59, #60 in order of backend feasibility; each advertises only with its contract and evidence | W2, W3, W16, W18, W19 (per slice) | #121 route per cell; ADR-0015 accepted |
-| **3. State witnesses** | #62: typed witness kinds, consistency guarantees, witness step and record | W1 (witness), W3 (witness), W6 | ADR-0012 and ADR-0006 amendments |
-| **4. Remote host** | new ADR; split into two independently testable slices, both within #54. **4a, remote control foundation:** hosting, session ownership, attachments and authorisation, operation admission and reconciliation, versioning, events and resource lifecycle. **4b, remote scenario execution:** declarative definitions, variant selection, external workload coordination, assertions and retained outcomes. Neither needs every fault capability | 4a: W10, W11, W12, W13. 4b: W8, W9, W14, W15 (remote) | E1, E2 decisions; stage 1 complete; E15-M mechanism settled by adversarial contracts before 4a admission is implemented |
-| **5. Hardening and migration** | quotas, retention tuning, security mechanism hardening, platform coverage, ORKA migration slices (#53) | repeatability, orphan and crash cases, second client | stage 4 |
-
-Dependencies: 1 before 4's Java semantics; 2 and 3 provide the capabilities the remote surface will expose; 4 does not require every capability (honest refusal covers absent ones).
-
-## 7. What this asks of reviewers
-
-1. Confirm or amend the J1-J6 directions (section 1).
-2. Do the two interaction sketches adequately cover the five remaining areas, and is the assessment in section 3 persuasive on the "no special-purpose operation" test?
-3. Does the gap analysis (section 4) match your reading of the compatibility consequences, especially the sealed-type policy and the `ClusterMutationPort.execute` change?
-4. Is the staged plan (section 6) the right order, and should stage 0 items become tracked issues now?
-
-Accepting this document as the A9 design baseline would not accept any ADR, change any code or settle any signature; it would authorise preparing the resource-model ADR and the stage-0 issues for review.
+| E7 | Isolation models beyond "session per execution" | isolation request is in scope, mechanism is not |
+| E10 | Remote forward-compatibility rules; break policy after 1.0 | ADR-0008 decision; #132 |
+| New | Borrowed-session execution: supported or not (not built) | after the first shared-host design |
+| New | Durable terminal and operation storage for external persistent backends | only if such a backend is adopted; run recovery is Milestone E (D9-21) |
+| #132 | Java and SPI source and binary compatibility: verify the classifications of section 4.1 (an informational japicmp check) and select migration strategies | #132 |
