@@ -148,3 +148,18 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 		}
 	}
 }
+
+// An InitProducerId error is advertised only where an unmodified idempotent Java producer's reaction to it does not depend on
+// timing (#282). A retriable code (15, 51) is asked again by the client and the record is acknowledged. 31 and 53 (the
+// authorization codes) are not retried: the client abandons the pending initialisation, fails the batches it holds at that
+// moment with the error, and asks for a producer id again. A record that is buffered when the answer is handled is failed with
+// the error; one that is appended a moment later is not, and is then acknowledged, so what the client was told depends on
+// whether the application thread or the client's I/O thread is ahead. No contract can prove that effect.
+func TestInitProducerIdErrorsAreAdvertisedOnlyWhereTheClientsReactionDoesNotDependOnTiming(t *testing.T) {
+	proven := map[int16]bool{15: true, 51: true}
+	for _, code := range InitProducerIdErrorCodes {
+		if !proven[code] {
+			t.Errorf("api-22 code %d is advertised, but the Java producer's reaction to it depends on whether a record is buffered when the answer is handled", code)
+		}
+	}
+}
