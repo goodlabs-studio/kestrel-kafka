@@ -111,7 +111,7 @@ type Request struct {
 	// connection held it (never for a request marked ResponseAttributionUnknown).
 	Connection *string
 	// ResponseAttributionUnknown is true when the transport could not tie any response or close on
-	// the wire to this request (several connections held it identically and it was tolerated). Its
+	// the wire to this request (a backend that cannot identify a request may set it; the kfake backend never does since patch 3). Its
 	// response is then neither recorded nor known to be missing.
 	ResponseAttributionUnknown bool
 }

@@ -50,8 +50,9 @@ func (e *Engine) SetRequestSizer(f func() (int, bool)) {
 	e.mu.Unlock()
 }
 
-// SetAttributionProbe sets how the engine learns that the request being handled was tolerated as
-// ambiguous by the transport. Call it before traffic.
+// SetAttributionProbe sets how the engine learns that the request being handled could not be identified by the
+// transport. The kfake transport attributes by kfake's own request identity (ADR-0018, patch 3) and tolerates no
+// ambiguity, so the probe is retained for a backend that cannot identify a request. Call it before traffic.
 func (e *Engine) SetAttributionProbe(f func() bool) {
 	e.mu.Lock()
 	e.attribution = f

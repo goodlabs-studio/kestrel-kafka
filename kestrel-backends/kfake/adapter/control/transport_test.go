@@ -358,7 +358,7 @@ func TestTheBackendsOwnProbeConnectionsAreNeverRecorded(t *testing.T) {
 	}
 }
 
-// --- ambiguity that is tolerated and recorded as unknown (#71) ---
+// --- attribution of byte-identical requests by kfake's request identity (formerly the tolerated ambiguity of #71, removed by patch 3) ---
 
 // apiVersionsBytes is a complete ApiVersions v3 request frame, byte-identical whoever sends it.
 func apiVersionsBytes(corr int32) []byte {
@@ -388,7 +388,7 @@ func readFrame(c net.Conn) error {
 }
 
 // Many pairs of connections send byte-identical requests at the same moment, which used to be ambiguous (the transport told
-// requests apart by the digest of their bodies) and so was tolerated for ApiVersions and Metadata and fatal for every other API.
+// requests apart by the digest of their bodies) and so was tolerated for ApiVersions and Metadata and fatal for every other API (removed by patch 3).
 // The cluster now names the connection and the position of each request it handles (kfake.RequestInfo), so nothing is inferred:
 // every request is attributed to its own connection, its response is recorded as its own, none is marked as unattributed, and the
 // session is never failed. Run for an API that was tolerated (ApiVersions) and one that was fatal (Fetch).
