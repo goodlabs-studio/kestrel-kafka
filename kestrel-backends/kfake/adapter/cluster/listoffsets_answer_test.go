@@ -50,8 +50,8 @@ func TestAHeartbeatErrorIsAnsweredWithTheCodeInTheRequestsVersion(t *testing.T) 
 func TestAnInitProducerIdErrorCarriesTheCodeAndNoProducerId(t *testing.T) {
 	req := kmsg.NewPtrInitProducerIDRequest()
 	req.Version = 4
-	resp, ok := answerWithError(req, 31).(*kmsg.InitProducerIDResponse)
-	if !ok || resp.ErrorCode != 31 || resp.ProducerID != -1 || resp.ProducerEpoch != -1 || resp.GetVersion() != 4 {
+	resp, ok := answerWithError(req, 53).(*kmsg.InitProducerIDResponse)
+	if !ok || resp.ErrorCode != 53 || resp.ProducerID != -1 || resp.ProducerEpoch != -1 || resp.GetVersion() != 4 {
 		t.Fatalf("%+v", resp)
 	}
 }
