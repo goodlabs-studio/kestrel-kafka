@@ -723,6 +723,9 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
         File(source, "go.sum").copyTo(File(out, "go.sum"))
         workingDir = out
         pinnedHostEnvironment(scratch.get().asFile)
+        // The quickstart starts the host the way a reader does, with no knowledge of this build, so the unused temporary directory
+        // reaches the host's JVM through the environment it inherits.
+        environment("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=${scratch.get().asFile.invariantSeparatorsPath}")
         commandLine("go", "test", "-count=1", "-run", "TestQuickstart", "./quickstart/...")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
