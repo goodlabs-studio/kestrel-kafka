@@ -45,6 +45,8 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 ### Summary
 
+The route analysis below was written when each capability was first considered (#121); where it says a capability "stays refused" or is "unadvertised until a route exists", read it as the analysis of that route. What a backend advertises today is `capability.Advertised()` and the verified state is in ADR-0011, ADR-0013 and ADR-0015; this ADR decides routes, not support.
+
 | # | Limitation | Recommended route | Owner |
 |---|---|---|---|
 | 1 | After-apply acknowledgment loss | Wrapper (stays experimental); upstream proposal drafted as hardening | #7 |
@@ -53,7 +55,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 | 4a | Controller election on removal | Upstream; boundary until then (patch 2 chooses a controller; no election is simulated) | #91 |
 | 4b | Unavailable broker, restart keeping data | **Unsupported boundary**; a bounded wrapper spike is the only next step | #91 |
 | 5 | Hold or delay a response, same-connection ordering | Wrapper; the ordering is real Kafka behaviour, surfaced not fixed | #58 |
-| 5b | Response retention and release (`BEFORE_SEND`) | Wrapper, only with its own contract; refused until it has one | #58, #68 |
+| 5b | Response retention and release (`BEFORE_SEND`) | Wrapper, only with its own contract; implemented by C2 (#58) behind `HoldContract` | #58, #68 |
 | 6 | Move one group's coordinator in isolation | **Superseded by patch 4** (native per-key coordinator); formerly an Unsupported boundary | #57, #56 |
 | 7 | Faithful ISR, replication, storage | **Unsupported boundary** on kfake; fidelity cases go to a real-Kafka backend via #26 | #65, #26 |
 | 8 | `BEFORE_APPLY` request hold with connection-loss detection | Wrapper over documented kfake controls; advertise only if the contract proves it | #125 |
@@ -67,7 +69,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Recommended.** Keep the **wrapper** as the supported route; it works, is contract-proven for one client family and fails closed. Draft the upstream proposal (a documented after-apply disconnect or drop) as **hardening that would turn three undocumented assumptions into contract**, not as a blocker. No fork: the wrapper already delivers the behaviour, so a fork would add maintenance for no new capability. Promotion from experimental needs the second client (#7), independent of this ADR.
 
-**Boundary.** None. Before-send faults and after-apply error answers beyond the allow-list stay refused (ADR-0013 "Not done").
+**Boundary.** None for the acknowledgment loss. An after-apply error answer outside the advertised allow-list stays refused (`capability.Advertised()`, ADR-0013 "Not done").
 
 ### 2. Connection identity and request lifecycle (#120, #7 comment)
 
@@ -109,7 +111,7 @@ A route that reaches outside the repository (an upstream issue or pull request, 
 
 **Recommended.** **Wrapper** extension, in the same file as the after-apply drop, advertised **only** with its own contract (retention bounded, release on signal and on session close, no stranded socket, the retained bytes released unchanged). It inherits the same three undocumented assumptions as route 1, so it is experimental on the same terms and covered by the same canary. Whether a blocked `Write` stalls only its own connection or kfake's request loop is **not established here**; #58 proves it first, and if it stalls the loop the capability is refused rather than approximated. Typed patching (#59) is a separate decision: it needs re-encoding and is not recommended from this ADR.
 
-**Boundary.** `BEFORE_SEND` stays refused until the contract exists.
+**Boundary.** `BEFORE_SEND` was refused until the contract existed; it is advertised now that `HoldContract` proves it.
 
 ### 6. Move one group's coordinator in isolation (#57)
 

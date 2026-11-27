@@ -173,14 +173,14 @@ At scenario preflight a miss is `Unsupported(PREFLIGHT)`, at runtime arm time `C
 
 ### 10. The matrix
 
-Status is for the kfake backend. "Refused" means the ids are not advertised and a rule needing them is refused with the missing ids. The amendments hold the detail and the proof of each implemented cell.
+Status is for the kfake backend. Each row states the semantic contract of one fault mechanism; **which APIs, error codes and operations a cell covers is not restated here**: it is the set of capability ids in `capability.Advertised()` (`kestrel-backends/kfake/adapter/capability`), each proven by a contract. "Refused" means the ids are not advertised and a rule needing them is refused with the missing ids. The amendments hold the detail and the proof of each implemented cell.
 
 | Cell (phase x action) | Status |
 |---|---|
 | `BEFORE_APPLY` `ReturnError` | Implemented (Produce, OffsetCommit and the other cells each amendment lists; every other API and code refused) |
-| `BEFORE_APPLY` `DisconnectConnection`, `ResetConnection` | Implemented (Produce) |
-| `AFTER_APPLY_BEFORE_RESPONSE` `DisconnectConnection` = withhold(never)+close on Produce | Implemented, experimental (ADR-0013: stays so until a second client passes the same contracts) |
-| `AFTER_APPLY_BEFORE_RESPONSE` `ReturnError` (synthetic) | Implemented for Produce (codes 7, 20) and OffsetCommit (code 7); the rest refused ("typed outcomes after apply") |
+| `BEFORE_APPLY` `DisconnectConnection`, `ResetConnection` | Implemented for the APIs the declarations list |
+| `AFTER_APPLY_BEFORE_RESPONSE` `DisconnectConnection`, `ResetConnection` = apply, discard the response, then close | Implemented for the write APIs the declarations list (Produce and EndTxn), experimental (ADR-0013: stays so until a second client passes the same contracts) |
+| `AFTER_APPLY_BEFORE_RESPONSE` `ReturnError` (synthetic) | Implemented for the finite, proven set of (API, code) pairs the declarations list ("typed outcomes after apply"); the rest refused |
 | `Observe` | Implemented (the cells each API advertises) |
 | `BEFORE_SEND` `WithholdResponse` | Hold on signal or bound implemented (Produce, OffsetCommit, EndTxn and the read APIs of the amendments), optionally retained across the peer's close; drop and replace refused |
 | `BEFORE_APPLY` `HoldRequest` with the resolution contract of section 3a | Implemented, signal and bound, optionally answering with an error on release; `RequestHoldResolved` recorded |

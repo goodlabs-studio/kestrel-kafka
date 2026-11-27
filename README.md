@@ -6,13 +6,13 @@
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
 
-KESTREL is a framework for testing how Kafka clients and applications behave when the cluster does not.
+KESTREL is a framework for deterministic Kafka protocol and resilience testing.
 
 It provides a controllable Kafka test environment and a scenario engine for orchestrating failures, collecting evidence and verifying recovery. Rather than relying on timing, infrastructure failures or API-level mocks, KESTREL lets tests target specific Kafka protocol interactions and verify their consequences.
 
-Your application runs unmodified against Kafka-compatible endpoints. Your test harness retains control of application lifecycle, workloads and business-specific assertions, while KESTREL manages the test cluster, faults and protocol-level evidence.
+The system under test runs unmodified against Kafka-compatible endpoints. Your test harness retains control of its lifecycle, workloads and application-specific assertions, while KESTREL manages the test cluster, faults and protocol-level evidence.
 
-> **Project status: Experimental (pre-1.0).** KESTREL is available to consumers through checksummed, pinned distributions. The Java consumer API, JUnit 5 integration and versioned gRPC control API are implemented, with the remote API still partially implemented. No release has been published. See [What can I test?](docs/guide/what-can-i-test.md) for supported behavior and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
+> **Project status: Experimental (pre-1.0).** KESTREL is available to developers through checksummed, pinned distributions. The public Java API, JUnit 5 integration and versioned gRPC control API are implemented, with the remote API still partially implemented. No release has been published. See [What can I test?](docs/guide/what-can-i-test.md) for supported behavior and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
 
 ## Why KESTREL?
 
@@ -23,7 +23,7 @@ Consider an idempotent producer whose write succeeds but whose acknowledgment is
 KESTREL makes these tests easier to express, reproduce and verify:
 
 - **Precise fault injection:** Match protocol requests and apply supported faults at defined execution phases, rather than relying on wall-clock timing.
-- **Real client behavior:** Exercise unmodified Kafka clients over the native Kafka protocol, including their networking, retries and recovery logic.
+- **Native Kafka protocol behavior:** Exercise unmodified Kafka clients and other systems over the native Kafka protocol, including their networking, retries and recovery logic.
 - **Evidence-based verification:** Assert that faults were applied, that expected protocol interactions occurred and that recovery preserved the required invariants.
 - **Composable scenarios:** Combine workloads, faults, cluster changes, observations and assertions into reusable failure-recovery tests.
 - **Explicit capabilities:** Backends declare supported behavior. Unsupported scenarios never silently pass. Only `Passed` is success.
@@ -65,9 +65,9 @@ Choose how your test harness controls KESTREL:
 | [Java and JUnit 5](docs/guide/getting-started/java.md) | Run scenarios or control a test cluster directly from a JVM test harness. |
 | [Remote control](docs/guide/getting-started/remote.md) | Launch a KESTREL host and control it through the versioned `kestrel.remote.v1` gRPC API. The worked example uses Go and franz-go. |
 
-Both interfaces use the same Java-owned execution semantics. The application under test communicates with the backend directly using Kafka, not gRPC.
+Both interfaces use the same Java-owned execution semantics. The system under test communicates with the backend directly using Kafka, not gRPC.
 
-Until KESTREL is published, consumers obtain its artifacts through a [pinned distribution](docs/development/pinned-consumption.md). A packaged kfake executable is included, so a separate Kafka installation or Docker is not required for these quickstarts. See the quickstarts for platform and runtime requirements.
+Until KESTREL is published, developers obtain its artifacts through a [pinned distribution](docs/development/pinned-consumption.md). A packaged kfake executable is included, so a separate Kafka installation or Docker is not required for these quickstarts. See the quickstarts for platform and runtime requirements.
 
 The quickstarts and recipes contain examples extracted from tests compiled and executed by CI. Build the documentation site locally to view them in full.
 
@@ -76,7 +76,7 @@ The quickstarts and recipes contain examples extracted from tests compiled and e
 ```mermaid
 flowchart TD
     Harness["Test harness"] -->|Java API or gRPC| Core["KESTREL Java scenario engine"]
-    Harness -->|Lifecycle and workload| SUT["Application under test"]
+    Harness -->|Lifecycle and workload| SUT["System under test"]
     Core -->|Backend SPI| Adapter["Backend adapter"]
     Adapter -->|Internal backend control| Backend["Kafka backend: kfake"]
     SUT -->|Native Kafka protocol| Backend
@@ -84,7 +84,7 @@ flowchart TD
 
 The Java core owns scenario execution, capability negotiation, semantic contracts, evidence and outcomes. Backend adapters implement the requested behavior within their advertised capabilities. Fault execution stays local to the backend where required for atomicity; the Java engine is not in the Kafka request path.
 
-The Java and remote consumer APIs are distinct from the internal backend control protocol. See the [architecture overview](docs/ARCHITECTURE.md) and [architecture decision records](docs/adr/README.md).
+The public Java API and the remote control API are distinct from the internal backend control protocol. See the [architecture overview](docs/ARCHITECTURE.md) and [architecture decision records](docs/adr/README.md).
 
 ## Documentation
 

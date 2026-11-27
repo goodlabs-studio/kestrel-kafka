@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#45). It builds on ADR-0003 (phases, atomic local execution), ADR-0006 (`ResponseWritten`, `ConnectionClosed`) and ADR-0011 (the backend), and it promotes the `ListenFn` workaround of the feasibility spike (#3, #7) into production behind its own contracts. [ADR-0015](0015-fault-model.md) (accepted, #119) extends it additively; the attribution mechanism was replaced by the third amendment of [ADR-0018](0018-kfake-extension-strategy.md) (2026-11-25, patch 3), and this ADR describes the replacement as the decision.
 
-**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Connection identity on three events is advertised (#120). Only the loss of the acknowledgment of an applied Produce is advertised as an after-apply transport fault; before-send faults and after-apply error answers are refused. Holds, response retention and the other transport effects of ADR-0015 are layered on this wrapper (see ADR-0011, "Holds (C2, #125, #58)"). TLS (S7a, D6-07) is terminated by the transport on the accepted socket, below the frame view, so frames stay plaintext to the wrapper (`TlsContract` and `adapter/cluster/tls_visibility_test.go`); kfake's own TLS option is never used.
+**Implementation:** Implemented, and experimental by decision: the contracts and `LostAcknowledgmentRecoveryTest` pass against the real sidecar, but the wrapper relies on undocumented kfake behaviour and stays experimental until a second Kafka client passes the same contracts. Connection identity on three events is advertised (#120). This ADR decides the foundation: the listener wrapper, frame attribution, connection identity, the recorded events and the loss of the acknowledgment of an applied request. Which faults are built on it, and for which APIs and codes, is decided by [ADR-0015](0015-fault-model.md) and advertised by `capability.Advertised()` (`kestrel-backends/kfake/adapter/capability`); it is not restated here. Holds, response retention and the other transport effects of ADR-0015 are layered on this wrapper (see ADR-0011, "Holds (C2, #125, #58)"). TLS (S7a, D6-07) is terminated by the transport on the accepted socket, below the frame view, so frames stay plaintext to the wrapper (`TlsContract` and `adapter/cluster/tls_visibility_test.go`); kfake's own TLS option is never used.
 
 ## Context
 
@@ -16,7 +16,8 @@ kfake gives a request loop and a view of requests, not of connections. It cannot
 
 It relies on facts about kfake that are not documented contract, which is why each is covered by a test, and why the wrapper stays experimental until a second Kafka client passes the same contracts (only the Apache Java client and franz-go are exercised so far):
 
-- in kfake's default mode a connection handles **one request at a time** (the next is submitted only after the previous response was written). Production sets `SleepOutOfOrder`, with which a held request lets the next one through; attribution does not depend on the assumption, because it is by position and correlation id;
+- in kfake's default mode a connection handles **one request at a time**. Production sets `SleepOutOfOrder`, with which a held request lets the next one through, so the wrapper does **not** rely on this: attribution is by the request's connection and position (patch 3) and the frame's correlation id;
+- the connection and position that `Cluster.CurrentRequest()` reports are a **KESTREL patch to the vendored kfake** (ADR-0018 patch 3), not an upstream contract, and the wrapper depends on them being right;
 - a response is **one `Write`** whose first 8 bytes are the frame size and the correlation id;
 - a request is **applied before its response is written**.
 
@@ -44,7 +45,7 @@ Nothing is inferred from a request body. Byte-identical requests of separate con
 
 ### After-apply acknowledgment loss
 
-`fault.after-apply-before-response.disconnect.api-0` is advertised. The rule is matched in the loop like any rule and the request is **let through and applied**. When kfake writes its response, the wrapper discards it, records `FaultApplied` at that moment (caused by the `RuleMatched`), closes the connection, and records `ConnectionClosed` caused by that fault. The per-request order is `RequestObserved`, `RuleMatched`, `FaultApplied`, `ConnectionClosed`, with **no** `ResponseWritten` for that request.
+The first cell built on the wrapper, `fault.after-apply-before-response.disconnect.api-0` (ADR-0015 and the capability declarations extend it to other cells, such as resets and EndTxn), works as follows. The rule is matched in the loop like any rule and the request is **let through and applied**. When kfake writes its response, the wrapper discards it, records `FaultApplied` at that moment (caused by the `RuleMatched`), closes the connection, and records `ConnectionClosed` caused by that fault. The per-request order is `RequestObserved`, `RuleMatched`, `FaultApplied`, `ConnectionClosed`, with **no** `ResponseWritten` for that request.
 
 `FaultApplied` is recorded when the acknowledgment is lost, not when the rule matches, because that is when the fault happens. Where there is nothing to lose, nothing is recorded as applied: an **acks=0 Produce has no response**, so an after-apply fault on it matches and never fires. The stream does not claim a loss that did not happen.
 
@@ -54,8 +55,7 @@ Nothing is inferred from a request body. Byte-identical requests of separate con
 
 ## Not done
 
-- **Before-send faults and after-apply error answers** (`fault.before-send.*`, `fault.after-apply-before-response.error.*`): not advertised and refused with the missing ids. They need their own contracts.
-- **Rule-triggered mutations and APIs beyond Produce**, as before.
+- **Other fault cells.** Before-send faults, after-apply error answers and the loss of acknowledgments of APIs beyond Produce were first refused here. They are now decided by ADR-0015 and advertised only where a contract proves them (`capability.Advertised()`); every cell not advertised is still refused with the missing ids.
 - **Hardening.** The wrapper buffers request bytes and keeps frame metadata per connection without a stated bound on frame size or outstanding frames; both need a documented, tested limit before it is production-hardened.
 - **A scenario-engine run of the acknowledgment loss.** `LostAcknowledgmentRecoveryTest` drives the ports directly; running it through `ScenarioExecutionService` is the natural next test.
 - **Other clients.** Both a Java and a Go client are used in tests, but the wrapper is not "proven" until the same contracts run with more Kafka clients.
