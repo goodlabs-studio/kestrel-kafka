@@ -83,6 +83,7 @@ jobs:
       # The release scenarios (docs/RELEASING.md): the release scripts against a fake gh, and the gates and the version against
       # the real Gradle tasks.
       - run: bash .github/scripts/test-release-flow.sh
+      - run: bash .github/scripts/test-check-pr-title.sh
       - run: bash .github/scripts/test-release-gates.sh
       - run: bash .github/scripts/test-gradle-retry.sh
 

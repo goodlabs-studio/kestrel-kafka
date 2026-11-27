@@ -26,6 +26,8 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
    ```
 
    `feat` and `fix` appear in the changelog and decide the next version; `chore`, `docs`, `test` and `refactor` do not. `!` or a `BREAKING CHANGE:` footer marks a break.
+
+   A pull request's **title** must be such a subject too (the `pr-title` check): it becomes the squash-merge commit that Release Please reads.
 2. **Release Please** keeps one release PR open (`chore: release <version>`), which changes `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`. Its checks run like any PR's, and the `dist` job prints the proposed version and every gate's disposition in its summary. A version whose pending gates are not accepted (below) fails there, before merging.
 3. **Merging the release PR is the authorization.** On that push, Release Please creates the **draft** GitHub Release (no tag, nothing public) and `release.yml` continues:
    - `resolve` reads the draft and its target commit (the merge commit);

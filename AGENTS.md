@@ -39,6 +39,7 @@ Use targeted verification during development and full required verification befo
 
 - Branches: `<issue-number>-<slug>`.
 - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`) with `Refs #<n>` or `Closes #<n>` as a footer; Release Please reads them.
+- PR titles are Conventional Commit subjects (`feat: ...`); the title becomes the squash commit and CI checks it.
 - Preserve accepted ADRs and update affected decisions, implementation statuses and contracts together.
 - Never merge into target branches, tag or publish without authorization. A release is made only by a person merging the Release Please PR.
 
