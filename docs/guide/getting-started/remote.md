@@ -155,6 +155,18 @@ Against the **pinned artifacts** (the host, the core, the backend and the sideca
 ./gradlew :kestrel-dist:acceptPinnedRemote
 ```
 
+As a **stranger to this repository** would run it, from a Go module of its own outside the KESTREL module:
+
+```sh
+./gradlew :kestrel-dist:acceptPinnedRemoteConsumer
+```
+
+This task (part of `verifyDistribution` and run in CI) builds the module `example.com/remoteconsumer` in
+`build/remote-consumer/module`: a copy of the committed bindings under the module's own path, the scenario definition
+and `quickstart_test.go` as they are (the one edit is the import path of the bindings, the same edit you make when you
+import your own), a `go.mod` and `go.sum`, and the host from the pin. It then runs `go test -run TestQuickstart` there,
+so nothing resolves through the KESTREL Go module, and it fails unless the sidecar was extracted from the pinned artifact.
+
 From a pin, without Gradle, set the two variables the test reads and run it with `go test`:
 
 ```sh
@@ -174,16 +186,19 @@ exact jar names are in your pin's `repo/` directory; see
 ok  	github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/quickstart	...s
 ```
 
-The test passes only if the run is **terminal**, its outcome kind is `PASSED`, it carries at least one assertion, and
-**every** assertion passed. Here that is three assertions: a Produce was observed at least twice, the fault was applied
-exactly once, and the client recovered (a clean response after the fault) within 30 seconds.
+The test passes only if the run is **terminal**, its outcome kind is `PASSED`, and the verdict holds **exactly** the
+three assertions the definition states, each once and each passed: a Produce was observed at least twice
+(`request-observed:api-0>=2`), the fault was applied exactly once (`fault-applied:r1=1`), and the client recovered, a
+clean response after the fault, within 30 seconds. A pass with fewer, more or other assertions fails the test, because it
+would not be the evidence the scenario asked for.
 
 ## What to assert
 
 Injecting a fault is not a test. A remote test checks the verdict the host recorded **and** the application's own result:
 
-- The run's `outcome.kind` is `RUN_OUTCOME_KIND_PASSED` and every `outcome.assertions[].passed` is true. A pass with no
-  assertions is not a pass.
+- The run's `outcome.kind` is `RUN_OUTCOME_KIND_PASSED`, `outcome.assertions` holds exactly the assertions your
+  definition states, and every one has `passed` true. A pass with a missing, repeated or unexpected assertion is not
+  the pass you asked for.
 - Your Kafka client's own result: here, `ProduceSync` returned no error after retrying.
 
 ## When it does not pass
