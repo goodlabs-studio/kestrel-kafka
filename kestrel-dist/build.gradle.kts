@@ -8,9 +8,10 @@
 //   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, the pinned distribution archive, SHA256SUMS, notes
 //   ./gradlew :kestrel-dist:verifyReleasePinnedAsset  dry run of the archive asset: staged, listed in SHA256SUMS, consumed by the pin script; nothing published
 //
-// Properties: -Pkestrel.requireSignatures (every artifact must be signed; needs KESTREL_SIGNING_KEY),
-// -Pkestrel.release.mode=publish (the strict mode the publishing job uses), -Pkestrel.release.tag=v<version>,
-// -Pkestrel.release.acceptPending=<gate ids> (pre-releases only).
+// Properties: -Pkestrel.release (build exactly the released version of version.txt, not its SNAPSHOT),
+// -Pkestrel.release.mode=publish (the strict mode the release workflow uses), -Pkestrel.release.tag=v<version>.
+// Pending gates a pre-release accepts are listed per version in accepted-gates.properties, which is reviewed like any other change.
+// kestrel.changelog, kestrel.release.pendingGates and kestrel.release.acceptedGates name other files for the tests of the gates.
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -21,11 +22,14 @@ import javax.xml.xpath.XPathFactory
 val releaseVersion = project.version.toString()
 val isSnapshot = releaseVersion.endsWith("-SNAPSHOT")
 val isPrerelease = isSnapshot || Regex("-(alpha|beta|rc)(\\.|$)").containsMatchIn(releaseVersion)
-val requireSignatures = providers.gradleProperty("kestrel.requireSignatures").isPresent
 val publishMode = providers.gradleProperty("kestrel.release.mode").orNull == "publish"
 val releaseTag = providers.gradleProperty("kestrel.release.tag").orNull
-val acceptedPending = providers.gradleProperty("kestrel.release.acceptPending").orNull
-    ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+fun distFile(property: String, default: String): File =
+    providers.gradleProperty(property).orNull?.let { File(it) } ?: project.file(default)
+/** version=gate ids, comma separated: the pending gates a pre-release accepts. A version that is not listed accepts none. */
+val acceptedPending: Set<String> = distFile("kestrel.release.acceptedGates", "accepted-gates.properties").takeIf { it.isFile }
+    ?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() && !it.startsWith("#") && it.substringBefore("=") == releaseVersion }
+    ?.flatMap { it.substringAfter("=").split(",") }?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
 
 val mavenGroup = "studio.goodlabs.kafka.kestrel"
 val stagingRepo = rootProject.layout.buildDirectory.dir("staging-repo")
@@ -122,7 +126,7 @@ fun primaryJar(artifactId: String, classifier: String = ""): File =
     staged(artifactId).single { it.type == "jar" && it.suffix == "" && it.classifier == classifier }.file
 
 val verifyStagedRepository by tasks.registering {
-    description = "Checks the files, POM metadata and signatures of everything in the staging repository."
+    description = "Checks the files, POM metadata and checksums of everything in the staging repository."
     dependsOn(publishToStaging)
     doLast {
         val problems = mutableListOf<String>()
@@ -143,13 +147,11 @@ val verifyStagedRepository by tasks.registering {
                 for (sum in listOf("md5", "sha1", "sha256", "sha512")) {
                     if (files.none { it.type == "jar" && it.suffix == sum && it.classifier == c }) problems += "$id: the $label has no .$sum checksum"
                 }
-                if (requireSignatures && files.none { it.type == "jar" && it.suffix == "asc" && it.classifier == c }) problems += "$id: the $label is not signed"
             }
             if (files.none { it.type == "pom" && it.suffix == "" }) {
                 problems += "$id: no POM"
                 continue
             }
-            if (requireSignatures && files.none { it.type == "pom" && it.suffix == "asc" }) problems += "$id: the POM is not signed"
             val unexpected = files.filter { it.type == "jar" && it.classifier !in classifiers }.map { it.classifier }.distinct()
             if (unexpected.isNotEmpty()) problems += "$id: unexpected classifiers $unexpected"
 
@@ -417,12 +419,12 @@ val verifySidecarImportGraph by tasks.registering {
 }
 
 val verifyVersionCoherence by tasks.registering {
-    description = "One release version everywhere: the property, the tag, the POMs, the jars and the executable."
+    description = "One release version everywhere: version.txt, the tag, the POMs, the jars and the executable."
     dependsOn(verifyArtifactContents)
     doLast {
         val problems = mutableListOf<String>()
         if (releaseTag != null && releaseTag != "v$releaseVersion") {
-            problems += "the release tag is $releaseTag but kestrel.version is $releaseVersion (the tag must be v$releaseVersion)"
+            problems += "the release tag is $releaseTag but the version is $releaseVersion (the tag must be v$releaseVersion)"
         }
         // Everything else was compared with releaseVersion by the tasks this depends on.
         fail(problems, "the versions are not coherent")
@@ -519,13 +521,6 @@ val normalizeStagingMetadata by tasks.registering {
     }
 }
 
-/**
- * A PGP signature of a Maven artifact, or a checksum of one. They belong to the Maven Central deployment, not to the distribution a pin or a
- * release asset is: the release job signs with a throwaway key, the publish job with the production key, and the archive must be the same
- * bytes in both (it is compared by SHA-256), so no signature enters it, nor the manifest that lists its files.
- */
-fun isSignatureFile(name: String) = name.endsWith(".asc") || name.contains(".asc.")
-
 val writePinManifest by tasks.registering {
     description = "Writes the manifest of a pin: version, source revision, platforms, pending gates and the checksum of every staged file."
     dependsOn(verifiedForPinning, stageHostForPin, normalizeStagingMetadata)
@@ -540,7 +535,7 @@ val writePinManifest by tasks.registering {
         val missing = platforms - packaged.toSet()
         if (missing.isNotEmpty()) throw GradleException("the staging repository has no sidecar jar for $missing")
         val hostRoot = hostPinDir.get().asFile
-        val sums = (root.walkTopDown().filter { it.isFile && !isSignatureFile(it.name) }.map { it.relativeTo(root).invariantSeparatorsPath to File(root, it.relativeTo(root).path) } +
+        val sums = (root.walkTopDown().filter { it.isFile }.map { it.relativeTo(root).invariantSeparatorsPath to File(root, it.relativeTo(root).path) } +
             hostRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(hostRoot).invariantSeparatorsPath to it })
             .sortedBy { it.first }
             .map { (path, file) -> "${sha256(file)}  repo/$path" }.toList()
@@ -550,7 +545,7 @@ val writePinManifest by tasks.registering {
         File(out, "PIN-FILES.sha256").writeText(sums.joinToString("\n", postfix = "\n"))
         File(out, "PIN-MANIFEST.properties").writeText(
             """
-            |# A KESTREL pin (ADR-0008 F, #122). Not a release: no tag, no Central deployment, the release gates still apply.
+            |# A KESTREL pin (ADR-0008 F, #122). Not a release: no tag, no release, the release gates still apply.
             |format=1
             |version=$releaseVersion
             |source.revision=$revision
@@ -577,7 +572,6 @@ fun Tar.pinPayload(staging: Any) {
     dirPermissions { unix("rwxr-xr-x") }
     from(staging) {
         into("repo")
-        exclude("**/*.asc", "**/*.asc.*")
     }
     from(hostPinDir) { into("repo") }
     from(pinMetadataDir)
@@ -710,7 +704,7 @@ data class PendingGate(val id: String, val issue: String, val mandatory: Boolean
 
 /** id=issue|mandatory or waivable|what is missing. They are reported, never skipped silently. */
 fun pendingGates(): List<PendingGate> =
-    file("pending-gates.properties").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map {
+    distFile("kestrel.release.pendingGates", "pending-gates.properties").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map {
         val id = it.substringBefore("=")
         val (issue, policy, why) = it.substringAfter("=").split("|", limit = 3)
         require(policy == "mandatory" || policy == "waivable") { "pending gate $id: the policy must be mandatory or waivable, not $policy" }
@@ -718,10 +712,12 @@ fun pendingGates(): List<PendingGate> =
     }
 
 fun changelogSection(): String? {
-    val lines = rootProject.file("CHANGELOG.md").takeIf { it.isFile }?.readLines() ?: return null
-    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") }
+    val lines = (providers.gradleProperty("kestrel.changelog").orNull?.let { File(it) } ?: rootProject.file("CHANGELOG.md")).takeIf { it.isFile }?.readLines() ?: return null
+    // Release Please writes "## [<version>](<compare link>) (<date>)" once a release precedes it, and "## <version> (<date>)" for
+    // the first release, which has nothing to compare with (checked against release-please 17.3.0).
+    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") || it.startsWith("## $releaseVersion ") || it == "## $releaseVersion" }
     if (start < 0) return null
-    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## [") } ?: lines.size
+    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## ") } ?: lines.size
     return lines.subList(start, end).joinToString("\n").trim()
 }
 
@@ -734,13 +730,13 @@ val releaseGates by tasks.registering {
         val table = StringBuilder("| Gate | Status | Detail |\n| --- | --- | --- |\n")
         for (g in listOf(
             "jvm-build-and-tests" to "the release workflow runs ./gradlew build (compilation, tests, architecture rules, backend contracts, Go vet and race tests)",
-            "distribution" to "verifyDistribution: POMs, artifact contents, signatures, checksums, version coherence, reproducible sidecar",
+            "distribution" to "verifyDistribution: POMs, artifact contents, checksums, version coherence, reproducible sidecar",
         )) table.append("| ${g.first} | verified by the release workflow | ${g.second} |\n")
         for (gate in pending) {
             val accepted = gate.id in acceptedPending
             val status = when {
                 gate.mandatory -> "PENDING, MANDATORY: blocks every public release"
-                accepted -> "PENDING, accepted for this pre-release"
+                accepted -> "PENDING, accepted for this pre-release (accepted-gates.properties)"
                 else -> "PENDING, waivable by a pre-release"
             }
             table.append("| ${gate.id} | $status | ${gate.issue}: ${gate.why} |\n")
@@ -754,14 +750,14 @@ val releaseGates by tasks.registering {
         }
         for (id in acceptedPending) {
             val gate = pending.firstOrNull { it.id == id }
-            if (gate == null) problems += "accepted gate $id is not a pending gate (see kestrel-dist/pending-gates.properties)"
+            if (gate == null) problems += "accepted gate $id is not a pending gate (see kestrel-dist/pending-gates.properties and accepted-gates.properties)"
             else if (gate.mandatory) problems += "gate $id is mandatory and cannot be accepted"
         }
         val section = changelogSection()
-        if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## [$releaseVersion]\""
-        if (publishMode && isSnapshot) problems += "a snapshot is not released: set kestrel.version to a release version"
+        if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## $releaseVersion\" or \"## [$releaseVersion]\""
+        if (publishMode && isSnapshot) problems += "a snapshot is not released: build with -Pkestrel.release at the release commit"
         if (publishMode && releaseTag == null) problems += "publish mode needs -Pkestrel.release.tag=v$releaseVersion"
-        if (publishMode && !requireSignatures) problems += "publish mode requires signatures (-Pkestrel.requireSignatures)"
+        if (publishMode && releaseTag != null && releaseTag != "v$releaseVersion") problems += "the release tag is $releaseTag but the version is $releaseVersion (the tag must be v$releaseVersion)"
         val out = releaseDir.get().asFile
         out.mkdirs()
         File(out, "gates.md").writeText(table.toString())
@@ -791,7 +787,7 @@ val releaseNotes by tasks.registering {
         }
         File(out, "RELEASE_NOTES.md").writeText(
             section + "\n\n### Release gates\n\n" + File(out, "gates.md").readText() +
-                "\n### Platforms\n\n" + matrix + "\nThe Java artifacts are published to Maven Central as `$mavenGroup`: `$core`, `$backend` and `$sidecar` (one classified jar per platform).\n",
+                "\n### Platforms\n\n" + matrix + "\nThe Java artifacts (`$mavenGroup`: `$core`, `$backend` and `$sidecar`, one classified jar per platform) are consumed from the pinned distribution archive.\n",
         )
     }
 }
@@ -831,35 +827,6 @@ val releaseAssets by tasks.registering {
     }
 }
 
-// The release job signs the Maven artifacts (the verify job with a throwaway key, the publish job with the production key) and the
-// publish job compares the SHA256SUMS of both. The archive must therefore not depend on a signature: these stage the same staging
-// repository with different dummy signatures, and the archive built from each must be the archive built without any.
-fun dummySignedStaging(tag: String) = tasks.register<Copy>("dummySignedStaging$tag") {
-    description = "A copy of the staging repository signed with a dummy key $tag (verification only)."
-    dependsOn(pinnedArchive)
-    from(stagingRepo)
-    into(pinDir.map { it.dir("dry-run-signed-$tag/staging") })
-    doLast {
-        destinationDir.walkTopDown().filter { it.isFile && (it.name.endsWith(".jar") || it.name.endsWith(".pom") || it.name.endsWith(".module")) }.toList().forEach { f ->
-            val signature = File(f.parentFile, f.name + ".asc")
-            signature.writeText("dummy signature $tag of " + f.name + "\n")
-            File(f.parentFile, signature.name + ".sha256").writeText(sha256(signature) + "\n")
-        }
-    }
-}
-
-fun dummySignedArchive(tag: String, staging: TaskProvider<Copy>) = tasks.register<Tar>("dummySignedArchive$tag") {
-    description = "The pin archive of the repository signed with the dummy key $tag (verification only)."
-    dependsOn(staging)
-    destinationDirectory.set(pinDir.map { it.dir("dry-run-signed-$tag/out") })
-    pinPayload(pinDir.map { it.dir("dry-run-signed-$tag/staging") })
-}
-
-val dummySignedStagingA = dummySignedStaging("A")
-val dummySignedStagingB = dummySignedStaging("B")
-val dummySignedArchiveA = dummySignedArchive("A", dummySignedStagingA)
-val dummySignedArchiveB = dummySignedArchive("B", dummySignedStagingB)
-
 // The dry run of the archive asset, independent of the release gates (which a development version never passes): the asset is staged
 // exactly as `releaseAssets` stages it, its line of SHA256SUMS must carry the checksum of the pin the archive task recorded, and the pin
 // script must accept it by that checksum, as a consumer that fetched it from a release does. A copy with one byte changed must be refused
@@ -867,7 +834,7 @@ val dummySignedArchiveB = dummySignedArchive("B", dummySignedStagingB)
 val verifyReleasePinnedAsset by tasks.registering {
     description = "Dry run: the pinned distribution archive as a release asset, listed in SHA256SUMS and consumed by the pin script."
     group = "verification"
-    dependsOn(pinnedArchive, dummySignedArchiveA, dummySignedArchiveB)
+    dependsOn(pinnedArchive)
     doLast {
         val dry = File(releaseDir.get().asFile, "dry-run")
         dry.deleteRecursively()
@@ -880,15 +847,6 @@ val verifyReleasePinnedAsset by tasks.registering {
         if (listed != recorded || sha256(asset) != recorded) {
             throw GradleException("the release asset $pinArchiveName is not the pinned archive: SHA256SUMS says $listed, the pin recorded $recorded, the file is ${sha256(asset)}")
         }
-        // The archive does not depend on the signatures: the same repository signed by two different keys gives the same archive.
-        val signedA = sha256(File(pinDir.get().asFile, "dry-run-signed-A/out/$pinArchiveName"))
-        val signedB = sha256(File(pinDir.get().asFile, "dry-run-signed-B/out/$pinArchiveName"))
-        if (signedA != recorded || signedB != recorded) {
-            throw GradleException("the pinned archive depends on the signatures of the Maven artifacts: unsigned $recorded, signed with key A $signedA, with key B $signedB")
-        }
-        val signatureEntries = mutableListOf<String>()
-        rootProject.tarTree(rootProject.resources.gzip(asset)).visit { if (!isDirectory && (name.endsWith(".asc") || name.contains(".asc."))) signatureEntries += path }
-        if (signatureEntries.isNotEmpty()) throw GradleException("the pinned archive carries signature files: $signatureEntries")
         fun consume(archive: File, into: File): Int {
             val command = mutableListOf(pinBash, pinScript.invariantSeparatorsPath, "consume", "--archive", archive.invariantSeparatorsPath,
                 "--version", releaseVersion, "--sha256", listed, "--into", into.invariantSeparatorsPath)

@@ -57,7 +57,9 @@ jobs:
 
   # The distribution as a release would build it, verified against a LOCAL staging repository: POMs,
   # jar contents, checksums, version coherence, reproducible sidecar, the spike kept out. Nothing is
-  # published and nothing is signed here (the release workflow's dry run also exercises signing).
+  # published here. On the release PR that Release Please maintains (its branch carries the proposed version.txt) the release
+  # gates are also checked in the strict mode, so the reviewer sees the proposed version and every gate's disposition
+  # before merging, and a version whose pending gates are not accepted (kestrel-dist/accepted-gates.properties) cannot be merged green.
   dist:
     runs-on: ubuntu-latest
     steps:
@@ -71,12 +73,18 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseGates
-      # The Central handoff and the PUBLISHED check of the release workflows, against a local mock of the
-      # Central endpoints, the check of the preparation record and the draft release against made-up ones, and the tag lookups
-      # against a fake gh.
-      - run: bash .github/scripts/test-central-handoff.sh
-      - run: bash .github/scripts/test-verify-draft.sh
-      - run: bash .github/scripts/test-tags.sh
+      - name: The release PR's version and release gates
+        if: ${{ startsWith(github.head_ref, 'release-please--') }}
+        run: |
+          version="$(tr -d '[:space:]' < version.txt)"
+          bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseGates \
+            -Pkestrel.release -Pkestrel.release.mode=publish -Pkestrel.release.tag="v$version"
+          { echo "### Release PR: $version"; echo; cat build/release/gates.md; } >> "$GITHUB_STEP_SUMMARY"
+      # The release scenarios (docs/RELEASING.md): the release scripts against a fake gh, and the gates and the version against
+      # the real Gradle tasks.
+      - run: bash .github/scripts/test-release-flow.sh
+      - run: bash .github/scripts/test-check-pr-title.sh
+      - run: bash .github/scripts/test-release-gates.sh
       - run: bash .github/scripts/test-gradle-retry.sh
 
   # G4 (docs/design/kestrel-roadmap.md section 6) as a visible check: the Go consumer-contract suite against the host

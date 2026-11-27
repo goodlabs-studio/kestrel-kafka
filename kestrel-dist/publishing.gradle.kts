@@ -1,8 +1,7 @@
-// Shared by the four published artifacts (ADR-0008, #31): POM metadata, signing, the staging
-// repository, and the rules that keep every archive reproducible and carrying its version and licence.
+// Shared by the four artifacts (ADR-0008, #31): POM metadata, the local staging repository, and the rules
+// that keep every archive reproducible and carrying its version and licence. Nothing is published from here.
 // A child sets `kestrelDescription` and applies this file.
 apply(plugin = "maven-publish")
-apply(plugin = "signing")
 
 val kestrelDescription: String by extra
 val repoUrl = "https://github.com/goodlabs-studio/kestrel-kafka"
@@ -59,23 +58,11 @@ configure<PublishingExtension> {
         }
     }
     repositories {
-        // A local repository that anything can inspect: the dry run publishes here and nowhere else.
+        // A local repository that anything can inspect: the build publishes here and nowhere else.
         maven {
             name = "staging"
             url = uri(rootProject.layout.buildDirectory.dir("staging-repo"))
         }
-    }
-}
-
-// Signatures are made only when a key is supplied (the release workflow supplies one, and so does its
-// dry run, with an ephemeral key); nothing is signed or published by a plain build.
-val signingKey = providers.environmentVariable("KESTREL_SIGNING_KEY")
-val signingPassword = providers.environmentVariable("KESTREL_SIGNING_PASSWORD")
-configure<SigningExtension> {
-    isRequired = false
-    if (signingKey.isPresent) {
-        useInMemoryPgpKeys(signingKey.get(), signingPassword.orNull)
-        sign(the<PublishingExtension>().publications)
     }
 }
 
@@ -85,24 +72,5 @@ tasks.withType<Javadoc>().configureEach {
     (options as StandardJavadocDocletOptions).apply {
         addBooleanOption("Xdoclint:all,-missing", true)
         quiet()
-    }
-}
-
-// The Central STAGING repository, present only where its credentials are (the release workflow's
-// protected publish job). Uploading there releases nothing: a person releases or drops the staging
-// repository in the Central Portal. Not exercised by any dry run, so the first real use is its test.
-val centralUser = providers.environmentVariable("CENTRAL_USERNAME")
-if (centralUser.isPresent) {
-    configure<PublishingExtension> {
-        repositories {
-            maven {
-                name = "central"
-                url = uri("https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/")
-                credentials {
-                    username = centralUser.get()
-                    password = providers.environmentVariable("CENTRAL_PASSWORD").orNull
-                }
-            }
-        }
     }
 }

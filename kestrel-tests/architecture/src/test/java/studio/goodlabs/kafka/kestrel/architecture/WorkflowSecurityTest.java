@@ -14,29 +14,36 @@ import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
 /**
- * Credential isolation (#31) is checked from the workflow files, not left to convention:
+ * Credential isolation (#31, #268) is checked from the workflow files, not left to convention:
  *
  * <ul>
- *   <li>a workflow that runs for a pull request or a push references no secret except the read-only
- *       {@code GITHUB_TOKEN} and has no write permission, so a pull request can never publish;
- *   <li>the release workflow is only ever started by hand, gives every job explicit permissions, keeps
- *       secrets and write permissions in a job that runs in a protected environment and only for a real
- *       (not dry-run) release, and pins every action to a commit.
+ *   <li>a workflow that runs for a pull request or a push, other than the release workflow, references no secret except the
+ *       read-only {@code GITHUB_TOKEN} and has no write permission, so a pull request can never publish;
+ *   <li>the release workflow runs only for a push to main (Release Please) or by hand (a retry), uses no protected environment,
+ *       gives every job explicit permissions, holds the one secret {@code RELEASE_PLEASE_TOKEN} in the job that runs Release
+ *       Please only, builds in a read-only job, publishes in a job that builds nothing, publishes a draft only after the assets
+ *       it uploaded were verified, and pins every action to a commit.
  * </ul>
  */
 class WorkflowSecurityTest {
 
     private static final Pattern SECRET = Pattern.compile("secrets\\.([A-Za-z0-9_]+)");
     private static final Pattern PINNED = Pattern.compile("[^@]+@[0-9a-f]{40}( .*)?");
+    private static final String RELEASE_WORKFLOW = "release.yml";
+    private static final String RELEASE_TOKEN = "RELEASE_PLEASE_TOKEN";
 
-    private static Path workflows() {
+    private static Path repositoryRoot() {
         // Gradle runs the tests of a module with the module directory as the working directory.
         Path dir = Path.of("").toAbsolutePath();
         while (dir != null && !Files.isDirectory(dir.resolve(".github/workflows"))) {
             dir = dir.getParent();
         }
         assertThat(dir).as("the repository root, found from the working directory").isNotNull();
-        return dir.resolve(".github/workflows");
+        return dir;
+    }
+
+    private static Path workflows() {
+        return repositoryRoot().resolve(".github/workflows");
     }
 
     private static Map<String, Object> load(Path file) throws IOException {
@@ -95,10 +102,10 @@ class WorkflowSecurityTest {
             Map<String, Object> triggers = triggers(workflow);
             boolean automatic = triggers.containsKey("pull_request") || triggers.containsKey("pull_request_target")
                     || triggers.containsKey("push") || triggers.containsKey("schedule");
-            if (!automatic) {
+            String name = file.getFileName().toString();
+            if (!automatic || name.equals(RELEASE_WORKFLOW)) {
                 continue;
             }
-            String name = file.getFileName().toString();
             assertThat(triggers).as(name + " must not use pull_request_target, which runs with a write token").doesNotContainKey("pull_request_target");
             assertThat(secretsIn(workflow)).as(name + " runs automatically, so it may not reference a secret")
                     .allMatch(s -> s.equals("GITHUB_TOKEN"));
@@ -110,118 +117,106 @@ class WorkflowSecurityTest {
         }
     }
 
-    private static final List<String> RELEASE_WORKFLOWS = List.of("release.yml", "release-finalize.yml");
-
     @Test
-    void theReleaseWorkflowsAreOnlyStartedByHand() throws IOException {
-        for (String file : RELEASE_WORKFLOWS) {
-            Map<String, Object> workflow = load(workflows().resolve(file));
+    void theReleaseWorkflowRunsOnlyForAPushToMainOrByHand() throws IOException {
+        Map<String, Object> workflow = load(workflows().resolve(RELEASE_WORKFLOW));
+        Map<String, Object> triggers = triggers(workflow);
 
-            assertThat(triggers(workflow).keySet()).as(file).containsExactly("workflow_dispatch");
-        }
+        assertThat(triggers.keySet()).as("never a pull request, a tag or a schedule").containsExactlyInAnyOrder("push", "workflow_dispatch");
+        assertThat(triggers.get("push")).as("a push to main only").isEqualTo(Map.of("branches", List.of("main")));
+        assertThat(workflow.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
+        assertThat(jobs(workflow).values()).as("no protected environment: merging the release PR is the authorization")
+                .allSatisfy(job -> assertThat(job.get("environment")).isNull());
     }
 
     @Test
-    void secretsAndWritePermissionsExistOnlyInTheProtectedPublishJob() throws IOException {
-        Map<String, Object> release = load(workflows().resolve("release.yml"));
-        Map<String, Object> finalize = load(workflows().resolve("release-finalize.yml"));
+    void onlyTheReleasePleaseJobHoldsTheReleaseTokenAndTheBuildCannotWrite() throws IOException {
+        Map<String, Object> workflow = load(workflows().resolve(RELEASE_WORKFLOW));
 
-        assertThat(release.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
-        assertThat(finalize.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
-        jobs(release).forEach((name, job) -> {
-            Object permissions = job.get("permissions");
-            assertThat(permissions).as("release job " + name + " declares its permissions").isInstanceOf(Map.class);
-            boolean writes = new Yaml().dump(permissions).contains(": write");
-            List<String> secrets = secretsIn(job).stream().filter(s -> !s.equals("GITHUB_TOKEN")).toList();
-            if (name.equals("publish")) {
-                assertThat(job.get("environment")).as("the publishing job runs in the protected environment").isEqualTo("release");
-                assertThat(String.valueOf(job.get("if"))).as("and only for a real release").contains("dry_run");
-                assertThat(job.get("needs")).as("and only after verification").isEqualTo("verify");
+        assertThat(secretsIn(workflow)).as("the only secret there is").allMatch(s -> s.equals(RELEASE_TOKEN));
+        jobs(workflow).forEach((name, job) -> {
+            assertThat(job.get("permissions")).as("release job " + name + " declares its permissions").isInstanceOf(Map.class);
+            List<String> secrets = secretsIn(job);
+            if (name.equals("release-please")) {
+                assertThat(secrets).as("the job that runs Release Please holds the token").isNotEmpty().containsOnly(RELEASE_TOKEN);
+                assertThat(String.valueOf(job.get("if"))).as("and runs for a push only: a retry never runs Release Please").contains("push");
             } else {
                 assertThat(secrets).as("job " + name + " has no secret").isEmpty();
-                assertThat(writes).as("job " + name + " cannot write").isFalse();
-                assertThat(job.get("environment")).as("job " + name + " is not in the protected environment").isNull();
             }
         });
-        assertThat(jobs(release)).containsKey("publish");
+        assertThat(jobs(workflow).get("build").get("permissions")).as("the build reads the repository and nothing else")
+                .isEqualTo(Map.of("contents", "read"));
+        assertThat(jobs(workflow).get("publish").get("permissions")).as("the publication writes the contents and nothing else")
+                .isEqualTo(Map.of("contents", "write"));
+        assertThat(jobs(workflow).get("publish").get("needs")).as("and only after the build").isEqualTo(List.of("resolve", "build"));
+    }
 
-        assertThat(jobs(finalize)).as("the finalization is one job").containsOnlyKeys("finalize");
-        Map<String, Object> job = jobs(finalize).get("finalize");
-        assertThat(job.get("environment")).as("the finalization runs in the protected environment").isEqualTo("release");
-        assertThat(job.get("permissions")).as("and may write only the contents (the tag and the release), and read the record")
-                .isEqualTo(Map.of("contents", "write", "actions", "read"));
+    /** What publishes builds nothing, so no repository build code runs with a write token. */
+    @Test
+    void thePublicationBuildsNothing() throws IOException {
+        Map<String, Object> job = jobs(load(workflows().resolve(RELEASE_WORKFLOW))).get("publish");
+        String text = new Yaml().dump(job);
+
+        assertThat(text).doesNotContain("gradle").doesNotContain("setup-java").doesNotContain("setup-go").contains("release-publish.sh");
     }
 
     /**
-     * Running the finalization again must never put a version up twice, so it can only read Central and
-     * publish the draft: it holds no upload, no handoff and no build.
+     * Release Please makes the release a draft (nothing public, no tag). The workflow never creates a release and publishes the
+     * draft in one place, release-publish.sh, after the upload and its verification; the tag is created by that publication.
      */
     @Test
-    void theFinalizationUploadsNothingAndCreatesNoRelease() throws IOException {
-        String text = Files.readString(workflows().resolve("release-finalize.yml"));
+    void aDraftIsPublishedOnlyAfterItsAssetsWereVerified() throws IOException {
+        String workflow = Files.readString(workflows().resolve(RELEASE_WORKFLOW));
+        String config = Files.readString(repositoryRoot().resolve("release-please-config.json"));
+        String script = Files.readString(repositoryRoot().resolve(".github/scripts/release-publish.sh"));
 
-        assertThat(text)
-                .doesNotContain("publishAllPublications")
-                .doesNotContain("central-handoff")
-                .doesNotContain("gradlew")
-                .doesNotContain("upload-artifact")
-                .doesNotContain("gh release create")
-                .contains("central-published.sh")
-                .contains("verify-draft.sh")
-                .contains("verify-record.sh")
-                .contains("tag-absent.sh")
-                .contains("tag-commit.sh");
+        assertThat(config).as("Release Please creates a draft and leaves the tag to the publication")
+                .contains("\"draft\": true").doesNotContain("force-tag-creation");
+        assertThat(workflow).doesNotContain("gh release create").doesNotContain("draft=false");
+        assertThat(script.lines().filter(line -> line.contains("draft=false")).count()).isEqualTo(1);
+        int validated = script.indexOf("merge-base --is-ancestor");
+        int upload = script.indexOf("gh release upload");
+        int download = script.indexOf("gh release download");
+        int checksums = script.indexOf("sha256sum --check");
+        int publish = script.indexOf("draft=false");
+        assertThat(validated).as("the commit is validated before anything is uploaded").isPositive().isLessThan(upload);
+        assertThat(script).as("the tag is shown to be absent right before the publication").contains("release-state.sh\" tag-absent");
+        assertThat(script.lastIndexOf("tag-absent")).isLessThan(publish);
+        assertThat(download).isGreaterThan(upload);
+        assertThat(checksums).isGreaterThan(download);
+        assertThat(publish).as("the draft is published after the assets were uploaded and checked").isGreaterThan(checksums);
     }
 
-    /** The GitHub Release is made a draft, so nothing is public and no tag exists until Central has published. */
+    /** A draft has no tag, so Release Please is not run past one, and a retry starts from the draft. */
     @Test
-    void theReleaseWorkflowOnlyEverCreatesADraft() throws IOException {
-        String text = Files.readString(workflows().resolve("release.yml"));
+    void releasePleaseDoesNotRunPastAWaitingDraft() throws IOException {
+        String text = Files.readString(workflows().resolve(RELEASE_WORKFLOW));
 
-        assertThat(text).contains("gh release create");
-        assertThat(text.lines().filter(line -> line.contains("gh release create")).count()).isEqualTo(1);
-        int start = text.indexOf("gh release create");
-        String command = text.substring(start, text.indexOf("echo", start));
-        assertThat(command).as("the draft flag is on the creation command").contains("--draft");
-        assertThat(text).doesNotContain("draft=false");
-    }
-
-    /**
-     * An unauthenticated {@code git ls-remote} cannot tell "no such tag" from "could not ask" once its exit
-     * code is read as a yes or no (#115), so the tag is looked up through the authenticated API scripts, which
-     * accept only a 404 as absence.
-     */
-    @Test
-    void theTagIsNeverLookedUpWithAnUnauthenticatedGitCall() throws IOException {
-        for (String file : RELEASE_WORKFLOWS) {
-            String text = Files.readString(workflows().resolve(file));
-
-            assertThat(text).as(file).doesNotContain("ls-remote").contains("tag-absent.sh");
-        }
-    }
-
-    /** The draft is compared with a record nobody can edit, which exists before the draft does. */
-    @Test
-    void thePreparationRecordIsKeptBeforeTheDraftIsCreated() throws IOException {
-        String text = Files.readString(workflows().resolve("release.yml"));
-
-        int record = text.indexOf("name: preparation-");
-        int draft = text.indexOf("gh release create");
-        assertThat(record).as("the record is uploaded").isPositive();
-        assertThat(record).as("before the draft is created").isLessThan(draft);
+        int guard = text.indexOf("release-state.sh outstanding");
+        int action = text.indexOf("googleapis/release-please-action");
+        assertThat(guard).isPositive();
+        assertThat(action).as("the draft is looked for before Release Please runs").isGreaterThan(guard);
+        assertThat(text).contains("steps.draft.outputs.outstanding == ''").contains("REQUIRE_DRAFT");
+        // Release Please makes the release and then the PR in one invocation; the PR would be proposed past a release that has no
+        // tag yet. So the release is made first, and the PR only when none was just made.
+        int releaseOnly = text.indexOf("skip-github-pull-request: true");
+        int prOnly = text.indexOf("skip-github-release: true");
+        assertThat(releaseOnly).isGreaterThan(action);
+        assertThat(prOnly).as("the PR is maintained by a second invocation, after the release one").isGreaterThan(releaseOnly);
+        assertThat(text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly))
+                .contains("steps.release.outputs.release_created != 'true'");
+        assertThat(text).as("the tag is never looked up with an unauthenticated git call").doesNotContain("ls-remote");
     }
 
     @Test
-    void everyActionOfTheReleaseWorkflowsIsPinnedToACommit() throws IOException {
-        for (String file : RELEASE_WORKFLOWS) {
-            Map<String, Object> workflow = load(workflows().resolve(file));
+    void everyActionOfTheReleaseWorkflowIsPinnedToACommit() throws IOException {
+        Map<String, Object> workflow = load(workflows().resolve(RELEASE_WORKFLOW));
 
-            jobs(workflow).forEach((name, job) -> {
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> steps = (List<Map<String, Object>>) job.get("steps");
-                steps.stream().map(step -> step.get("uses")).filter(java.util.Objects::nonNull).forEach(uses ->
-                        assertThat(String.valueOf(uses)).as(file + "/" + name + " step uses a pinned action").matches(PINNED));
-            });
-        }
+        jobs(workflow).forEach((name, job) -> {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> steps = (List<Map<String, Object>>) job.get("steps");
+            steps.stream().map(step -> step.get("uses")).filter(java.util.Objects::nonNull).forEach(uses ->
+                    assertThat(String.valueOf(uses)).as(name + " step uses a pinned action").matches(PINNED));
+        });
     }
 }

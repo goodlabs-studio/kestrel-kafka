@@ -192,7 +192,7 @@ Development conventions, other commands and module rules are in [AGENTS.md](AGEN
 
 - [Architecture overview](docs/ARCHITECTURE.md)
 - [ADR index](docs/adr/README.md): decisions, with decision and implementation status
-- [Releasing](docs/RELEASING.md) and the [changelog](CHANGELOG.md)
+- [Releasing](docs/RELEASING.md), the [changelog](CHANGELOG.md) and the [changes before the first release](docs/development/pre-release-changes.md)
 - [kfake feasibility report](docs/spikes/kfake-feasibility.md)
 
 ### Building the documentation site
