@@ -23,8 +23,8 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D1-02 remove broker | N | exists (#85); controller removal refused | Exists |
 | D1-03 restart keeping identity | X | none | Unsupported |
 | D1-04 targeted leader move | N | exists (`MoveLeader`) | Exists |
-| D1-05 targeted group coordinator move | X | none | Unsupported |
-| D1-06 targeted txn coordinator move | X | none | Unsupported |
+| D1-05 targeted group coordinator move | N (patch 4) | exists (`MoveGroupCoordinator`, `CoordinatorMoveContract`) | Exists |
+| D1-06 targeted txn coordinator move | N (patch 4) | exists (`MoveTransactionCoordinator`, `CoordinatorMoveContract`) | Exists |
 | D1-07 global coordinator redistribution | N | S1 | Verified (`CoordinatorRehashContract`, real sidecar) |
 | D1-08 topic recreate, new incarnation | N | `TopicIncarnationContract` | Verified for offsets and committed offsets on one partition (new topic id was already verified by `TopicsContract`); live-client recreate under traffic (D1.B07) is not exercised | Partial |
 | D1-09 partition expansion | X | none (#90) | Unsupported |
@@ -92,7 +92,7 @@ Rows that stay open after the last slice, by why. Everything marked X in the fea
 | D5a-07 stale metadata | W (timing) | after S4 | NotStarted, same reason as D1-12 |
 | D5a-08 FindCoordinator rewriting | X | none | Unsupported |
 | D5a-09 / 10 ListOffsets, Fetch errors | N | S2c | ListOffsets (3, 6, 29, `ListOffsetsFaultContract`) and Fetch (1, 6, 29, `FetchFaultContract`) verified for before-apply errors; after-apply, watermark and session faults not done | Partial |
-| D5a-11 schema-aware patching | X now | none (#59) | Unsupported |
+| D5a-11 schema-aware patching | W | typed patches per API in `PatchOps`; per-key results and field validation remain (#59) | Implementing |
 | D5a-12 provenance | W | exists | Exists |
 
 ## D5b log and state

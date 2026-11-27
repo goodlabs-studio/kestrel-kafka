@@ -28,7 +28,7 @@ const (
 	TopicMaxMessageBytes = "cluster.topic.config.max-message-bytes"
 
 	// Broker lifecycle (#85). Only what kfake models: a broker joins or leaves for good. A broker that is
-	// merely unavailable, or restarted with its state, has no capability here because kfake cannot do it.
+	// restarted with its state has no capability here because kfake cannot do it (an unavailable broker is SetBrokerAvailability).
 	AddBroker = "cluster.mutation.add-broker"
 
 	// AddBrokerNewEndpoint is an add whose broker listens on a port chosen afresh instead of the one its id maps to: a broker re-homed.
@@ -211,8 +211,8 @@ const (
 // HoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld: the ones with a
 // witness of their effect (Produce: the partition offsets; OffsetCommit: the committed offsets; EndTxn: the last stable
 // offset, D3-12), proven by the hold
-// contract. ApiVersions and Metadata are not here by design: their connection cannot be attributed, and a request
-// without a binding is never held (ADR-0015 section 3a).
+// contract. ApiVersions and Metadata are not here because their hold has no witness of its effect; they are held by
+// SignalHoldAPIs below. A request without a binding to one connection is never held (ADR-0015 section 3a).
 var HoldAPIs = []int16{ProduceAPI, OffsetCommitAPI, EndTxnAPI}
 
 // SignalHoldAPIs are the APIs whose requests can be held before apply and whose responses can be withheld, released on
