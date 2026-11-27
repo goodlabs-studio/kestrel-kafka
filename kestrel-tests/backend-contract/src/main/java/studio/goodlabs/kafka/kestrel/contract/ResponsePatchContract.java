@@ -115,6 +115,20 @@ public interface ResponsePatchContract extends ObservationFixture {
     String GROUP = "patch-group";
 
     /**
+     * Starts watching the session before the traffic that fixes what the cluster answers without a rule. The transport records a response
+     * after it has written it (ADR-0006), so the client can hold that answer, and the test can arm a rule and fix its replay cursor, while
+     * the response is still to be recorded; the probe would then see a response without the request that caused it.
+     */
+    private static ResponsesRecorded.Watch watchPreparation(PatchTraffic traffic, ClusterSession session) {
+        return ResponsesRecorded.watch(session, () -> traffic.lastRecordedSequence(session));
+    }
+
+    /** Returns once every request of the preparation has its response in the observed trace; fails, never proceeds, if it does not. */
+    private void settle(ResponsesRecorded.Watch preparation) {
+        preparation.await(observationTimeout());
+    }
+
+    /**
      * Whether the backend composes a typed error answered before apply with a response patch at before send on one request (ADR-0015
      * amendment "an error answer and a response patch"). The general rule, for every API and every patch: the answer is the error, the patch
      * changes what that answer reports, each rule is recorded as applied once; every other pair of overlapping rules is unchanged (the
@@ -247,6 +261,7 @@ public interface ResponsePatchContract extends ObservationFixture {
             ClusterSpecification two = new ClusterSpecification(
                     2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7));
             try (ClusterSession session = createBackend().start(two)) {
+                ResponsesRecorded.Watch preparation = watchPreparation(traffic, session);
                 boolean fields = readAsFields(api, op);
                 Map<String, String> genuineFields = null;
                 if (fields) {
@@ -267,6 +282,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                 FaultRule rule = new FaultRule(new RuleId("patch-" + op), selector, RequestPhase.BEFORE_SEND,
                         new RuleAction.PatchResponse(List.of(patch)));
                 assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
+                settle(preparation);
                 ArmedRule armed = session.faults().arm(rule);
                 ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
 
@@ -383,12 +399,14 @@ public interface ResponsePatchContract extends ObservationFixture {
         requireArming();
         PatchTraffic traffic = requirePatchTraffic();
         try (ClusterSession session = createBackend().start(twoTopics())) {
+            ResponsesRecorded.Watch preparation = watchPreparation(traffic, session);
             Map<String, String> genuine = traffic.reported(session, 3, TOPIC);
             Map<String, String> genuineOther = traffic.reported(session, 3, "other-topic");
             FaultRule rule = new FaultRule(new RuleId("named-topic"),
                     metadataOf(Optional.of(TOPIC), new Occurrence(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_SEND,
                     new RuleAction.PatchResponse(List.of(new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3)))));
             assertThat(FaultCapabilities.required(rule)).extracting(CapabilityId::value).contains("fault.match.api-3.topic");
+            settle(preparation);
             ArmedRule armed = session.faults().arm(rule);
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
 
@@ -442,11 +460,13 @@ public interface ResponsePatchContract extends ObservationFixture {
         requireArming();
         PatchTraffic traffic = requirePatchTraffic();
         try (ClusterSession session = createBackend().start(twoTopics())) {
+            ResponsesRecorded.Watch preparation = watchPreparation(traffic, session);
             Map<String, String> genuine = traffic.reported(session, 3, TOPIC);
             FaultRule rule = new FaultRule(new RuleId("every-answer"),
                     metadataOf(Optional.empty(), Occurrence.persistent(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_SEND,
                     new RuleAction.PatchResponse(List.of(new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3)))));
             assertThat(FaultCapabilities.required(rule)).extracting(CapabilityId::value).contains("fault.lifetime.persistent");
+            settle(preparation);
             ArmedRule armed = session.faults().arm(rule);
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
             for (int i = 0; i < 3; i++) {
@@ -476,6 +496,7 @@ public interface ResponsePatchContract extends ObservationFixture {
         requireArming();
         PatchTraffic traffic = requirePatchTraffic();
         try (ClusterSession session = createBackend().start(twoTopics())) {
+            ResponsesRecorded.Watch preparation = watchPreparation(traffic, session);
             traffic.reported(session, 0);
             traffic.reported(session, 0);
             Map<String, String> genuine = traffic.reported(session, 1);
@@ -489,6 +510,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                             new ResponsePatch.SetLastStableOffset(TOPIC, 0, 1),
                             new ResponsePatch.SetLogStartOffset(TOPIC, 0, 0),
                             new ResponsePatch.StripRecords(TOPIC, 0))));
+            settle(preparation);
             ArmedRule armed = session.faults().arm(rule);
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
             Map<String, String> patched = traffic.reported(session, 1);
