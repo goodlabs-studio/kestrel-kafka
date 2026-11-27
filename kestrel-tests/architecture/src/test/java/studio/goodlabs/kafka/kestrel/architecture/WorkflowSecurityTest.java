@@ -138,7 +138,7 @@ class WorkflowSecurityTest {
             assertThat(job.get("permissions")).as("release job " + name + " declares its permissions").isInstanceOf(Map.class);
             List<String> secrets = secretsIn(job);
             if (name.equals("release-please")) {
-                assertThat(secrets).as("the job that runs Release Please holds the token").containsExactly(RELEASE_TOKEN);
+                assertThat(secrets).as("the job that runs Release Please holds the token").isNotEmpty().containsOnly(RELEASE_TOKEN);
                 assertThat(String.valueOf(job.get("if"))).as("and runs for a push only: a retry never runs Release Please").contains("push");
             } else {
                 assertThat(secrets).as("job " + name + " has no secret").isEmpty();
@@ -180,6 +180,8 @@ class WorkflowSecurityTest {
         int checksums = script.indexOf("sha256sum --check");
         int publish = script.indexOf("draft=false");
         assertThat(validated).as("the commit is validated before anything is uploaded").isPositive().isLessThan(upload);
+        assertThat(script).as("the tag is shown to be absent right before the publication").contains("release-state.sh\" tag-absent");
+        assertThat(script.lastIndexOf("tag-absent")).isLessThan(publish);
         assertThat(download).isGreaterThan(upload);
         assertThat(checksums).isGreaterThan(download);
         assertThat(publish).as("the draft is published after the assets were uploaded and checked").isGreaterThan(checksums);
@@ -195,6 +197,14 @@ class WorkflowSecurityTest {
         assertThat(guard).isPositive();
         assertThat(action).as("the draft is looked for before Release Please runs").isGreaterThan(guard);
         assertThat(text).contains("steps.draft.outputs.outstanding == ''").contains("REQUIRE_DRAFT");
+        // Release Please makes the release and then the PR in one invocation; the PR would be proposed past a release that has no
+        // tag yet. So the release is made first, and the PR only when none was just made.
+        int releaseOnly = text.indexOf("skip-github-pull-request: true");
+        int prOnly = text.indexOf("skip-github-release: true");
+        assertThat(releaseOnly).isGreaterThan(action);
+        assertThat(prOnly).as("the PR is maintained by a second invocation, after the release one").isGreaterThan(releaseOnly);
+        assertThat(text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly))
+                .contains("steps.release.outputs.release_created != 'true'");
         assertThat(text).as("the tag is never looked up with an unauthenticated git call").doesNotContain("ls-remote");
     }
 

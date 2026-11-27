@@ -10,6 +10,8 @@
 #   6  a failure while publishing is retried at the same commit
 #   7  (the version consistency is covered by verifyVersionCoherence and test-release-gates.sh)
 #   8  a published release is never started over, uploaded to, or changed
+#   10 a draft whose tag already exists is never published (GitHub would ignore the draft's target), and a tag lookup that
+#      fails for any reason but not-found does not count as the tag being absent
 #   9  an outstanding draft is reported, so that a release cycle does not advance past it
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +30,7 @@ case "$1 $2" in
     jq -r "$expr" "$STATE/releases.json" ;;
   "api repos/o/r/git/ref/tags/"*)
     tag="${2##*/}"
+    [ "${FAIL_TAG_LOOKUP:-}" = 1 ] && { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
     [ -f "$STATE/tags/$tag" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     echo "commit $(cat "$STATE/tags/$tag")" ;;
   "release upload")
@@ -179,4 +182,22 @@ fresh v1.3.1 false
 out="$(PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r bash "$here/release-state.sh" outstanding 2>&1)"; code=$?
 if [ "$code" -eq 0 ] && grep -q '^outstanding=$' <<<"$out"; then ok "9 no draft, nothing outstanding"
 else bad "9 nothing outstanding" "exit $code" "$out"; fi
+
+# 10 the tag already exists, at another commit than the draft targets
+fresh v1.4.0 true
+echo "$stray_sha" > "$STATE/tags/v1.4.0"
+out="$(publish v1.4.0)"; code=$?
+if [ "$code" -ne 0 ] && grep -q 'already exists' <<<"$out" && [ "$(state_of)" = true ] && [ "$(cat "$STATE/tags/v1.4.0")" = "$stray_sha" ]    && ! grep -q 'release upload\|release edit' "$STATE/calls.log"; then ok "10 a draft whose tag exists is refused before anything is uploaded"
+else bad "10 tag exists" "exit $code" "$out"; fi
+
+# 10 the lookup of the tag fails
+fresh v1.4.1 true
+out="$(PATH="$tmp/bin:$PATH" TAG=v1.4.1 GITHUB_REPOSITORY=o/r FAIL_TAG_LOOKUP=1 bash "$here/release-state.sh" tag-absent 2>&1)"; code=$?
+if [ "$code" -ne 0 ] && grep -q 'could not establish' <<<"$out"; then ok "10 an authentication failure of the lookup is not absence"
+else bad "10 lookup failure" "exit $code" "$out"; fi
+out="$(FAIL_TAG_LOOKUP=1 publish v1.4.1)"; code=$?
+if [ "$code" -ne 0 ] && [ "$(state_of)" = true ] && ! tag_exists v1.4.1 && ! grep -q 'draft=false' "$STATE/calls.log"; then ok "10 a failing lookup stops the publication"
+else bad "10 failing lookup" "exit $code" "$out"; fi
+out="$(PATH="$tmp/bin:$PATH" TAG=v1.4.1 GITHUB_REPOSITORY=o/r bash "$here/release-state.sh" tag-absent 2>&1)"; code=$?
+if [ "$code" -eq 0 ]; then ok "10 a not-found answer is absence"; else bad "10 not found" "exit $code" "$out"; fi
 exit "$fail"

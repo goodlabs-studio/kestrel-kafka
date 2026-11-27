@@ -61,6 +61,9 @@ jobs:
         run: |
           echo "::warning::the draft release $OUTSTANDING is waiting: Release Please did not run. Re-run the failed release jobs, start this workflow with the tag, or delete the draft"
           echo "The draft release \`$OUTSTANDING\` is waiting. Release Please did not run." >> "$GITHUB_STEP_SUMMARY"
+      # Release Please creates the release and then the PR in one invocation, reloading the manifest in between, and a draft has no
+      # tag yet, so the PR would be proposed from a state that does not know the release just made. The action is therefore run
+      # twice: the release first, and the PR only when no release was just created.
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         if: ${{ steps.draft.outputs.outstanding == '' }}
         id: release
@@ -70,6 +73,14 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        if: ${{ steps.draft.outputs.outstanding == '' && steps.release.outputs.release_created != 'true' }}
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
 
   resolve:
     name: resolve the release
@@ -147,10 +158,11 @@ jobs:
     permissions:
       contents: write # the assets, the notes and the tag, by publishing the draft
     steps:
-      # The scripts of main and its history (the release commit must be on main); nothing is built here.
+      # The scripts of this workflow run's own revision, not of the moving main, and the full history (the release commit must be on
+      # main, which release-publish.sh checks); nothing is built here.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

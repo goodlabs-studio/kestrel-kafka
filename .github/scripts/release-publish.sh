@@ -36,6 +36,11 @@ actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
 [ "$expected" = "$actual" ] || fail "the assets of the draft $TAG are not the assets built: expected $(tr '\n' ' ' <<<"$expected"), found $(tr '\n' ' ' <<<"$actual")"
 mkdir "$work/downloaded"
 gh release download "$TAG" --dir "$work/downloaded"
+# Every asset the draft holds is byte-for-byte what was built here, SHA256SUMS and RELEASE_NOTES.md included; and what SHA256SUMS
+# lists (it cannot list itself) is what was uploaded.
+for f in $expected; do
+  cmp -s "$ASSET_DIR/$f" "$work/downloaded/$f" || fail "the uploaded $f of $TAG is not the file that was built"
+done
 (cd "$work/downloaded" && sha256sum --check --strict SHA256SUMS) || fail "an uploaded asset of $TAG does not match SHA256SUMS"
 
 # Release Please's notes stay; the gates are added after them, once, whatever the number of retries.
@@ -43,6 +48,9 @@ marker='<!-- kestrel-gates -->'
 gh release view "$TAG" --json body --jq .body | sed "/^$marker\$/,\$d" > "$work/notes"
 { cat "$work/notes"; echo "$marker"; echo "### Release gates"; echo; cat "$GATES_FILE"; } > "$work/notes.new"
 gh release edit "$TAG" --notes-file "$work/notes.new"
+
+# The tag is looked for again at the last moment: publishing creates it, and only at the draft's target when it does not exist.
+TAG="$TAG" bash "$here/release-state.sh" tag-absent
 
 # The release is a pre-release by its version, whatever the draft says.
 prerelease=false

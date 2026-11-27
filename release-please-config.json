@@ -10,6 +10,7 @@
       "versioning": "prerelease",
       "prerelease": true,
       "prerelease-type": "alpha",
+      "bump-minor-pre-major": true,
       "draft": true,
       "pull-request-title-pattern": "chore: release ${version}"
     }

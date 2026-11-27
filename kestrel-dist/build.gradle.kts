@@ -713,9 +713,11 @@ fun pendingGates(): List<PendingGate> =
 
 fun changelogSection(): String? {
     val lines = (providers.gradleProperty("kestrel.changelog").orNull?.let { File(it) } ?: rootProject.file("CHANGELOG.md")).takeIf { it.isFile }?.readLines() ?: return null
-    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") }
+    // Release Please writes "## [<version>](<compare link>) (<date>)" once a release precedes it, and "## <version> (<date>)" for
+    // the first release, which has nothing to compare with (checked against release-please 17.3.0).
+    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") || it.startsWith("## $releaseVersion ") || it == "## $releaseVersion" }
     if (start < 0) return null
-    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## [") } ?: lines.size
+    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## ") } ?: lines.size
     return lines.subList(start, end).joinToString("\n").trim()
 }
 
@@ -752,7 +754,7 @@ val releaseGates by tasks.registering {
             else if (gate.mandatory) problems += "gate $id is mandatory and cannot be accepted"
         }
         val section = changelogSection()
-        if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## [$releaseVersion]\""
+        if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## $releaseVersion\" or \"## [$releaseVersion]\""
         if (publishMode && isSnapshot) problems += "a snapshot is not released: build with -Pkestrel.release at the release commit"
         if (publishMode && releaseTag == null) problems += "publish mode needs -Pkestrel.release.tag=v$releaseVersion"
         if (publishMode && releaseTag != null && releaseTag != "v$releaseVersion") problems += "the release tag is $releaseTag but the version is $releaseVersion (the tag must be v$releaseVersion)"

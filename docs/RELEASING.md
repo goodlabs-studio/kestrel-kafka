@@ -30,14 +30,15 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
    A pull request's **title** must be such a subject too (the `pr-title` check): it becomes the squash-merge commit that Release Please reads.
 2. **Release Please** keeps one release PR open (`chore: release <version>`), which changes `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`. Its checks run like any PR's, and the `dist` job prints the proposed version and every gate's disposition in its summary. A version whose pending gates are not accepted (below) fails there, before merging.
 3. **Merging the release PR is the authorization.** On that push, Release Please creates the **draft** GitHub Release (no tag, nothing public) and `release.yml` continues:
+   - `release-please` runs the action twice: first only the release (`skip-github-pull-request`), then, only if that created no release and no draft is waiting, only the PR (`skip-github-release`). One invocation does both and would propose the next PR before the draft it just made has a tag;
    - `resolve` reads the draft and its target commit (the merge commit);
    - `build` checks out exactly that commit and runs `./gradlew build` and `:kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets` with `-Pkestrel.release -Pkestrel.release.mode=publish`: the gates, the version coherence, the distribution, the pinned archive, the executables and `SHA256SUMS`. It is read-only and holds no secret;
-   - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, uploads the assets, checks that the draft holds exactly those assets and that `SHA256SUMS` matches what was uploaded, adds the gates to the notes, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
+   - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, checks that the tag does not exist yet (GitHub ignores a draft's target when it does; only a genuine *not found* counts as absent), uploads the assets, checks that the draft holds exactly those assets, that each is byte-for-byte the file that was built (`SHA256SUMS` and `RELEASE_NOTES.md` included) and that `SHA256SUMS` matches them, checks the tag again, adds the gates to the notes, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
 4. A pre-release (`-alpha`, `-beta`, `-rc`) is published as a GitHub *pre-release*; a stable version is not.
 
 ### Versions
 
-`release-please-config.json` uses the `simple` strategy (one version for the whole distribution, Java, Go and the rest) and the `prerelease` versioning. The proposals below were checked against Release Please's own versioning code (release-please 16.18), not assumed:
+`release-please-config.json` uses the `simple` strategy (one version for the whole distribution, Java, Go and the rest) and the `prerelease` versioning. The proposals below were checked against Release Please **17.3.0**, the version the pinned `release-please-action` v4.4.1 bundles: the first release by `release-please release-pr --dry-run` against the real repository and configuration, the others by running the configured versioning strategy over the commits. Nothing here is assumed:
 
 | Current version | Next release | How |
 | --- | --- | --- |
@@ -46,11 +47,13 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
 | `0.1.0-alpha.N` | `0.1.0-beta.1` | a commit with a `Release-As: 0.1.0-beta.1` footer. Changing `prerelease-type` does not do it: it applies only when a stable version starts a new prerelease, and `alpha.N` would go to `alpha.N+1` |
 | `0.1.0-beta.N` | `0.1.0-beta.N+1` | nothing to do |
 | `0.1.0-beta.N` | `0.1.0` | **one commit** with a `Release-As: 0.1.0` footer that also sets `"versioning": "default"` and `"prerelease": false` in `release-please-config.json`. The footer alone leaves the prerelease strategy, which would then propose `0.1.1-alpha` after the next fix; the config alone would propose `0.2.0-beta.N` |
-| `0.1.0` | normal semantic versioning | `fix` is a patch, `feat` and a break are a minor (pre-1.0) |
+| `0.1.0` | normal semantic versioning | `fix` is a patch, `feat` and a break are a minor (`bump-minor-pre-major` is set, so a break is not a 1.0.0 before its time) |
+
+The first release, rehearsed against this repository: the PR is `chore: release 0.1.0-alpha.1` on the branch `release-please--branches--main--components--kestrel`, it updates `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`, and its changelog heading is `## 0.1.0-alpha.1 (<date>)` *without* brackets (a release with no predecessor has nothing to link a comparison to). Later headings are `## [<version>](<compare link>) (<date>)`; the release gate accepts both. The history before Conventional Commits is ignored by Release Please (unparseable commits are skipped), so the first changelog lists only what follows it.
 
 The footer must reach `main`: with a merge commit it is in the commit body; with a squash merge it must be in the squashed message. A `Release-As` is consumed by the next release PR, so it is never repeated.
 
-A development build is `<version.txt>-SNAPSHOT` (for example `0.1.0-alpha.1-SNAPSHOT` after `0.1.0-alpha.1`, which Maven orders below the release); there are no bump or reset commits. `-Pkestrel.release` builds exactly `version.txt`, and `-Pkestrel.version=<version>` overrides both (a pin uses `0.1.0-pin.1`).
+A development build is `<version.txt>-SNAPSHOT` (for example `0.1.0-alpha.1-SNAPSHOT` after `0.1.0-alpha.1`, which Maven orders below the release); there are no bump or reset commits. `-Pkestrel.release` (a flag: `-Pkestrel.release=false` is a development build) builds exactly `version.txt`, and `-Pkestrel.version=<version>` overrides both (a pin uses `0.1.0-pin.1`).
 
 ## Release gates
 
@@ -100,7 +103,8 @@ Each is a test; the table names it.
 | 6 | A failed publication is retried at the draft's own commit; another commit, or one off `main`, is refused | `test-release-flow.sh` |
 | 7 | A development build is `<version.txt>-SNAPSHOT`, a release build is `version.txt`; a snapshot, a wrong tag and a missing changelog section are refused; the jars and the executable report the same version | `test-release-gates.sh`, `verifyVersionCoherence` |
 | 8 | A published release is never started over, uploaded to or changed; a retry of a tag with no draft is refused | `test-release-flow.sh` |
-| 9 | While a draft waits, Release Please does not run | `test-release-flow.sh`, `WorkflowSecurityTest` |
+| 9 | While a draft waits, or just after one was made, Release Please does not open a PR | `test-release-flow.sh`, `WorkflowSecurityTest` |
+| 10 | A draft whose tag already exists is never published; a failed tag lookup is not taken for absence | `test-release-flow.sh` |
 
 ## Failure handling and retry
 
@@ -110,8 +114,10 @@ A failed release leaves a **draft** and **no tag**. Nothing public changes until
 | --- | --- |
 | The release PR's checks fail (a gate is not accepted, the changelog is wrong) | Fix it on `main` (for a gate, list it in `accepted-gates.properties`); Release Please updates the PR. Nothing was released. |
 | `resolve` says the release is already published, or has no draft | Nothing was changed. A published release and its tag are immutable: release a new version. |
-| `build` fails (a test, the gates, the distribution) | The draft stays, unpublished. Re-run the failed jobs. If the cause is in the code, the fix is a new commit and so a new release: delete the draft and merge a fix; the next release PR proposes the version again. |
+| `build` fails for a cause outside the code (a flaky test, the runner) | The draft stays, unpublished. Re-run the failed jobs. |
+| `build` fails and the source must change | The release commit is fixed; it cannot be rebuilt. Delete the draft (it has no tag, so nothing public existed) and merge the fix: that version is abandoned and unpublished, and the next release PR proposes the following version (`alpha.1` is abandoned, `alpha.2` follows; list a gate acceptance for the new version in `accepted-gates.properties`). |
 | `publish` fails (upload, the asset check, the checksums) | The draft stays, unpublished, with no tag. Re-run the failed job, or run the workflow by hand with the tag. It uploads over the draft's assets and publishes. |
+| `publish` failed, and the release turns out to be published (the request succeeded and the answer was lost), so a retry says it is already published | Do not retry; check the release: it is published, it holds every asset (`gh release view <tag>`), and its tag is at the release commit (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`). If so it is complete. If the tag is elsewhere it is immutable: release the next version and say so in its changelog. |
 | `publish` says the draft targets another commit, or the commit is not on `main` | Do not publish. Delete the draft and release again from `main`. |
 | A draft is waiting and a push says Release Please did not run | Retry it (above) or delete it. Release Please does not run past a draft, because a draft has no tag and the next run could not tell which release came first. |
 | The tag exists but the release is wrong | The tag and the release are immutable by policy. Publish the next version with the fix, and say in its changelog what was wrong. |
@@ -127,4 +133,4 @@ A failed release leaves a **draft** and **no tag**. Nothing public changes until
 
 ## What is not covered yet
 
-The first run is the end-to-end test of the token, of Release Please's draft and tag behaviour with the `v*` ruleset, and of the publication; rehearse the draft's timing (a draft has no tag, and publishing it creates the tag at the draft's target commit) with the first alpha and read the result. Snapshots are not published anywhere. Signing, an SBOM and a binary-compatibility check for the public API (ADR-0008, E) are not implemented. Maven Central publication was removed (#268): the previous implementation is in the history if it is wanted again.
+The first run is the end-to-end test of the token, of Release Please's draft and tag behaviour with the `v*` ruleset, and of the publication; rehearse the draft's timing (a draft has no tag, and publishing it creates the tag at the draft's target commit) with the first alpha and read the result. **Patch releases from a branch other than `main` (a hotfix) are not supported**: the workflow runs for pushes to `main`, and `release-publish.sh` refuses a commit that is not on `main`. Supporting them would need per-branch Release Please configuration, a release-branch trigger and a decision on how a patch interacts with a newer pre-release. Snapshots are not published anywhere. Signing, an SBOM and a binary-compatibility check for the public API (ADR-0008, E) are not implemented. Maven Central publication was removed (#268): the previous implementation is in the history if it is wanted again.

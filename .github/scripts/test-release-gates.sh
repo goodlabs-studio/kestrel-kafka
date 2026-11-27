@@ -14,7 +14,7 @@ fail=0
 
 pending="$tmp/pending.properties"
 echo 'g-waivable=#1|waivable|a waivable gate' > "$pending"
-printf '%s\n' '## [0.1.0-alpha.1](https://example.invalid) (2026-01-01)' '- a change' '' '## [0.1.0](https://example.invalid) (2026-02-01)' '- a change' > "$tmp/changelog.md"
+printf '%s\n' '## 0.1.0-alpha.1 (2026-01-01)' '- a change' '' '## [0.1.0](https://example.invalid) (2026-02-01)' '- a change' > "$tmp/changelog.md"
 
 gates() { # accepted-file-content version tag [extra args]: runs releaseGates in publish mode
   local accepted="$1" version="$2" tag="$3"; shift 3
