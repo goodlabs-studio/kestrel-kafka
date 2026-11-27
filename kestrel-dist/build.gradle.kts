@@ -636,11 +636,53 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
     }
 }
 
-// B1 (#54, G4): the Go suite of the shared consumer contract, run against the host from the PINNED artifacts only. The host
-// is started as a child process from the self-contained host jar, kestrel-core, the backend and the sidecar jar of this
-// platform, all from the repository the pin script verified, with every directory that holds `go` taken off the child's PATH
-// and a temporary directory nobody has used, so the sidecar can only come from the pinned artifact. The Go toolchain runs the
-// test itself and builds nothing of KESTREL.
+/**
+ * Points the Go tests of [this] task at the host of the verified pin: the host is started as a child process from the self-contained
+ * host jar, kestrel-core, the backend and the sidecar jar of this platform, all from the repository the pin script verified, with
+ * every directory that holds `go` taken off the child's PATH and the temporary directory [tmp] (emptied here) that nobody has used,
+ * so the sidecar can only come from the pinned artifact.
+ */
+fun Exec.pinnedHostEnvironment(tmp: File) {
+    val repo = pinDir.get().dir("consumed/repo").asFile
+    val base = File(repo, mavenGroup.replace('.', '/'))
+    // A snapshot is staged under a timestamp, so the jar is found by its shape, as the staging checks do.
+    fun jar(id: String, classifier: String = ""): File {
+        val dir = File(base, "$id/$releaseVersion")
+        val version = if (isSnapshot) Regex.escape(releaseVersion.removeSuffix("-SNAPSHOT") + "-") + "\\d{8}\\.\\d{6}-\\d+" else Regex.escape(releaseVersion)
+        val shape = Regex("^" + Regex.escape("$id-") + version + (if (classifier.isEmpty()) "" else Regex.escape("-$classifier")) + "\\.jar$")
+        return dir.listFiles().orEmpty().singleOrNull { shape.matches(it.name) }
+            ?: throw GradleException("the verified pin has no $id jar${if (classifier.isEmpty()) "" else " ($classifier)"} in $dir")
+    }
+    val os = System.getProperty("os.name").lowercase()
+    val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
+    val platform = (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
+    val classpath = listOf(
+        File(base, "kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar").also {
+            if (!it.isFile) throw GradleException("the verified pin carries no host jar: $it")
+        },
+        jar(core), jar(backend), jar(sidecar, platform),
+    )
+    tmp.deleteRecursively()
+    tmp.mkdirs()
+    val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+    val withoutGo = (System.getenv(pathKey) ?: "").split(File.pathSeparator)
+        .filter { dir -> dir.isNotEmpty() && !File(dir, "go").exists() && !File(dir, "go.exe").exists() }
+        .joinToString(File.pathSeparator)
+    environment("KESTREL_JAVA", File(System.getProperty("java.home"), if (os.contains("win")) "bin/java.exe" else "bin/java").absolutePath)
+    environment("KESTREL_HOST_CLASSPATH", classpath.joinToString(File.pathSeparator) { it.absolutePath })
+    environment("KESTREL_HOST_PATH", withoutGo)
+    environment("KESTREL_HOST_TMPDIR", tmp.absolutePath)
+    environment.remove("KESTREL_SIDECAR_EXECUTABLE")
+}
+
+/** The packaged sidecar can only have been extracted from the pinned sidecar jar into the directory nobody used. */
+fun requireSidecarFromPin(tmp: File) {
+    val filled = tmp.walkTopDown().any { it.isFile && it.name.startsWith("kestrel-kfake") }
+    if (!filled) throw GradleException("the sidecar was not extracted from the pinned artifact into $tmp: the run did not exercise the pin")
+}
+
+// B1 (#54, G4): the Go suite of the shared consumer contract, run against the host from the PINNED artifacts only. The Go toolchain
+// runs the test itself and builds nothing of KESTREL.
 val acceptPinnedRemote by tasks.registering(Exec::class) {
     description = "Runs the Go consumer-contract suite against the host launched from the verified pin."
     group = "verification"
@@ -648,50 +690,48 @@ val acceptPinnedRemote by tasks.registering(Exec::class) {
     workingDir = rootProject.file("kestrel-tests/remote-go")
     val scratch = rootProject.layout.buildDirectory.dir("remote-pinned")
     doFirst {
-        val repo = pinDir.get().dir("consumed/repo").asFile
-        val base = File(repo, mavenGroup.replace('.', '/'))
-        // A snapshot is staged under a timestamp, so the jar is found by its shape, as the staging checks do.
-        fun jar(id: String, classifier: String = ""): File {
-            val dir = File(base, "$id/$releaseVersion")
-            val version = if (isSnapshot) Regex.escape(releaseVersion.removeSuffix("-SNAPSHOT") + "-") + "\\d{8}\\.\\d{6}-\\d+" else Regex.escape(releaseVersion)
-            val shape = Regex("^" + Regex.escape("$id-") + version + (if (classifier.isEmpty()) "" else Regex.escape("-$classifier")) + "\\.jar$")
-            return dir.listFiles().orEmpty().singleOrNull { shape.matches(it.name) }
-                ?: throw GradleException("the verified pin has no $id jar${if (classifier.isEmpty()) "" else " ($classifier)"} in $dir")
-        }
-        val os = System.getProperty("os.name").lowercase()
-        val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
-        val platform = (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
-        val classpath = listOf(
-            File(base, "kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar").also {
-                if (!it.isFile) throw GradleException("the verified pin carries no host jar: $it")
-            },
-            jar(core), jar(backend), jar(sidecar, platform),
-        )
-        val tmp = scratch.get().asFile
-        tmp.deleteRecursively()
-        tmp.mkdirs()
-        val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
-        val withoutGo = (System.getenv(pathKey) ?: "").split(File.pathSeparator)
-            .filter { dir -> dir.isNotEmpty() && !File(dir, "go").exists() && !File(dir, "go.exe").exists() }
-            .joinToString(File.pathSeparator)
-        environment("KESTREL_JAVA", File(System.getProperty("java.home"), if (os.contains("win")) "bin/java.exe" else "bin/java").absolutePath)
-        environment("KESTREL_HOST_CLASSPATH", classpath.joinToString(File.pathSeparator) { it.absolutePath })
-        environment("KESTREL_HOST_PATH", withoutGo)
-        environment("KESTREL_HOST_TMPDIR", tmp.absolutePath)
-        environment.remove("KESTREL_SIDECAR_EXECUTABLE")
+        pinnedHostEnvironment(scratch.get().asFile)
         commandLine("go", "test", "-count=1", "./conformance/...")
     }
-    doLast {
-        // The packaged sidecar can only have been extracted from the pinned sidecar jar into the directory nobody used.
-        val filled = scratch.get().asFile.walkTopDown().any { it.isFile && it.name.startsWith("kestrel-kfake") }
-        if (!filled) throw GradleException("the sidecar was not extracted from the pinned artifact into ${scratch.get().asFile}: the run did not exercise the pin")
+    doLast { requireSidecarFromPin(scratch.get().asFile) }
+}
+
+// #267: the remote quickstart of the documentation, run as a stranger would run it. The fixture is a Go module of its own in a
+// directory outside the KESTREL module: the committed bindings copied in under the consumer's own module path, the scenario
+// definition and the quickstart test file copied as they are (only their import of the bindings is renamed, which is the one edit
+// the quickstart page tells a reader to make), and the pin's host. Nothing in it resolves through the KESTREL Go module.
+val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
+    description = "Runs the documented remote quickstart from an isolated Go module against the host launched from the verified pin."
+    group = "verification"
+    dependsOn(consumePin)
+    val source = rootProject.file("kestrel-tests/remote-go")
+    val fixture = rootProject.layout.buildDirectory.dir("remote-consumer/module")
+    val scratch = rootProject.layout.buildDirectory.dir("remote-consumer/tmp")
+    doFirst {
+        val kestrelModule = "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go"
+        val consumerModule = "example.com/remoteconsumer"
+        val out = fixture.get().asFile
+        out.deleteRecursively()
+        File(out, "quickstart").mkdirs()
+        File(source, "remotev1").copyRecursively(File(out, "remotev1"))
+        File(out, "remotev1/go.mod").let { it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")) }
+        File(source, "contracts/cross-client.textproto").copyTo(File(out, "contracts/cross-client.textproto"))
+        File(out, "quickstart/quickstart_test.go").writeText(
+            File(source, "quickstart/quickstart_test.go").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1"),
+        )
+        File(out, "go.mod").writeText(File(source, "go.mod").readText().replace(kestrelModule, consumerModule))
+        File(source, "go.sum").copyTo(File(out, "go.sum"))
+        workingDir = out
+        pinnedHostEnvironment(scratch.get().asFile)
+        commandLine("go", "test", "-count=1", "-run", "TestQuickstart", "./quickstart/...")
     }
+    doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
 
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, acceptPinnedConsumption, acceptPinnedRemote)
+    dependsOn(verifiedForPinning, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
 }
 
 // ---- release gates -------------------------------------------------------------------------------------

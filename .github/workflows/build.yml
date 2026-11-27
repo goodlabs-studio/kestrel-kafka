@@ -102,7 +102,8 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       # The pin is built and verified by the pin script first (consumePin is a dependency of the task), then the suite runs.
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:acceptPinnedRemote
+      # Then the documented remote quickstart, from an isolated Go module outside the KESTREL module (#267).
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:acceptPinnedRemote :kestrel-dist:acceptPinnedRemoteConsumer
 
   # M8 (docs/design/kestrel-roadmap.md section 3): the Docker-network reachability witness (#55) as a visible check.
   # It is NOT part of `build`: it needs a Docker daemon and fails, never skips, without one, so a local `./gradlew build`
