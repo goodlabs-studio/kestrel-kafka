@@ -16,7 +16,7 @@ The system under test runs unmodified against Kafka-compatible endpoints. Your t
 
 ## Why KESTREL?
 
-Kafka clients are designed to recover from failures. Proving that they recover correctly is much harder.
+Kafka systems must tolerate failures. Proving that they recover correctly is much harder.
 
 Consider an idempotent producer whose write succeeds but whose acknowledgment is lost. The producer must retry without duplicating the record. Reproducing this reliably requires controlling precisely where the failure occurs and establishing what actually happened on both sides of the connection.
 

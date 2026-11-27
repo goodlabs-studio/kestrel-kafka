@@ -406,11 +406,12 @@ var AfterApplyErrorCodes = map[int16][]int16{
 }
 
 // OffsetCommitErrorCodes are the Kafka error codes an OffsetCommit can be answered with before it is applied,
-// every partition of the request carrying the code and the commit not applied (#56). Each was driven through an
-// unmodified Kafka client by the offset-commit fault contract: 12 and 29 and 30 surface to the application as an
-// exception, 15 and 16 are retriable so the client retries and the next commit succeeds. The set is finite and
-// proven, not an open family. ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
-// concern a member of a group, which no contract drives yet.
+// every partition of the request carrying the code and the commit not applied (#56). The offset-commit fault contract
+// drives each through an unmodified Kafka client where the client's reading of the code is meaningful: 12 and 29 and 30
+// surface to the application as an exception, 15 and 16 are retriable so the client retries and the next commit
+// succeeds. -1 is proven by the raw error-code contract instead, because a client's reading of it does not establish the
+// code. The set is finite and proven, not an open family. UNKNOWN_MEMBER_ID and REBALANCE_IN_PROGRESS are absent: they
+// concern a member of a group, which no contract drives through a rebalance yet.
 var OffsetCommitErrorCodes = []int16{
 	-1, // UNKNOWN_SERVER_ERROR (proven by the raw error code contract: a client's reading of it is not the code)
 	14, // COORDINATOR_LOAD_IN_PROGRESS (retriable)
