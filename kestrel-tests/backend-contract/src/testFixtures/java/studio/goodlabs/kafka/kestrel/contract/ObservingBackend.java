@@ -1705,6 +1705,14 @@ public final class ObservingBackend implements ClusterBackend {
                     Optional.of(cause)));
         }
 
+        /** As {@link #written(RequestId, long, EventId)}, for a response that carries an error code (0 is none). */
+        public void written(RequestId request, long connection, EventId cause, int errorCode) {
+            session.record(seq -> new ScenarioEvent.ResponseWritten(
+                    session.eventId(seq), seq, Instant.now(), request,
+                    errorCode == 0 ? Optional.empty() : Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(errorCode)),
+                    Optional.empty(), java.util.OptionalInt.of(60), session.named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                    Optional.of(cause)));
+        }
         public long lastRecorded() {
             return session.lastRecorded();
         }

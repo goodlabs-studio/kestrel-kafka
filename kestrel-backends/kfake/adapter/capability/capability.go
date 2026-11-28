@@ -473,7 +473,7 @@ var (
 
 // InitProducerIdErrorCodes are the Kafka error codes an InitProducerId can be answered with before it is applied (D3-08).
 // Each is proven where it is written, by the raw error code contract: a request written by hand is answered with exactly the code,
-// the correlation id and no producer identity, the rule fires once and the next request on the connection is processed normally.
+// the correlation id and a response that names no producer, the rule fires once and the next request on the connection is processed normally.
 // What a Kafka client does with the code is the client's recovery, proven separately and not advertised: 15 and 51 are retried
 // by the Java producer; 31 and 53 (the authorization codes) abandon the initialisation, fail only the batches buffered at that
 // moment and re-initialise, so whether the application is told depends on thread timing (#282). After apply is not advertised.

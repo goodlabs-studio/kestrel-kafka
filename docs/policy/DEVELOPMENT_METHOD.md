@@ -31,7 +31,7 @@ A test must not pass on missing evidence or by assuming that a requested fault w
 
 A fault or capability claim is verified at the level it is made, and a failure at one level is not read as a failure at another.
 
-1. **Protocol correctness** decides whether a fault is advertised. An injected response is proven where it is written: the encoded answer, correlation id, absent state, one application, the traffic that follows, and the attributable trace. A backend that passes this advertises the cell.
+1. **Capability correctness** determines whether a capability is advertised. Verify its complete behavioural contract independently of client interpretation. For protocol faults this includes encoded responses, attribution, application semantics, and required state and lifecycle guarantees. Other capabilities (topology mutations, witnesses, lifecycle operations, transport faults) need other forms of evidence. Say what each piece of evidence is: a field of a response (an error answer that names producer id and epoch -1) is evidence of the response, not of the state behind it, and state is claimed only where a witness reads it.
 2. **Client behaviour** is specific to one client and version. What an unmodified client does with a correct answer (retry, re-initialise, surface or absorb it) is proven in a client scenario that fixes the preconditions the outcome depends on and states the outcome for each. A client's own race is never accepted as either outcome, and it is not grounds to withdraw a protocol-correct cell.
 3. **Application correctness** is established by an oracle that does not depend on the client's interpretation: state read back from the backend, the log, or a differential reference.
 ## AI-assisted implementation workflow
