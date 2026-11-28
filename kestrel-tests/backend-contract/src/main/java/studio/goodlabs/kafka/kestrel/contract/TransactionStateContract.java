@@ -53,7 +53,7 @@ public interface TransactionStateContract extends BackendContractFixture {
     }
 
     /** How a backend's test class makes transactions exist. */
-    interface TransactionStateTraffic {
+    interface TransactionStateTraffic extends TrafficClock {
 
         /**
          * A new transactional producer with this transactional id and this transaction timeout begins a transaction on
@@ -122,10 +122,10 @@ public interface TransactionStateContract extends BackendContractFixture {
             assertThat(open).as("the transaction is left open: no client ends it").isNotNull();
             assertThat(during.timeoutMs()).as("the short timeout its producer asked for").isEqualTo(1_000);
 
-            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            long deadline = traffic.nanoTime() + Duration.ofSeconds(30).toNanos();
             StateValue.TransactionStateValue after = during;
-            while (!after.partitions().isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(200);
+            while (!after.partitions().isEmpty() && traffic.nanoTime() < deadline) {
+                traffic.elapse(Duration.ofMillis(200));
                 after = read(session, "contract-txn-expiring");
             }
 

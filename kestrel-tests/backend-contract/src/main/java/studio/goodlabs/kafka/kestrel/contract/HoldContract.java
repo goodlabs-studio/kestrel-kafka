@@ -761,7 +761,7 @@ public interface HoldContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = watch(session);
                 session.faults().arm(rule);
-                long started = System.nanoTime();
+                long started = traffic.nanoTime();
                 HoldTraffic.PendingRequest pending = traffic.start(session, api);
                 ScenarioEvent.FaultApplied held = await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
                 assertThat(held.phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
@@ -769,7 +769,7 @@ public interface HoldContract extends ObservationFixture {
 
                 assertThat(pending.awaitOutcome(observationTimeout()))
                         .as("%s: nobody released it, the bound did", api).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
-                Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+                Duration elapsed = Duration.ofNanos(traffic.nanoTime() - started);
                 assertThat(elapsed).as("%s: the client is answered no sooner than the bound", api)
                         .isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
                 assertThat(effect(session, api)).as("%s: applied exactly once after the bound", api).isEqualTo(applied(api));
@@ -814,7 +814,7 @@ public interface HoldContract extends ObservationFixture {
                     assertThat(o.cause()).as("%s: the release came first", api).isEqualTo(HoldCause.RELEASE_REQUESTED);
                 });
                 assertThat(pending.awaitOutcome(observationTimeout())).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
-                sleep(BOUND.plus(Duration.ofMillis(300))); // the one wait on a clock: the bound must pass and change nothing
+                traffic.elapse(BOUND.plus(Duration.ofMillis(300))); // the one wait on a clock: the bound must pass and change nothing
                 assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
                         .as("%s: the bound passing after a release records nothing more", api).hasSize(1);
                 assertThat(resolution(probe).cause()).isEqualTo(HoldCause.RELEASE_REQUESTED);
@@ -843,7 +843,7 @@ public interface HoldContract extends ObservationFixture {
                 ScenarioEvent.RequestHoldResolved resolved = resolution(probe);
                 assertThat(resolved.state()).isEqualTo(HoldState.DISCARDED);
                 assertThat(resolved.cause()).as("%s: the loss came first", api).isEqualTo(HoldCause.CONNECTION_LOST);
-                sleep(BOUND.plus(Duration.ofMillis(300)));
+                traffic.elapse(BOUND.plus(Duration.ofMillis(300)));
                 assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
                         .as("%s: the bound passing after a discard records nothing more", api).hasSize(1);
                 assertThat(effect(session, api)).as("%s: a discarded request is never processed", api).isEqualTo(none(api));
@@ -865,7 +865,7 @@ public interface HoldContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = watch(session);
                 session.faults().arm(rule);
-                long started = System.nanoTime();
+                long started = traffic.nanoTime();
                 HoldTraffic.PendingRequest pending = traffic.start(session, api);
                 ScenarioEvent.ResponseWithheld withheld = await(probe, ScenarioEvent.ResponseWithheld.class, api + ": the withholding");
                 assertThat(effect(session, api)).as("%s: the effect is applied while the response is delayed", api)
@@ -874,7 +874,7 @@ public interface HoldContract extends ObservationFixture {
                 assertThat(pending.awaitOutcome(observationTimeout()))
                         .as("%s: the genuine response is delivered once the bound passes", api)
                         .isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
-                Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+                Duration elapsed = Duration.ofNanos(traffic.nanoTime() - started);
                 assertThat(elapsed).as("%s: the latency is at least the bound", api).isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
                 assertThat(effect(session, api)).as("%s: the effect was applied once", api).isEqualTo(applied(api));
 
@@ -889,15 +889,6 @@ public interface HoldContract extends ObservationFixture {
                         .as("%s: exactly one release", api).hasSize(1);
                 assertIntact(probe);
             }
-        }
-    }
-
-    private static void sleep(Duration d) {
-        try {
-            Thread.sleep(d.toMillis());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
         }
     }
 

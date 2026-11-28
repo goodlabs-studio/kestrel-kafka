@@ -26,7 +26,7 @@ class HoldContractBitesTest {
 
     private static HoldContract contractFor(ObservingBackend.HoldFlaw flaw, Set<CapabilityId> advertised) {
         ObservingBackend backend =
-                new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withHoldFlaw(flaw);
+                new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withHoldFlaw(flaw).withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
         return new HoldContract() {
             @Override
             public ClusterBackend createBackend() {

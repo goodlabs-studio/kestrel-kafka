@@ -9,5 +9,7 @@ dependencies {
     api(libs.junit.jupiter)
     api(libs.assertj.core)
 
+    // The doubles of the fixtures can run on time a test controls (docs/development/test-determinism.md).
+    testFixturesApi(project(":kestrel-tests:determinism"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
 }

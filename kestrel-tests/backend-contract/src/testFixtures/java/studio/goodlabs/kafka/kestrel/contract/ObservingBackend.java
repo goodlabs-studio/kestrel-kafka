@@ -399,7 +399,40 @@ public final class ObservingBackend implements ClusterBackend {
 
     /** What a backend's test class supplies so the double retains responses across a peer close. */
     public RetentionTraffic retentionTraffic() {
-        return (session, api) -> ((Session) session).startRetained(api);
+        return new RetentionTraffic() {
+            @Override
+            public RetainedPeer start(ClusterSession session, int api) {
+                return ((Session) session).startRetained(api);
+            }
+
+            @Override
+            public long nanoTime() {
+                return clockNanos();
+            }
+
+            @Override
+            public Instant now() {
+                return wallNow();
+            }
+
+            @Override
+            public void elapse(java.time.Duration duration) {
+                try {
+                    ObservingBackend.this.elapse(duration.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+
+            @Override
+            public void letPass(java.time.Duration duration) {
+                studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+                if (time != null) {
+                    time.advance(duration);
+                }
+            }
+        };
     }
 
     /** One deliberate departure from the connection fault contract (D2-01): each must be caught by {@link ConnectionFaultContract}. */
@@ -734,6 +767,52 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-apply.mutation.api-0.move-leader"));
 
     private volatile TriggerFlaw triggerFlaw = TriggerFlaw.NONE;
+
+    /**
+     * The time this double simulates, when a test controls it: the stall simulation, event timestamps and the client's waiting all
+     * read it, and "waiting" for a reply moves it forward. Without it the double runs on the system's time, as before.
+     */
+    private volatile studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource virtualTime;
+
+    /** This double on time the test controls: nothing in it waits for the system clock. */
+    public ObservingBackend withVirtualTime(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time) {
+        this.virtualTime = time;
+        return this;
+    }
+
+    private long clockNanos() {
+        studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+        return time != null ? time.nanoTime() : System.nanoTime();
+    }
+
+    private Instant wallNow() {
+        studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+        return time != null ? time.clock().instant() : Instant.now();
+    }
+
+    private long clockMillis() {
+        return wallNow().toEpochMilli();
+    }
+
+    /** Runs {@code task} after {@code millis} of this double's time: on a real timer, or at a point on the clock a test controls. */
+    private void scheduleTask(java.util.TimerTask task, long millis, java.util.Timer realTimer) {
+        studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+        if (time != null) {
+            time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", task::run);
+        } else {
+            realTimer.schedule(task, millis);
+        }
+    }
+
+    /** A client waits {@code millis}: real time passes on the system's clock; on a controlled one it is advanced. */
+    private void elapse(long millis) throws InterruptedException {
+        studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+        if (time != null) {
+            time.advance(java.time.Duration.ofMillis(millis));
+        } else {
+            Thread.sleep(millis);
+        }
+    }
 
     private volatile boolean viewReadsRecorded;
 
@@ -1191,6 +1270,16 @@ public final class ObservingBackend implements ClusterBackend {
     public ConnectionTraffic connectionTraffic() {
         return new ConnectionTraffic() {
             @Override
+            public long nanoTime() {
+                return clockNanos();
+            }
+
+            @Override
+            public Instant now() {
+                return wallNow();
+            }
+
+            @Override
             public Connection connect(ClusterSession session) {
                 return ((Session) session).connectClient(0);
             }
@@ -1460,8 +1549,41 @@ public final class ObservingBackend implements ClusterBackend {
 
     /** What a backend's test class supplies so the double has named transactions whose state a witness reads. */
     public TransactionStateContract.TransactionStateTraffic transactionStateTraffic() {
-        return (session, transactionalId, timeout, records) ->
-                ((Session) session).beginNamedTransaction(transactionalId, timeout, records);
+        return new TransactionStateContract.TransactionStateTraffic() {
+            @Override
+            public TransactionVisibilityContract.OpenTransaction begin(
+                    ClusterSession session, String transactionalId, java.time.Duration timeout, int records) {
+                return ((Session) session).beginNamedTransaction(transactionalId, timeout, records);
+            }
+
+            @Override
+            public long nanoTime() {
+                return clockNanos();
+            }
+
+            @Override
+            public Instant now() {
+                return wallNow();
+            }
+
+            @Override
+            public void elapse(java.time.Duration duration) {
+                try {
+                    ObservingBackend.this.elapse(duration.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+
+            @Override
+            public void letPass(java.time.Duration duration) {
+                studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+                if (time != null) {
+                    time.advance(duration);
+                }
+            }
+        };
     }
 
     /** The holds on the read-only APIs, released on signal only: what the double advertises to be held to {@link ReadHoldContract}. */
@@ -1476,6 +1598,34 @@ public final class ObservingBackend implements ClusterBackend {
     /** What a backend's test class supplies so the double holds reads. */
     public ReadHoldContract.ReadHoldTraffic readHoldTraffic() {
         return new ReadHoldContract.ReadHoldTraffic() {
+            @Override
+            public long nanoTime() {
+                return clockNanos();
+            }
+
+            @Override
+            public Instant now() {
+                return wallNow();
+            }
+
+            @Override
+            public void elapse(java.time.Duration duration) {
+                try {
+                    ObservingBackend.this.elapse(duration.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+
+            @Override
+            public void letPass(java.time.Duration duration) {
+                studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+                if (time != null) {
+                    time.advance(duration);
+                }
+            }
+
             @Override
             public long lastRecordedSequence(ClusterSession session) {
                 return ((Session) session).lastRecorded();
@@ -1552,6 +1702,34 @@ public final class ObservingBackend implements ClusterBackend {
     /** What a backend's test class supplies so a request can be held, released and lost the way an unmodified client's is. */
     public HoldTraffic holdTraffic() {
         return new HoldTraffic() {
+            @Override
+            public long nanoTime() {
+                return clockNanos();
+            }
+
+            @Override
+            public Instant now() {
+                return wallNow();
+            }
+
+            @Override
+            public void elapse(java.time.Duration duration) {
+                try {
+                    ObservingBackend.this.elapse(duration.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+
+            @Override
+            public void letPass(java.time.Duration duration) {
+                studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+                if (time != null) {
+                    time.advance(duration);
+                }
+            }
+
             @Override
             public long lastRecordedSequence(ClusterSession session) {
                 return ((Session) session).lastRecorded();
@@ -1693,7 +1871,7 @@ public final class ObservingBackend implements ClusterBackend {
 
         public EventId observed(RequestId request, KafkaApiKey api, int broker, long connection) {
             return session.eventId(session.record(seq -> new ScenarioEvent.RequestObserved(
-                    session.eventId(seq), seq, Instant.now(), request, api, (short) 5, broker, List.of(), false,
+                    session.eventId(seq), seq, wallNow(), request, api, (short) 5, broker, List.of(), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     session.named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
@@ -1701,18 +1879,18 @@ public final class ObservingBackend implements ClusterBackend {
 
         public EventId matched(FaultRule rule, RequestId request, EventId cause) {
             return session.eventId(session.record(seq -> new ScenarioEvent.RuleMatched(
-                    session.eventId(seq), seq, Instant.now(), rule.id(), request, "scope", Optional.of(cause), session.stamp(rule.id()))));
+                    session.eventId(seq), seq, wallNow(), rule.id(), request, "scope", Optional.of(cause), session.stamp(rule.id()))));
         }
 
         public EventId applied(FaultRule rule, RequestId request, RequestPhase phase, EventId cause) {
             return session.eventId(session.record(seq -> new ScenarioEvent.FaultApplied(
-                    session.eventId(seq), seq, Instant.now(), rule.id(), request, phase,
+                    session.eventId(seq), seq, wallNow(), rule.id(), request, phase,
                     rule.action().getClass().getSimpleName(), Optional.of(cause), session.stamp(rule.id()))));
         }
 
         public void written(RequestId request, long connection, EventId cause) {
             session.record(seq -> new ScenarioEvent.ResponseWritten(
-                    session.eventId(seq), seq, Instant.now(), request, Optional.empty(), Optional.empty(),
+                    session.eventId(seq), seq, wallNow(), request, Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(60), session.named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
                     Optional.of(cause)));
         }
@@ -1720,7 +1898,7 @@ public final class ObservingBackend implements ClusterBackend {
         /** As {@link #written(RequestId, long, EventId)}, for a response that carries an error code (0 is none). */
         public void written(RequestId request, long connection, EventId cause, int errorCode) {
             session.record(seq -> new ScenarioEvent.ResponseWritten(
-                    session.eventId(seq), seq, Instant.now(), request,
+                    session.eventId(seq), seq, wallNow(), request,
                     errorCode == 0 ? Optional.empty() : Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(errorCode)),
                     Optional.empty(), java.util.OptionalInt.of(60), session.named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
                     Optional.of(cause)));
@@ -1819,7 +1997,7 @@ public final class ObservingBackend implements ClusterBackend {
                         return ArmedRule.acknowledged(rule.id());
                     }
                     long sequence = record(seq -> new ScenarioEvent.RuleArmed(
-                            eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
+                            eventId(seq), seq, wallNow(), rule.id(), Optional.empty(), stamp(rule.id())));
                     if (flaw == Flaw.NO_CURSOR) {
                         return ArmedRule.acknowledged(rule.id());
                     }
@@ -2067,7 +2245,7 @@ public final class ObservingBackend implements ClusterBackend {
                         int times = availabilityFlaw == AvailabilityFlaw.CLOSE_RECORDED_TWICE ? 2 : 1;
                         for (int i = 0; i < times; i++) {
                             record(seq -> new ScenarioEvent.ConnectionClosed(
-                                    eventId(seq), seq, Instant.now(), reason,
+                                    eventId(seq), seq, wallNow(), reason,
                                     Optional.empty(), Optional.of(new ConnectionId(id)), Optional.empty()));
                         }
                     }
@@ -2109,7 +2287,7 @@ public final class ObservingBackend implements ClusterBackend {
                         int times = closeFlaw == CloseFlaw.RECORDED_TWICE ? 2 : 1;
                         for (int i = 0; i < times; i++) {
                             record(seq -> new ScenarioEvent.ConnectionClosed(
-                                    eventId(seq), seq, Instant.now(), reason,
+                                    eventId(seq), seq, wallNow(), reason,
                                     Optional.empty(), Optional.of(new ConnectionId(id)), Optional.empty()));
                         }
                     }
@@ -2185,7 +2363,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             RequestId request = new RequestId("req-" + requestNumber);
             record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey(api), (short) 0, 0, List.of(), false,
+                    eventId(seq), seq, wallNow(), request, new KafkaApiKey(api), (short) 0, 0, List.of(), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     named(ObservationCapabilities.REQUEST_CONNECTION, 1), Optional.empty()));
@@ -2197,7 +2375,7 @@ public final class ObservingBackend implements ClusterBackend {
             TransactionVisibilityContract.OpenTransaction inner = beginTransaction(records);
             synchronized (lock) {
                 namedTransactions.put(transactionalId, new NamedTransaction(
-                        nextProducerId++, (int) timeout.toMillis(), System.currentTimeMillis()));
+                        nextProducerId++, (int) timeout.toMillis(), clockMillis()));
             }
             return new TransactionVisibilityContract.OpenTransaction() {
                 @Override
@@ -2240,7 +2418,7 @@ public final class ObservingBackend implements ClusterBackend {
                             : new StateValue.TransactionStateValue(asked.transactionalId(), false, "", 0, 0, 0, OptionalLong.empty(), List.of());
                 }
                 if (txn.open && txnStateFlaw != TxnStateFlaw.EXPIRED_TRANSACTION_STAYS_OPEN
-                        && System.currentTimeMillis() >= txn.startMs + txn.timeoutMs) {
+                        && clockMillis() >= txn.startMs + txn.timeoutMs) {
                     txn.open = false; // the cluster aborts a transaction left open past its timeout
                 }
                 boolean open = txn.open && txnStateFlaw != TxnStateFlaw.OPEN_REPORTED_AS_IDLE;
@@ -2397,7 +2575,7 @@ public final class ObservingBackend implements ClusterBackend {
             EventId observed = null;
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.OFFSET_COMMIT, (short) 9, 0,
+                        eventId(seq), seq, wallNow(), request, KnownKafkaIds.OFFSET_COMMIT, (short) 9, 0,
                         List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(),
                         has(ObservationCapabilities.GROUP_MEMBER)
                                 ? Optional.of(new GroupMember(group, Optional.of(""), Optional.empty(),
@@ -2418,7 +2596,7 @@ public final class ObservingBackend implements ClusterBackend {
                 for (FaultRule rule : matching) {
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(requestEvent), stamp(rule.id()))));
+                            eventId(seq), seq, wallNow(), rule.id(), request, "cluster", Optional.of(requestEvent), stamp(rule.id()))));
                     boolean acts = rule.action() instanceof RuleAction.ReturnError;
                     boolean wins = commitFlaw == CommitFlaw.LATER_RULE_WINS || applied == null;
                     if (acts && wins && has(ObservationCapabilities.FAULT_APPLIED)) {
@@ -2431,7 +2609,7 @@ public final class ObservingBackend implements ClusterBackend {
                     FaultRule decided = applied;
                     EventId cause = appliedCause;
                     last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                            eventId(seq), seq, Instant.now(), decided.id(), request, decided.phase(), "return-error",
+                            eventId(seq), seq, wallNow(), decided.id(), request, decided.phase(), "return-error",
                             Optional.of(cause), stamp(decided.id()))));
                 }
             }
@@ -2446,7 +2624,7 @@ public final class ObservingBackend implements ClusterBackend {
                         List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), code)),
                         false);
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_BYTES) ? java.util.OptionalInt.of(40) : java.util.OptionalInt.empty(),
                         named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
@@ -2855,7 +3033,7 @@ public final class ObservingBackend implements ClusterBackend {
                 return ArmedRule.acknowledged(rule.id());
             }
             long sequence = record(seq -> new ScenarioEvent.RuleArmed(
-                    eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
+                    eventId(seq), seq, wallNow(), rule.id(), Optional.empty(), stamp(rule.id())));
             synchronized (lock) {
                 refusal.armedEvent = eventId(sequence);
             }
@@ -2930,7 +3108,7 @@ public final class ObservingBackend implements ClusterBackend {
                         number = ++connections;
                     }
                     record(seq -> new ScenarioEvent.ConnectionClosed(
-                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            eventId(seq), seq, wallNow(), ConnectionCloseReason.PEER, Optional.empty(),
                             named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, number), Optional.empty()));
                 }
             }
@@ -3033,7 +3211,7 @@ public final class ObservingBackend implements ClusterBackend {
 
             /** Moves what can move. Call with the session lock held. */
             private void advance() {
-                long now = System.nanoTime();
+                long now = clockNanos();
                 boolean released = released(now);
                 long inLimit = released || inputAfter < 0 || connectionFlaw == ConnectionFlaw.STOP_READING_STILL_PROCESSES
                         ? Long.MAX_VALUE
@@ -3101,13 +3279,13 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
-                long deadline = System.nanoTime() + wait.toNanos();
+                long deadline = clockNanos() + wait.toNanos();
                 while (true) {
                     synchronized (lock) {
                         advance();
                         long inReply = deliveredOut - completedOut;
                         boolean complete = inReply >= RESPONSE;
-                        if (complete || ended || System.nanoTime() >= deadline) {
+                        if (complete || ended || clockNanos() >= deadline) {
                             long completedOutBefore = completedOut;
                             if (complete) {
                                 completedOut += RESPONSE;
@@ -3128,7 +3306,7 @@ public final class ObservingBackend implements ClusterBackend {
                         }
                     }
                     try {
-                        Thread.sleep(5);
+                        elapse(5);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException(e);
@@ -3151,7 +3329,7 @@ public final class ObservingBackend implements ClusterBackend {
                 if (advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)
                         && connectionFlaw != ConnectionFlaw.CLOSE_DOES_NOT_RECORD_STALLED_CONNECTION) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
-                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.SHUTDOWN, Optional.empty(),
+                            eventId(seq), seq, wallNow(), ConnectionCloseReason.SHUTDOWN, Optional.empty(),
                             named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, number), Optional.empty()));
                 }
             }
@@ -3200,7 +3378,7 @@ public final class ObservingBackend implements ClusterBackend {
                         Refusal held = acting;
                         long stalledConnection = connections;
                         record(seq -> new ScenarioEvent.ConnectionStalled(
-                                eventId(seq), seq, Instant.now(),
+                                eventId(seq), seq, wallNow(),
                                 connectionFlaw == ConnectionFlaw.STALL_NAMES_ANOTHER_RULE ? new RuleId("another-rule") : held.rule.id(),
                                 Optional.of(new ConnectionId("conn-stalled-" + stalledConnection)),
                                 connectionFlaw == ConnectionFlaw.STALL_WITHOUT_CAUSE
@@ -3218,7 +3396,7 @@ public final class ObservingBackend implements ClusterBackend {
                     boolean asPeer = connectionFlaw == ConnectionFlaw.RECORDED_AS_PEER_CLOSE;
                     boolean noCause = connectionFlaw == ConnectionFlaw.REFUSAL_WITHOUT_CAUSE;
                     record(seq -> new ScenarioEvent.ConnectionClosed(
-                            eventId(seq), seq, Instant.now(),
+                            eventId(seq), seq, wallNow(),
                             asPeer ? ConnectionCloseReason.PEER : ConnectionCloseReason.REFUSED,
                             Optional.empty(), Optional.of(new ConnectionId(id)),
                             noCause || asPeer ? Optional.empty() : Optional.ofNullable(refusal.armedEvent)));
@@ -3251,7 +3429,7 @@ public final class ObservingBackend implements ClusterBackend {
                 return;
             }
             long delay = holdFlaw == HoldFlaw.BOUND_EXPIRES_IMMEDIATELY ? 0 : bound.get().toMillis();
-            boundTimer.schedule(new java.util.TimerTask() {
+            scheduleTask(new java.util.TimerTask() {
                 @Override
                 public void run() {
                     synchronized (lock) {
@@ -3261,7 +3439,7 @@ public final class ObservingBackend implements ClusterBackend {
                         if (held.outcome != null) {
                             if (holdFlaw == HoldFlaw.BOUND_RECORDS_AFTER_RESOLUTION && !held.response) {
                                 record(seq -> new ScenarioEvent.RequestHoldResolved(
-                                        eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                                        eventId(seq), seq, wallNow(), held.id, held.rule.id(), held.request,
                                         new ConnectionId("conn-" + held.connection), HoldState.RELEASED,
                                         HoldCause.BOUND_EXPIRED, Optional.of(held.cause), stampArming(held.arming)));
                             }
@@ -3275,7 +3453,7 @@ public final class ObservingBackend implements ClusterBackend {
                                 holdFlaw == HoldFlaw.BOUND_CAUSE_IS_A_REQUEST ? HoldCause.RELEASE_REQUESTED : HoldCause.BOUND_EXPIRED);
                     }
                 }
-            }, delay);
+            }, delay, boundTimer);
         }
         /** The latest arming of each rule id: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new HashMap<>();
@@ -3339,10 +3517,10 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public HoldTraffic.Outcome awaitOutcome(java.time.Duration timeout) {
-                long deadline = System.nanoTime() + timeout.toNanos();
-                while (client == null && System.nanoTime() < deadline) {
+                long deadline = clockNanos() + timeout.toNanos();
+                while (client == null && clockNanos() < deadline) {
                     try {
-                        Thread.sleep(2);
+                        elapse(2);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
@@ -3372,7 +3550,7 @@ public final class ObservingBackend implements ClusterBackend {
             if (held.retain.isEmpty() || retentionFlaw == RetentionFlaw.RETENTION_NEVER_EXPIRES) {
                 return;
             }
-            boundTimer.schedule(new java.util.TimerTask() {
+            scheduleTask(new java.util.TimerTask() {
                 @Override
                 public void run() {
                     synchronized (lock) {
@@ -3387,7 +3565,7 @@ public final class ObservingBackend implements ClusterBackend {
                         }
                     }
                 }
-            }, held.retain.get().toMillis());
+            }, held.retain.get().toMillis(), boundTimer);
         }
 
         /** One request of {@code key} whose response a rule may retain, and the raw peer that sent it. */
@@ -3402,10 +3580,10 @@ public final class ObservingBackend implements ClusterBackend {
 
                 @Override
                 public boolean awaitAnswer(java.time.Duration timeout) {
-                    long deadline = System.nanoTime() + timeout.toNanos();
-                    while (pending.client == null && System.nanoTime() < deadline) {
+                    long deadline = clockNanos() + timeout.toNanos();
+                    while (pending.client == null && clockNanos() < deadline) {
                         try {
-                            Thread.sleep(2);
+                            elapse(2);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             break;
@@ -3455,7 +3633,7 @@ public final class ObservingBackend implements ClusterBackend {
                 if (retentionFlaw != RetentionFlaw.PEER_CLOSE_NOT_RECORDED
                         && advertised.contains(ObservationCapabilities.CONNECTION_CLOSED)) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
-                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            eventId(seq), seq, wallNow(), ConnectionCloseReason.PEER, Optional.empty(),
                             named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, held.connection), Optional.empty()));
                 }
                 if (retentionFlaw == RetentionFlaw.PEER_CLOSE_DISCARDS && held.outcome == null) {
@@ -3554,7 +3732,7 @@ public final class ObservingBackend implements ClusterBackend {
         private void respond(Held held, EventId cause) {
             if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), held.request, Optional.empty(), Optional.empty(),
+                        eventId(seq), seq, wallNow(), held.request, Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), named(ObservationCapabilities.RESPONSE_CONNECTION, held.connection),
                         Optional.of(cause)));
             }
@@ -3584,10 +3762,10 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public PendingRequestContract.FetchAnswer await(java.time.Duration timeout) {
-                long deadline = System.nanoTime() + timeout.toNanos();
-                while (answer == null && System.nanoTime() < deadline) {
+                long deadline = clockNanos() + timeout.toNanos();
+                while (answer == null && clockNanos() < deadline) {
                     try {
-                        Thread.sleep(2);
+                        elapse(2);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
@@ -3605,7 +3783,7 @@ public final class ObservingBackend implements ClusterBackend {
                 long connection = ++connections;
                 RequestId request = new RequestId("req-" + (++requests));
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 1), (short) 11, 0,
+                        eventId(seq), seq, wallNow(), request, new KafkaApiKey((short) 1), (short) 11, 0,
                         List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
                         Optional.empty())));
@@ -3631,7 +3809,7 @@ public final class ObservingBackend implements ClusterBackend {
                     parkedFetches.remove(fetch);
                     if (pendingFlaw == PendingFlaw.OBSERVED_AGAIN_ON_WAKE) {
                         record(seq -> new ScenarioEvent.RequestObserved(
-                                eventId(seq), seq, Instant.now(), fetch.request, new KafkaApiKey((short) 1), (short) 11, 0,
+                                eventId(seq), seq, wallNow(), fetch.request, new KafkaApiKey((short) 1), (short) 11, 0,
                                 List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
                                 java.util.OptionalInt.empty(), false,
                                 named(ObservationCapabilities.REQUEST_CONNECTION, fetch.connection), Optional.empty()));
@@ -3663,7 +3841,7 @@ public final class ObservingBackend implements ClusterBackend {
                     continue;
                 }
                 EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                        eventId(seq), seq, Instant.now(), rule.id(), fetch.request, "cluster", Optional.of(fetch.observed), stamp(rule.id()))));
+                        eventId(seq), seq, wallNow(), rule.id(), fetch.request, "cluster", Optional.of(fetch.observed), stamp(rule.id()))));
                 if (acting == null && rule.action() instanceof RuleAction.ReturnError) {
                     acting = rule;
                     fetch.matchedBy = matched;
@@ -3674,15 +3852,15 @@ public final class ObservingBackend implements ClusterBackend {
 
         private void answerFetchWithError(ParkedFetch fetch, FaultRule rule) {
             EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                    eventId(seq), seq, Instant.now(), rule.id(), fetch.request, RequestPhase.BEFORE_APPLY, "return-error",
+                    eventId(seq), seq, wallNow(), rule.id(), fetch.request, RequestPhase.BEFORE_APPLY, "return-error",
                     Optional.of(fetch.matchedBy), stamp(rule.id()))));
             record(seq -> new ScenarioEvent.ResponseWritten(
-                    eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                    eventId(seq), seq, wallNow(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
                     named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection),
                     Optional.of(pendingFlaw == PendingFlaw.ANSWER_NOT_ATTRIBUTED_TO_THE_FAULT ? fetch.observed : applied)));
             if (pendingFlaw == PendingFlaw.ANSWERED_TWICE) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                        eventId(seq), seq, wallNow(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
                         named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
             }
             int code = ((RuleAction.ReturnError) rule.action()).error().value();
@@ -3692,7 +3870,7 @@ public final class ObservingBackend implements ClusterBackend {
 
         private void answerFetchGenuinely(ParkedFetch fetch) {
             record(seq -> new ScenarioEvent.ResponseWritten(
-                    eventId(seq), seq, Instant.now(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
+                    eventId(seq), seq, wallNow(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
                     named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
             fetch.answer = new PendingRequestContract.FetchAnswer(0, 0, fetchData > 0 ? 40 : 0);
         }
@@ -3705,7 +3883,7 @@ public final class ObservingBackend implements ClusterBackend {
                         List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), KafkaErrorCode.of(code))),
                         false);
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), held.request, Optional.empty(),
+                        eventId(seq), seq, wallNow(), held.request, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         java.util.OptionalInt.empty(), named(ObservationCapabilities.RESPONSE_CONNECTION, held.connection),
                         Optional.of(cause)));
@@ -3728,10 +3906,10 @@ public final class ObservingBackend implements ClusterBackend {
 
                 @Override
                 public boolean awaitAnswered(java.time.Duration timeout) {
-                    long deadline = System.nanoTime() + timeout.toNanos();
-                    while (pending.client == null && System.nanoTime() < deadline) {
+                    long deadline = clockNanos() + timeout.toNanos();
+                    while (pending.client == null && clockNanos() < deadline) {
                         try {
-                            Thread.sleep(2);
+                            elapse(2);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             break;
@@ -3766,7 +3944,7 @@ public final class ObservingBackend implements ClusterBackend {
                 long connection = ++connections;
                 RequestId request = new RequestId("req-" + (++requests));
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) key), (short) 9, 0,
+                        eventId(seq), seq, wallNow(), request, new KafkaApiKey((short) key), (short) 9, 0,
                         List.of(CONTRACT_PARTITION), false, Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), false, named(ObservationCapabilities.REQUEST_CONNECTION, connection),
                         Optional.empty())));
@@ -3778,7 +3956,7 @@ public final class ObservingBackend implements ClusterBackend {
                         continue;
                     }
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, "cluster", Optional.of(observed), stamp(rule.id()))));
+                            eventId(seq), seq, wallNow(), rule.id(), request, "cluster", Optional.of(observed), stamp(rule.id()))));
                     boolean holds = rule.action() instanceof RuleAction.HoldRequest
                             || rule.action() instanceof RuleAction.WithholdResponse;
                     if (holds && acting == null) {
@@ -3807,7 +3985,7 @@ public final class ObservingBackend implements ClusterBackend {
                 Held held = new Held(rule, request, response, api, connection, pending, matched, observed);
                 if (!response) {
                     held.cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_APPLY, "hold-request",
+                            eventId(seq), seq, wallNow(), rule.id(), request, RequestPhase.BEFORE_APPLY, "hold-request",
                             Optional.of(matched), stamp(rule.id()))));
                     if (holdFlaw == HoldFlaw.APPLIES_WHILE_HELD) {
                         applyEffect(api);
@@ -3820,10 +3998,10 @@ public final class ObservingBackend implements ClusterBackend {
                         applyEffect(api);
                     }
                     EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, RequestPhase.BEFORE_SEND,
+                            eventId(seq), seq, wallNow(), rule.id(), request, RequestPhase.BEFORE_SEND,
                             "withhold-response", Optional.of(matched), stamp(rule.id()))));
                     held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
-                            eventId(seq), seq, Instant.now(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
+                            eventId(seq), seq, wallNow(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
                     if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
                         pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
                     }
@@ -3841,12 +4019,12 @@ public final class ObservingBackend implements ClusterBackend {
             if (held.outcome != null) {
                 if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && held.response) {
                     record(seq -> new ScenarioEvent.ResponseReleased(
-                            eventId(seq), seq, Instant.now(), held.id, held.request, held.outcome.state(), held.outcome.cause(),
+                            eventId(seq), seq, wallNow(), held.id, held.request, held.outcome.state(), held.outcome.cause(),
                             Optional.of(held.cause)));
                 }
                 if (state == HoldState.RELEASED && holdFlaw == HoldFlaw.RELEASE_RECORDS_AGAIN && !held.response) {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
-                            eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                            eventId(seq), seq, wallNow(), held.id, held.rule.id(), held.request,
                             new ConnectionId("conn-" + held.connection), held.outcome.state(), held.outcome.cause(),
                             Optional.of(held.cause), stampArming(held.arming)));
                 }
@@ -3868,7 +4046,7 @@ public final class ObservingBackend implements ClusterBackend {
                 Optional<ResponseDelivery> recorded = retentionFlaw == RetentionFlaw.EVENT_WITHOUT_DELIVERY
                         ? Optional.empty() : Optional.ofNullable(delivery);
                 record(seq -> new ScenarioEvent.ResponseReleased(
-                        eventId(seq), seq, Instant.now(), held.id, held.request, state, why, Optional.of(held.cause), recorded));
+                        eventId(seq), seq, wallNow(), held.id, held.request, state, why, Optional.of(held.cause), recorded));
                 if (state == HoldState.RELEASED) {
                     if (holdFlaw == HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
                         applyEffect(held.api);
@@ -3894,7 +4072,7 @@ public final class ObservingBackend implements ClusterBackend {
                     respond(held, held.cause);
                 }
                 record(seq -> new ScenarioEvent.RequestHoldResolved(
-                        eventId(seq), seq, Instant.now(), held.id, held.rule.id(), held.request,
+                        eventId(seq), seq, wallNow(), held.id, held.rule.id(), held.request,
                         new ConnectionId("conn-" + held.connection), state, why, Optional.of(cause), stampArming(held.arming)));
                 boolean answers = held.rule.action() instanceof RuleAction.HoldRequest h && h.answerOnRelease().isPresent();
                 if (state == HoldState.RELEASED && answers) {
@@ -4087,7 +4265,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             if (snapshotFlaw != SnapshotFlaw.ACQUISITION_NOT_RECORDED) {
                 record(seq -> new ScenarioEvent.ResponseSnapshotAcquired(
-                        eventId(seq), seq, Instant.now(), acquire.snapshot(),
+                        eventId(seq), seq, wallNow(), acquire.snapshot(),
                         acquire.source() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf
                                 ? 3 : 10,
                         12, Optional.empty()));
@@ -4134,7 +4312,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             RequestId request = new RequestId("req-" + requestNumber);
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 19), (short) 5, broker, List.of(), false,
+                    eventId(seq), seq, wallNow(), request, new KafkaApiKey((short) 19), (short) 5, broker, List.of(), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
@@ -4148,7 +4326,7 @@ public final class ObservingBackend implements ClusterBackend {
                     int times = delegationFlaw == DelegationFlaw.RECORDED_TWICE ? 2 : 1;
                     for (int i = 0; i < times; i++) {
                         record(seq -> new ScenarioEvent.ControllerRequestDelegated(
-                                eventId(seq), seq, Instant.now(), request, 19, wrong ? controllerNode() : broker,
+                                eventId(seq), seq, wallNow(), request, 19, wrong ? controllerNode() : broker,
                                 wrong ? broker : controllerNode(), Optional.of(observed)));
                     }
                 }
@@ -4225,13 +4403,13 @@ public final class ObservingBackend implements ClusterBackend {
             }
             RequestId request = new RequestId("req-" + requestNumber);
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 3), (short) 5, 0, List.of(), false,
+                    eventId(seq), seq, wallNow(), request, new KafkaApiKey((short) 3), (short) 5, 0, List.of(), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
             synchronized (lock) {
                 trailingResponses.add(() -> record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(), Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.of(60),
                         named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
                         Optional.of(observed))));
@@ -4431,7 +4609,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             RequestId request = new RequestId("req-" + requestNumber);
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, api, (short) 9, 0, List.of(), false,
+                    eventId(seq), seq, wallNow(), request, api, (short) 9, 0, List.of(), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
@@ -4440,13 +4618,13 @@ public final class ObservingBackend implements ClusterBackend {
             if (rule != null) {
                 FaultRule matchedRule = rule;
                 EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        eventId(seq), seq, wallNow(), matchedRule.id(), request, "scope", Optional.of(observed),
                         stamp(matchedRule.id()))));
                 cause = matched;
                 if (patched != null && patchFlaw != PatchFlaw.NO_FAULT_APPLIED) {
                     RequestPhase phase = patchFlaw == PatchFlaw.WRONG_PHASE ? RequestPhase.BEFORE_APPLY : RequestPhase.BEFORE_SEND;
                     EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                            eventId(seq), seq, wallNow(), matchedRule.id(), request, phase,
                             matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
                     if (patchFlaw != PatchFlaw.RESPONSE_NOT_ATTRIBUTED) {
                         cause = applied;
@@ -4463,7 +4641,7 @@ public final class ObservingBackend implements ClusterBackend {
             if (truncated && corruptionFlaw != CorruptionFlaw.TRUNCATION_RECORDED_AS_A_RESPONSE) {
                 // Half a frame is not a response: what is recorded is the loss of the connection it ended.
                 record(seq -> new ScenarioEvent.ConnectionClosed(
-                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                        eventId(seq), seq, wallNow(), ConnectionCloseReason.FAULT, Optional.of(request),
                         named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection),
                         corruptionFlaw == CorruptionFlaw.TRUNCATION_CLOSE_UNATTRIBUTED ? Optional.empty() : Optional.of(responseCause)));
                 synchronized (lock) {
@@ -4471,7 +4649,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
             } else if (!(spoiledWhole && corruptionFlaw == CorruptionFlaw.WHOLE_FRAME_NOT_RECORDED)) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(produceErrors(Optional.empty())) : Optional.empty(),
                         java.util.OptionalInt.of(60),
                         named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
@@ -4558,7 +4736,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 RequestId request = new RequestId("req-" + requestNumber);
                 EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, key, (short) 5, 0, List.of(), false,
+                        eventId(seq), seq, wallNow(), request, key, (short) 5, 0, List.of(), false,
                         Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.of(100), false,
                         named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
@@ -4567,19 +4745,19 @@ public final class ObservingBackend implements ClusterBackend {
                 if (rule != null) {
                     FaultRule matchedRule = rule;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                            eventId(seq), seq, wallNow(), matchedRule.id(), request, "scope", Optional.of(observed),
                             stamp(matchedRule.id()))));
                     RequestPhase phase = adminFlaw == AdminFlaw.WRONG_PHASE
                             ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
                     cause = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                            eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                            eventId(seq), seq, wallNow(), matchedRule.id(), request, phase,
                             matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
                     answered = Optional.of(((RuleAction.ReturnError) rule.action()).error());
                 }
                 EventId responseCause = cause;
                 Optional<KafkaErrorCode> told = answered;
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) && !(adminFlaw == AdminFlaw.RESPONSE_ERRORS_OMITTED && told.isPresent())
                                 ? Optional.of(produceErrors(told)) : Optional.empty(),
                         java.util.OptionalInt.of(60),
@@ -4631,7 +4809,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             RequestId request = new RequestId("req-" + requestNumber);
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, key, (short) 5, 0, List.of(CONTRACT_PARTITION), false,
+                    eventId(seq), seq, wallNow(), request, key, (short) 5, 0, List.of(CONTRACT_PARTITION), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
@@ -4641,12 +4819,12 @@ public final class ObservingBackend implements ClusterBackend {
                 FaultRule matchedRule = rule;
                 code = ((RuleAction.ReturnPartitionError) rule.action()).error().value();
                 EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        eventId(seq), seq, wallNow(), matchedRule.id(), request, "scope", Optional.of(observed),
                         stamp(matchedRule.id()))));
                 RequestPhase phase = partialFlaw == PartialFlaw.WRONG_PHASE
                         ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
                 EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                        eventId(seq), seq, wallNow(), matchedRule.id(), request, phase,
                         matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
                 cause = partialFlaw == PartialFlaw.RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT ? observed : applied;
             }
@@ -4678,7 +4856,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             EventId responseCause = cause;
             record(seq -> new ScenarioEvent.ResponseWritten(
-                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    eventId(seq), seq, wallNow(), request, Optional.empty(),
                     has(ObservationCapabilities.RESPONSE_ERRORS)
                             ? Optional.of(new ResponseErrors(Optional.empty(), entities, false)) : Optional.empty(),
                     java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
@@ -4723,7 +4901,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             RequestId request = new RequestId("req-" + requestNumber);
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, key, (short) 8, 0, List.of(CONTRACT_PARTITION), false,
+                    eventId(seq), seq, wallNow(), request, key, (short) 8, 0, List.of(CONTRACT_PARTITION), false,
                     Optional.empty(), Optional.empty(), Optional.empty(),
                     java.util.OptionalInt.of(100), false,
                     named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
@@ -4735,12 +4913,12 @@ public final class ObservingBackend implements ClusterBackend {
                 code = ((RuleAction.ReturnPartitionError) rule.action()).error().value();
                 failedGroup = rule.selector().group().orElse(null);
                 EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, "scope", Optional.of(observed),
+                        eventId(seq), seq, wallNow(), matchedRule.id(), request, "scope", Optional.of(observed),
                         stamp(matchedRule.id()))));
                 RequestPhase phase = partialFlaw == PartialFlaw.WRONG_PHASE
                         ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY;
                 EventId applied = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                        eventId(seq), seq, Instant.now(), matchedRule.id(), request, phase,
+                        eventId(seq), seq, wallNow(), matchedRule.id(), request, phase,
                         matchedRule.action().getClass().getSimpleName(), Optional.of(matched), stamp(matchedRule.id()))));
                 cause = partialFlaw == PartialFlaw.RESPONSE_NOT_ATTRIBUTED_TO_THE_FAULT ? observed : applied;
             }
@@ -4761,7 +4939,7 @@ public final class ObservingBackend implements ClusterBackend {
             }
             EventId responseCause = cause;
             record(seq -> new ScenarioEvent.ResponseWritten(
-                    eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                    eventId(seq), seq, wallNow(), request, Optional.empty(),
                     has(ObservationCapabilities.RESPONSE_ERRORS)
                             ? Optional.of(new ResponseErrors(Optional.empty(), entities, false)) : Optional.empty(),
                     java.util.OptionalInt.of(60), named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
@@ -4882,13 +5060,13 @@ public final class ObservingBackend implements ClusterBackend {
             boolean disconnects = rules.stream().anyMatch(r -> losesTheConnection(r.action()));
             if (flaw == Flaw.CLOSE_BEFORE_REQUEST && disconnects && has(ObservationCapabilities.CONNECTION_CLOSED)) {
                 record(seq -> new ScenarioEvent.ConnectionClosed(
-                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                        eventId(seq), seq, wallNow(), ConnectionCloseReason.FAULT, Optional.of(request),
                         named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection), Optional.empty()));
             }
             EventId observed = null;
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
+                        eventId(seq), seq, wallNow(), request, KnownKafkaIds.PRODUCE, (short) 9, 0, List.of(), false,
                         has(ObservationCapabilities.PRODUCER_IDENTITY) ? Optional.of(identity) : Optional.empty(),
                         has(ObservationCapabilities.FETCH_SESSION) && flaw == Flaw.FETCH_SESSION_ON_EVERY_REQUEST
                                 ? Optional.of(new FetchSession(0, 0, 0))
@@ -4915,7 +5093,7 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                     EventId requestEvent = observed;
                     EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, "scope",
+                            eventId(seq), seq, wallNow(), rule.id(), request, "scope",
                             Optional.of(flaw == Flaw.MATCHED_WITHOUT_CAUSE_ORDER ? eventId(seq + 100) : requestEvent), stamp(rule.id()))));
                     if (applied == null && executes(rule) && has(ObservationCapabilities.FAULT_APPLIED)) {
                         applied = rule;
@@ -4925,7 +5103,7 @@ public final class ObservingBackend implements ClusterBackend {
                                     : ObservationTraffic.ProduceResult.disconnected();
                         }
                         last = eventId(record(seq -> new ScenarioEvent.FaultApplied(
-                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
+                                eventId(seq), seq, wallNow(), rule.id(), request, rule.phase(),
                                 rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id()))));
                     } else if (rule.action() instanceof RuleAction.ApplyMutation trigger
                             && trigger.mutation() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader move
@@ -4942,7 +5120,7 @@ public final class ObservingBackend implements ClusterBackend {
                             }
                         }
                         Runnable barrier = () -> record(seq -> new ScenarioEvent.FaultApplied(
-                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(),
+                                eventId(seq), seq, wallNow(), rule.id(), request, rule.phase(),
                                 rule.action().getClass().getSimpleName(), Optional.of(matched), stamp(rule.id())));
                         if (triggerFlaw == TriggerFlaw.BARRIER_AFTER_THE_RESPONSE) {
                             afterResponse = barrier;
@@ -4959,7 +5137,7 @@ public final class ObservingBackend implements ClusterBackend {
             if (applied != null && losesTheConnection(applied.action())) {
                 if (has(ObservationCapabilities.CONNECTION_CLOSED) && flaw != Flaw.CLOSE_BEFORE_REQUEST) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
-                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.FAULT, Optional.of(request),
+                            eventId(seq), seq, wallNow(), ConnectionCloseReason.FAULT, Optional.of(request),
                             named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection),
                             flaw == Flaw.FAULT_CLOSE_WITHOUT_CAUSE ? Optional.empty() : Optional.of(cause)));
                 }
@@ -4972,7 +5150,7 @@ public final class ObservingBackend implements ClusterBackend {
                         : Optional.empty();
                 ResponseErrors errors = produceErrors(error);
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, error,
+                        eventId(seq), seq, wallNow(), request, error,
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_BYTES)
                                 ? java.util.OptionalInt.of(flaw == Flaw.BYTES_RESPONSE_ZERO ? 0 : 60)
@@ -5014,7 +5192,7 @@ public final class ObservingBackend implements ClusterBackend {
                 int closes = flaw == Flaw.CLOSE_REPORTED_TWICE ? 2 : 1;
                 for (int i = 0; i < closes; i++) {
                     record(seq -> new ScenarioEvent.ConnectionClosed(
-                            eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(),
+                            eventId(seq), seq, wallNow(), ConnectionCloseReason.PEER, Optional.empty(),
                             named(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, connection), Optional.empty()));
                 }
             }
@@ -5043,7 +5221,7 @@ public final class ObservingBackend implements ClusterBackend {
                 return;
             }
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, KafkaApiKey.of(1), (short) 12, 0, List.of(), false,
+                    eventId(seq), seq, wallNow(), request, KafkaApiKey.of(1), (short) 12, 0, List.of(), false,
                     Optional.empty())));
             if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
                 KafkaErrorCode partitionCode = KafkaErrorCode.of(flaw == Flaw.ERRORS_PARTITION_CODE_NONE ? 0 : 1);
@@ -5055,7 +5233,7 @@ public final class ObservingBackend implements ClusterBackend {
                                         new ResponseErrors.Entity.Partition(CONTRACT_PARTITION), partitionCode)),
                         false);
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), request, Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         Optional.of(observed)));
             }
@@ -5240,12 +5418,12 @@ public final class ObservingBackend implements ClusterBackend {
                 return;
             }
             EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
-                    eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                    eventId(seq), seq, wallNow(), request, api, version, 0, List.of(), false, Optional.empty(),
                     Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(), details,
                     Optional.empty())));
             if (has(ObservationCapabilities.RESPONSE_WRITTEN)) {
                 record(seq -> new ScenarioEvent.ResponseWritten(
-                        eventId(seq), seq, Instant.now(), respondedTo, Optional.empty(),
+                        eventId(seq), seq, wallNow(), respondedTo, Optional.empty(),
                         has(ObservationCapabilities.RESPONSE_ERRORS) ? Optional.of(errors) : Optional.empty(),
                         Optional.of(observed)));
             }
@@ -5268,7 +5446,7 @@ public final class ObservingBackend implements ClusterBackend {
             RequestId request = new RequestId("req-" + requestNumber);
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, api, version, 0, List.of(), false, Optional.empty(),
                         Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty(), details,
                         Optional.empty()));
             }
@@ -5369,7 +5547,7 @@ public final class ObservingBackend implements ClusterBackend {
             RequestId request = new RequestId("req-" + requestNumber);
             if (has(ObservationCapabilities.REQUEST_OBSERVED)) {
                 record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, api, version, 0, List.of(), false, Optional.empty(),
+                        eventId(seq), seq, wallNow(), request, api, version, 0, List.of(), false, Optional.empty(),
                         has(ObservationCapabilities.FETCH_SESSION) ? fetchSession : Optional.empty(),
                         has(ObservationCapabilities.GROUP_MEMBER) ? groupMember : Optional.empty(),
                         Optional.empty()));
@@ -5380,7 +5558,7 @@ public final class ObservingBackend implements ClusterBackend {
         void closeClientConnection() {
             if (has(ObservationCapabilities.CONNECTION_CLOSED)) {
                 record(seq -> new ScenarioEvent.ConnectionClosed(
-                        eventId(seq), seq, Instant.now(), ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()));
+                        eventId(seq), seq, wallNow(), ConnectionCloseReason.PEER, Optional.empty(), Optional.empty()));
             }
         }
 

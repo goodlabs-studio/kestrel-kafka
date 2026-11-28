@@ -88,7 +88,7 @@ public interface ReadHoldContract extends ObservationFixture {
     }
 
     /** How a backend's test class sends a read request by hand. */
-    interface ReadHoldTraffic {
+    interface ReadHoldTraffic extends TrafficClock {
 
         long lastRecordedSequence(ClusterSession session);
 

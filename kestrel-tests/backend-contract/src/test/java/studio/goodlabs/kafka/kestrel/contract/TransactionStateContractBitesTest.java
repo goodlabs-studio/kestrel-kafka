@@ -31,7 +31,7 @@ class TransactionStateContractBitesTest {
     }
 
     private static TransactionStateContract contractFor(ObservingBackend.TxnStateFlaw flaw, Set<CapabilityId> advertised) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withTxnStateFlaw(flaw);
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withTxnStateFlaw(flaw).withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
         return new TransactionStateContract() {
             @Override
             public ClusterBackend createBackend() {

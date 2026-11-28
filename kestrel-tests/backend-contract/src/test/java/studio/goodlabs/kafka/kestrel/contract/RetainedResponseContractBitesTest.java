@@ -27,7 +27,7 @@ class RetainedResponseContractBitesTest {
     private static final int RETENTION = 128;
 
     private static RetainedResponseContract contractFor(ObservingBackend.RetentionFlaw flaw, Set<CapabilityId> advertised) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withRetentionFlaw(flaw);
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withRetentionFlaw(flaw).withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
         return new RetainedResponseContract() {
             @Override
             public ClusterBackend createBackend() {

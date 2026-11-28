@@ -32,7 +32,7 @@ class ReadHoldContractBitesTest {
     }
 
     private static ReadHoldContract contractFor(ObservingBackend.HoldFlaw flaw, Set<CapabilityId> advertised) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withHoldFlaw(flaw);
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withHoldFlaw(flaw).withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
         return new ReadHoldContract() {
             @Override
             public ClusterBackend createBackend() {

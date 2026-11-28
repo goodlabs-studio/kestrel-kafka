@@ -90,7 +90,13 @@ final class SidecarProcess implements AutoCloseable {
         return channel;
     }
 
-    /** The sequence of the last event the sidecar recorded for the session (test support, not the protocol). */
+    /**
+     * The sequence of the last event the sidecar recorded for the session (test support, not the protocol), answered only once every
+     * response a client of the session could have read has been recorded: the sidecar waits for the responses it has written to be
+     * recorded (its own write accounting, the wait a shutdown makes), so this is a completion boundary of a stimulus that has
+     * returned and not a sample taken while a recording still trails. A response still unrecorded after the sidecar's bound is an
+     * error here, never a short boundary.
+     */
     long lastRecordedSequence(String sessionId) {
         try {
             HttpResponse<String> response = http.send(

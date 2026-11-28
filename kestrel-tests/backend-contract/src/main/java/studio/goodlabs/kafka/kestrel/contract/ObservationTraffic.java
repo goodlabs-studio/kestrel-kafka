@@ -26,12 +26,18 @@ import java.util.OptionalInt;
 public interface ObservationTraffic {
 
     /**
-     * The sequence of the last event the backend has recorded for {@code session} (0 if none).
-     * It is read after a stimulus has returned, so every event that stimulus caused is recorded
-     * and its sequence is at most this: the contracts use it as the completion boundary of a
-     * stimulus, and wait for subscribers to reach it, instead of guessing from silence. How a
-     * backend's test class learns it is the backend's business (a control-plane query, a
-     * backend-local accessor).
+     * The sequence of the last event the backend has recorded for {@code session} (0 if none), as a completion boundary of
+     * the stimuli that have returned: every event they caused has a sequence at most this, and the contracts wait for subscribers
+     * to reach it instead of guessing from silence.
+     *
+     * <p>That holds only if the implementation <b>does not answer while a response is still being recorded</b>. A response is
+     * visible to its client before its {@code ResponseWritten} is recorded (ADR-0006), so a bare read of the recorder's current
+     * sequence after the client returned can be short by exactly the events that conclude the stimulus. An implementation waits
+     * for the responses it has written to be recorded (the kfake sidecar does, with the accounting its shutdown uses; a double
+     * that records synchronously within the call trivially does) and fails rather than answer early. It must never be approximated
+     * with a sleep, a repeated query, a count that stopped changing or a quiet period, and a contract that asserts something about
+     * a particular response waits for that response ({@link ObservationProbe#awaitMatching}), not for this alone. How a backend's
+     * test class learns it is the backend's business (a control-plane query, a backend-local accessor).
      */
     long lastRecordedSequence(ClusterSession session);
 

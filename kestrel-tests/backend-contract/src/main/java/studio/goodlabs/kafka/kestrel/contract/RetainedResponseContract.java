@@ -473,6 +473,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 held.peer.close();
                 held.awaitCloseRecorded(probe, observationTimeout());
 
+                traffic.letPass(SHORT_BOUND); // a double that simulates time lets the bound pass; a real backend does it by itself
                 ScenarioEvent.ResponseReleased dropped = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the bound passes");
 
                 assertThat(dropped.state()).as("%d: the response is dropped when the bound passes", api).isEqualTo(HoldState.DISCARDED);

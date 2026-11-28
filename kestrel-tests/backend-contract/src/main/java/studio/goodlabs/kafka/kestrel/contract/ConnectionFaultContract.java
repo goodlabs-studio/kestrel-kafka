@@ -328,8 +328,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
         return events.stream().filter(e -> !e.timestamp().isBefore(sent) && e.timestamp().isBefore(end)).toList();
     }
 
-    private static void assertAfterBound(long sentNanos, String what) {
-        assertThat(Duration.ofNanos(System.nanoTime() - sentNanos).plus(Duration.ofMillis(300)))
+    private static void assertAfterBound(ConnectionTraffic traffic, long sentNanos, String what) {
+        assertThat(Duration.ofNanos(traffic.nanoTime() - sentNanos).plus(Duration.ofMillis(300)))
                 .as(what + ": nothing moved before the release bound")
                 .isGreaterThanOrEqualTo(STALL_BOUND);
     }
@@ -497,8 +497,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(rule);
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = System.nanoTime();
-                Instant sentAt = Instant.now();
+                long sent = traffic.nanoTime();
+                Instant sentAt = traffic.now();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a broker that stopped reading");
@@ -506,7 +506,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("after the bound the request is read and answered").isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
-                assertAfterBound(sent, "stop-reading");
+                assertAfterBound(traffic, sent, "stop-reading");
                 assertThat(probe.awaitMatching(e -> requestsOf(probe).size() == 1 && responsesOf(probe).size() == 1,
                                 observationTimeout()))
                         .as("once released the request and its response are recorded").isTrue();
@@ -535,8 +535,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(rule);
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = System.nanoTime();
-                Instant sentAt = Instant.now();
+                long sent = traffic.nanoTime();
+                Instant sentAt = traffic.now();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 6, "a response held back after 6 bytes");
@@ -544,7 +544,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the rest arrives after the bound").isTrue();
                 assertThat(reply.bytes()).as("the whole frame").isEqualTo(whole);
-                assertAfterBound(sent, "stall-output");
+                assertAfterBound(traffic, sent, "stall-output");
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
                         .as("the response is recorded once it is written").isTrue();
                 assertThat(recordedWithinBound(responsesOf(probe), sentAt))
@@ -566,7 +566,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(stall("fragment-output", new ConnectionAction.FragmentOutput(chunk, gap, PACE_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = System.nanoTime();
+                long sent = traffic.nanoTime();
                 connection.send();
                 ConnectionTraffic.Reply first = connection.awaitReply(gap.dividedBy(2));
                 assertThat(first.complete()).as("the answer is not in at once: it comes in pieces").isFalse();
@@ -576,7 +576,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(reply.complete()).as("every byte arrives").isTrue();
                 assertThat(reply.bytes()).as("the broker's own frame, whole").isEqualTo(whole);
-                assertThat(Duration.ofNanos(System.nanoTime() - sent))
+                assertThat(Duration.ofNanos(traffic.nanoTime() - sent))
                         .as("five pieces with a gap between them take at least four gaps").isGreaterThanOrEqualTo(gap.multipliedBy(4).minusMillis(60));
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
                         .as("the response is recorded once its last byte is written").isTrue();
@@ -595,7 +595,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(stall("throttle-output", new ConnectionAction.ThrottleOutput(whole, PACE_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = System.nanoTime();
+                long sent = traffic.nanoTime();
                 connection.send();
                 assertThat(connection.awaitReply(Duration.ofMillis(100)).complete()).as("a throttled answer takes about a second").isFalse();
                 assertThat(responsesOf(probe)).as("a response not yet fully written is not recorded as written").isEmpty();
@@ -603,7 +603,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(reply.complete()).isTrue();
                 assertThat(reply.bytes()).as("the broker's own frame, whole").isEqualTo(whole);
-                assertThat(Duration.ofNanos(System.nanoTime() - sent))
+                assertThat(Duration.ofNanos(traffic.nanoTime() - sent))
                         .as("a rate of one frame a second is not a frame at once").isGreaterThanOrEqualTo(Duration.ofMillis(600));
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout())).isTrue();
             }
@@ -622,10 +622,10 @@ public interface ConnectionFaultContract extends ObservationFixture {
             // At this rate the whole answer takes four seconds; the bound is under one.
             session.faults().armConnection(stall("throttle-released", new ConnectionAction.ThrottleOutput(Math.max(1, whole / 4), PACE_RELEASE_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = System.nanoTime();
+                long sent = traffic.nanoTime();
                 connection.send();
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
-                long elapsed = Duration.ofNanos(System.nanoTime() - sent).toMillis();
+                long elapsed = Duration.ofNanos(traffic.nanoTime() - sent).toMillis();
                 assertThat(reply.complete()).isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
                 assertThat(elapsed).as("not before the bound, which is when the pacing ends").isGreaterThan(500);
@@ -656,15 +656,15 @@ public interface ConnectionFaultContract extends ObservationFixture {
                         .as("the request before the boundary is recorded, and answered").isTrue();
 
                 int before = requestsOf(probe).size();
-                long sent = System.nanoTime();
-                Instant sentAt = Instant.now();
+                long sent = traffic.nanoTime();
+                Instant sentAt = traffic.now();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a request beyond the input boundary");
 
                 ConnectionTraffic.Reply second = restOf(connection, held);
                 assertThat(second.complete()).as("it is read and answered after the bound").isTrue();
-                assertAfterBound(sent, "stall-input");
+                assertAfterBound(traffic, sent, "stall-input");
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 2, observationTimeout()))
                         .as("the second request is concluded: its observation is in the trace").isTrue();
                 List<ScenarioEvent.RequestObserved> requests = requestsOf(probe);
@@ -688,7 +688,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(stall("blackhole", new ConnectionAction.Blackhole(frame, 0, STALL_BOUND)));
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = System.nanoTime();
+                long sent = traffic.nanoTime();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a blackhole");
@@ -697,7 +697,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the first answer arrives after the bound").isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
-                assertAfterBound(sent, "blackhole");
+                assertAfterBound(traffic, sent, "blackhole");
                 ConnectionTraffic.Reply next = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(next.complete()).as("so does the answer to the request that was not read").isTrue();
             }
@@ -714,7 +714,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
         ObservationProbe probe = watch(session);
         session.faults().armConnection(stall("stall-until-close", new ConnectionAction.StopReading(Duration.ofSeconds(60))));
         try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-            long sent = System.nanoTime();
+            long sent = traffic.nanoTime();
             connection.send();
             assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), sent, Duration.ofSeconds(60), 0,
                     "a stall with a long bound");

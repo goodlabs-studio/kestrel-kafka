@@ -11,7 +11,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
  *
  * <p>A request is <em>started</em> and not awaited: a withheld response does not arrive, so the peer waits in the background.
  */
-public interface RetentionTraffic {
+public interface RetentionTraffic extends TrafficClock {
 
     /**
      * Starts one request of {@code api} on a connection of its own that no other request uses, and returns once it has been

@@ -11,7 +11,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
  * is a TCP connection to a bootstrap address that sends an {@code ApiVersions} request and reads the answer; for a
  * double it is whatever makes the double behave as that client would.
  */
-public interface ConnectionTraffic {
+public interface ConnectionTraffic extends TrafficClock {
 
     /** Connects to a broker of {@code session}: the connect itself is not what a refusal rejects, the first answer is. */
     Connection connect(ClusterSession session);
