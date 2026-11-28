@@ -32,6 +32,7 @@ Use targeted verification during development and full required verification befo
 - Advertise only contract-verified capabilities. Unsupported operations must fail explicitly.
 - Never fabricate evidence, weaken assertions or convert non-passing outcomes into passes.
 - Assert on recorded evidence, not test-thread scheduling.
+- **Deterministic tests:** Control time and asynchronous execution wherever feasible; synchronize on explicit state transitions, not elapsed time. Use real time and I/O only to verify intrinsic integration behaviour or bound test execution. See `docs/development/test-determinism.md`.
 - Inspect existing reference implementations before reinventing mechanisms or escalating backend limitations.
 - Deliver complete behavioural capabilities. Continue independent work; escalate material architectural, compatibility or product decisions.
 
@@ -50,6 +51,7 @@ Use targeted verification during development and full required verification befo
 - `docs/policy/API_DESIGN.md` — public API changes.
 - `docs/policy/DEVELOPMENT_METHOD.md` — BDD requirements.
 - `docs/development/ai-workflow.md` — agent autonomy and review gates.
+- `docs/development/test-determinism.md` — time, scheduling and completion in tests.
 - `docs/adr/README.md` — authoritative decisions and implementation status.
 - `docs/ARCHITECTURE.md` — architecture and implementation navigation.
 - `docs/RELEASING.md` — distribution and release procedures.

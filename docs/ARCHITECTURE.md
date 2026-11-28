@@ -119,6 +119,8 @@ KESTREL targets two practical guarantees:
 
 It does **not** guarantee the scheduling of unmodified application threads, operating-system networking, Kafka Streams tasks or Flink runtimes, and it does **not** promise a total order of independent concurrent events. Tests assert invariants, not one incidental trace ordering.
 
+KESTREL's *own* tests are held to the same standard: they control time and asynchronous execution wherever feasible (an internal `TimeSource` owned by each execution owner, a test-only `ManualTimeSource`, Go `testing/synctest` over an in-memory network) and synchronize on explicit completion events. How, and what stays real, is in [test-determinism](development/test-determinism.md).
+
 ### Fault installation
 
 ```text
@@ -215,7 +217,9 @@ What conformance compares and records is defined in [ADR-0009](adr/0009-conforma
 
 ## Remaining strategic work
 
-Implementation tracking is in GitHub issues; the [roadmap](design/kestrel-roadmap.md) keeps only the strategic items. Not built: a reusable scenario catalog, a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a second backend that processes Kafka requests (portability, [ADR-0003](adr/0003-backend-portability-contract.md), is unproven until one exists), fault conformance against real Kafka, and publication of a release.
+Implementation tracking is in GitHub issues; the [roadmap](design/kestrel-roadmap.md) keeps only the strategic items. Under consideration, not accepted: **accelerated scenario execution** with minimal intrusion on the system under test ([#296](https://github.com/goodlabs-studio/kestrel-kafka/issues/296)): event-driven waiting, transparent backend-local acceleration, configuration-based guidance and, only if a feasibility study justifies it, cooperative virtual time. Black-box testing of unmodified systems through their Kafka protocol boundary stays a first-class objective and real-time execution a first-class mode; a decision not to build any of it is a valid outcome. It is a candidate, not a contract.
+
+Not built: a reusable scenario catalog, a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a second backend that processes Kafka requests (portability, [ADR-0003](adr/0003-backend-portability-contract.md), is unproven until one exists), fault conformance against real Kafka, and publication of a release.
 
 ## Consumption and distribution
 
